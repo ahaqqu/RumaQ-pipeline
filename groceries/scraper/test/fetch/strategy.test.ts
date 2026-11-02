@@ -1,0 +1,313 @@
+// Fetch ladder tests: Tier-1 headers/retries/cookie jar + the tier dispatch
+// for browser stores (port of the behavior in haqita base_scraper.py).
+// Fetcher methods are Effects — driven through Effect.runPromise.
+
+import { describe, expect, it, vi } from 'vite-plus/test'
+import { Effect } from 'effect'
+
+import { fakeBrowserLauncher } from '../helpers.js'
+
+import { createFetcher, createStoreFetcher, DEFAULT_HEADERS } from '../../src/fetch/strategy.js'
+import { NotPdfContent } from '../../src/fetch/errors.js'
+import { exitError } from '../helpers.js'
+import type { StoreConfig } from '../../src/config.js'
+
+const plainStore: StoreConfig = {
+  slug: 'superindo',
+  name: 'Superindo',
+  kind: 'brochure',
+  strategy: 'plain',
+  region: 'jakarta',
+  maxPages: 40,
+  proxyEnv: 'SUPERINDO_PROXY_URL',
+}
+
+const browserStore: StoreConfig = { ...plainStore, slug: 'lotte-mart', strategy: 'browser' }
+
+function htmlResponse(html: string, headers: Record<string, string> = {}): Response {
+  return new Response(html, { status: 200, headers })
+}
+
+describe('createFetcher', () => {
+  it('sends realistic Chrome headers', async () => {
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) =>
+      htmlResponse('<html></html>')
+    )
+    const fetcher = createFetcher(plainStore, { fetch: fetchMock, sleep: async () => {} })
+    await Effect.runPromise(fetcher.fetchHtml('https://www.superindo.co.id/promosi/'))
+    const headers = (fetchMock.mock.calls[0]![1] as RequestInit).headers as Record<string, string>
+    expect(headers['User-Agent']).toBe(DEFAULT_HEADERS['User-Agent'])
+    expect(headers['Accept-Language']).toBe('id-ID,id;q=0.9,en-US;q=0.8,en;q=0.7')
+  })
+
+  it('applies per-store header overrides on both the html and image tiers', async () => {
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit & { proxy?: string }) =>
+      _url.endsWith('.jpg')
+        ? new Response(new Uint8Array([1, 2, 3]), { status: 200 })
+        : htmlResponse('<html></html>')
+    )
+    // haqita lotte.py: en-US Accept-Language on every plain request.
+    const lotte: StoreConfig = {
+      ...browserStore,
+      headerOverrides: { 'Accept-Language': 'en-US,en;q=0.5' },
+    }
+    const fetcher = createFetcher(lotte, { fetch: fetchMock, sleep: async () => {} })
+    await Effect.runPromise(fetcher.fetchHtml('https://www.lottemart.co.id/'))
+    const htmlHeaders = (fetchMock.mock.calls[0]![1] as RequestInit).headers as Record<
+      string,
+      string
+    >
+    expect(htmlHeaders['Accept-Language']).toBe('en-US,en;q=0.5')
+    expect(htmlHeaders['User-Agent']).toBe(DEFAULT_HEADERS['User-Agent'])
+    // The per-request Accept (html) is untouched by the override mechanism.
+    expect(htmlHeaders['Accept']).toBe(DEFAULT_HEADERS['Accept'])
+
+    await Effect.runPromise(fetcher.fetchBytes('https://www.lottemart.co.id/assets/promo.jpg'))
+    const imageHeaders = (fetchMock.mock.calls[1]![1] as RequestInit).headers as Record<
+      string,
+      string
+    >
+    expect(imageHeaders['Accept-Language']).toBe('en-US,en;q=0.5')
+    expect(imageHeaders['Accept']).toBe('*/*')
+  })
+
+  it('retries with exponential backoff and succeeds', async () => {
+    let calls = 0
+    const fetchMock = vi.fn(async () => {
+      calls++
+      if (calls < 3) return new Response('nope', { status: 500 })
+      return htmlResponse('<html>ok</html>')
+    })
+    const sleep = vi.fn(async () => {})
+    const fetcher = createFetcher(plainStore, { fetch: fetchMock, sleep, retries: 3, backoffMs: 1 })
+    const html = await Effect.runPromise(fetcher.fetchHtml('https://example.com/'))
+    expect(html).toBe('<html>ok</html>')
+    expect(fetchMock).toHaveBeenCalledTimes(3)
+    expect(sleep).toHaveBeenCalledTimes(2)
+  })
+
+  it('gives up after retries and fails with the last HTTP error', async () => {
+    const fetchMock = vi.fn(async () => new Response('nope', { status: 503 }))
+    const fetcher = createFetcher(plainStore, {
+      fetch: fetchMock,
+      sleep: async () => {},
+      retries: 2,
+      backoffMs: 1,
+    })
+    await expect(Effect.runPromise(fetcher.fetchHtml('https://example.com/'))).rejects.toThrow(
+      'HTTP 503'
+    )
+    expect(fetchMock).toHaveBeenCalledTimes(3) // 1 initial + 2 retries
+  })
+
+  it('fails fast on permanent 4xx without burning the retry ladder', async () => {
+    const fetchMock = vi.fn(async () => new Response('gone', { status: 404 }))
+    const sleep = vi.fn(async () => {})
+    const fetcher = createFetcher(plainStore, { fetch: fetchMock, sleep, retries: 3, backoffMs: 1 })
+    await expect(Effect.runPromise(fetcher.fetchHtml('https://example.com/'))).rejects.toThrow(
+      'HTTP 404'
+    )
+    expect(fetchMock).toHaveBeenCalledTimes(1) // 404 can never succeed on retry
+    expect(sleep).not.toHaveBeenCalled()
+  })
+
+  it('still retries 429 — it is a backoff signal, not a permanent failure', async () => {
+    let calls = 0
+    const fetchMock = vi.fn(async () => {
+      calls++
+      return calls < 2
+        ? new Response('slow down', { status: 429 })
+        : htmlResponse('<html>ok</html>')
+    })
+    const sleep = vi.fn(async () => {})
+    const fetcher = createFetcher(plainStore, { fetch: fetchMock, sleep, retries: 3, backoffMs: 1 })
+    const html = await Effect.runPromise(fetcher.fetchHtml('https://example.com/'))
+    expect(html).toBe('<html>ok</html>')
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(sleep).toHaveBeenCalledTimes(1)
+  })
+
+  it('still retries 408 — a request timeout is transient, not permanent', async () => {
+    let calls = 0
+    const fetchMock = vi.fn(async () => {
+      calls++
+      return calls < 2 ? new Response('timeout', { status: 408 }) : htmlResponse('<html>ok</html>')
+    })
+    const sleep = vi.fn(async () => {})
+    const fetcher = createFetcher(plainStore, { fetch: fetchMock, sleep, retries: 3, backoffMs: 1 })
+    const html = await Effect.runPromise(fetcher.fetchHtml('https://example.com/'))
+    expect(html).toBe('<html>ok</html>')
+    expect(fetchMock).toHaveBeenCalledTimes(2) // one transient 408 must not kill the store's run
+    expect(sleep).toHaveBeenCalledTimes(1)
+  })
+
+  it('times out stalled peers as a retryable transport error', async () => {
+    const fetchMock = vi.fn(
+      (_url: string, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(new Error('aborted')))
+        })
+    )
+    const sleep = vi.fn(async () => {})
+    const fetcher = createFetcher(plainStore, {
+      fetch: fetchMock,
+      sleep,
+      timeoutMs: 5,
+      retries: 2,
+      backoffMs: 1,
+    })
+    await expect(Effect.runPromise(fetcher.fetchHtml('https://example.com/'))).rejects.toThrow(
+      'Fetch failed'
+    )
+    // Timeout aborts surface as FetchTransport (not a defect) — retried with a
+    // fresh signal per attempt.
+    expect(fetchMock).toHaveBeenCalledTimes(3)
+    expect(sleep).toHaveBeenCalledTimes(2)
+  })
+
+  it('persists cookies from responses into subsequent requests', async () => {
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => {
+      if (fetchMock.mock.calls.length === 1) {
+        return new Response('<html></html>', {
+          status: 200,
+          headers: { 'set-cookie': 'session=abc123; Path=/; HttpOnly' },
+        })
+      }
+      return htmlResponse('<html></html>')
+    })
+    const fetcher = createFetcher(plainStore, { fetch: fetchMock, sleep: async () => {} })
+    await Effect.runPromise(fetcher.fetchHtml('https://example.com/first'))
+    await Effect.runPromise(fetcher.fetchHtml('https://example.com/second'))
+    const secondHeaders = (fetchMock.mock.calls[1]![1] as RequestInit).headers as Record<
+      string,
+      string
+    >
+    expect(secondHeaders.Cookie).toBe('session=abc123')
+  })
+
+  it('routes browser stores through the Tier-2 ladder, not plain fetches', async () => {
+    const fetchMock = vi.fn(async () => htmlResponse('<html></html>'))
+    const lotteBrowser = fakeBrowserLauncher('<html><body>listing</body></html>')
+    const fetcher = createStoreFetcher(browserStore, {
+      fetch: fetchMock,
+      launcher: lotteBrowser.launcher,
+      sleep: async () => {},
+    })
+    const html = await Effect.runPromise(fetcher.fetchHtml('https://www.lottemart.co.id/'))
+    expect(html).toBe('<html><body>listing</body></html>')
+    expect(fetchMock).not.toHaveBeenCalled()
+    await fetcher.close()
+    expect(lotteBrowser.state.closed).toBe(true)
+  })
+
+  it('still downloads browser-store images over the plain tier (unblocked CDNs)', async () => {
+    const fetchMock = vi.fn(
+      async (_url: string, _init?: RequestInit) =>
+        new Response(new Uint8Array([1, 2, 3]), {
+          status: 200,
+          headers: { 'content-type': 'image/jpeg' },
+        })
+    )
+    const fetcher = createStoreFetcher(browserStore, { fetch: fetchMock, sleep: async () => {} })
+    const downloaded = await Effect.runPromise(
+      fetcher.fetchBytes('https://cdn.example.com/img.jpg')
+    )
+    expect(Array.from(downloaded.bytes)).toEqual([1, 2, 3])
+    expect(downloaded.contentType).toBe('image/jpeg')
+    await fetcher.close()
+  })
+
+  it('fetchBytes rejects a non-image content-type without retrying', async () => {
+    const fetchMock = vi.fn(
+      async (_url: string, _init?: RequestInit) =>
+        new Response('<html>blocked</html>', {
+          status: 200,
+          headers: { 'content-type': 'text/html' },
+        })
+    )
+    const fetcher = createFetcher(plainStore, { fetch: fetchMock, sleep: async () => {} })
+    await expect(
+      Effect.runPromise(fetcher.fetchBytes('https://example.com/img.jpg'))
+    ).rejects.toThrow('Non-image content-type "text/html"')
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('fetchBytes accepts image, octet-stream, and missing content-types', async () => {
+    for (const contentType of ['image/jpeg', 'application/octet-stream', null]) {
+      const headers: Record<string, string> = {}
+      if (contentType) headers['content-type'] = contentType
+      const fetchMock = vi.fn(
+        async (_url: string, _init?: RequestInit) =>
+          new Response(new Uint8Array([9]), { status: 200, headers })
+      )
+      const fetcher = createFetcher(plainStore, { fetch: fetchMock, sleep: async () => {} })
+      const downloaded = await Effect.runPromise(
+        fetcher.fetchBytes('https://cdn.example.com/img.jpg')
+      )
+      expect(Array.from(downloaded.bytes)).toEqual([9])
+      expect(downloaded.contentType).toBe(contentType)
+    }
+  })
+
+  it('fetchDocument rejects a 200 HTML challenge page as a typed NotPdfContent', async () => {
+    const fetchMock = vi.fn(
+      async (_url: string, _init?: RequestInit) =>
+        new Response('<html>Just a moment...</html>', {
+          status: 200,
+          headers: { 'content-type': 'text/html' },
+        })
+    )
+    const fetcher = createFetcher(plainStore, { fetch: fetchMock, sleep: async () => {} })
+    const exit = await Effect.runPromiseExit(
+      fetcher.fetchDocument('https://www.indomaret.co.id/wp-content/uploads/brochure.pdf')
+    )
+    expect(exit._tag).toBe('Failure')
+    const error = exitError(exit) as NotPdfContent
+    expect(error._tag).toBe('NotPdfContent')
+    expect(error.message).toContain('Not a PDF')
+    expect(error.message).toContain('text/html')
+    expect(error.message).toContain('3c 68 74 6d 6c') // "<html" — names what was received
+    // Fatal by construction: a wrong-content response never retries.
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('fetchDocument accepts a body by its %PDF magic even when mislabeled, and fails an empty one', async () => {
+    const pdf = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x34])
+    let calls = 0
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => {
+      calls++
+      return calls === 1
+        ? new Response(pdf, { status: 200, headers: { 'content-type': 'text/html' } })
+        : new Response('', { status: 200 })
+    })
+    const fetcher = createFetcher(plainStore, { fetch: fetchMock, sleep: async () => {} })
+    // A real PDF behind a wrong content-type header still renders.
+    const doc = await Effect.runPromise(
+      fetcher.fetchDocument('https://www.indomaret.co.id/wp-content/uploads/brochure.pdf')
+    )
+    expect(Array.from(doc.bytes)).toEqual(Array.from(pdf))
+    // An empty 200 body is not a PDF either.
+    const exit = await Effect.runPromiseExit(
+      fetcher.fetchDocument('https://www.indomaret.co.id/wp-content/uploads/brochure.pdf')
+    )
+    expect(exit._tag).toBe('Failure')
+    const error = exitError(exit) as NotPdfContent
+    expect(error._tag).toBe('NotPdfContent')
+    expect(error.message).toContain('Not a PDF')
+  })
+
+  it('routes through the store proxy when the env var is set', async () => {
+    process.env.SUPERINDO_PROXY_URL = 'http://proxy:8080'
+    try {
+      const fetchMock = vi.fn(async (_url: string, _init?: RequestInit & { proxy?: string }) =>
+        htmlResponse('<html></html>')
+      )
+      const fetcher = createFetcher(plainStore, { fetch: fetchMock, sleep: async () => {} })
+      await Effect.runPromise(fetcher.fetchHtml('https://example.com/'))
+      const init = fetchMock.mock.calls[0]![1] as RequestInit & { proxy?: string }
+      expect(init.proxy).toBe('http://proxy:8080')
+    } finally {
+      delete process.env.SUPERINDO_PROXY_URL
+    }
+  })
+})

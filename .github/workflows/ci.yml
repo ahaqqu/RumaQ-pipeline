@@ -1,0 +1,33 @@
+name: CI
+
+# Pull-request gate (and on-demand verification of a main SHA via
+# workflow_dispatch). Pushes to main are deployed by deploy-vps.yml.
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ci:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.0
+
+      - run: bun install --frozen-lockfile
+
+      # The ubuntu-24.04 runner image does not ship poppler-utils; without
+      # this the scraper's live pdftoppm render tests (test/util/pdf.test.ts)
+      # would skip in every CI run and the real render path — spawn args,
+      # page naming, ordering, -l budget — would ship CI-untested.
+      - name: Install poppler-utils (scraper live pdftoppm tests)
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends poppler-utils
+
+      - run: bash ./scripts/github/ci.sh

@@ -1,0 +1,1093 @@
+// Pipeline orchestration: scrape → novelty filter → OCR → publish
+// (docs/plan/haqita-integration.md §6 src/main.ts). Stage status is written
+// to status.json on every exit so a failed run can be inspected without
+// digging through logs; novelty state makes re-runs cheap. All failure
+// modes collapse into one typed `PipelineFailure` carrying the process exit
+// code (0 ok / 1 failure / 2 quota).
+
+import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises'
+import path from 'node:path'
+
+import { Data, Effect } from 'effect'
+
+import { loadConfig, storeProxyUrl, type ScraperConfig } from './config.js'
+import {
+  loadCatalog,
+  loadEmbeddingCache,
+  saveCatalog,
+  saveEmbeddingCache,
+  type CatalogIo,
+} from './match/catalog-store.js'
+import type { EmbeddingClient } from './match/embedding.js'
+import {
+  runMatch,
+  type MatchInputItem,
+  type MatchOutcome,
+  type MatchStats,
+  type ReviewItemRecord,
+} from './match/matcher.js'
+import {
+  classifyImages,
+  loadState,
+  pruneImages,
+  rememberProcessed,
+  saveState,
+  StateIo,
+  type ScraperState,
+} from './fetch/state.js'
+import type { BrowserLauncher } from './fetch/browser.js'
+import { BrowserTierRequired, type FetchError } from './fetch/errors.js'
+import { createStoreFetcher, type FetchLike } from './fetch/strategy.js'
+import {
+  ChainExhaustedError,
+  createOcr,
+  type GeminiClient,
+  type Ocr,
+  type OcrError,
+} from './ocr/gemini.js'
+import {
+  createShadowOcr,
+  diffOcrItems,
+  newAuditAccumulator,
+  parseAuditGate,
+  resolveShadowModel,
+  runShadowAudit,
+  shouldSamplePage,
+  summarizeAudit,
+  type AuditPlan,
+} from './ocr/audit.js'
+import { validateProduct, type RawOcrItem, type ValidatedProduct } from './ocr/parse.js'
+import { assertPayloadValid, buildPayload, type ImageProducts } from './publish/payload.js'
+import { loadOutbox, retireOutbox, type OutboxIo } from './publish/outbox.js'
+import { postRunReport } from './publish/runs.js'
+import {
+  brochureObjectUrl,
+  uploadBrochure,
+  type BrochureUploadOptions,
+} from './publish/brochures.js'
+import {
+  REJECTED_ITEM_LIMITS,
+  type RejectedItem,
+  type RunAudit,
+  type RunReport,
+} from '@rumaq/contract'
+import {
+  publishPayload,
+  type FetchLike as PublishFetch,
+  type PublishFailure,
+} from './publish/client.js'
+import { scopedPlugins } from './stores/index.js'
+import {
+  isCatalogPlugin,
+  type BrochureStorePlugin,
+  type CatalogItem,
+  type CatalogStorePlugin,
+  type StorePlugin,
+} from './stores/types.js'
+import { wrapIo } from './util/io.js'
+import { createLog, logRejectedItem, type LogFn } from './util/log.js'
+import { createModelChain, type ModelChainState, type RungDeath } from './util/model-chain.js'
+import { renderPdfPages } from './util/pdf.js'
+import { QuotaExhausted } from './util/retry.js'
+
+export class PipelineFailure extends Data.TaggedError('PipelineFailure')<{
+  message: string
+  exitCode: number
+}> {}
+
+export type PipelineStage = 'scrape' | 'match' | 'publish' | 'done'
+
+/**
+ * Issue #294: at most this many review pairs ride one run report. Matches
+ * the ingest side's per-report pair upsert budget (a db.batch chunk).
+ */
+const REVIEW_ITEM_PAIRS_CAP = 200
+
+/**
+ * Issue #362: at most this many per-item reject reasons ride one store's run
+ * report — a bounded sample of "which items, why" (a catastrophic OCR page
+ * can reject dozens). itemsRejected keeps the true count; the log keeps the
+ * full audit trail.
+ */
+const REJECTED_ITEMS_CAP = 10
+
+export interface PipelineStatus {
+  runStartedAt: string
+  stage: PipelineStage
+  match?: MatchStats
+  /**
+   * Pairs the matcher flagged for human review (issue #294), frozen at flag
+   * time. Unset when the run had no items to match. The run report carries a
+   * 200-item slice of these (reportRun) — the full list lives here so the
+   * monitor number is unaffected by the payload cap.
+   */
+  reviewItems?: ReviewItemRecord[]
+  /** Outcome of the publish stage — unset until publish was reached. */
+  publish?: {
+    mode: 'dry-run' | 'published'
+    accepted?: number
+    skipped?: number
+  }
+  stores: Record<
+    string,
+    {
+      pagesFound: number
+      newImages: number
+      existingImages: number
+      skipped: number
+      itemsExtracted: number
+      itemsRejected: number
+      /** Set when this store's run failed — the run still publishes the rest. */
+      error?: string
+      /**
+       * By-design skip (§2): a Tier-2 store the browser tier cannot reach
+       * while its per-store proxy env var is unset. Expected, so the run
+       * stays green and the monitor shows the gap per store.
+       */
+      needsProxy?: boolean
+      /**
+       * Non-fatal anomalies the store rode through (issue #322, A4): e.g. a
+       * zero-card teaser campaign, a brochure page without a usable pdfUrl.
+       * Each carries the offending URL; the healthy items still publish.
+       * Rides status.json AND the run report (the report schema carries it
+       * additively, unlike brochuresUploaded below); reportRun additionally
+       * appends the OCR-chain degradation summary (issue #357) to the report
+       * copy when the store rode more than one chain rung.
+       */
+      warnings?: string[]
+      /**
+       * Ordered chain rungs this store actually OCR'd with (issue #347) —
+       * the quality-drift audit trail when the model chain advances mid-run.
+       * Absent when the store made no successful OCR call. Rides status.json
+       * AND the run report (the report schema carries it additively, like
+       * warnings).
+       */
+      modelsUsed?: string[]
+      /**
+       * The first REJECTED_ITEMS_CAP rejects with their reasons (issue #362),
+       * mirroring rejected-items.log so the monitor answers "which items,
+       * why" without ssh. Unset when nothing was rejected. Rides status.json
+       * AND the run report (the report schema carries it additively, like
+       * modelsUsed); itemsRejected keeps counting past the cap.
+       */
+      rejectedItems?: RejectedItem[]
+      /**
+       * Shadow-OCR agreement metrics for the sampled fresh pages (issue #367,
+       * phase 1), recomputed after each sampled page lands. Absent when the
+       * RUMAQ_OCR_AUDIT gate is off or nothing was sampled. Rides status.json
+       * AND the run report (the report schema carries it additively, like
+       * rejectedItems); the shadow results themselves never re-enter
+       * products, matching, or publishing.
+       */
+      audit?: RunAudit
+      /**
+       * Brochure images uploaded to R2 this run (issue #293). status.json
+       * only — reportRun strips it before posting.
+       */
+      brochuresUploaded?: number
+    }
+  >
+}
+
+export interface PipelineOptions {
+  stateDir: string
+  /** Default true until go-live (PR4) flips the timer to --publish. */
+  dryRun: boolean
+  fetch?: FetchLike
+  /** Tier-2 browser launcher override (tests inject a fake). */
+  launcher?: BrowserLauncher
+  /**
+   * PDF → page-image renderer override (issue #322): tests inject a fake so
+   * the suite never needs poppler's pdftoppm; the default is util/pdf.ts's
+   * real renderer at 150 DPI.
+   */
+  renderPdf?: typeof renderPdfPages
+  ocrClient?: GeminiClient
+  embedClient?: EmbeddingClient
+  verifyClient?: GeminiClient
+  /** Gemini API key override; defaults to GEMINI_API_KEY. */
+  geminiApiKey?: string
+  publishFetch?: PublishFetch
+  /** Ingest endpoint overrides; default to the RUMAQ_INGEST_* env vars. */
+  ingestUrl?: string
+  ingestSecret?: string
+  log?: LogFn
+  /** Injectable sleep so tests never wait out real retry backoff. */
+  sleep?: (ms: number) => Promise<void>
+  /** Injectable clock for deterministic scrapedAt in tests. */
+  now?: () => Date
+  /**
+   * Store scope for on-demand runs (docs/plan/scrape-now.md §2): an explicit
+   * slug list narrows the run to those stores; unset = every configured
+   * store (the nightly). An empty filtered list is a typed failure.
+   */
+  stores?: string[]
+}
+
+// Shared fs-IO wrapper (util/io.ts) — same tagged-error mapping as the
+// state and outbox modules.
+const ioTry = wrapIo(StateIo)
+
+function writeStatus(stateDir: string, status: PipelineStatus): Effect.Effect<void> {
+  return Effect.tryPromise({
+    try: async () => {
+      await mkdir(stateDir, { recursive: true })
+      await writeFile(
+        path.join(stateDir, 'status.json'),
+        JSON.stringify(status, null, 2) + '\n',
+        'utf8'
+      )
+    },
+    // status.json is best-effort observability — never fails the run.
+    catch: (cause: unknown) =>
+      new StateIo({
+        op: 'write',
+        path: path.join(stateDir, 'status.json'),
+        cause,
+        message: `status write failed: ${String(cause)}`,
+      }),
+  }).pipe(Effect.ignore)
+}
+
+type StoreRunError =
+  | FetchError
+  | StateIo
+  | OcrError
+  | ChainExhaustedError
+  | QuotaExhausted
+  | OutboxIo
+  | CatalogIo
+  | PublishFailure
+
+function processStore(
+  plugin: BrochureStorePlugin,
+  config: ScraperConfig,
+  ocrChain: ModelChainState,
+  options: PipelineOptions,
+  scrapedAt: string,
+  entry: PipelineStatus['stores'][string],
+  audit: AuditPlan,
+  log: LogFn
+): Effect.Effect<ImageProducts[], StoreRunError> {
+  const store = plugin.config
+  const stateFile = path.join(options.stateDir, store.slug, 'state.json')
+  // Compact scrape date — the images dir suffix and the R2 key's age segment.
+  const compactDate = scrapedAt.slice(0, 10).replace(/-/g, '')
+  const imagesDir = path.join(options.stateDir, store.slug, 'images', compactDate)
+
+  const fetcher = createStoreFetcher(store, {
+    fetch: options.fetch,
+    log,
+    sleep: options.sleep,
+    launcher: options.launcher,
+  })
+  const ocr: Ocr = createOcr({
+    // The shared per-run chain state: rung advances made by this store are
+    // visible to the next image and the next store automatically (quota is
+    // key-scoped), while modelsUsed records what THIS store rode.
+    model: ocrChain,
+    storeSlug: store.slug,
+    // config.ocr.maxRetries counts retries (extra attempts), matching the
+    // retry engine's naming — no total-vs-extra conversion needed.
+    retries: config.ocr.maxRetries,
+    client: options.ocrClient,
+    sleep: options.sleep,
+    log,
+  })
+  // Shadow OCR (issue #367): created per store (the prompt is per-store) only
+  // when the audit gate is active — an off gate builds nothing and makes zero
+  // calls. The prompt mirrors the primary's (with the originalPrice rule).
+  const shadowOcr: Ocr | null =
+    audit.gate.mode === 'off'
+      ? null
+      : createShadowOcr({
+          model: audit.shadowModel,
+          storeSlug: store.slug,
+          client: options.ocrClient,
+          sleep: options.sleep,
+          log,
+        })
+  // The store's running audit state (issue #367), folded into entry.audit
+  // after each sampled page so a later failure keeps what was measured.
+  const auditAcc = newAuditAccumulator()
+  let freshPageIndex = 0
+
+  return Effect.gen(function* () {
+    const pages = yield* plugin.listBrochurePages({
+      fetchHtml: (url) => fetcher.fetchHtml(url),
+      fetchRendered: (url, opts) => fetcher.fetchRendered(url, opts),
+      fetchDocument: (url) => fetcher.fetchDocument(url),
+      renderPdf: options.renderPdf ?? renderPdfPages,
+      warn: warningChannel(store.slug, entry, log).warn,
+      runStartedAt: scrapedAt,
+    })
+    entry.pagesFound = pages.length
+
+    const state: ScraperState = yield* loadState(stateFile)
+    const classified = yield* classifyImages(pages, state, {
+      imagesDir,
+      minImageSizeKb: config.novelty.minImageSizeKb,
+      minDimensionPx: config.novelty.minDimensionPx,
+      fetcher,
+      log,
+    })
+    entry.newImages = classified.newImages.length
+    entry.existingImages = classified.existingImages.length
+    entry.skipped = classified.skipped.length
+
+    const imageProducts: ImageProducts[] = []
+    // Per-run items file: each image's validated items are appended as one
+    // JSON line as soon as the image is OCR'd, so a crashed run leaves the
+    // publishable payload on disk.
+    const runItemsFile = path.join(
+      options.stateDir,
+      store.slug,
+      `run-${scrapedAt.replace(/[:.]/g, '-')}.jsonl`
+    )
+    yield* ioTry('ensure-dir', path.dirname(runItemsFile), () =>
+      mkdir(path.dirname(runItemsFile), { recursive: true })
+    )
+
+    for (const image of classified.newImages) {
+      const bytes = yield* ioTry('read', image.filePath, () => readFile(image.filePath)).pipe(
+        Effect.map((buffer) => new Uint8Array(buffer))
+      )
+      const rawItems = yield* ocr.ocrImage(bytes, image.contentType)
+      // Observability (issue #347): the rung that just succeeded is what this
+      // store actually OCR'd with — recorded store-scoped and de-duplicated,
+      // so the audit trail is the ordered set of rungs, not per-page noise.
+      const usedModel = ocrChain.current()
+      const used = entry.modelsUsed ?? []
+      if (used[used.length - 1] !== usedModel) entry.modelsUsed = [...used, usedModel]
+      // Brochure object URL (issue #293): every OCR'd page gets its own
+      // relative same-origin URL — the per-image grouping key for the
+      // brochures view and the sweep's servable-shape predicate.
+      const uploadTarget = {
+        storeSlug: store.slug,
+        date: compactDate,
+        filename: image.filename,
+        contentType: image.contentType,
+      }
+      const objectUrl = brochureObjectUrl(uploadTarget)
+      const products = yield* appendValidatedBatch(
+        options,
+        store.slug,
+        runItemsFile,
+        entry,
+        // The outbox line carries the OBJECT URL: a replayed batch must emit
+        // the R2-backed URL, not the retailer listing page. sourceUrl (issue
+        // #380) rides alongside — the retailer campaign page, so a replayed
+        // batch keeps its "open source page" evidence.
+        {
+          brochureUrl: objectUrl,
+          sourceUrl: image.brochureUrl,
+          imageFilename: image.filename,
+          rawItems,
+        },
+        scrapedAt
+      )
+      // Shadow-OCR audit (issue #367): only fresh pages ever reach this loop
+      // (MD5-cached images are existingImages), so the gate here can never
+      // re-OCR a page that was already paid for. One one-shot shadow call —
+      // failures are swallowed inside runShadowAudit (sample skipped, store
+      // never fails) — and the diff lands in entry.audit as measurement only.
+      if (shadowOcr && shouldSamplePage(audit.gate, freshPageIndex)) {
+        const shadowItems = yield* runShadowAudit(
+          shadowOcr,
+          store.slug,
+          bytes,
+          image.contentType,
+          log
+        )
+        if (shadowItems) {
+          diffOcrItems(products, shadowItems, image.filename, auditAcc)
+          entry.audit = summarizeAudit(auditAcc)
+        }
+      }
+      freshPageIndex += 1
+      imageProducts.push({
+        storeSlug: store.slug,
+        brochureUrl: image.brochureUrl,
+        brochureObjectUrl: objectUrl,
+        // Issue #380: the retailer campaign page — the review pair's LEFT
+        // "open source page" link. Distinct from brochureObjectUrl (the R2
+        // page image), which the payload's brochureUrl already carries.
+        sourceUrl: image.brochureUrl,
+        products,
+      })
+
+      // Publish-stage upload (issue #293): AFTER the outbox append, BEFORE
+      // rememberProcessed — an upload failure leaves this run's items in the
+      // outbox for next-run replay, and the image is not remembered, so the
+      // next run re-downloads, re-OCRs, and re-uploads (idempotent PUT). A
+      // referenced-but-missing object cannot persist beyond the retry
+      // horizon. Same bounded duplicate-OCR cost the append-before-remember
+      // comment above already accepts.
+      const uploadOptions: BrochureUploadOptions = {
+        ingestUrl: options.ingestUrl,
+        ingestSecret: options.ingestSecret,
+        dryRun: options.dryRun,
+        fetch: options.publishFetch,
+        sleep: options.sleep,
+        log,
+      }
+      if (!options.dryRun) {
+        yield* uploadBrochure(bytes, uploadTarget, uploadOptions)
+        entry.brochuresUploaded = (entry.brochuresUploaded ?? 0) + 1
+      }
+
+      // The outbox append happened inside appendValidatedBatch — BEFORE the
+      // novelty state here: if the run dies (or the append fails) between the
+      // two, the worst case is one duplicate OCR of this image on the next
+      // run — never paid-for items stranded outside every run-*.jsonl. A
+      // same-UTC-day recovery dedupes through the (product_id, source_id,
+      // observed_date) upsert; a cross-day recovery costs one extra
+      // re-observation row — bounded, and preferable to stranding.
+      rememberProcessed(state, image.md5)
+      state.lastRun = scrapedAt
+      yield* saveState(state, stateFile)
+    }
+
+    state.lastRun = scrapedAt
+    yield* saveState(state, stateFile)
+
+    return imageProducts
+  }).pipe(
+    // The browser session (Tier-2 stores) must never outlive the store's
+    // run, whatever exit it takes; close() itself never throws.
+    Effect.onExit(() => Effect.promise(() => fetcher.close()))
+  )
+}
+
+/**
+ * CatalogItem → the raw-item shape validateProduct consumes. The same
+ * name/price gates an OCR item faces, so a catalog source can never sneak a
+ * junk price past the payload.
+ */
+function catalogItemToRaw(item: CatalogItem): RawOcrItem {
+  return {
+    name: item.name,
+    brand: item.brand,
+    unit: item.unit,
+    price: item.price,
+    // Issue #363: a catalog price comes from the site's rendered card text,
+    // not OCR, so the OCR misread bounds (the 1M cap) must not apply — only
+    // the parse-level gates stay shared.
+    priceFromDom: true,
+    promo: item.promoLabels ?? null,
+    period: null,
+  }
+}
+
+/**
+ * Validate one batch of raw items, log the rejects, update the entry
+ * counters, and append the batch to the run's outbox file — the at-least-once
+ * mechanics shared by the brochure and catalog store paths, so the outbox
+ * line shape and the reject logging have exactly one definition. Returns the
+ * validated products.
+ */
+function appendValidatedBatch(
+  options: PipelineOptions,
+  storeSlug: string,
+  runItemsFile: string,
+  entry: PipelineStatus['stores'][string],
+  batch: {
+    brochureUrl: string | null
+    /** Issue #380: the retailer campaign/listing page, riding the outbox line. */
+    sourceUrl: string | null
+    imageFilename: string
+    rawItems: RawOcrItem[]
+  },
+  scrapedAt: string
+): Effect.Effect<ValidatedProduct[], StoreRunError> {
+  return Effect.gen(function* () {
+    const products: ValidatedProduct[] = []
+    for (const raw of batch.rawItems) {
+      const [product, rejectReason] = validateProduct(raw, batch.imageFilename)
+      if (product) {
+        products.push(product)
+      } else {
+        entry.itemsRejected++
+        const name = raw.name ? String(raw.name) : undefined
+        // Issue #362: the first 10 rejects ride the run report (same data the
+        // log line below carries); the count increments for every reject
+        // regardless, and the log stays the full audit trail. The report copy
+        // truncates each field to the contract caps (thermos A1, PR #364):
+        // the strings are unbounded upstream (an OCR/catalog name can be any
+        // length, and a price_invalid reason embeds the raw price string) and
+        // one over-cap field would 400 the ENTIRE report at the strict
+        // ingest — silently losing every store's run data.
+        if ((entry.rejectedItems?.length ?? 0) < REJECTED_ITEMS_CAP) {
+          ;(entry.rejectedItems ??= []).push({
+            source: batch.imageFilename.slice(0, REJECTED_ITEM_LIMITS.source),
+            name: name?.slice(0, REJECTED_ITEM_LIMITS.name),
+            reason: rejectReason!.slice(0, REJECTED_ITEM_LIMITS.reason),
+          })
+        }
+        yield* ioTry('append', path.join(options.stateDir, 'rejected-items.log'), () =>
+          logRejectedItem(options.stateDir, {
+            storeSlug,
+            imageFilename: batch.imageFilename,
+            name,
+            reason: rejectReason!,
+          })
+        )
+      }
+    }
+    entry.itemsExtracted += products.length
+    // The line carries this run's scrapedAt so a later replay keeps the
+    // original observed date, and sourceUrl (#380) so the replayed batch
+    // keeps the retailer campaign/listing page evidence. Legacy lines
+    // predate the field and replay without it — no backfill.
+    yield* ioTry('append', runItemsFile, () =>
+      appendFile(
+        runItemsFile,
+        JSON.stringify({
+          storeSlug,
+          brochureUrl: batch.brochureUrl,
+          sourceUrl: batch.sourceUrl,
+          products,
+          scrapedAt,
+        }) + '\n',
+        'utf8'
+      )
+    )
+    return products
+  })
+}
+
+/**
+ * The plugin warning channel (issue #322, A4): a zero-card teaser campaign
+ * (or a brochure page without a usable pdfUrl) is not structural churn on
+ * its own — the plugin records it via ctx.warn and keeps going, and the
+ * collected warnings attach to the store's status entry (push-time, so they
+ * survive a later failure) to ride status.json and the run report with the
+ * offending URL. Only the plugins' churn sentinels fail the store.
+ */
+function warningChannel(
+  slug: string,
+  entry: PipelineStatus['stores'][string],
+  log: LogFn
+): { warn: (message: string) => void } {
+  const collected: string[] = []
+  return {
+    warn: (message) => {
+      collected.push(message)
+      entry.warnings = collected
+      log(`[pipeline] ${slug}: ${message}`)
+    },
+  }
+}
+
+/**
+ * The per-store OCR-degradation summary (issue #357): a store whose
+ * modelsUsed spans more than one rung rode a chain dying under it — name
+ * each dead rung with its advanceReason so the monitor explains a reject
+ * count without journald (the #335 ride: 3.8-flash 503 → 3.7-flash 429,
+ * items on 3.6-flash). The phrasing scopes each part honestly: the death
+ * list is what the run's shared chain saw (deaths from other stores' rides
+ * after this store finished still appear), while "this store ended on" is
+ * this store's own final rung. Pure from (modelsUsed, deaths) — reportRun
+ * recomputes it per call, so a repeated report can never double-append.
+ * The contract caps one warning at 500 chars: the death list yields, the
+ * oldest deaths (the quality pin's — the headline) are kept and the elided
+ * tail is counted honestly.
+ */
+function ocrDegradationSummary(
+  modelsUsed: readonly string[],
+  deaths: readonly RungDeath[]
+): string {
+  const finalRung = modelsUsed[modelsUsed.length - 1]!
+  const render = (kept: readonly RungDeath[], moreDeaths: number): string =>
+    'OCR chain degraded this run: ' +
+    kept.map((death) => `${death.model} (${death.reason})`).join(' → ') +
+    (moreDeaths > 0 ? ` … (+${moreDeaths} more deaths)` : '') +
+    `; this store ended on ${finalRung}`
+  // Death model ids are env-sourced (the chain env), not contract-bounded,
+  // so the loop lands for realistic ids; the terminal slice is the honest
+  // last resort keeping the cap when an absurd env id overflows one death.
+  for (let kept = deaths.length; kept > 0; kept--) {
+    const text = render(deaths.slice(0, kept), deaths.length - kept)
+    if (text.length <= 500) return text
+  }
+  return render([], deaths.length).slice(0, 500)
+}
+
+/**
+ * Catalog stores (Astro): no images, no novelty state, no OCR — items go
+ * straight to validation. Each source page becomes one outbox batch, the
+ * same at-least-once file the brochure stores write, so a crash between
+ * scrape and publish replays the items next run instead of losing them.
+ */
+function processCatalogStore(
+  plugin: CatalogStorePlugin,
+  options: PipelineOptions,
+  scrapedAt: string,
+  entry: PipelineStatus['stores'][string],
+  log: LogFn
+): Effect.Effect<ImageProducts[], StoreRunError> {
+  const store = plugin.config
+  const fetcher = createStoreFetcher(store, {
+    fetch: options.fetch,
+    log,
+    sleep: options.sleep,
+    // The launcher must ride the catalog path too (issue #322, design-arch
+    // §2.1/D5): the first catalog+browser store would otherwise boot real
+    // Playwright inside tests and bypass every injected fake.
+    launcher: options.launcher,
+  })
+
+  return Effect.gen(function* () {
+    const items = yield* plugin.listItems({
+      fetchHtml: (url) => fetcher.fetchHtml(url),
+      fetchRendered: (url, opts) => fetcher.fetchRendered(url, opts),
+      fetchDocument: (url) => fetcher.fetchDocument(url),
+      renderPdf: options.renderPdf ?? renderPdfPages,
+      warn: warningChannel(store.slug, entry, log).warn,
+      runStartedAt: scrapedAt,
+    })
+    // Pages that yielded at least one item; a page URL is optional on
+    // CatalogItem, and an item without one has no page to count.
+    const pageUrls = new Set<string>()
+    for (const item of items) if (item.pageUrl) pageUrls.add(item.pageUrl)
+    entry.pagesFound = pageUrls.size
+
+    const byPage = new Map<string, CatalogItem[]>()
+    for (const item of items) {
+      const pageUrl = item.pageUrl ?? ''
+      const pageItems = byPage.get(pageUrl)
+      if (pageItems) pageItems.push(item)
+      else byPage.set(pageUrl, [item])
+    }
+
+    // Per-run items file: one JSON line per page batch as soon as it is
+    // validated, so a crashed run leaves the publishable payload on disk.
+    const runItemsFile = path.join(
+      options.stateDir,
+      store.slug,
+      `run-${scrapedAt.replace(/[:.]/g, '-')}.jsonl`
+    )
+    yield* ioTry('ensure-dir', path.dirname(runItemsFile), () =>
+      mkdir(path.dirname(runItemsFile), { recursive: true })
+    )
+
+    const imageProducts: ImageProducts[] = []
+    for (const [pageUrl, pageItems] of byPage) {
+      // A catalog item without a source page carries no deep-link rather
+      // than an empty URL — the same value is the observation's brochureUrl
+      // AND the review pair's sourceUrl (#380): for catalog stores the
+      // listing page is the only source evidence there is.
+      const sourceUrl = pageUrl.length > 0 ? pageUrl : null
+      const products = yield* appendValidatedBatch(
+        options,
+        store.slug,
+        runItemsFile,
+        entry,
+        {
+          brochureUrl: sourceUrl,
+          sourceUrl,
+          imageFilename: pageUrl,
+          rawItems: pageItems.map(catalogItemToRaw),
+        },
+        scrapedAt
+      )
+      imageProducts.push({
+        storeSlug: store.slug,
+        brochureUrl: sourceUrl,
+        sourceUrl,
+        products,
+        scrapedAt,
+      })
+    }
+    log(
+      `[pipeline] catalog store ${store.slug}: ${entry.itemsExtracted} items from ${byPage.size} page(s)`
+    )
+    return imageProducts
+  }).pipe(Effect.onExit(() => Effect.promise(() => fetcher.close())))
+}
+
+function toPipelineFailure(error: unknown): PipelineFailure {
+  if (error instanceof PipelineFailure) return error
+  if (error instanceof QuotaExhausted) {
+    return new PipelineFailure({ message: error.message, exitCode: 2 })
+  }
+  return new PipelineFailure({ message: String(error), exitCode: 1 })
+}
+
+/**
+ * A needs-proxy skip is expected, not a failure: it neither reddens the run
+ * nor holds its outbox back — the store fetched nothing this run, and its
+ * pre-run pending items were already replayed into this run's payload.
+ */
+function storeFailed(entry: PipelineStatus['stores'][string]): boolean {
+  return entry.error !== undefined && !entry.needsProxy
+}
+
+export function runPipeline(
+  options: PipelineOptions
+): Effect.Effect<PipelineStatus, PipelineFailure> {
+  const log = options.log ?? createLog('pipeline')
+  const config = loadConfig()
+  const scrapedAt = (options.now ?? (() => new Date()))().toISOString()
+  // Per-run chain state (issue #347): one OCR chain + one verifier chain over
+  // the configured rungs. Created fresh per run — no cross-run memory; the
+  // state is shared across stores because the Gemini quota is key-scoped.
+  const ocrChain = createModelChain(config.ocr.modelChain, 'ocr')
+  const verifierChain = createModelChain(config.ocr.verifierModelChain, 'verifier')
+  log(`[chain] ocr (${ocrChain.chain.length} rungs): ${ocrChain.chain.join(' → ')}`)
+  log(`[chain] verifier (${verifierChain.chain.length} rungs): ${verifierChain.chain.join(' → ')}`)
+  // Shadow-audit gate (issue #367): off by default — with RUMAQ_OCR_AUDIT
+  // unset every store makes zero shadow calls and the run report carries no
+  // audit object. The shadow model defaults to the OCR chain's SECOND rung
+  // (a different model is the point); a one-rung chain falls back to its
+  // only rung, and RUMAQ_OCR_AUDIT_MODEL overrides both.
+  const auditGate = parseAuditGate(process.env.RUMAQ_OCR_AUDIT)
+  const auditEnv = process.env.RUMAQ_OCR_AUDIT
+  if (auditEnv && auditGate.mode === 'off' && auditEnv.trim().toLowerCase() !== 'off') {
+    log(
+      `[audit] RUMAQ_OCR_AUDIT='${auditEnv}' not recognized (off | all | sample:N) — audit stays off`
+    )
+  }
+  const audit: AuditPlan = {
+    gate: auditGate,
+    shadowModel: resolveShadowModel(ocrChain.chain, process.env.RUMAQ_OCR_AUDIT_MODEL),
+  }
+  // scopedPlugins (→ activePlugins) is the single source of truth for which
+  // stores run: both the work list and the status map come from it, so they
+  // cannot drift. A scope that matches nothing fails before any IO.
+  const runs: { plugin: StorePlugin; entry: PipelineStatus['stores'][string] }[] = scopedPlugins(
+    config,
+    options.stores
+  ).map((plugin) => ({
+    plugin,
+    entry: {
+      pagesFound: 0,
+      newImages: 0,
+      existingImages: 0,
+      skipped: 0,
+      itemsExtracted: 0,
+      itemsRejected: 0,
+    },
+  }))
+  const status: PipelineStatus = {
+    runStartedAt: scrapedAt,
+    stage: 'scrape',
+    stores: Object.fromEntries(runs.map(({ plugin, entry }) => [plugin.config.slug, entry])),
+  }
+
+  const program: Effect.Effect<PipelineStatus, StoreRunError | PublishFailure | PipelineFailure> =
+    Effect.gen(function* () {
+      // An empty scope (all requested slugs unknown) must fail loudly, never
+      // publish an empty snapshot "successfully".
+      if (runs.length === 0) {
+        return yield* new PipelineFailure({
+          message: `No matching stores for the requested scope (${(options.stores ?? []).join(', ')})`,
+          exitCode: 1,
+        })
+      }
+      // Outbox replay: items OCR'd by a previous run that never published
+      // (crash, exhausted retries) are re-included here so paid-for Gemini
+      // work always reaches D1. The ingest upsert makes replay idempotent.
+      const allImageProducts: ImageProducts[] = []
+      for (const { plugin } of runs) {
+        const pending = yield* loadOutbox(options.stateDir, plugin.config.slug, log)
+        if (pending.length > 0) {
+          log(
+            `[outbox] replaying ${pending.length} pending image batch(es) for ${plugin.config.slug}`
+          )
+        }
+        allImageProducts.push(...pending)
+      }
+
+      for (const { plugin, entry } of runs) {
+        // Per-store isolation: one store's fatal failure (a persistent
+        // Incapsula challenge, a dead listing route, a missing chromium, a
+        // fully-dead model chain — ChainExhaustedError) must not block the
+        // other stores' nightly publish — the healthy store's paid-for OCR
+        // rides the outbox and would otherwise replay (and fail again) for
+        // as long as the broken store stays broken. QuotaExhausted still
+        // propagates as the pre-#347 backstop, but with the model chain the
+        // OCR surface maps whole-chain death to ChainExhaustedError, so a
+        // dead chain isolates per store (exit 1, run continues, monitor red)
+        // instead of aborting the run.
+        const imageProducts = yield* (
+          isCatalogPlugin(plugin)
+            ? processCatalogStore(plugin, options, scrapedAt, entry, log)
+            : processStore(plugin, config, ocrChain, options, scrapedAt, entry, audit, log)
+        ).pipe(
+          Effect.catchIf(
+            (error) => !(error instanceof QuotaExhausted),
+            (error) =>
+              Effect.sync(() => {
+                // A Tier-2 store the browser tier cannot reach is a Tier-3
+                // (per-store proxy) decision (§2). With the proxy env var
+                // unset that is a permanent, expected state — not a nightly
+                // failure: mark it and keep the run green until credentials
+                // are configured; the monitor shows the gap on the store row.
+                if (error instanceof BrowserTierRequired && !storeProxyUrl(plugin.config)) {
+                  const envVar = plugin.config.proxyEnv ?? 'a per-store proxy env var'
+                  entry.needsProxy = true
+                  entry.error =
+                    `Tier-3 proxy required but ${envVar} is not configured — ` +
+                    'skipped by design (docs/plan/haqita-integration.md §2)'
+                  log(
+                    `[pipeline] store ${plugin.config.slug} needs a Tier-3 proxy ` +
+                      `(${envVar} unset) — skipping by design, run stays green`
+                  )
+                  return [] as ImageProducts[]
+                }
+                log(
+                  `[pipeline] store ${plugin.config.slug} failed — continuing with the remaining stores: ${String(error)}`
+                )
+                entry.error = String(error)
+                return [] as ImageProducts[]
+              })
+          )
+        )
+        allImageProducts.push(...imageProducts)
+      }
+
+      // Match stage: every item (replayed outbox batches included — they were
+      // never published, so they were never matched) resolves against the
+      // persistent canonical catalog. Identity-keyed outcomes feed the
+      // payload; the catalog and embedding cache checkpoint after the sweep.
+      status.stage = 'match'
+      const catalogFile = path.join(options.stateDir, 'catalog.json')
+      const embeddingsFile = path.join(options.stateDir, 'embeddings.json')
+      const matchInput: MatchInputItem[] = []
+      for (const batch of allImageProducts) {
+        for (const product of batch.products) {
+          matchInput.push({
+            storeSlug: batch.storeSlug,
+            product,
+            // Issue #380: the LEFT side's evidence, frozen into every review
+            // pair the matcher emits for this item. The page image is the
+            // exact URL the observation's brochure_url will store (the R2
+            // object URL for brochure stores — current-run batches carry it
+            // in brochureObjectUrl, replayed ones already in brochureUrl);
+            // the source page rides sourceUrl. Catalog batches carry their
+            // listing page in both — the card's servable-shape check sorts
+            // image vs page out.
+            itemBrochureUrl: batch.brochureObjectUrl ?? batch.brochureUrl ?? null,
+            itemSourceUrl: batch.sourceUrl ?? null,
+          })
+        }
+      }
+      const outcomeByProduct = new Map<ValidatedProduct, MatchOutcome>()
+      if (matchInput.length > 0) {
+        const catalog = yield* loadCatalog(catalogFile)
+        const cache = yield* loadEmbeddingCache(embeddingsFile, config.consolidation.embeddingModel)
+        const matched = yield* runMatch(
+          matchInput,
+          catalog,
+          cache,
+          {
+            cfg: config.consolidation,
+            embeddingModel: config.consolidation.embeddingModel,
+            verifierChain,
+            verifierRetries: config.consolidation.verifierRetries,
+            storeNames: Object.fromEntries(config.stores.map((store) => [store.slug, store.name])),
+            apiKey: options.geminiApiKey,
+            embedClient: options.embedClient,
+            verifyClient: options.verifyClient,
+            sleep: options.sleep,
+            log,
+          },
+          scrapedAt
+        )
+        status.match = matched.stats
+        status.reviewItems = matched.reviewItems
+        log(
+          `[match] ${matched.stats.exact} exact, ${matched.stats.embedding} embedding, ` +
+            `${matched.stats.ai} ai-verified, ${matched.stats.solo} new — ` +
+            `${matched.stats.reviewItems} flagged for review` +
+            (matched.stats.embeddingsDegraded ? ' (embeddings degraded: exact-only)' : '')
+        )
+        yield* saveCatalog(matched.catalog, catalogFile)
+        // The cache is only mutated on embedding success; a failed sweep
+        // persists whatever earlier runs accrued.
+        yield* saveEmbeddingCache(matched.cache, embeddingsFile)
+        matchInput.forEach((input, i) => {
+          outcomeByProduct.set(input.product, matched.outcomes[i]!)
+        })
+      }
+
+      status.stage = 'publish'
+      const payload = buildPayload({
+        stores: config.stores,
+        images: allImageProducts,
+        scrapedAt,
+        outcomes: outcomeByProduct,
+      })
+      // Producer-side contract check: a schema violation is a pipeline bug and
+      // exits 1 before the payload leaves the VPS (belt-and-braces for the
+      // per-item date checks in buildPayload).
+      yield* Effect.try({
+        try: () => assertPayloadValid(payload),
+        catch: (cause) => new PipelineFailure({ message: String(cause), exitCode: 1 }),
+      })
+      const result = yield* publishPayload(payload, {
+        stateDir: options.stateDir,
+        dryRun: options.dryRun,
+        fetch: options.publishFetch,
+        ingestUrl: options.ingestUrl,
+        ingestSecret: options.ingestSecret,
+        sleep: options.sleep,
+        log,
+      })
+      status.publish = {
+        mode: result.mode,
+        accepted: result.response?.accepted,
+        skipped: result.response?.skipped,
+      }
+      log(
+        result.mode === 'dry-run'
+          ? `[publish] Dry-run — payload written to ${result.payloadFile}`
+          : `[publish] Accepted ${result.response?.accepted ?? 0} items`
+      )
+      // The outbox is consumed only by a real publish; a dry-run must leave
+      // pending items in place for the next live run. A retire failure never
+      // fails an already-published run (worst case: a harmless replay).
+      if (result.mode === 'published') {
+        for (const { plugin, entry } of runs) {
+          // A store that failed mid-run kept appending OCR'd images to its
+          // outbox after the payload was built — those items are not in this
+          // publish, and the novelty state already skips their images. Only a
+          // real failure keeps its file pending for the next run's replay; a
+          // needs-proxy skip retires like a healthy store (it fetched nothing
+          // this run, and its pre-run pending items are in this payload).
+          if (storeFailed(entry)) {
+            log(
+              `[outbox] keeping ${plugin.config.slug} pending — its run failed; items replay next run`
+            )
+            continue
+          }
+          yield* retireOutbox(options.stateDir, plugin.config.slug, log).pipe(
+            Effect.catchIf(
+              () => true,
+              (error) =>
+                Effect.sync(() => {
+                  log(`[outbox] retire failed for ${plugin.config.slug}: ${String(error)}`)
+                })
+            )
+          )
+        }
+      }
+      // Plan §6: image files are pruned 7 days after the run that published
+      // them — the disk-scarce VPS must not accumulate dated image dirs. A
+      // prune failure never fails an already-published run.
+      for (const { plugin } of runs) {
+        yield* pruneImages(path.join(options.stateDir, plugin.config.slug, 'images'), {
+          now: (options.now ?? (() => new Date()))(),
+          log,
+        }).pipe(
+          Effect.catchIf(
+            () => true,
+            (error) =>
+              Effect.sync(() => {
+                log(`[prune] ${plugin.config.slug}: ${String(error)}`)
+              })
+          )
+        )
+      }
+      // A failed store must fail the run (red timer, non-zero exit) — but
+      // only AFTER publish and outbox handling, so the healthy stores'
+      // snapshot went out and the failed store's already-OCR'd items stay in
+      // the outbox for the next run's replay. A needs-proxy skip is expected
+      // and must not: the run stays green and the monitor shows the gap.
+      const failed = runs.filter(({ entry }) => storeFailed(entry))
+      if (failed.length > 0) {
+        return yield* new PipelineFailure({
+          message: `Store failure(s): ${failed
+            .map(({ plugin, entry }) => `${plugin.config.slug}: ${entry.error}`)
+            .join('; ')}`,
+          exitCode: 1,
+        })
+      }
+      status.stage = 'done'
+      return status
+    })
+
+  // Run report (§7.1): one POST per finished live run — success or failure —
+  // feeding the admin scraping monitor. Dry-runs (local/manual) never report.
+  // Strictly best-effort: postRunReport already degrades an unconfigured
+  // endpoint to a no-op, and Effect.ignore keeps a monitor outage from
+  // touching the run's own outcome.
+  function reportRun(
+    status: PipelineStatus,
+    options: PipelineOptions,
+    log: LogFn,
+    exitCode: 0 | 1 | 2,
+    error?: string
+  ): Effect.Effect<void> {
+    if (options.dryRun) return Effect.void
+    const finishedAt = (options.now ?? (() => new Date()))().toISOString()
+    const match = status.match
+    // Issue #294: at most 200 review pairs ride the report — a degraded run
+    // (verifier quota exhausted on a big batch) can flag in the hundreds,
+    // and the cap bounds both the ingest payload and D1 growth per run.
+    // reviewItems (the monitor count) stays the pre-slice total; the
+    // truncation itself is visible data, never silent.
+    const reviewPairs = status.reviewItems ?? []
+    const reviewItemPairs = reviewPairs.slice(0, REVIEW_ITEM_PAIRS_CAP)
+    // The store entries carry status.json-only fields (brochuresUploaded,
+    // issue #293) that the strict run-report schema must never see — strip
+    // them here so whichever side deploys second stays compatible.
+    const perStore = Object.fromEntries(
+      Object.entries(status.stores).map(
+        ([slug, { brochuresUploaded: _brochuresUploaded, ...store }]) => [slug, store]
+      )
+    ) as RunReport['perStore']
+    // Issue #357: a store that rode more than one OCR rung gets ONE warning
+    // naming the dead rungs. Deaths come from the shared per-run OCR chain
+    // (the verifier chain is out of scope here). The status.json entries are
+    // never mutated: perStore is rebuilt from them as fresh copies on every
+    // report call and the appended summary lands only on the copy, so a
+    // repeated report recomputes the same single summary — never doubling.
+    for (const entry of Object.values(perStore)) {
+      if (!entry.modelsUsed || entry.modelsUsed.length <= 1) continue
+      const summary = ocrDegradationSummary(entry.modelsUsed, ocrChain.deaths)
+      entry.warnings = [...(entry.warnings ?? []), summary]
+    }
+    const report: RunReport = {
+      schemaVersion: 1,
+      runStartedAt: status.runStartedAt,
+      finishedAt,
+      exitCode,
+      status: exitCode === 0 ? 'success' : 'failed',
+      stage: status.stage,
+      perStore,
+      match: match
+        ? {
+            exact: match.exact,
+            embedding: match.embedding,
+            ai: match.ai,
+            solo: match.solo,
+            reviewItems: match.reviewItems,
+            embeddingsDegraded: match.embeddingsDegraded,
+            reviewItemPairs,
+            reviewItemsTotal: reviewPairs.length,
+            reviewItemsTruncated: reviewPairs.length > reviewItemPairs.length,
+          }
+        : null,
+      publish: status.publish ?? null,
+      error: error ?? null,
+    }
+    return postRunReport(report, {
+      ingestUrl: options.ingestUrl,
+      ingestSecret: options.ingestSecret,
+      fetch: options.publishFetch,
+      sleep: options.sleep,
+      log,
+    }).pipe(Effect.ignore)
+  }
+
+  return program.pipe(
+    Effect.mapError(toPipelineFailure),
+    Effect.tap((finalStatus) => reportRun(finalStatus, options, log, 0)),
+    Effect.tapError((failure) =>
+      reportRun(status, options, log, failure.exitCode as 0 | 1 | 2, failure.message)
+    ),
+    Effect.onExit(() => writeStatus(options.stateDir, status))
+  )
+}

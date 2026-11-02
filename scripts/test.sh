@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+SUITE="${1:-unit}"
+shift || true
+
+case "$SUITE" in
+  unit)
+    # Optional pipeline selector: `test.sh unit [groceries-scraper] [args...]`.
+    if [[ "${1:-}" == "groceries-scraper" ]]; then
+      shift
+    fi
+    cd "$ROOT_DIR" && exec bunx vp test --project groceries-scraper "$@"
+    ;;
+  deploy-artifact)
+    # Builds the exact archive deploy/groceries-vps.sh uploads and drives its
+    # verifier with handcrafted bad tars (symlinks, browsers/, missing
+    # bundles, oversized, ..): these failures would otherwise surface on the
+    # box after the upload.
+    exec bash "$ROOT_DIR/scripts/test/vps-deploy.sh" "$@"
+    ;;
+  *)
+    echo "Usage: $0 [unit [groceries-scraper]|deploy-artifact]"
+    exit 1
+    ;;
+esac

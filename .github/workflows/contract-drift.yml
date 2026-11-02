@@ -1,0 +1,24 @@
+name: Contract drift
+
+# Weekly + on-demand drift check: does the vendored contract/ still match
+# ahaqqu/RumaQ main? On drift, opens or updates a "Contract drift" issue —
+# syncing is always a deliberate PR (scripts/sync-contract.sh), never
+# automatic.
+on:
+  schedule:
+    - cron: '0 3 * * 1'
+  workflow_dispatch:
+
+jobs:
+  drift:
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check contract drift against RumaQ main
+        run: bash ./scripts/github/check-contract-sync.sh drift
+        env:
+          GH_TOKEN: ${{ github.token }}

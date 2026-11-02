@@ -1,0 +1,125 @@
+# DEPLOY — groceries scraper deploy + operator runbook
+
+The deploy contract is byte-identical to RumaQ's pre-split one (ahaqqu/vps
+`rumaq/manifest` + `rumaq/deploy.conf`): the box does not know which repo built
+the artifact. Host configuration — units, timer, sudoers, the root-only env
+file — lives in [ahaqqu/vps](https://github.com/ahaqqu/vps) `rumaq/` and is
+installed by that repo's root applier. This repo writes no unit, env, timer,
+nginx or sudoers file.
+
+## Entry point
+
+```sh
+./scripts/deploy.sh groceries vps --dry-run   # build + verify the artifact, no upload
+./scripts/deploy.sh groceries vps             # ship (self-check + doctor gated)
+```
+
+Underlying script: `scripts/deploy/groceries-vps.sh` (ported from RumaQ
+`scripts/deploy/vps.sh`). Four stages, first failure aborts:
+
+1. **build** — `bun build groceries/scraper/src/main.ts` (playwright-core
+   external) → `dist/index.js` (CLI), `dist/agent.js` (Scrape Now agent), plus
+   the real `node_modules/playwright-core/` package (copied `-L`, never a
+   symlink; falls back to the workspace-root copy if bun hoists it).
+2. **package** — tar the stage's contents at the archive root;
+   `scripts/deploy/artifact.sh` verifies locally: required entries
+   (`./dist/index.js`, `./dist/agent.js`,
+   `./node_modules/playwright-core/package.json`), regular files/dirs only, no
+   `browsers/`, within `rumaq/deploy.conf`'s caps (512 MiB compressed, 1 GiB
+   unpacked), mode 0644.
+3. **ship** — upload to `${RUMAQ_VPS_USER:-rumaq-deploy}@${RUMAQ_VPS_HOST}:/srv/vps-incoming/rumaq.tar.gz`,
+   then `ssh … "sudo -n /usr/local/sbin/vps-deploy rumaq"`. The helper verifies
+   the artifact again as root, stages `/srv/rumaq-scraper.vps-staging`, swaps
+   `/srv/rumaq-scraper`, preserves `browsers/`, restarts
+   `rumaq-scraper-agent.service`, and health-checks via
+   `rumaq-scraper-selfcheck.service` — a failed self-check rolls the swap back.
+4. **doctor** — `ssh … 'bash /srv/vps-ops/doctor.sh'`; a missing or failing
+   sweep fails the deploy.
+
+Configuration: `RUMAQ_VPS_HOST` (required; e.g. the `rumaq-vps` ssh alias),
+optionally `RUMAQ_VPS_USER` (default `rumaq-deploy`). No secret flows through
+the script; the box's env file is root-only and read by systemd, never by the
+deploy.
+
+CI: `.github/workflows/deploy-vps.yml` runs the same script on main pushes
+that touch `groceries/`, `contract/`, the root manifests or `scripts/`
+(path filter: `scripts/github/needs-deploy.sh`). It activates when the owner
+sets repo variable `VPS_HOST` and secret `VPS_DEPLOY_SSH_KEY` (and optionally
+`VPS_USER=rumaq-deploy`); until then the job skips.
+
+## Post-deploy verification
+
+1. `ssh rumaq-vps systemctl status rumaq-scraper-agent` — active, fresh
+   `ExecMainStartTimestamp`.
+2. `ssh rumaq-vps systemctl start rumaq-scraper-selfcheck.service &&
+   systemctl status rumaq-scraper-selfcheck.service` — green.
+3. `ssh rumaq-vps journalctl -u rumaq-scraper-agent -n 50` — no new errors.
+4. Fresh-bundle check: a string unique to the latest main commit (e.g. a new
+   log line or literal) is greppable in `/srv/rumaq-scraper/dist/index.js`.
+5. Next nightly (23:00 UTC / 06:00 WIB) shows a green run report across all
+   stores on `/admin/scrape`.
+
+### Playwright-core bump (deploy rolls back on self-check)
+
+If the deploy fails because the self-check cannot launch the new Chromium
+revision, install it from the already-uploaded artifact and re-run:
+
+```sh
+RUMAQ_VPS_HOST=rumaq-vps ./scripts/deploy/browser-revision.sh
+./scripts/deploy.sh groceries vps
+```
+
+The helper installs the artifact's revision into the preserved
+`/srv/rumaq-scraper/browsers` cache as `rumaq-deploy` and heals the modes the
+Chromium installer leaves for the service user.
+
+## Ingest secret rotation (owner morning checklist)
+
+The backend accepts both `HAQITA_INGEST_SECRET` and
+`HAQITA_INGEST_SECRET_NEXT` (timing-safe, both compared every request —
+RumaQ `backend/src/apps/api.ts` `requireIngestSecret`). The scraper side is
+`RUMAQ_INGEST_SECRET` in the box's root-only `/etc/rumaq/scraper.env`
+(env values are operator-owned; never paste them into a repository).
+
+1. Cloudflare: set Worker secret `HAQITA_INGEST_SECRET_NEXT = <new>` (deploy or
+   `cf workers secrets update`). The Worker now accepts old + new.
+2. Box: edit root-only `/etc/rumaq/scraper.env` `RUMAQ_INGEST_SECRET=<new>`,
+   `systemctl restart rumaq-scraper-agent`.
+3. Verify: scoped run or `curl` `/api/internal/prices/status` with the new
+   secret → 200.
+4. Close the window: next Worker deploy sets `HAQITA_INGEST_SECRET = <new>` and
+   clears `HAQITA_INGEST_SECRET_NEXT`.
+
+The nightly never sees a 401 because both secrets are live throughout the
+window.
+
+## Box state dump (read-only diagnosis)
+
+```sh
+./scripts/vps-state.sh              # status.json + rejected-items.log tail
+./scripts/vps-state.sh hypermart    # + that store's outbox listing
+```
+
+Uses `RUMAQ_VPS_HOST` (default `rumaq-vps`); sudo-cats the group-only state
+dir — expect one sudo password prompt over the TTY.
+
+## Publish contract sync
+
+`contract/` is vendored from RumaQ at `contract/CONTRACT_SOURCE_SHA`. To sync:
+
+```sh
+./scripts/sync-contract.sh <rumaq-sha>   # or no arg for RumaQ main HEAD
+./scripts/test.sh unit groceries-scraper
+# open a PR with the diff
+```
+
+Never edit `contract/` directly — CI's `check-contract-sync.sh` (pinned mode)
+diffs the tree against the pinned SHA and refuses manual edits. A weekly
+scheduled job (`contract-drift.yml`) files a "Contract drift" issue when RumaQ
+main moves ahead.
+
+## Concurrent-deploy rule
+
+Until the RumaQ deletion PR merges, both repos can ship artifacts
+(last-upload-wins). After cutover only this repo ships; RumaQ's
+`deploy.sh vps` is break-glass only.

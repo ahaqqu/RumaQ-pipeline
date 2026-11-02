@@ -1,0 +1,20 @@
+!.vscode/extensions.json
+**/dist
+*.local
+.DS_Store
+.env
+.vscode/*
+bun.lockb
+coverage
+dist-ssr
+node_modules
+test-results
+vitest-report
+.zcode/
+
+# groceries-scraper local state (novelty, images, dry-run payloads)
+groceries/scraper/state/
+/state/
+
+# Playwright test artifacts
+playwright-report/

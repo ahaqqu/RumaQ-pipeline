@@ -1,0 +1,2319 @@
+// Pipeline orchestration test — full scrape → novelty → OCR → publish flow
+// with every IO boundary injected (fixture HTML, fake JPEG bytes, stub
+// Gemini client, mocked publish). runPipeline is an Effect. The per-store
+// E2E stories (indomaret, alfamart) live in test/pipeline/*.e2e.test.ts
+// (review B1); the stubs they share with this file live in
+// test/pipeline/stubs.ts.
+
+import { existsSync } from 'node:fs'
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+import { describe, expect, it } from 'vite-plus/test'
+import { Effect } from 'effect'
+
+import { runPipeline, type PipelineOptions, type PipelineStatus } from '../src/pipeline.js'
+import { exitError, fakeBrowserLauncher } from './helpers.js'
+import type { GeminiClient } from '../src/ocr/gemini.js'
+import type { EmbeddingClient } from '../src/match/embedding.js'
+import { md5Hash } from '../src/fetch/state.js'
+import type { IngestPayload, RunReport } from '@rumaq/contract'
+import {
+  emptyLotte,
+  makeReportCapture,
+  noSleep,
+  ocrItems,
+  serveIndomaret,
+  silentIndomaretRender,
+  stubEmbedClient,
+  stubVerifyClient,
+} from './pipeline/stubs.js'
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url))
+
+/** Same fake JPEG shape as test/fetch/state.test.ts, padded past the size gate. */
+function fakeJpegBytes(): Uint8Array<ArrayBuffer> {
+  const bytes = new Uint8Array(64 + 60 * 1024)
+  const view = new DataView(bytes.buffer)
+  view.setUint16(0, 0xffd8)
+  view.setUint8(2, 0xff)
+  view.setUint8(3, 0xe0)
+  view.setUint16(4, 16)
+  view.setUint8(20, 0xff)
+  view.setUint8(21, 0xc0)
+  view.setUint16(22, 17)
+  view.setUint8(24, 8)
+  view.setUint16(25, 800)
+  view.setUint16(27, 600)
+  bytes.fill(0xee, 29)
+  return bytes
+}
+
+function makeFetchMock(katalogHtml: string, koranHtml: string, jpeg: Uint8Array<ArrayBuffer>) {
+  return async (url: string, init?: RequestInit & { proxy?: string }): Promise<Response> => {
+    expect(init?.headers).toBeDefined()
+    if (url.includes('katalog-super-hemat')) return new Response(katalogHtml, { status: 200 })
+    if (url.includes('promo-koran')) return new Response(koranHtml, { status: 200 })
+    // Astro category pages: empty page → the catalog store contributes no
+    // items unless a scenario serves the astro fixture explicitly.
+    if (url.includes('astronauts.id')) {
+      return new Response('<html><body></body></html>', { status: 200 })
+    }
+    return serveIndomaret(
+      url,
+      () => new Response(jpeg, { status: 200, headers: { 'content-type': 'image/jpeg' } })
+    )!
+  }
+}
+
+/**
+ * Base options for the scoped scenarios (review B2): one factory owning the
+ * boilerplate the runPipeline call sites used to copy — the alfamart
+ * sentinel makes an empty listing red, so every non-alfamart scenario
+ * scopes `stores` and rides the silent indomaret chain through its fetch
+ * mock. The scope stays an explicit argument (it is the scenario's own
+ * semantic); everything else defaults here and is overridable via
+ * `overrides`. Whichever fetch wins (the empty-page default or an override)
+ * is wrapped with the serveIndomaret branches, so a scenario can no longer
+ * forget the chain — wrapping an already-wrapped mock is harmless.
+ */
+function scopedOptions(
+  stateDir: string,
+  stores: string[],
+  overrides: Partial<PipelineOptions> = {}
+): PipelineOptions {
+  const base: PipelineOptions = {
+    launcher: emptyLotte.launcher,
+    embedClient: stubEmbedClient,
+    verifyClient: stubVerifyClient,
+    stateDir,
+    stores,
+    dryRun: true,
+    renderPdf: silentIndomaretRender,
+    sleep: noSleep,
+    now: () => new Date('2026-10-24T23:00:05Z'),
+    log: () => {},
+    ...overrides,
+  }
+  // Whichever fetch wins (the empty-page default or an override) is wrapped
+  // with the serveIndomaret branches, so a scenario can no longer forget
+  // the chain — wrapping an already-wrapped mock is harmless.
+  const inner =
+    base.fetch ?? (async () => new Response('<html><body></body></html>', { status: 200 }))
+  base.fetch = (url, init) => Promise.resolve(serveIndomaret(url, () => inner(url, init)))
+  return base
+}
+
+/**
+ * Scrub the model-chain env vars so a scenario always rides the shipped
+ * 5-rung default regardless of the ambient shell (the config is read per
+ * runPipeline call). Returns the restore function — call it in `finally`.
+ */
+function scrubChainEnv(): () => void {
+  const names = [
+    'GEMINI_MODEL',
+    'GEMINI_MODEL_CHAIN',
+    'GEMINI_VERIFIER_MODEL',
+    'GEMINI_VERIFIER_MODEL_CHAIN',
+  ]
+  const previous = names.map((name) => process.env[name])
+  for (const name of names) delete process.env[name]
+  return () => {
+    names.forEach((name, i) => {
+      if (previous[i] !== undefined) process.env[name] = previous[i]!
+      else delete process.env[name]
+    })
+  }
+}
+
+// Shared arrange for the by-design needs-proxy scenarios: Lotte's browser
+// tier is served a persistent Incapsula challenge, and LOTTE_PROXY_URL is
+// guarded so every scenario restores the environment it started with.
+async function setupChallengedLotte() {
+  const katalogHtml = await readFile(
+    path.join(__dirname, 'fixtures/superindo/katalog-super-hemat.html'),
+    'utf8'
+  )
+  const koranHtml = await readFile(
+    path.join(__dirname, 'fixtures/superindo/promo-koran.html'),
+    'utf8'
+  )
+  const challengedLotte = fakeBrowserLauncher(
+    '<html><script src="/_Incapsula_Resource?SWHDLEDF"></script></html>'
+  )
+  const ocrClient: GeminiClient = {
+    models: { generateContent: async () => ({ text: JSON.stringify(ocrItems) }) },
+  }
+  const previousProxy = process.env.LOTTE_PROXY_URL
+  return {
+    setProxy(value: string | undefined) {
+      if (value === undefined) delete process.env.LOTTE_PROXY_URL
+      else process.env.LOTTE_PROXY_URL = value
+    },
+    restoreProxy() {
+      if (previousProxy !== undefined) process.env.LOTTE_PROXY_URL = previousProxy
+      else delete process.env.LOTTE_PROXY_URL
+    },
+    options(
+      stateDir: string,
+      overrides: Partial<PipelineOptions> & Pick<PipelineOptions, 'dryRun'>
+    ): PipelineOptions {
+      return scopedOptions(stateDir, ['lotte-mart', 'superindo'], {
+        launcher: challengedLotte.launcher,
+        fetch: makeFetchMock(katalogHtml, koranHtml, fakeJpegBytes()),
+        ocrClient,
+        ...overrides,
+      })
+    },
+    browserClosed: () => challengedLotte.state.closed,
+  }
+}
+
+describe('runPipeline', () => {
+  it('runs the superindo flow end to end in dry-run mode', async () => {
+    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const katalogHtml = await readFile(
+      path.join(__dirname, 'fixtures/superindo/katalog-super-hemat.html'),
+      'utf8'
+    )
+    const koranHtml = await readFile(
+      path.join(__dirname, 'fixtures/superindo/promo-koran.html'),
+      'utf8'
+    )
+    const jpeg = fakeJpegBytes()
+    const fetchMock = makeFetchMock(katalogHtml, koranHtml, jpeg)
+
+    const inlineMimes: string[] = []
+    const ocrClient: GeminiClient = {
+      models: {
+        generateContent: async (args) => {
+          for (const part of args.contents[0]!.parts) {
+            if (part.inlineData) inlineMimes.push(part.inlineData.mimeType)
+          }
+          return { text: JSON.stringify(ocrItems) }
+        },
+      },
+    }
+
+    const status = await Effect.runPromise(
+      runPipeline(
+        scopedOptions(stateDir, ['superindo'], {
+          dryRun: true,
+          fetch: fetchMock,
+          ocrClient,
+        })
+      )
+    )
+
+    expect(status.stage).toBe('done')
+    const entry = status.stores['superindo']!
+    expect(entry.pagesFound).toBeGreaterThanOrEqual(1)
+    expect(entry.newImages).toBeGreaterThanOrEqual(1)
+    expect(entry.itemsExtracted).toBeGreaterThanOrEqual(1)
+    expect(entry.itemsRejected).toBeGreaterThanOrEqual(1)
+
+    // Dry-run payload written, valid, and dated by scrapedAt.
+    const payloadFile = path.join(stateDir, 'payload-2026-10-24T23-00-05-000Z.json')
+    const payload = JSON.parse(await readFile(payloadFile, 'utf8'))
+    expect(payload.schemaVersion).toBe(1)
+    expect(payload.items.length).toBe(entry.itemsExtracted)
+    expect(payload.items[0]!.productKey).toBe('gula-pasir----1-kg')
+    expect(payload.items[0]!.validFrom).toBe('2026-10-22')
+    // Issue #380: items carry the retailer campaign page alongside the R2
+    // object URL in brochureUrl.
+    expect(payload.items[0]!.brochureUrl).toMatch(/^\/api\/brochures\/superindo\/20261024\//)
+    expect(payload.items[0]!.sourceUrl).toMatch(
+      /^https:\/\/www\.superindo\.co\.id\/promosi\/(katalog-super-hemat|promo-koran)\/$/
+    )
+
+    // Rejected item logged for VPS inspection.
+    const rejected = await readFile(path.join(stateDir, 'rejected-items.log'), 'utf8')
+    expect(rejected).toContain('name_too_short')
+
+    // Status file reflects the run.
+    const statusFile = JSON.parse(await readFile(path.join(stateDir, 'status.json'), 'utf8'))
+    expect(statusFile.stage).toBe('done')
+
+    // Second run: novelty state marks the same bytes as existing → no new OCR…
+    const status2 = await Effect.runPromise(
+      runPipeline(
+        scopedOptions(stateDir, ['superindo'], {
+          dryRun: true,
+          fetch: fetchMock,
+          ocrClient,
+          now: () => new Date('2026-11-05T23:00:05Z'),
+        })
+      )
+    )
+    const entry2 = status2.stores['superindo']!
+    expect(entry2.newImages).toBe(0)
+    expect(entry2.existingImages).toBeGreaterThanOrEqual(1)
+    expect(entry2.itemsExtracted).toBe(0)
+
+    // …but the dry-run never consumed the outbox, so run 2's payload still
+    // replays run 1's extracted items (nothing stranded, nothing re-OCR'd).
+    const payload2: IngestPayload = JSON.parse(
+      await readFile(path.join(stateDir, 'payload-2026-11-05T23-00-05-000Z.json'), 'utf8')
+    )
+    expect(payload2.items.map((item) => item.productKey)).toContain('gula-pasir----1-kg')
+    // The replayed item keeps the retailer page its outbox line carried.
+    const replayed = payload2.items.find((item) => item.productKey === 'gula-pasir----1-kg')!
+    expect(replayed.sourceUrl).toMatch(
+      /^https:\/\/www\.superindo\.co\.id\/promosi\/(katalog-super-hemat|promo-koran)\/$/
+    )
+
+    // Post-publish prune: the first run's image dir is 12 days old → removed
+    // (plan §6 keeps images 7 days after the run that published them).
+    expect(existsSync(path.join(stateDir, 'superindo', 'images', '20261024'))).toBe(false)
+
+    // State file persisted the processed hashes (compacted to bare md5s).
+    const stateJson = JSON.parse(
+      await readFile(path.join(stateDir, 'superindo', 'state.json'), 'utf8')
+    )
+    expect(stateJson.processed.length).toBeGreaterThanOrEqual(1)
+    expect(stateJson.processed[0]).toBe(md5Hash(jpeg))
+
+    // Run items file: one JSON line per OCR'd image, stamped with the
+    // extracting run's scrapedAt so a later replay keeps the observed date.
+    const runItems = await readFile(
+      path.join(stateDir, 'superindo', 'run-2026-10-24T23-00-05-000Z.jsonl'),
+      'utf8'
+    )
+    const lines = runItems
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line))
+    expect(lines).toHaveLength(entry.itemsExtracted > 0 ? stateJson.processed.length : 0)
+    expect(lines[0]!.storeSlug).toBe('superindo')
+    expect(lines[0]!.products[0]!.name).toBe('Gula Pasir')
+    expect(lines[0]!.scrapedAt).toBe('2026-10-24T23:00:05.000Z')
+    // Issue #380: the line carries the campaign page next to the object URL
+    // so a replayed batch keeps the retailer-page evidence.
+    expect(lines[0]!.brochureUrl).toMatch(/^\/api\/brochures\/superindo\/20261024\//)
+    expect(lines[0]!.sourceUrl).toMatch(
+      /^https:\/\/www\.superindo\.co\.id\/promosi\/(katalog-super-hemat|promo-koran)\/$/
+    )
+
+    // The mock serves image/jpeg — the inlineData declaration must match.
+    expect(inlineMimes.length).toBeGreaterThanOrEqual(1)
+    expect(inlineMimes.every((mime) => mime === 'image/jpeg')).toBe(true)
+  })
+
+  it('replays and retires the outbox across a failed then successful publish', async () => {
+    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const katalogHtml = await readFile(
+      path.join(__dirname, 'fixtures/superindo/katalog-super-hemat.html'),
+      'utf8'
+    )
+    const koranHtml = await readFile(
+      path.join(__dirname, 'fixtures/superindo/promo-koran.html'),
+      'utf8'
+    )
+    const jpeg = fakeJpegBytes()
+    const fetchMock = makeFetchMock(katalogHtml, koranHtml, jpeg)
+    const ocrClient: GeminiClient = {
+      models: { generateContent: async () => ({ text: JSON.stringify(ocrItems) }) },
+    }
+
+    // Run 1: OCR succeeds, the ingest POST always 500s → run fails, but the
+    // extracted items are checkpointed in the outbox (and novelty state).
+    // Brochure PUTs succeed (issue #293) so the failure is the ingest POST's.
+    const failingPublish = async (url: string, _init?: RequestInit) => {
+      if (url.includes('/api/internal/brochures/')) {
+        return new Response(JSON.stringify({ ok: true }), { status: 200 })
+      }
+      return new Response('boom', { status: 500 })
+    }
+    const failure = await Effect.runPromiseExit(
+      runPipeline(
+        scopedOptions(stateDir, ['superindo'], {
+          dryRun: false,
+          fetch: fetchMock,
+          ocrClient,
+          publishFetch: failingPublish,
+          ingestUrl: 'https://api.example.com/api/internal/ingest/prices',
+          ingestSecret: 's3cret',
+        })
+      )
+    )
+    expect(failure._tag).toBe('Failure')
+    const error = exitError(failure) as Error & { exitCode?: number }
+    expect(error.message).toContain('HTTP 500')
+    expect(error.exitCode).toBe(1)
+
+    const runFiles = (await readdir(path.join(stateDir, 'superindo'))).filter((name) =>
+      name.startsWith('run-')
+    )
+    expect(runFiles).toHaveLength(1)
+
+    // Run 2: pages unchanged (zero new OCR), ingest succeeds — the POST body
+    // replays run 1's stranded items, then the outbox is retired. The fake
+    // also serves the run-report endpoint the live pipeline now posts to.
+    const posted: IngestPayload[] = []
+    const okPublish = async (url: string, init?: RequestInit) => {
+      if (url.endsWith('/api/internal/ingest/prices')) {
+        posted.push(JSON.parse(init!.body as string))
+        return new Response(
+          JSON.stringify({ accepted: 1, productsCreated: 1, observationsUpserted: 1, skipped: 0 }),
+          { status: 200 }
+        )
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 })
+    }
+    const status2 = await Effect.runPromise(
+      runPipeline(
+        scopedOptions(stateDir, ['superindo'], {
+          dryRun: false,
+          fetch: fetchMock,
+          ocrClient: ocrClient,
+          publishFetch: okPublish,
+          ingestUrl: 'https://api.example.com/api/internal/ingest/prices',
+          ingestSecret: 's3cret',
+          now: () => new Date('2026-10-25T23:00:05Z'),
+        })
+      )
+    )
+    expect(status2.stage).toBe('done')
+    expect(status2.stores['superindo']!.itemsExtracted).toBe(0) // no re-OCR
+    expect(posted).toHaveLength(1)
+    expect(posted[0]!.items.map((item) => item.productKey)).toContain('gula-pasir----1-kg')
+    // Replay keeps the EXTRACTION day's observed date, not the replay day's —
+    // the upsert conflict key includes observed_date, so day-2 dating would
+    // insert duplicate observation rows.
+    const replayed = posted[0]!.items.find((item) => item.productKey === 'gula-pasir----1-kg')!
+    expect(replayed.observedDate).toBe('2026-10-24')
+
+    // Outbox consumed only now.
+    expect(
+      (await readdir(path.join(stateDir, 'superindo'))).filter((name) => name.startsWith('run-'))
+    ).toEqual([])
+  })
+
+  it('walks the whole model chain on daily quota, then isolates the store and still publishes (issue #347)', async () => {
+    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const katalogHtml = await readFile(
+      path.join(__dirname, 'fixtures/superindo/katalog-super-hemat.html'),
+      'utf8'
+    )
+    const koranHtml = await readFile(
+      path.join(__dirname, 'fixtures/superindo/promo-koran.html'),
+      'utf8'
+    )
+    // Two distinct brochure pages so the run has two NEW images.
+    const jpegA = fakeJpegBytes()
+    const jpegB = (() => {
+      const bytes = fakeJpegBytes()
+      bytes.fill(0xdd, 29)
+      return bytes
+    })()
+    const seenUrls = new Map<string, Uint8Array<ArrayBuffer>>()
+    const fetchMock = async (
+      url: string,
+      init?: RequestInit & { proxy?: string }
+    ): Promise<Response> => {
+      expect(init?.headers).toBeDefined()
+      if (url.includes('katalog-super-hemat')) return new Response(katalogHtml, { status: 200 })
+      if (url.includes('promo-koran')) return new Response(koranHtml, { status: 200 })
+      // First distinct image URL → page A, second → page B, rest repeat.
+      if (!seenUrls.has(url)) {
+        seenUrls.set(url, seenUrls.size === 0 ? jpegA : jpegB)
+      }
+      // scopedOptions wraps the indomaret branches around this mock.
+      return new Response(seenUrls.get(url)!, {
+        status: 200,
+        headers: { 'content-type': 'image/jpeg' },
+      })
+    }
+
+    const items = [
+      { name: 'Gula Pasir', brand: null, unit: '1 kg', price: 17000, promo: null, period: null },
+    ]
+    let ocrCalls = 0
+    // Every rung dies of daily quota — the whole chain walks (one call per
+    // rung; quota errors never retry), then the store isolates.
+    const ocrClient: GeminiClient = {
+      models: {
+        generateContent: async () => {
+          ocrCalls++
+          if (ocrCalls > 1) {
+            throw new Error('429 Quota exceeded for quota metric GenerateRequests per day')
+          }
+          return { text: JSON.stringify(items) }
+        },
+      },
+    }
+
+    const now = () => new Date('2026-10-24T23:00:05Z')
+    const logs: string[] = []
+    const restoreEnv = scrubChainEnv()
+    try {
+      const failure = await Effect.runPromiseExit(
+        runPipeline(
+          scopedOptions(stateDir, ['superindo'], {
+            dryRun: true,
+            fetch: fetchMock,
+            ocrClient,
+            now,
+            log: (message) => logs.push(message),
+          })
+        )
+      )
+
+      // Whole-chain quota death is a PER-STORE failure now (design C1): exit 1
+      // with the enumerated ChainExhaustedError — not the old run-aborting
+      // exit 2, which is unreachable from OCR once the chain exists.
+      expect(failure._tag).toBe('Failure')
+      const error = exitError(failure) as Error & { exitCode?: number }
+      expect(error.message).toContain('superindo')
+      expect(error.message).toMatch(/all 5 chain rungs exhausted/)
+      expect(error.message).toMatch(/gemini-3\.8-flash \(daily-quota 429\)/)
+      expect(error.exitCode).toBe(1)
+      // 1 success (image A) + 5 dead-rung detection calls for image B.
+      expect(ocrCalls).toBe(6)
+      expect(logs.filter((line) => line.includes('rung advanced'))).toHaveLength(4)
+
+      // The run CONTINUED past the dead store: the first image's progress
+      // survived (its hash is in state.json, its items on disk)…
+      const stateJson = JSON.parse(
+        await readFile(path.join(stateDir, 'superindo', 'state.json'), 'utf8')
+      )
+      expect(stateJson.processed).toHaveLength(1)
+      expect(stateJson.processed[0]).toBe(md5Hash(jpegA))
+
+      const runItems = await readFile(
+        path.join(stateDir, 'superindo', 'run-2026-10-24T23-00-05-000Z.jsonl'),
+        'utf8'
+      )
+      const lines = runItems
+        .trim()
+        .split('\n')
+        .map((line) => JSON.parse(line))
+      expect(lines).toHaveLength(1)
+      expect(lines[0]!.products[0]!.name).toBe('Gula Pasir')
+
+      // …the run CONTINUED to publish: the dry-run payload went out after
+      // the dead store — without its items (they ride its outbox file for
+      // the next run's replay, as with any failed store).
+      const payload = JSON.parse(
+        await readFile(path.join(stateDir, 'payload-2026-10-24T23-00-05-000Z.json'), 'utf8')
+      )
+      expect(payload.items).toEqual([])
+
+      // …and the store entry carries the audit trail: only rung 0 ever
+      // succeeded here; the failure path is where the other rungs died.
+      const statusFile = JSON.parse(await readFile(path.join(stateDir, 'status.json'), 'utf8'))
+      expect(statusFile.stores['superindo'].modelsUsed).toEqual(['gemini-3.8-flash'])
+    } finally {
+      restoreEnv()
+    }
+  })
+
+  it("keeps a failed store's mid-run OCR in the outbox despite the successful publish", async () => {
+    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const katalogHtml = await readFile(
+      path.join(__dirname, 'fixtures/superindo/katalog-super-hemat.html'),
+      'utf8'
+    )
+    const koranHtml = await readFile(
+      path.join(__dirname, 'fixtures/superindo/promo-koran.html'),
+      'utf8'
+    )
+    // Two distinct brochure pages so the run has two NEW images (identical
+    // bytes would collapse into one through md5 novelty).
+    const jpegA = fakeJpegBytes()
+    const jpegB = (() => {
+      const bytes = fakeJpegBytes()
+      bytes.fill(0xdd, 29)
+      return bytes
+    })()
+    const seenUrls = new Map<string, Uint8Array<ArrayBuffer>>()
+    const fetchMock = async (
+      url: string,
+      init?: RequestInit & { proxy?: string }
+    ): Promise<Response> => {
+      expect(init?.headers).toBeDefined()
+      if (url.includes('katalog-super-hemat')) return new Response(katalogHtml, { status: 200 })
+      if (url.includes('promo-koran')) return new Response(koranHtml, { status: 200 })
+      if (!seenUrls.has(url)) {
+        seenUrls.set(url, seenUrls.size === 0 ? jpegA : jpegB)
+      }
+      return serveIndomaret(
+        url,
+        () =>
+          new Response(seenUrls.get(url)!, {
+            status: 200,
+            headers: { 'content-type': 'image/jpeg' },
+          })
+      )!
+    }
+
+    const items = [
+      { name: 'Gula Pasir', brand: null, unit: '1 kg', price: 17000, promo: null, period: null },
+    ]
+    // First image OCRs, every later attempt dies — the store fails mid-run
+    // with its first image already checkpointed in the outbox.
+    let ocrCalls = 0
+    const flakyOcr: GeminiClient = {
+      models: {
+        generateContent: async () => {
+          ocrCalls++
+          if (ocrCalls > 1) throw new Error('ocr exploded')
+          return { text: JSON.stringify(items) }
+        },
+      },
+    }
+
+    const posted: IngestPayload[] = []
+    // The live pipeline also POSTs a run report through the same injectable
+    // fetch — capture only price publishes so the outbox assertions below
+    // count what they mean to count.
+    const okPublish = async (url: string, init?: RequestInit) => {
+      if (url.endsWith('/api/internal/ingest/prices')) {
+        posted.push(JSON.parse(init!.body as string))
+      }
+      return new Response(
+        JSON.stringify({ accepted: 0, productsCreated: 0, observationsUpserted: 0, skipped: 0 }),
+        { status: 200 }
+      )
+    }
+
+    const failure = await Effect.runPromiseExit(
+      runPipeline(
+        scopedOptions(stateDir, ['superindo'], {
+          dryRun: false,
+          fetch: fetchMock,
+          ocrClient: flakyOcr,
+          publishFetch: okPublish,
+          ingestUrl: 'https://api.example.com/api/internal/ingest/prices',
+          ingestSecret: 's3cret',
+        })
+      )
+    )
+
+    expect(failure._tag).toBe('Failure')
+    const error = exitError(failure) as Error & { exitCode?: number }
+    expect(error.message).toContain('superindo')
+    expect(error.exitCode).toBe(1)
+
+    // The publish still went out — without the failed store's items…
+    expect(posted).toHaveLength(1)
+    expect(posted[0]!.items.map((item) => item.productKey)).not.toContain('gula-pasir----1-kg')
+
+    // …but its outbox was NOT retired: the image OCR'd before the failure
+    // must replay next run (the ingest upsert makes the replay idempotent).
+    const runFiles = (await readdir(path.join(stateDir, 'superindo'))).filter((name) =>
+      name.startsWith('run-')
+    )
+    expect(runFiles).toHaveLength(1)
+    const survivors = (await readFile(path.join(stateDir, 'superindo', runFiles[0]!), 'utf8'))
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line))
+    expect(survivors).toHaveLength(1)
+    expect(survivors[0]!.products[0]!.name).toBe('Gula Pasir')
+
+    // Next run (same pages, healthy OCR): the stranded image replays without
+    // re-OCR, the publish covers it, and only then does its file retire.
+    const healthyOcr: GeminiClient = {
+      models: { generateContent: async () => ({ text: JSON.stringify(items) }) },
+    }
+    await Effect.runPromise(
+      runPipeline(
+        scopedOptions(stateDir, ['superindo'], {
+          dryRun: false,
+          fetch: fetchMock,
+          ocrClient: healthyOcr,
+          publishFetch: okPublish,
+          ingestUrl: 'https://api.example.com/api/internal/ingest/prices',
+          ingestSecret: 's3cret',
+          now: () => new Date('2026-10-25T23:00:05Z'),
+        })
+      )
+    )
+    expect(posted).toHaveLength(2)
+    expect(posted[1]!.items.map((item) => item.productKey)).toContain('gula-pasir----1-kg')
+    expect(
+      (await readdir(path.join(stateDir, 'superindo'))).filter((name) => name.startsWith('run-'))
+    ).toEqual([])
+  })
+
+  it('re-OCRs an image whose outbox append failed — items are never stranded', async () => {
+    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const katalogHtml = await readFile(
+      path.join(__dirname, 'fixtures/superindo/katalog-super-hemat.html'),
+      'utf8'
+    )
+    const koranHtml = await readFile(
+      path.join(__dirname, 'fixtures/superindo/promo-koran.html'),
+      'utf8'
+    )
+    const jpeg = fakeJpegBytes()
+    const fetchMock = makeFetchMock(katalogHtml, koranHtml, jpeg)
+    const now = () => new Date('2026-10-24T23:00:05Z')
+    // The outbox append target already exists as a READ-ONLY file: the
+    // replay's readFile of it succeeds (empty), but appendFile after the OCR
+    // fails with EACCES — the exact post-OCR crash window the
+    // append-before-checkpoint ordering guards.
+    const runItemsFile = path.join(stateDir, 'superindo', 'run-2026-10-24T23-00-05-000Z.jsonl')
+    await mkdir(path.dirname(runItemsFile), { recursive: true })
+    await writeFile(runItemsFile, '', { mode: 0o444 })
+
+    let ocrCalls = 0
+    const ocrClient: GeminiClient = {
+      models: {
+        generateContent: async () => {
+          ocrCalls++
+          return {
+            text: JSON.stringify([
+              {
+                name: 'Gula Pasir',
+                brand: null,
+                unit: '1 kg',
+                price: 17000,
+                promo: null,
+                period: null,
+              },
+            ]),
+          }
+        },
+      },
+    }
+
+    const failure = await Effect.runPromiseExit(
+      runPipeline(
+        scopedOptions(stateDir, ['superindo'], { dryRun: true, fetch: fetchMock, ocrClient, now })
+      )
+    )
+    expect(failure._tag).toBe('Failure')
+    const error = exitError(failure) as Error & { exitCode?: number }
+    expect(error.message).toContain('append')
+    expect(error.exitCode).toBe(1)
+
+    // The novelty checkpoint comes AFTER the outbox append, so the image's
+    // md5 never entered state.json — nothing was marked processed.
+    expect(existsSync(path.join(stateDir, 'superindo', 'state.json'))).toBe(false)
+
+    // Next run, with the append working again: the image is re-OCR'd
+    // (at-least-once — a duplicate outbox line dedupes in the upsert), not
+    // skipped as already-processed with its items stranded.
+    await rm(runItemsFile, { force: true })
+    const status2 = await Effect.runPromise(
+      runPipeline(
+        scopedOptions(stateDir, ['superindo'], { dryRun: true, fetch: fetchMock, ocrClient, now })
+      )
+    )
+    expect(status2.stores['superindo']!.newImages).toBeGreaterThanOrEqual(1)
+    expect(ocrCalls).toBe(2) // paid for twice, stranded never
+    const runItems = await readFile(runItemsFile, 'utf8')
+    expect(runItems).toContain('Gula Pasir')
+  })
+
+  it('completes a dry-run with zero new images and no GEMINI_API_KEY', async () => {
+    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const fetchMock = async (
+      url: string,
+      init?: RequestInit & { proxy?: string }
+    ): Promise<Response> => {
+      expect(init?.headers).toBeDefined()
+      // Neither listing page has a matching gallery → zero pages, zero OCR.
+      // (scopedOptions wraps the indomaret branches around this mock.)
+      return new Response('<html><body>No promos here</body></html>', { status: 200 })
+    }
+    const previous = process.env.GEMINI_API_KEY
+    delete process.env.GEMINI_API_KEY
+    try {
+      const status = await Effect.runPromise(
+        runPipeline(scopedOptions(stateDir, ['superindo'], { dryRun: true, fetch: fetchMock }))
+      )
+      expect(status.stage).toBe('done')
+      const entry = status.stores['superindo']!
+      expect(entry.pagesFound).toBe(0)
+      expect(entry.newImages).toBe(0)
+      expect(entry.itemsExtracted).toBe(0)
+    } finally {
+      if (previous !== undefined) process.env.GEMINI_API_KEY = previous
+    }
+  })
+
+  it('writes status.json even when the run fails', async () => {
+    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const failingFetch = async () => new Response('nope', { status: 500 })
+    await Effect.runPromiseExit(
+      runPipeline({
+        launcher: emptyLotte.launcher,
+        embedClient: stubEmbedClient,
+        verifyClient: stubVerifyClient,
+        stateDir,
+        dryRun: true,
+        fetch: failingFetch,
+        sleep: noSleep,
+        now: () => new Date('2026-10-24T23:00:05Z'),
+        log: () => {},
+      })
+    )
+    const statusFile = JSON.parse(await readFile(path.join(stateDir, 'status.json'), 'utf8'))
+    // Superindo's listing fetch 500s — the store is recorded failed (per-store
+    // isolation), the run still walked publish before failing at the end.
+    expect(statusFile.stage).toBe('publish')
+    expect(statusFile.stores['superindo'].pagesFound).toBe(0)
+    expect(statusFile.stores['superindo'].error).toContain('HTTP 500')
+    expect(statusFile.stores['lotte-mart'].error).toBeUndefined()
+  })
+
+  it('reports a failed live run to the backend (§7.1)', async () => {
+    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const reported: RunReport[] = []
+    const failingFetch = async (url: string, init?: RequestInit) => {
+      if (url.endsWith('/api/internal/ingest/runs')) {
+        reported.push(JSON.parse(init!.body as string))
+        return new Response(JSON.stringify({ ok: true }), { status: 200 })
+      }
+      return new Response('nope', { status: 500 })
+    }
+    await Effect.runPromiseExit(
+      runPipeline({
+        launcher: emptyLotte.launcher,
+        embedClient: stubEmbedClient,
+        verifyClient: stubVerifyClient,
+        stateDir,
+        dryRun: false,
+        fetch: failingFetch,
+        publishFetch: failingFetch,
+        ingestUrl: 'https://api.example.com/api/internal/ingest/prices',
+        ingestSecret: 's3cret',
+        sleep: noSleep,
+        now: () => new Date('2026-10-24T23:00:05Z'),
+        log: () => {},
+      })
+    )
+    expect(reported).toHaveLength(1)
+    expect(reported[0]!.status).toBe('failed')
+    expect(reported[0]!.exitCode).toBe(1)
+    expect(reported[0]!.stage).toBe('publish')
+    expect(reported[0]!.error).toContain('HTTP 500')
+    expect(reported[0]!.perStore['superindo']!.error).toContain('HTTP 500')
+  })
+
+  it('reports a needs-proxy skip as a successful run with the store marker (§7.1)', async () => {
+    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const harness = await setupChallengedLotte()
+    const { reported, publishFetch } = makeReportCapture()
+    harness.setProxy(undefined)
+    try {
+      const status = await Effect.runPromise(
+        runPipeline(
+          harness.options(stateDir, {
+            dryRun: false,
+            publishFetch,
+            ingestUrl: 'https://api.example.com/api/internal/ingest/prices',
+            ingestSecret: 's3cret',
+          })
+        )
+      )
+      expect(status.stage).toBe('done')
+
+      // The monitor feed sees a green run whose Lotte row carries the marker.
+      expect(reported).toHaveLength(1)
+      expect(reported[0]!.status).toBe('success')
+      expect(reported[0]!.exitCode).toBe(0)
+      expect(reported[0]!.error).toBeNull()
+      expect(reported[0]!.perStore['lotte-mart']!.needsProxy).toBe(true)
+      expect(reported[0]!.perStore['lotte-mart']!.error).toContain('LOTTE_PROXY_URL')
+      expect(reported[0]!.perStore['superindo']!.error).toBeUndefined()
+    } finally {
+      harness.restoreProxy()
+    }
+  })
+
+  it('caps the review pairs on the run report at 200 with the truncation visible (issue #294)', async () => {
+    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const { reported, posted, publishFetch } = makeReportCapture()
+    // Enough unique ambiguous names that a single image's sweep holds more
+    // than 200 pairs: the first item founds the entry, the rest hold against
+    // it (its name carries the same tokens, so gate 2 passes).
+    const manyItems = [
+      { name: 'Indomie Goreng', brand: null, unit: '1 kg', price: 3500, promo: null, period: null },
+      ...Array.from({ length: 210 }, (_, i) => ({
+        name: `Indomie Goreng Kuah ${i + 1}`,
+        brand: null,
+        unit: '1 kg',
+        price: 3500,
+        promo: null,
+        period: null,
+      })),
+    ]
+    const ocrClient: GeminiClient = {
+      models: { generateContent: async () => ({ text: JSON.stringify(manyItems) }) },
+    }
+    // [1,1] for the held names vs [1,0] for the founded entry: cos ≈ 0.707 —
+    // the ambiguous band, so every pair rides the verifier.
+    const bandEmbedClient: EmbeddingClient = {
+      models: {
+        embedContent: async ({ contents }: { contents: string[] }) => ({
+          embeddings: contents.map((name) => ({
+            values: name.startsWith('Indomie Goreng Kuah') ? [1, 1] : [1, 0],
+          })),
+        }),
+      },
+    }
+    // An unparseable verdict resolves every held pair to null — each stays
+    // matched and emits one verifier_unresolved record.
+    const maybeVerifier: GeminiClient = {
+      models: { generateContent: async () => ({ text: 'MAYBE' }) },
+    }
+    const katalogHtml = await readFile(
+      path.join(__dirname, 'fixtures/superindo/katalog-super-hemat.html'),
+      'utf8'
+    )
+    const koranHtml = await readFile(
+      path.join(__dirname, 'fixtures/superindo/promo-koran.html'),
+      'utf8'
+    )
+    const status = await Effect.runPromise(
+      runPipeline(
+        scopedOptions(stateDir, ['superindo'], {
+          dryRun: false,
+          embedClient: bandEmbedClient,
+          verifyClient: maybeVerifier,
+          fetch: makeFetchMock(katalogHtml, koranHtml, fakeJpegBytes()),
+          ocrClient,
+          publishFetch,
+          ingestUrl: 'https://api.example.com/api/internal/ingest/prices',
+          ingestSecret: 's3cret',
+        })
+      )
+    )
+    expect(status.stage).toBe('done')
+    expect(status.reviewItems!.length).toBe(status.match!.reviewItems)
+    expect(status.match!.reviewItems).toBeGreaterThan(200)
+
+    const report = reported[0]!
+    // The monitor count is the pre-slice total; the payload carries the cap
+    // and says so.
+    expect(report.match!.reviewItems).toBe(status.match!.reviewItems)
+    expect(report.match!.reviewItemPairs).toHaveLength(200)
+    expect(report.match!.reviewItemsTotal).toBe(report.match!.reviewItems)
+    expect(report.match!.reviewItemsTruncated).toBe(true)
+    for (const pair of report.match!.reviewItemPairs!) {
+      expect(pair.reason).toBe('verifier_unresolved')
+      expect(pair.matchMethod).toBe('ai')
+      // Issue #380: every pair freezes its batch's evidence — the R2 object
+      // URL as the page image and the superindo campaign page (katalog or
+      // koran — the OCR client returns the same items for both) as the
+      // retailer page.
+      expect(pair.itemBrochureUrl).toMatch(/^\/api\/brochures\/superindo\/20261024\//)
+      expect(pair.itemSourceUrl).toMatch(
+        /^https:\/\/www\.superindo\.co\.id\/promosi\/(katalog-super-hemat|promo-koran)\/$/
+      )
+    }
+    // The payload items carry the same evidence split: brochureUrl stays the
+    // object URL, sourceUrl the retailer campaign page.
+    for (const item of posted[0]!.items) {
+      expect(item.sourceUrl).toMatch(
+        /^https:\/\/www\.superindo\.co\.id\/promosi\/(katalog-super-hemat|promo-koran)\/$/
+      )
+    }
+  })
+
+  it('skips a challenged browser store by design when no proxy is configured', async () => {
+    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const harness = await setupChallengedLotte()
+    harness.setProxy(undefined)
+    try {
+      const status = await Effect.runPromise(
+        runPipeline(harness.options(stateDir, { dryRun: true }))
+      )
+
+      // The run completes — Lotte's expected skip must not redden it.
+      expect(status.stage).toBe('done')
+      const lotte = status.stores['lotte-mart']!
+      expect(lotte.needsProxy).toBe(true)
+      expect(lotte.error).toContain('LOTTE_PROXY_URL')
+
+      // Superindo's snapshot still published (dry-run payload with its items).
+      const payload: IngestPayload = JSON.parse(
+        await readFile(path.join(stateDir, 'payload-2026-10-24T23-00-05-000Z.json'), 'utf8')
+      )
+      expect(payload.items.map((item) => item.productKey)).toContain('gula-pasir----1-kg')
+
+      // status.json carries the marker for box-side inspection.
+      const statusFile = JSON.parse(await readFile(path.join(stateDir, 'status.json'), 'utf8'))
+      expect(statusFile.stores['lotte-mart'].needsProxy).toBe(true)
+      expect(harness.browserClosed()).toBe(true)
+    } finally {
+      harness.restoreProxy()
+    }
+  })
+
+  it("isolates stores — one store failing never blocks the other stores' publish", async () => {
+    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const harness = await setupChallengedLotte()
+    // With the Tier-3 proxy configured, a persisting challenge is a real
+    // failure again — a fatal BrowserTierRequired for that store alone.
+    harness.setProxy('http://residential-proxy.example:8080')
+    try {
+      const failure = await Effect.runPromiseExit(
+        runPipeline(harness.options(stateDir, { dryRun: true }))
+      )
+
+      // Superindo's snapshot still published (dry-run payload written with its
+      // items) even though lotte's store run died…
+      const payload: IngestPayload = JSON.parse(
+        await readFile(path.join(stateDir, 'payload-2026-10-24T23-00-05-000Z.json'), 'utf8')
+      )
+      expect(payload.items.map((item) => item.productKey)).toContain('gula-pasir----1-kg')
+
+      // …and the run itself fails non-zero AFTER publishing, naming the store.
+      expect(failure._tag).toBe('Failure')
+      const error = exitError(failure) as Error & { exitCode?: number }
+      expect(error.message).toContain('lotte-mart')
+      expect(error.message).toContain('BrowserTierRequired')
+      expect(error.exitCode).toBe(1)
+      expect(harness.browserClosed()).toBe(true)
+    } finally {
+      harness.restoreProxy()
+    }
+  })
+
+  it("retires a needs-proxy skipped store's pre-run outbox with the publish", async () => {
+    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const harness = await setupChallengedLotte()
+    const { reported, posted, publishFetch } = makeReportCapture()
+    // A previous run OCR'd one Lotte image but never published — its batch
+    // waits in the outbox for this run's replay.
+    const lotteDir = path.join(stateDir, 'lotte-mart')
+    await mkdir(lotteDir, { recursive: true })
+    await writeFile(
+      path.join(lotteDir, 'run-2026-10-23T23-00-05-000Z.jsonl'),
+      JSON.stringify({
+        storeSlug: 'lotte-mart',
+        brochureUrl: 'https://www.lottemart.co.id/promosi/2026-10-23',
+        products: [
+          {
+            name: 'Susu UHT Cokelat',
+            brand: null,
+            unit: '1 L',
+            price: 19000,
+            promo: null,
+            period: null,
+            ocrRawPrice: '19000',
+            imageSource: 'promo-2026-10-23-1.jpg',
+          },
+        ],
+        scrapedAt: '2026-10-23T23:00:05Z',
+      }) + '\n',
+      'utf8'
+    )
+    harness.setProxy(undefined)
+    try {
+      const status = await Effect.runPromise(
+        runPipeline(
+          harness.options(stateDir, {
+            dryRun: false,
+            publishFetch,
+            ingestUrl: 'https://api.example.com/api/internal/ingest/prices',
+            ingestSecret: 's3cret',
+          })
+        )
+      )
+      // The skip is marked and the run stays green…
+      expect(status.stage).toBe('done')
+      expect(status.stores['lotte-mart']!.needsProxy).toBe(true)
+      expect(reported[0]!.status).toBe('success')
+      // …the pre-run batch rode this publish…
+      expect(posted).toHaveLength(1)
+      expect(posted[0]!.items.map((item) => item.storeSlug)).toContain('lotte-mart')
+      // …and the outbox retired like a healthy store's.
+      expect((await readdir(lotteDir)).filter((name) => name.startsWith('run-'))).toEqual([])
+    } finally {
+      harness.restoreProxy()
+    }
+  })
+
+  it('keeps rung state across stores — the quota is key-scoped, not per-store (issue #347)', async () => {
+    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const katalogHtml = await readFile(
+      path.join(__dirname, 'fixtures/superindo/katalog-super-hemat.html'),
+      'utf8'
+    )
+    const koranHtml = await readFile(
+      path.join(__dirname, 'fixtures/superindo/promo-koran.html'),
+      'utf8'
+    )
+    // Two brochure stores (config order: superindo first, hypermart second).
+    // Hypermart's hub serves its own JAWA-* carousel shape — the superindo
+    // fixture carries no hypermart-shaped images, so it needs its own HTML.
+    const hypermartHub =
+      '<html><body>' +
+      '<a href="https://www.hypermart.co.id/wp-content/uploads/2026/10/JAWA-1.jpg"></a>' +
+      '</body></html>'
+    const jpeg = fakeJpegBytes()
+    const fetchMock = async (url: string): Promise<Response> => {
+      if (url.includes('katalog-super-hemat')) return new Response(katalogHtml, { status: 200 })
+      if (url.includes('superindo.co.id') && url.includes('promo-koran')) {
+        return new Response(koranHtml, { status: 200 })
+      }
+      if (url.includes('hypermart.co.id/promo-koran')) {
+        return new Response(hypermartHub, { status: 200 })
+      }
+      // Every image URL (either store) serves the same fake JPEG.
+      return new Response(jpeg, { status: 200, headers: { 'content-type': 'image/jpeg' } })
+    }
+    // Rung 0 is quota-dead for the WHOLE run; every later rung works. The
+    // identical bytes collapse to one new image per store, so the call
+    // sequence is fully deterministic: superindo pays the detection call,
+    // advances, OCRs on rung 1; hypermart starts straight on rung 1.
+    const calls: { model: string }[] = []
+    const ocrClient: GeminiClient = {
+      models: {
+        generateContent: async (args) => {
+          calls.push({ model: args.model })
+          if (args.model === 'gemini-3.8-flash') {
+            throw new Error('429 Quota exceeded for quota metric GenerateRequests per day')
+          }
+          return { text: JSON.stringify(ocrItems) }
+        },
+      },
+    }
+    const logs: string[] = []
+    const restoreEnv = scrubChainEnv()
+    try {
+      const status = await Effect.runPromise(
+        runPipeline(
+          scopedOptions(stateDir, ['superindo', 'hypermart'], {
+            dryRun: true,
+            fetch: fetchMock,
+            ocrClient,
+            log: (message) => logs.push(message),
+          })
+        )
+      )
+
+      // Store 1 paid the detection call and advanced before its first item…
+      expect(calls[0]).toEqual({ model: 'gemini-3.8-flash' })
+      expect(calls[1]).toEqual({ model: 'gemini-3.7-flash' })
+      // …store 2's first (and only) OCR call already carries rung 1 — the
+      // per-run state must NOT reset between stores. Rung 0 is attempted
+      // exactly once in the entire run: store 2 never re-detects it.
+      expect(calls).toEqual([
+        { model: 'gemini-3.8-flash' },
+        { model: 'gemini-3.7-flash' },
+        { model: 'gemini-3.7-flash' },
+      ])
+
+      // Exactly ONE advance line for the whole run.
+      expect(logs.filter((line) => line.includes('[chain] ocr rung advanced'))).toHaveLength(1)
+
+      // Exit 0 and both stores publish; the audit trail shows each store on
+      // rung 1 (superindo's rung-0 call failed, so it is not "used").
+      expect(status.stage).toBe('done')
+      expect(status.stores['superindo']!.modelsUsed).toEqual(['gemini-3.7-flash'])
+      expect(status.stores['hypermart']!.modelsUsed).toEqual(['gemini-3.7-flash'])
+      const payload: IngestPayload = JSON.parse(
+        await readFile(path.join(stateDir, 'payload-2026-10-24T23-00-05-000Z.json'), 'utf8')
+      )
+      expect(payload.items.map((item) => item.storeSlug)).toContain('superindo')
+      expect(payload.items.map((item) => item.storeSlug)).toContain('hypermart')
+    } finally {
+      restoreEnv()
+    }
+  })
+
+  it('a rung-0-only daily 429 advances and the run stays green with the audit trail (issue #347)', async () => {
+    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const katalogHtml = await readFile(
+      path.join(__dirname, 'fixtures/superindo/katalog-super-hemat.html'),
+      'utf8'
+    )
+    const koranHtml = await readFile(
+      path.join(__dirname, 'fixtures/superindo/promo-koran.html'),
+      'utf8'
+    )
+    // Two distinct brochure pages so the run has two NEW images.
+    const jpegA = fakeJpegBytes()
+    const jpegB = (() => {
+      const bytes = fakeJpegBytes()
+      bytes.fill(0xdd, 29)
+      return bytes
+    })()
+    const seenUrls = new Map<string, Uint8Array<ArrayBuffer>>()
+    const fetchMock = async (url: string): Promise<Response> => {
+      if (url.includes('katalog-super-hemat')) return new Response(katalogHtml, { status: 200 })
+      if (url.includes('promo-koran')) return new Response(koranHtml, { status: 200 })
+      if (!seenUrls.has(url)) seenUrls.set(url, seenUrls.size === 0 ? jpegA : jpegB)
+      return new Response(seenUrls.get(url)!, {
+        status: 200,
+        headers: { 'content-type': 'image/jpeg' },
+      })
+    }
+    let ocrCalls = 0
+    const ocrClient: GeminiClient = {
+      models: {
+        generateContent: async (args) => {
+          ocrCalls++
+          // Image A (call 1, rung 0) succeeds; every later rung-0 call dies
+          // of daily quota — rung 1+ are healthy all run long.
+          if (ocrCalls > 1 && args.model === 'gemini-3.8-flash') {
+            throw new Error('429 Quota exceeded for quota metric GenerateRequests per day')
+          }
+          return { text: JSON.stringify(ocrItems) }
+        },
+      },
+    }
+    const restoreEnv = scrubChainEnv()
+    try {
+      const status = await Effect.runPromise(
+        runPipeline(
+          scopedOptions(stateDir, ['superindo'], {
+            dryRun: true,
+            fetch: fetchMock,
+            ocrClient,
+          })
+        )
+      )
+      // The headline #347 behavior: a daily-quota 429 no longer aborts —
+      // the run exits 0 and the payload publishes.
+      expect(status.stage).toBe('done')
+      const payload: IngestPayload = JSON.parse(
+        await readFile(path.join(stateDir, 'payload-2026-10-24T23-00-05-000Z.json'), 'utf8')
+      )
+      expect(payload.items.length).toBeGreaterThan(0)
+      // The store actually rode BOTH rungs (image A on 3.8, image B on 3.7)
+      // — the ordered audit trail, not per-page noise.
+      expect(status.stores['superindo']!.modelsUsed).toEqual([
+        'gemini-3.8-flash',
+        'gemini-3.7-flash',
+      ])
+      expect(ocrCalls).toBe(3)
+    } finally {
+      restoreEnv()
+    }
+  })
+
+  it('carries modelsUsed on the run report and leaves it absent where no OCR ran (issue #347)', async () => {
+    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const katalogHtml = await readFile(
+      path.join(__dirname, 'fixtures/superindo/katalog-super-hemat.html'),
+      'utf8'
+    )
+    const koranHtml = await readFile(
+      path.join(__dirname, 'fixtures/superindo/promo-koran.html'),
+      'utf8'
+    )
+    // Two distinct brochure pages: image A rides rung 0, image B advances
+    // to rung 1 (rung 0 dies of daily quota after the first success).
+    const jpegA = fakeJpegBytes()
+    const jpegB = (() => {
+      const bytes = fakeJpegBytes()
+      bytes.fill(0xdd, 29)
+      return bytes
+    })()
+    const seenUrls = new Map<string, Uint8Array<ArrayBuffer>>()
+    const fetchMock = async (url: string): Promise<Response> => {
+      if (url.includes('katalog-super-hemat')) return new Response(katalogHtml, { status: 200 })
+      if (url.includes('promo-koran')) return new Response(koranHtml, { status: 200 })
+      // Astro (in scope) serves empty category pages — a no-OCR store.
+      if (url.includes('astronauts.id')) {
+        return new Response('<html><body></body></html>', { status: 200 })
+      }
+      if (!seenUrls.has(url)) seenUrls.set(url, seenUrls.size === 0 ? jpegA : jpegB)
+      return new Response(seenUrls.get(url)!, {
+        status: 200,
+        headers: { 'content-type': 'image/jpeg' },
+      })
+    }
+    let ocrCalls = 0
+    const ocrClient: GeminiClient = {
+      models: {
+        generateContent: async (args) => {
+          ocrCalls++
+          if (ocrCalls > 1 && args.model === 'gemini-3.8-flash') {
+            throw new Error('429 Quota exceeded for quota metric GenerateRequests per day')
+          }
+          return { text: JSON.stringify(ocrItems) }
+        },
+      },
+    }
+    const { reported, publishFetch } = makeReportCapture()
+    const restoreEnv = scrubChainEnv()
+    try {
+      await Effect.runPromise(
+        runPipeline(
+          scopedOptions(stateDir, ['superindo', 'astro'], {
+            dryRun: false,
+            fetch: fetchMock,
+            ocrClient,
+            publishFetch,
+            ingestUrl: 'https://api.example.com/api/internal/ingest/prices',
+            ingestSecret: 's3cret',
+          })
+        )
+      )
+      expect(ocrCalls).toBe(3)
+      // The strict report schema accepted the additive per-store field…
+      expect(reported).toHaveLength(1)
+      expect(reported[0]!.status).toBe('success')
+      expect(reported[0]!.perStore['superindo']!.modelsUsed).toEqual([
+        'gemini-3.8-flash',
+        'gemini-3.7-flash',
+      ])
+      // …and a catalog store (no OCR) carries no modelsUsed at all.
+      expect(reported[0]!.perStore['astro']!.modelsUsed).toBeUndefined()
+    } finally {
+      restoreEnv()
+    }
+  })
+
+  it('appends one OCR-degradation warning to the report for multi-rung stores only (issue #357)', async () => {
+    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const katalogHtml = await readFile(
+      path.join(__dirname, 'fixtures/superindo/katalog-super-hemat.html'),
+      'utf8'
+    )
+    const koranHtml = await readFile(
+      path.join(__dirname, 'fixtures/superindo/promo-koran.html'),
+      'utf8'
+    )
+    const lotteHtml = (
+      await readFile(path.join(__dirname, 'fixtures/lotte/all-promo-mart.html'), 'utf8')
+    ).replaceAll('./All Promo Mart_files/', 'https://www.lottemart.co.id/assets/')
+    // Distinct bytes per image URL — identical bytes would collapse into one
+    // image at the novelty gate (shared md5), leaving nothing to advance on.
+    const seenUrls = new Map<string, Uint8Array<ArrayBuffer>>()
+    const fetchMock = async (url: string): Promise<Response> => {
+      if (url.includes('katalog-super-hemat')) return new Response(katalogHtml, { status: 200 })
+      if (url.includes('promo-koran')) return new Response(koranHtml, { status: 200 })
+      // Astro (in scope) serves empty category pages — a no-OCR store.
+      if (url.includes('astronauts.id')) {
+        return new Response('<html><body></body></html>', { status: 200 })
+      }
+      // Lotte's listing rides the browser tier; every image URL serves its
+      // own distinct fake JPEG.
+      if (!seenUrls.has(url)) {
+        const bytes = fakeJpegBytes()
+        bytes.fill(0x10 + seenUrls.size, 29)
+        seenUrls.set(url, bytes)
+      }
+      return new Response(seenUrls.get(url)!, {
+        status: 200,
+        headers: { 'content-type': 'image/jpeg' },
+      })
+    }
+    let ocrCalls = 0
+    const ocrClient: GeminiClient = {
+      models: {
+        generateContent: async (args) => {
+          ocrCalls++
+          // Image A (call 1, rung 0) succeeds; every later rung-0 call dies
+          // of daily quota — rung 1+ are healthy all run long.
+          if (ocrCalls > 1 && args.model === 'gemini-3.8-flash') {
+            throw new Error('429 Quota exceeded for quota metric GenerateRequests per day')
+          }
+          return { text: JSON.stringify(ocrItems) }
+        },
+      },
+    }
+    const lotteBrowser = fakeBrowserLauncher(lotteHtml)
+    const { reported, publishFetch } = makeReportCapture()
+    const restoreEnv = scrubChainEnv()
+    try {
+      await Effect.runPromise(
+        runPipeline(
+          scopedOptions(stateDir, ['superindo', 'lotte-mart', 'astro'], {
+            dryRun: false,
+            launcher: lotteBrowser.launcher,
+            fetch: fetchMock,
+            ocrClient,
+            publishFetch,
+            ingestUrl: 'https://api.example.com/api/internal/ingest/prices',
+            ingestSecret: 's3cret',
+          })
+        )
+      )
+      // Superindo rode BOTH rungs (image A on 3.8, image B on 3.7) — exactly
+      // ONE warning naming the dead rung, its reason, and the final rung.
+      const superindo = reported[0]!.perStore['superindo']!
+      expect(superindo.modelsUsed).toEqual(['gemini-3.8-flash', 'gemini-3.7-flash'])
+      expect(superindo.warnings).toEqual([
+        'OCR chain degraded this run: gemini-3.8-flash (daily-quota 429); this store ended on gemini-3.7-flash',
+      ])
+      // Lotte started after the advance, so its own OCR rode a single rung —
+      // no false attribution: one rung is not a degraded ride (issue #357).
+      const lotte = reported[0]!.perStore['lotte-mart']!
+      expect(lotte.modelsUsed).toEqual(['gemini-3.7-flash'])
+      expect(lotte.warnings).toBeUndefined()
+      // The catalog store never OCR'd — no modelsUsed, no warning.
+      expect(reported[0]!.perStore['astro']!.modelsUsed).toBeUndefined()
+      expect(reported[0]!.perStore['astro']!.warnings).toBeUndefined()
+    } finally {
+      restoreEnv()
+    }
+  })
+
+  it('keeps the degradation warning inside the 500-char contract cap, counting elided deaths (issue #357)', async () => {
+    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const katalogHtml = await readFile(
+      path.join(__dirname, 'fixtures/superindo/katalog-super-hemat.html'),
+      'utf8'
+    )
+    const koranHtml = await readFile(
+      path.join(__dirname, 'fixtures/superindo/promo-koran.html'),
+      'utf8'
+    )
+    // A 12-rung chain of long ids: image A rides rung 0; image B burns
+    // rungs 0-10 (each 503-saturated past its ladder) before rung 11 lands —
+    // eleven deaths, far past what one 500-char warning can enumerate.
+    const longChain = Array.from(
+      { length: 12 },
+      (_, i) => `gemini-3.8-flash-saturation-ride-${String(i).padStart(2, '0')}`
+    )
+    let ocrCalls = 0
+    const ocrClient: GeminiClient = {
+      models: {
+        generateContent: async (args) => {
+          ocrCalls++
+          // Image A (the first call) lands on rung 0; every LATER rung-0
+          // attempt 503-saturates, as do rungs 1-10; the tail rung lands.
+          if (args.model === longChain[0] && ocrCalls === 1) {
+            return { text: JSON.stringify(ocrItems) }
+          }
+          if (args.model === longChain[11]) {
+            return { text: JSON.stringify(ocrItems) }
+          }
+          throw new Error(
+            '{"error":{"code":503,"message":"The model is overloaded. Please try again later.","status":"UNAVAILABLE"}}'
+          )
+        },
+      },
+    }
+    const { reported, publishFetch } = makeReportCapture()
+    const restoreEnv = scrubChainEnv()
+    // Distinct bytes per image URL (the novelty gate) — two new images, so
+    // image B exists to burn the dead rungs on.
+    const seenUrls = new Map<string, Uint8Array<ArrayBuffer>>()
+    const fetchMock = async (url: string): Promise<Response> => {
+      if (url.includes('katalog-super-hemat')) return new Response(katalogHtml, { status: 200 })
+      if (url.includes('promo-koran')) return new Response(koranHtml, { status: 200 })
+      if (!seenUrls.has(url)) {
+        const bytes = fakeJpegBytes()
+        bytes.fill(0x20 + seenUrls.size, 29)
+        seenUrls.set(url, bytes)
+      }
+      return new Response(seenUrls.get(url)!, {
+        status: 200,
+        headers: { 'content-type': 'image/jpeg' },
+      })
+    }
+    try {
+      process.env.GEMINI_MODEL_CHAIN = longChain.join(',')
+      await Effect.runPromise(
+        runPipeline(
+          scopedOptions(stateDir, ['superindo'], {
+            dryRun: false,
+            fetch: fetchMock,
+            ocrClient,
+            publishFetch,
+            ingestUrl: 'https://api.example.com/api/internal/ingest/prices',
+            ingestSecret: 's3cret',
+          })
+        )
+      )
+      const warning = reported[0]!.perStore['superindo']!.warnings![0]!
+      // The report capture already parses the strict schema — this assertion
+      // states the cap the parse would otherwise only imply.
+      expect(warning.length).toBeLessThanOrEqual(500)
+      // The headline (the pin's death) is kept; the elided tail is counted…
+      expect(warning).toMatch(
+        /^OCR chain degraded this run: gemini-3\.8-flash-saturation-ride-00 \(503 saturation after ladder\)/
+      )
+      expect(warning).toMatch(/ … \(\+\d+ more deaths\)/)
+      // …and the store's final rung is named, never elided.
+      expect(warning.endsWith('; this store ended on gemini-3.8-flash-saturation-ride-11')).toBe(
+        true
+      )
+    } finally {
+      restoreEnv()
+    }
+  })
+
+  it('caps the per-item reject reasons on the report at 10 with the count honest (issue #362)', async () => {
+    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const katalogHtml = await readFile(
+      path.join(__dirname, 'fixtures/superindo/katalog-super-hemat.html'),
+      'utf8'
+    )
+    const koranHtml = await readFile(
+      path.join(__dirname, 'fixtures/superindo/promo-koran.html'),
+      'utf8'
+    )
+    // Every OCR batch rejects: twelve 1-char names (name_too_short) per
+    // image — the report list caps at 10, the count keeps the truth.
+    const allBad = Array.from({ length: 12 }, () => ({
+      name: 'B',
+      brand: null,
+      unit: null,
+      price: 5000,
+      promo: null,
+      period: null,
+    }))
+    const ocrClient: GeminiClient = {
+      models: { generateContent: async () => ({ text: JSON.stringify(allBad) }) },
+    }
+    const { reported, publishFetch } = makeReportCapture()
+    const status = await Effect.runPromise(
+      runPipeline(
+        scopedOptions(stateDir, ['superindo', 'astro'], {
+          dryRun: false,
+          fetch: makeFetchMock(katalogHtml, koranHtml, fakeJpegBytes()),
+          ocrClient,
+          publishFetch,
+          ingestUrl: 'https://api.example.com/api/internal/ingest/prices',
+          ingestSecret: 's3cret',
+        })
+      )
+    )
+    const entry = status.stores['superindo']!
+    expect(entry.itemsRejected).toBeGreaterThanOrEqual(12)
+    expect(entry.rejectedItems).toHaveLength(10)
+    for (const reject of entry.rejectedItems!) {
+      expect(reject.reason).toBe('name_too_short')
+      // The source is the OCR page filename (the log's 3rd column).
+      expect(reject.source).toMatch(/HEMAT_E_20_\(\d\)_DKI_[0-9a-f]{8}\.jpg$/)
+      expect(reject.name).toBe('B')
+    }
+    // The report POST passed the strict schema (the capture parses it) and
+    // carries the same capped list; itemsRejected stays the true count…
+    expect(reported).toHaveLength(1)
+    expect(reported[0]!.perStore['superindo']!.itemsRejected).toBe(entry.itemsRejected)
+    expect(reported[0]!.perStore['superindo']!.rejectedItems).toEqual(entry.rejectedItems)
+    // …and a store with zero rejects carries no field at all (additive).
+    expect(reported[0]!.perStore['astro']!.rejectedItems).toBeUndefined()
+  })
+
+  it('publishes catalog prices above the OCR misread cap (issue #363)', async () => {
+    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const pageUrl = 'https://www.astronauts.id/c/kebutuhan-pokok-2721/beras-lokal-5858'
+    // Twelve genuine premium prices above MAX_PRICE (1M): the OCR misread cap
+    // used to reject every one at validation. A catalog price comes from the
+    // rendered DOM card text (priceFromDom), where the misread failure mode
+    // does not exist — real premium SKUs must publish.
+    const flight = Array.from({ length: 12 }, (_, i) =>
+      JSON.stringify({
+        variantRelativeProductIds: [],
+        product_id: 9000 + i,
+        product_name: `Beras Premium Kampung ${i + 1}`,
+        product_price: '2000000',
+      })
+    ).join('')
+    const astroHtml =
+      '<html><body><script>self.__next_f.push([1,' +
+      JSON.stringify(flight) +
+      '])</script></body></html>'
+    const fetchMock = async (url: string): Promise<Response> => {
+      if (url === pageUrl) return new Response(astroHtml, { status: 200 })
+      return new Response('<html><body></body></html>', { status: 200 })
+    }
+    const status = await Effect.runPromise(
+      runPipeline(scopedOptions(stateDir, ['astro'], { dryRun: true, fetch: fetchMock }))
+    )
+    const entry = status.stores['astro']!
+    expect(entry.itemsExtracted).toBe(12)
+    expect(entry.itemsRejected).toBe(0)
+    expect(entry.rejectedItems).toBeUndefined()
+    // The publishable payload carries every item at its full DOM price.
+    const payload: IngestPayload = JSON.parse(
+      await readFile(path.join(stateDir, 'payload-2026-10-24T23-00-05-000Z.json'), 'utf8')
+    )
+    const astroItems = payload.items.filter((item) => item.storeSlug === 'astro')
+    expect(astroItems).toHaveLength(12)
+    for (const item of astroItems) expect(item.price).toBe(2000000)
+  })
+
+  it('carries catalog-path rejects with the campaign URL as source (issue #362)', async () => {
+    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const pageUrl = 'https://www.astronauts.id/c/kebutuhan-pokok-2721/beras-lokal-5858'
+    // Twelve too-short names: the plugin's own gate (toCatalogItem) accepts
+    // them, the shared validator rejects — proving the catalog path rides the
+    // same reject branch, with the page URL (not a filename) as the source.
+    // (name_too_short is the reachable shared-gate reject here: since #363
+    // the DOM price skips the 1M cap, and toCatalogItem already drops an
+    // unusable price before validation, so price_missing cannot surface
+    // through this plugin.)
+    const flight = Array.from({ length: 12 }, (_, i) =>
+      JSON.stringify({
+        variantRelativeProductIds: [],
+        product_id: 9000 + i,
+        product_name: `B`,
+        product_price: '2000000',
+      })
+    ).join('')
+    const astroHtml =
+      '<html><body><script>self.__next_f.push([1,' +
+      JSON.stringify(flight) +
+      '])</script></body></html>'
+    const fetchMock = async (url: string): Promise<Response> => {
+      if (url === pageUrl) return new Response(astroHtml, { status: 200 })
+      return new Response('<html><body></body></html>', { status: 200 })
+    }
+    const { reported, publishFetch } = makeReportCapture()
+    const status = await Effect.runPromise(
+      runPipeline(
+        scopedOptions(stateDir, ['astro'], {
+          dryRun: false,
+          fetch: fetchMock,
+          publishFetch,
+          ingestUrl: 'https://api.example.com/api/internal/ingest/prices',
+          ingestSecret: 's3cret',
+        })
+      )
+    )
+    const entry = status.stores['astro']!
+    expect(entry.itemsExtracted).toBe(0)
+    expect(entry.itemsRejected).toBe(12)
+    // The report list caps at 10; every line mirrors the log's shape with the
+    // campaign/category URL as the source.
+    const rejects = reported[0]!.perStore['astro']!.rejectedItems!
+    expect(rejects).toHaveLength(10)
+    for (const reject of rejects) {
+      expect(reject.source).toBe(pageUrl)
+      expect(reject.reason).toBe('name_too_short')
+      expect(reject.name).toBe('B')
+    }
+  })
+
+  it('truncates over-long reject strings to the contract caps (review A1, issue #362)', async () => {
+    // price_invalid rejects carry the raw name AND the raw price string —
+    // both unbounded upstream, and the ingest validates the whole report
+    // strictly (one over-cap field would 400 every store's run data off the
+    // monitor). The report copy truncates to the schema's 300/300/200; the
+    // rejected-items.log line below keeps the full strings.
+    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const longName = 'B'.repeat(400)
+    const longPrice = '9'.repeat(250)
+    const allBad = Array.from({ length: 12 }, () => ({
+      name: longName,
+      brand: null,
+      unit: null,
+      // A raw OCR price string: the OCR bounds null it (parseIdrValue parses
+      // it, the > MAX_PRICE cap rejects) and the reason embeds it verbatim —
+      // 15 + 250 chars, over the reason cap of 200.
+      price: longPrice,
+      promo: null,
+      period: null,
+    }))
+    const ocrClient: GeminiClient = {
+      models: { generateContent: async () => ({ text: JSON.stringify(allBad) }) },
+    }
+    const katalogHtml = await readFile(
+      path.join(__dirname, 'fixtures/superindo/katalog-super-hemat.html'),
+      'utf8'
+    )
+    const koranHtml = await readFile(
+      path.join(__dirname, 'fixtures/superindo/promo-koran.html'),
+      'utf8'
+    )
+    // The catalog path proves the source cap: a category URL longer than
+    // the schema's 300 rides as the reject's source (via the env override,
+    // restored after the run). The price is sub-MIN ('50' survives the
+    // plugin's toRupiah >0 gate): since #363 a DOM price skips the 1M cap,
+    // so the sub-MIN floor is the branch that still rejects here while the
+    // long name stays the field under truncation test.
+    const longUrl = 'https://www.astronauts.id/c/' + 'x'.repeat(350)
+    const flight = Array.from({ length: 12 }, (_, i) =>
+      JSON.stringify({
+        variantRelativeProductIds: [],
+        product_id: 9500 + i,
+        product_name: longName,
+        product_price: '50',
+      })
+    ).join('')
+    const astroHtml =
+      '<html><body><script>self.__next_f.push([1,' +
+      JSON.stringify(flight) +
+      '])</script></body></html>'
+    const fetchMock = async (url: string): Promise<Response> => {
+      if (url === longUrl) return new Response(astroHtml, { status: 200 })
+      if (url.includes('katalog-super-hemat')) return new Response(katalogHtml, { status: 200 })
+      if (url.includes('promo-koran')) return new Response(koranHtml, { status: 200 })
+      return serveIndomaret(
+        url,
+        () =>
+          new Response(fakeJpegBytes(), {
+            status: 200,
+            headers: { 'content-type': 'image/jpeg' },
+          })
+      )!
+    }
+    const { reported, publishFetch } = makeReportCapture()
+    const previousPages = process.env.ASTRO_CATEGORY_PAGES
+    process.env.ASTRO_CATEGORY_PAGES = longUrl
+    let status: PipelineStatus
+    try {
+      status = await Effect.runPromise(
+        runPipeline(
+          scopedOptions(stateDir, ['superindo', 'astro'], {
+            dryRun: false,
+            fetch: fetchMock,
+            ocrClient,
+            publishFetch,
+            ingestUrl: 'https://api.example.com/api/internal/ingest/prices',
+            ingestSecret: 's3cret',
+          })
+        )
+      )
+    } finally {
+      if (previousPages === undefined) delete process.env.ASTRO_CATEGORY_PAGES
+      else process.env.ASTRO_CATEGORY_PAGES = previousPages
+    }
+    // The capture parses every report with the strict schema — these
+    // assertions only run because nothing over-cap left the scraper.
+    expect(reported).toHaveLength(1)
+    // OCR path: name 400 → 300, reason 265 → 200; the short source filename
+    // rides untouched.
+    const ocrRejects = status.stores['superindo']!.rejectedItems!
+    expect(ocrRejects).toHaveLength(10)
+    for (const reject of ocrRejects) {
+      expect(reject.name).toHaveLength(300)
+      expect(reject.reason).toHaveLength(200)
+      expect(reject.reason.startsWith('price_invalid: ')).toBe(true)
+      expect(reject.source).toMatch(/HEMAT_E_20_\(\d\)_DKI_[0-9a-f]{8}\.jpg$/)
+    }
+    // Catalog path: the 378-char page URL truncates to 300, the name to
+    // 300; a short reason rides verbatim.
+    const catalogRejects = status.stores['astro']!.rejectedItems!
+    expect(catalogRejects).toHaveLength(10)
+    for (const reject of catalogRejects) {
+      expect(reject.source).toHaveLength(300)
+      expect(reject.source.startsWith('https://www.astronauts.id/c/')).toBe(true)
+      expect(reject.name).toHaveLength(300)
+      expect(reject.reason).toBe('price_invalid: 50')
+    }
+    // The log is the full audit trail — its lines keep the untruncated
+    // strings the report copy elided.
+    const log = await readFile(path.join(stateDir, 'rejected-items.log'), 'utf8')
+    expect(log).toContain(longName)
+    expect(log).toContain(longPrice)
+    expect(log).toContain(longUrl)
+  })
+})
+
+it('runs the lotte flow through the Tier-2 browser ladder and cross-matches with superindo', async () => {
+  const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+  const katalogHtml = await readFile(
+    path.join(__dirname, 'fixtures/superindo/katalog-super-hemat.html'),
+    'utf8'
+  )
+  const koranHtml = await readFile(
+    path.join(__dirname, 'fixtures/superindo/promo-koran.html'),
+    'utf8'
+  )
+  // The page was saved from a browser, so asset srcs point at the local
+  // save folder — rewrite them to the site-absolute form the live page
+  // serves before parsing.
+  const lotteHtml = (
+    await readFile(path.join(__dirname, 'fixtures/lotte/all-promo-mart.html'), 'utf8')
+  ).replaceAll('./All Promo Mart_files/', 'https://www.lottemart.co.id/assets/')
+  const jpeg = fakeJpegBytes()
+  // The listing pages come from their own tiers (superindo plain, lotte
+  // browser); every image URL — either store's — serves the same fake
+  // JPEG, so both stores OCR the same item and the catalog matcher joins
+  // them onto one canonical product.
+  const fetchMock = async (
+    url: string,
+    init?: RequestInit & { proxy?: string }
+  ): Promise<Response> => {
+    expect(init?.headers).toBeDefined()
+    if (url.includes('katalog-super-hemat')) return new Response(katalogHtml, { status: 200 })
+    if (url.includes('promo-koran')) return new Response(koranHtml, { status: 200 })
+    // (scopedOptions wraps the indomaret branches around this mock.)
+    return new Response(jpeg, { status: 200, headers: { 'content-type': 'image/jpeg' } })
+  }
+  const lotteBrowser = fakeBrowserLauncher(lotteHtml)
+  const ocrClient: GeminiClient = {
+    models: { generateContent: async () => ({ text: JSON.stringify(ocrItems) }) },
+  }
+
+  const status = await Effect.runPromise(
+    runPipeline(
+      scopedOptions(stateDir, ['superindo', 'lotte-mart'], {
+        dryRun: true,
+        launcher: lotteBrowser.launcher,
+        fetch: fetchMock,
+        ocrClient,
+      })
+    )
+  )
+
+  expect(status.stage).toBe('done')
+  const lotte = status.stores['lotte-mart']!
+  expect(lotte.pagesFound).toBeGreaterThan(0)
+  expect(lotte.itemsExtracted).toBeGreaterThanOrEqual(1)
+  expect(lotteBrowser.state.pages).toBe(1) // one listing page per run
+  expect(lotteBrowser.state.closed).toBe(true) // session released at store end
+
+  // The catalog matcher joined both stores' "Gula Pasir 1 kg" onto one
+  // canonical product: one catalog entry, two stores, second sighting
+  // matched exact (the ★ PR3 redesign — plan §6).
+  const catalog = JSON.parse(await readFile(path.join(stateDir, 'catalog.json'), 'utf8'))
+  const entries = Object.values(catalog.entries) as {
+    storesFound: string[]
+    appearanceCount: number
+  }[]
+  const gula = entries.find((e) => e.storesFound.length === 2)
+  expect(gula).toBeDefined()
+  expect(gula!.storesFound).toEqual(['superindo', 'lotte-mart'])
+  expect(gula!.appearanceCount).toBe(2)
+  expect(status.match).toMatchObject({ exact: 1, solo: 1 })
+
+  const payload: IngestPayload = JSON.parse(
+    await readFile(path.join(stateDir, 'payload-2026-10-24T23-00-05-000Z.json'), 'utf8')
+  )
+  const gulaItems = payload.items.filter((item) => item.name === 'Gula Pasir')
+  expect(gulaItems).toHaveLength(2)
+  expect(new Set(gulaItems.map((item) => item.productKey)).size).toBe(1)
+  expect(gulaItems.map((item) => item.matchMethod).sort()).toEqual(['exact', 'solo'])
+})
+
+it('runs the astro catalog store end to end — no OCR, outbox like the brochure stores', async () => {
+  const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+  const astroHtml = await readFile(path.join(__dirname, 'fixtures/astro/category.html'), 'utf8')
+  const fetchMock = async (
+    url: string,
+    init?: RequestInit & { proxy?: string }
+  ): Promise<Response> => {
+    expect(init?.headers).toBeDefined()
+    // One astro category page serves the fixture; the others serve empty
+    // pages. (scopedOptions wraps the indomaret branches around this mock.)
+    if (url.includes('beras-lokal-5858')) return new Response(astroHtml, { status: 200 })
+    return new Response('<html><body></body></html>', { status: 200 })
+  }
+
+  const status = await Effect.runPromise(
+    runPipeline(
+      scopedOptions(stateDir, ['astro'], {
+        dryRun: true,
+        fetch: fetchMock,
+        // The OCR client must never fire for a catalog-only run.
+        ocrClient: {
+          models: {
+            generateContent: async () => {
+              throw new Error('OCR must not run for catalog stores')
+            },
+          },
+        },
+      })
+    )
+  )
+
+  expect(status.stage).toBe('done')
+  const astro = status.stores['astro']!
+  expect(astro.pagesFound).toBe(1)
+  expect(astro.itemsExtracted).toBe(3) // duplicate + truncated object excluded
+  expect(astro.itemsRejected).toBe(0)
+
+  const payload: IngestPayload = JSON.parse(
+    await readFile(path.join(stateDir, 'payload-2026-10-24T23-00-05-000Z.json'), 'utf8')
+  )
+  const astroItems = payload.items.filter((item) => item.storeSlug === 'astro')
+  expect(astroItems).toHaveLength(3)
+
+  // Post-discount price + parsed promo ("Diskon 8%" → discount_pct with the
+  // effective unit price equal to the discounted listing price).
+  const beras = astroItems.find((item) => item.name === 'Beras Setra Ramos Astro Goods')!
+  expect(beras.productKey).toBe('beras-setra-ramos-astro-goods----5kg')
+  expect(beras.price).toBe(70840)
+  expect(beras.promoType).toBe('discount_pct')
+  expect(beras.effectiveUnitPrice).toBe(70840)
+  expect(beras.promoLabel).toBe('Diskon 8%')
+  expect(beras.brochureUrl).toBe(
+    'https://www.astronauts.id/c/kebutuhan-pokok-2721/beras-lokal-5858'
+  )
+  expect(beras.observedDate).toBe('2026-10-24')
+  expect(beras.matchMethod).toBe('solo')
+
+  // A tier promo stays label-only: conditional on buying N units, so it must
+  // not claim an effective unit price.
+  const ayam = astroItems.find((item) => item.name === 'Dada Ayam Boneless Astro Farm')!
+  expect(ayam.price).toBe(30800)
+  expect(ayam.promoType).toBeNull()
+  expect(ayam.effectiveUnitPrice).toBeNull()
+  expect(ayam.promoLabel).toBe('Beli 2 Disc.4%')
+
+  // Outbox file: one JSON line per source page, stamped with the run's
+  // scrapedAt — the same at-least-once guarantee the brochure stores have.
+  const runItems = await readFile(
+    path.join(stateDir, 'astro', 'run-2026-10-24T23-00-05-000Z.jsonl'),
+    'utf8'
+  )
+  const lines = runItems
+    .trim()
+    .split('\n')
+    .map((line) => JSON.parse(line) as { products: unknown[]; scrapedAt: string })
+  expect(lines).toHaveLength(1)
+  expect(lines[0]!.products).toHaveLength(3)
+  expect(lines[0]!.scrapedAt).toBe('2026-10-24T23:00:05.000Z')
+})
+
+describe('runPipeline --stores scoping (docs/plan/scrape-now.md §2)', () => {
+  it('runs only the requested stores — the status map covers nothing else', async () => {
+    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const katalogHtml = await readFile(
+      path.join(__dirname, 'fixtures/superindo/katalog-super-hemat.html'),
+      'utf8'
+    )
+    const koranHtml = await readFile(
+      path.join(__dirname, 'fixtures/superindo/promo-koran.html'),
+      'utf8'
+    )
+    const status = await Effect.runPromise(
+      runPipeline(
+        scopedOptions(stateDir, ['superindo'], {
+          dryRun: true,
+          fetch: makeFetchMock(katalogHtml, koranHtml, fakeJpegBytes()),
+          ocrClient: {
+            models: { generateContent: async () => ({ text: JSON.stringify(ocrItems) }) },
+          },
+        })
+      )
+    )
+    expect(Object.keys(status.stores)).toEqual(['superindo'])
+    expect(status.stores['superindo']!.itemsExtracted).toBeGreaterThanOrEqual(1)
+    // The unscoped stores are absent, not zeroed — the admin sees the truth.
+    expect(status.stores['lotte-mart']).toBeUndefined()
+    expect(status.stores['astro']).toBeUndefined()
+  })
+
+  it('fails a scope that matches nothing — never a "successful" empty run', async () => {
+    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const exit = await Effect.runPromiseExit(
+      runPipeline(
+        scopedOptions(stateDir, ['unknown-store'], {
+          dryRun: true,
+          fetch: makeFetchMock('<html></html>', '<html></html>', fakeJpegBytes()),
+          ocrClient: { models: { generateContent: async () => ({ text: '[]' }) } },
+        })
+      )
+    )
+    const failure = exitError(exit)
+    expect(failure).not.toBeNull()
+    expect(failure!.exitCode).toBe(1)
+    expect(failure!.message).toContain('unknown-store')
+  })
+})
+
+describe('brochure uploads (issue #293)', () => {
+  /** Live-publish fetch capturing brochure PUTs, price payloads, and reports. */
+  function makeUploadCapture() {
+    const puts: Array<{ url: string; contentType: string | null; bytes: Uint8Array }> = []
+    const posted: IngestPayload[] = []
+    const publishFetch = async (url: string, init?: RequestInit) => {
+      if (url.includes('/api/internal/brochures/')) {
+        puts.push({
+          url,
+          contentType: new Headers(init?.headers).get('Content-Type'),
+          bytes: new Uint8Array(await (init!.body as ArrayBuffer)),
+        })
+        return new Response(JSON.stringify({ ok: true }), { status: 200 })
+      }
+      if (url.endsWith('/api/internal/ingest/runs')) {
+        return new Response(JSON.stringify({ ok: true }), { status: 200 })
+      }
+      posted.push(JSON.parse(init!.body as string))
+      return new Response(JSON.stringify({ accepted: 1, skipped: 0 }), { status: 200 })
+    }
+    return { puts, posted, publishFetch }
+  }
+
+  async function liveScenario() {
+    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const katalogHtml = await readFile(
+      path.join(__dirname, 'fixtures/superindo/katalog-super-hemat.html'),
+      'utf8'
+    )
+    const koranHtml = await readFile(
+      path.join(__dirname, 'fixtures/superindo/promo-koran.html'),
+      'utf8'
+    )
+    const jpeg = fakeJpegBytes()
+    const ocrClient: GeminiClient = {
+      models: { generateContent: async () => ({ text: JSON.stringify(ocrItems) }) },
+    }
+    const base = scopedOptions(stateDir, ['superindo'], {
+      dryRun: false,
+      fetch: makeFetchMock(katalogHtml, koranHtml, jpeg),
+      ocrClient,
+      ingestUrl: 'https://api.example.com/api/internal/ingest/prices',
+      ingestSecret: 's3cret',
+    })
+    return { stateDir, jpeg, base }
+  }
+
+  it('uploads each new image at {store}/{YYYYMMDD}/{file}, emits the object URL, then remembers', async () => {
+    const { stateDir, jpeg, base } = await liveScenario()
+    const { puts, posted, publishFetch } = makeUploadCapture()
+    const status = await Effect.runPromise(runPipeline({ ...base, publishFetch }))
+
+    // One PUT per new image, riding the ingest base URL with the store, the
+    // compact scrape date, and the md5-suffixed filename. The fixture's real
+    // filename carries parentheses — the accepted charset must cover it.
+    expect(puts.length).toBeGreaterThanOrEqual(1)
+    const md5 = md5Hash(jpeg)
+    for (const put of puts) {
+      expect(put.url).toMatch(
+        /^https:\/\/api\.example\.com\/api\/internal\/brochures\/superindo\/20261024\/[A-Za-z0-9._()-]+$/
+      )
+      expect(decodeURIComponent(put.url)).toContain(`_${md5.slice(0, 8)}`)
+      expect(put.contentType).toBe('image/jpeg')
+      expect(Buffer.from(put.bytes).equals(Buffer.from(jpeg))).toBe(true)
+    }
+
+    // The payload's brochureUrl is the relative same-origin object URL.
+    expect(posted).toHaveLength(1)
+    const keys = puts.map((put) => put.url.split('/api/internal/brochures/')[1])
+    const expectedUrls = keys.map((key) => `/api/brochures/${key}`)
+    for (const item of posted[0]!.items) {
+      expect(expectedUrls).toContain(item.brochureUrl)
+    }
+
+    // Upload happened BEFORE rememberProcessed: the image is in novelty state.
+    const stateFile = path.join(stateDir, 'superindo', 'state.json')
+    const stateJson = JSON.parse(await readFile(stateFile, 'utf8'))
+    expect(stateJson.processed).toContain(md5)
+
+    // Per-store status counter (status.json only — reports stay strict).
+    expect(status.stores['superindo']!.brochuresUploaded).toBe(puts.length)
+
+    // Second run: novelty-skipped images issue NO further uploads.
+    const { puts: puts2, publishFetch: publishFetch2 } = makeUploadCapture()
+    await Effect.runPromise(
+      runPipeline({
+        ...base,
+        now: () => new Date('2026-10-25T23:00:05Z'),
+        publishFetch: publishFetch2,
+      })
+    )
+    expect(puts2).toHaveLength(0)
+  })
+
+  it('dry-run writes the payload but never uploads', async () => {
+    const { stateDir, base } = await liveScenario()
+    const { puts, publishFetch } = makeUploadCapture()
+    const status = await Effect.runPromise(runPipeline({ ...base, dryRun: true, publishFetch }))
+
+    expect(puts).toHaveLength(0)
+    expect(status.stores['superindo']!.brochuresUploaded).toBeUndefined()
+    // The dry-run payload still carries the object URLs — construction is
+    // independent of the transport.
+    const payload: IngestPayload = JSON.parse(
+      await readFile(path.join(stateDir, 'payload-2026-10-24T23-00-05-000Z.json'), 'utf8')
+    )
+    expect(payload.items[0]!.brochureUrl).toMatch(/^\/api\/brochures\/superindo\/20261024\//)
+  })
+
+  it('replays an upload failure: outbox retained, image not remembered, run exits 1 after publish', async () => {
+    const { stateDir, base } = await liveScenario()
+    const { publishFetch } = makeUploadCapture()
+    const failingUpload = async (url: string, init?: RequestInit) => {
+      if (url.includes('/api/internal/brochures/')) {
+        return new Response('r2 down', { status: 500 })
+      }
+      return publishFetch(url, init)
+    }
+
+    const failure = await Effect.runPromiseExit(
+      runPipeline({ ...base, publishFetch: failingUpload })
+    )
+    expect(failure._tag).toBe('Failure')
+    const error = exitError(failure) as Error & { exitCode?: number }
+    expect(error.message).toContain('HTTP 500')
+    expect(error.exitCode).toBe(1)
+
+    // The payload POST still went out (no items this run), but the image was
+    // NOT remembered — the next run re-downloads, re-OCRs, re-uploads. The
+    // upload abort precedes the loop's saveState, so a first-image failure
+    // leaves no state file at all.
+    const stateFile = path.join(stateDir, 'superindo', 'state.json')
+    const stateJson = existsSync(stateFile)
+      ? JSON.parse(await readFile(stateFile, 'utf8'))
+      : { processed: [] }
+    expect(stateJson.processed).toHaveLength(0)
+
+    // The outbox line was appended before the upload and survives for replay.
+    const runFiles = (await readdir(path.join(stateDir, 'superindo'))).filter((name) =>
+      name.startsWith('run-')
+    )
+    expect(runFiles).toHaveLength(1)
+
+    // Run 2 with a healthy upload: the replayed batch AND the re-OCR'd batch
+    // emit the same object URL; the upload happens exactly once more.
+    const { puts, posted: posted2, publishFetch: publishFetch2 } = makeUploadCapture()
+    const status2 = await Effect.runPromise(
+      runPipeline({
+        ...base,
+        now: () => new Date('2026-10-25T23:00:05Z'),
+        publishFetch: publishFetch2,
+      })
+    )
+    expect(status2.stage).toBe('done')
+    expect(puts).toHaveLength(1)
+    // Run 2 re-uploads under ITS OWN scrape date — a fresh immutable key.
+    expect(puts[0]!.url).toMatch(/\/api\/internal\/brochures\/superindo\/20261025\//)
+    const uploadedUrl = `/api/brochures/${puts[0]!.url.split('/api/internal/brochures/')[1]}`
+    // The current-run batch (observed 2026-10-25) references the uploaded
+    // object — the URL the view will serve for the now-current observation.
+    const current = posted2[0]!.items.find(
+      (item) => item.productKey === 'gula-pasir----1-kg' && item.observedDate === '2026-10-25'
+    )!
+    expect(current.brochureUrl).toBe(uploadedUrl)
+    // The replayed outbox batch keeps the URL recorded in run 1 (its own
+    // date key) — its observation is immediately superseded by the 2026-10-25
+    // row, so the never-uploaded run-1 URL stays out of the view's base.
+    const replayed = posted2[0]!.items.find((item) => item.observedDate === '2026-10-24')!
+    expect(replayed.brochureUrl).toMatch(/^\/api\/brochures\/superindo\/20261024\//)
+  })
+})
+
+// Issue #367 shadow-audit scenarios, in their own describe (thermos B1,
+// PR #369) — the gate-off proof and the gate-on flows are not
+// brochure-upload concerns.
+describe('shadow-OCR audit (issue #367)', () => {
+  // Two distinct fresh pages riding the
+  // shipped default chain — the primary rung is gemini-3.8-flash and the
+  // shadow model defaults to the chain's SECOND rung (gemini-3.7-flash), so
+  // the client stub tells the calls apart by args.model.
+  function scrubAuditEnv(): () => void {
+    const names = ['RUMAQ_OCR_AUDIT', 'RUMAQ_OCR_AUDIT_MODEL']
+    const previous = names.map((name) => process.env[name])
+    for (const name of names) delete process.env[name]
+    return () => {
+      names.forEach((name, i) => {
+        if (previous[i] !== undefined) process.env[name] = previous[i]!
+        else delete process.env[name]
+      })
+    }
+  }
+
+  async function twoFreshPagesFetch(): Promise<(url: string) => Promise<Response>> {
+    const katalogHtml = await readFile(
+      path.join(__dirname, 'fixtures/superindo/katalog-super-hemat.html'),
+      'utf8'
+    )
+    const koranHtml = await readFile(
+      path.join(__dirname, 'fixtures/superindo/promo-koran.html'),
+      'utf8'
+    )
+    const jpegA = fakeJpegBytes()
+    const jpegB = (() => {
+      const bytes = fakeJpegBytes()
+      bytes.fill(0xdd, 29)
+      return bytes
+    })()
+    const seenUrls = new Map<string, Uint8Array<ArrayBuffer>>()
+    return async (url: string): Promise<Response> => {
+      if (url.includes('katalog-super-hemat')) return new Response(katalogHtml, { status: 200 })
+      if (url.includes('promo-koran')) return new Response(koranHtml, { status: 200 })
+      // Astro (in scope) serves empty category pages — a no-OCR store.
+      if (url.includes('astronauts.id')) {
+        return new Response('<html><body></body></html>', { status: 200 })
+      }
+      if (!seenUrls.has(url)) seenUrls.set(url, seenUrls.size === 0 ? jpegA : jpegB)
+      return new Response(seenUrls.get(url)!, {
+        status: 200,
+        headers: { 'content-type': 'image/jpeg' },
+      })
+    }
+  }
+
+  const primaryOcrItems = [
+    {
+      name: 'Gula Pasir',
+      brand: null,
+      unit: '1 kg',
+      price: 17000,
+      originalPrice: 25000,
+      promo: null,
+      period: '22 - 28 Okt 2026',
+    },
+  ]
+
+  it('makes ZERO shadow calls and reports no audit when the gate is unset (issue #367)', async () => {
+    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const fetchMock = await twoFreshPagesFetch()
+    let ocrCalls = 0
+    const ocrClient: GeminiClient = {
+      models: {
+        generateContent: async (args) => {
+          ocrCalls++
+          expect(args.model).toBe('gemini-3.8-flash')
+          return { text: JSON.stringify(primaryOcrItems) }
+        },
+      },
+    }
+    const { reported, publishFetch } = makeReportCapture()
+    const restoreAudit = scrubAuditEnv()
+    try {
+      const status = await Effect.runPromise(
+        runPipeline(
+          scopedOptions(stateDir, ['superindo', 'astro'], {
+            dryRun: false,
+            fetch: fetchMock,
+            ocrClient,
+            publishFetch,
+            ingestUrl: 'https://api.example.com/api/internal/ingest/prices',
+            ingestSecret: 's3cret',
+          })
+        )
+      )
+      // Exactly one call per fresh page — the default run is byte-for-byte
+      // the pre-audit behavior (hard requirement, issue #367).
+      expect(ocrCalls).toBe(2)
+      expect(status.stores['superindo']!.audit).toBeUndefined()
+      expect(reported).toHaveLength(1)
+      expect(reported[0]!.perStore['superindo']!.audit).toBeUndefined()
+    } finally {
+      restoreAudit()
+    }
+  })
+
+  it('runs the shadow diff on every fresh page when RUMAQ_OCR_AUDIT=all and rides the report (issue #367)', async () => {
+    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const fetchMock = await twoFreshPagesFetch()
+    let ocrCalls = 0
+    const ocrClient: GeminiClient = {
+      models: {
+        generateContent: async (args) => {
+          ocrCalls++
+          if (args.model === 'gemini-3.7-flash') {
+            // The shadow rung: same name (matches), misread price, identical
+            // original — one disagreement per sampled page.
+            return {
+              text: JSON.stringify([{ ...primaryOcrItems[0], price: 17500 }]),
+            }
+          }
+          return { text: JSON.stringify(primaryOcrItems) }
+        },
+      },
+    }
+    const { reported, posted, publishFetch } = makeReportCapture()
+    const restoreAudit = scrubAuditEnv()
+    process.env.RUMAQ_OCR_AUDIT = 'all'
+    try {
+      const status = await Effect.runPromise(
+        runPipeline(
+          scopedOptions(stateDir, ['superindo', 'astro'], {
+            dryRun: false,
+            fetch: fetchMock,
+            ocrClient,
+            publishFetch,
+            ingestUrl: 'https://api.example.com/api/internal/ingest/prices',
+            ingestSecret: 's3cret',
+          })
+        )
+      )
+      // Two primary + two shadow calls — the shadow rides the SAME injected
+      // client but a DIFFERENT (second-rung) model, never the chain.
+      expect(ocrCalls).toBe(4)
+      const audit = status.stores['superindo']!.audit!
+      expect(audit.sampledPages).toBe(2)
+      expect(audit.nameAgreePct).toBe(100)
+      expect(audit.priceAgreePct).toBe(0)
+      expect(audit.originalAgreePct).toBe(100)
+      expect(audit.promoAgreePct).toBe(100)
+      expect(audit.disagreements).toHaveLength(2)
+      expect(audit.disagreements[0]).toMatchObject({
+        field: 'price',
+        primary: '17000',
+        shadow: '17500',
+      })
+      // The report copy carries the same object (strict schema in the
+      // capture accepted it — the no-drift proof).
+      expect(reported[0]!.perStore['superindo']!.audit).toEqual(audit)
+      // The payload carries the PRIMARY extraction only — the sanitized
+      // originalPrice rides, the shadow's misread price never does.
+      const item = posted[0]!.items.find((entry) => entry.name === 'Gula Pasir')!
+      expect(item.price).toBe(17000)
+      expect(item.originalPrice).toBe(25000)
+    } finally {
+      restoreAudit()
+    }
+  })
+
+  it('keeps the store green when the shadow model fails and reports no audit (issue #367)', async () => {
+    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const fetchMock = await twoFreshPagesFetch()
+    let ocrCalls = 0
+    const ocrClient: GeminiClient = {
+      models: {
+        generateContent: async (args) => {
+          ocrCalls++
+          if (args.model === 'gemini-3.7-flash') {
+            throw new Error('503 UNAVAILABLE')
+          }
+          return { text: JSON.stringify(primaryOcrItems) }
+        },
+      },
+    }
+    const { reported, publishFetch } = makeReportCapture()
+    const restoreAudit = scrubAuditEnv()
+    process.env.RUMAQ_OCR_AUDIT = 'all'
+    try {
+      const status = await Effect.runPromise(
+        runPipeline(
+          scopedOptions(stateDir, ['superindo', 'astro'], {
+            dryRun: false,
+            fetch: fetchMock,
+            ocrClient,
+            publishFetch,
+            ingestUrl: 'https://api.example.com/api/internal/ingest/prices',
+            ingestSecret: 's3cret',
+          })
+        )
+      )
+      // Two primary + two one-shot shadow attempts (no retries, no rung
+      // advancing — the primary chain never saw the 503), and the store's
+      // outcome is untouched.
+      expect(ocrCalls).toBe(4)
+      expect(status.stage).toBe('done')
+      expect(reported[0]!.status).toBe('success')
+      expect(reported[0]!.perStore['superindo']!.audit).toBeUndefined()
+      expect(reported[0]!.perStore['superindo']!.error).toBeUndefined()
+    } finally {
+      restoreAudit()
+    }
+  })
+
+  it('samples 1-in-N fresh pages when RUMAQ_OCR_AUDIT=sample:N (issue #367)', async () => {
+    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const fetchMock = await twoFreshPagesFetch()
+    let ocrCalls = 0
+    const ocrClient: GeminiClient = {
+      models: {
+        generateContent: async () => {
+          ocrCalls++
+          return { text: JSON.stringify(primaryOcrItems) }
+        },
+      },
+    }
+    const restoreAudit = scrubAuditEnv()
+    process.env.RUMAQ_OCR_AUDIT = 'sample:2'
+    try {
+      const status = await Effect.runPromise(
+        runPipeline(
+          scopedOptions(stateDir, ['superindo'], {
+            dryRun: true,
+            fetch: fetchMock,
+            ocrClient,
+          })
+        )
+      )
+      // Two fresh pages, page 0 sampled only (positional 1-in-2): 2 primary
+      // + 1 shadow call.
+      expect(ocrCalls).toBe(3)
+      expect(status.stores['superindo']!.audit!.sampledPages).toBe(1)
+    } finally {
+      restoreAudit()
+    }
+  })
+})

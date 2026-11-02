@@ -1,0 +1,29 @@
+{
+  "name": "rumaq-pipeline",
+  "version": "0.1.0",
+  "private": true,
+  "workspaces": [
+    "contract",
+    "groceries/*"
+  ],
+  "type": "module",
+  "scripts": {
+    "test": "vp test --project groceries-scraper",
+    "style": "vp check --fix",
+    "style:check": "vp check",
+    "deploy": "./scripts/deploy.sh"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.5",
+    "typescript": "5.9.3",
+    "vite-plus": "^1.4.0"
+  },
+  "overrides": {
+    "vite": "npm:@voidzero-dev/vite-plus-core@1.4.0"
+  },
+  "devEngines": {
+    "packageManager": "bun",
+    "runtime": "bun"
+  },
+  "packageManager": "bun@1.4.0"
+}
