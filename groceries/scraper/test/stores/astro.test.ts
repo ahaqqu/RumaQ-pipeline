@@ -76,8 +76,6 @@ describe('toCatalogItem', () => {
       unit: '5kg',
       price: 70840,
       promoLabels: ['Diskon 8%'],
-      validFrom: null,
-      validUntil: null,
       pageUrl: 'https://www.astronauts.id/c/x',
     })
   })

@@ -200,6 +200,26 @@ export function loadConfig(): ScraperConfig {
         maxPages: 40,
         proxyEnv: 'ALFAMART_PROXY_URL',
       },
+      {
+        // Tip Top (tiptop.co.id, issue #375 wave-2) — plain-fetch catalog
+        // store over the site's own promo product cards: the biweekly
+        // /promo-products/katalog and the weekly /promo-products/jsm share
+        // one server-rendered template whose cards carry the discounted
+        // price directly in the HTML (no OCR; period header rides parsePeriod
+        // → validFrom/validUntil). Card sample ≤ 12/period; the full catalog
+        // also ships as a per-period PDF (future brochure path if deeper
+        // coverage is ever needed). Zero anti-bot observed 2026-11-03, and
+        // the template is unchanged across the 2025-02 → 2026-11 Wayback
+        // snapshots; no original/strikethrough price exists in the observed
+        // grammar (see stores/tiptop.ts). maxPages caps the two promo pages.
+        slug: 'tip-top',
+        name: 'Tip Top',
+        kind: 'catalog',
+        strategy: 'plain',
+        region: 'jakarta',
+        website: 'https://www.tiptop.co.id/',
+        maxPages: 10,
+      },
     ],
   }
 }

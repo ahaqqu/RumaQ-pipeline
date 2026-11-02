@@ -73,8 +73,17 @@ describe('alfamart catalog E2E (issue #322)', () => {
         dryRun: false,
         fetch: async (url: string) =>
           // Indomaret rides its silent chain (see pipeline/stubs.ts); the
-          // other plain stores' listings serve empty pages.
-          serveIndomaret(url, () => new Response('<html><body></body></html>', { status: 200 }))!,
+          // other plain stores' listings serve empty pages. Tip Top's churn
+          // sentinel refuses a marker-less empty page, so its URLs serve the
+          // site's own dormant empty state (issue #375) — a warning, no items.
+          serveIndomaret(url, () =>
+            new Response(
+              url.includes('tiptop.co.id')
+                ? '<html><body><h3 class="search-result__main__head">Maaf, Belum ada promo untuk saat ini</h3></body></html>'
+                : '<html><body></body></html>',
+              { status: 200 }
+            )
+          )!,
         renderPdf: silentIndomaretRender,
         ocrClient: noOcr,
         publishFetch,

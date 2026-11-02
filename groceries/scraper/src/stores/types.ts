@@ -91,10 +91,24 @@ export interface CatalogItem {
   brand?: string | null
   unit?: string | null
   price: number
+  /**
+   * The source's original/strikethrough price, when the card shows one
+   * (issue #375): rides the same sanitize path as the OCR field — garbage
+   * never rejects the item, it degrades to null. No catalog source has shown
+   * one yet (Tip Top's cards carry a single price); the plumbing exists so a
+   * parser that sees one only maps the field.
+   */
+  originalPrice?: number | null
   /** Promo labels as separate strings; the payload builder joins them for display. */
   promoLabels?: string[] | null
-  validFrom?: string | null
-  validUntil?: string | null
+  /**
+   * The source's own validity text ("Periode 01-15 November 2026"), verbatim:
+   * the payload's parsePeriod turns it into the payload's validFrom/validUntil
+   * (issue #375 — Tip Top ships the period in its tab header). Replaces the
+   * never-read validFrom/validUntil placeholder fields this interface used to
+   * carry: the parsePeriod flow is the one canonical date path.
+   */
+  period?: string | null
   pageUrl?: string | null
 }
 
