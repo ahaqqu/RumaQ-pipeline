@@ -244,7 +244,13 @@ export function loadConfig(): ScraperConfig {
         // posts at ~6 requests/day. Proxy is expected on the VPS (X
         // hard-gates datacenter ranges) — unset HARIHARI_PROXY_URL is the
         // by-design needs-proxy skip (lotte pattern). maxPages caps the
-        // embed fetches AND the OCR-queued media pages.
+        // embed fetches AND the OCR-queued media pages (enforced clamp).
+        // Viability threshold (review A3): the guest window is ~5 tweets
+        // and the cadence is nightly, so the design covers a posting rate
+        // of up to ~5/day; the account's observed rate is ~2.5/day (owner
+        // ok 2026-11-03). Above ~5/day the gap warning fires nightly (true
+        // positives) and operation becomes routinely manual — the monitor
+        // makes that visible rather than the design silently degrading.
         slug: 'hari-hari',
         name: 'Hari-Hari',
         kind: 'hybrid',

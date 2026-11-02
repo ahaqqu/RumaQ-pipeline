@@ -15,9 +15,11 @@ import { Effect } from 'effect'
 import {
   compareStatusIds,
   createHariHariPlugin,
+  declaredPageCount,
   extractTweetJson,
   isAllowedMediaUrl,
   isCatalogCaption,
+  largeMediaUrl,
   mediaPagesFromTweet,
   parsePriceTweet,
   parseStatusIds,
@@ -118,6 +120,28 @@ describe('parsePriceTweet', () => {
     expect(parsePriceTweet('Promo PAS 21 Halaman 1 – 3 Periode 01 – 15 November 2026')).toBeNull()
     expect(parsePriceTweet('Yuk Belanja di HARI HARI Pasar Swalayan!')).toBeNull()
     expect(parsePriceTweet('Promo Tidak Ada Harga di sini')).toBeNull()
+  })
+})
+
+describe('declaredPageCount', () => {
+  it('parses the caption page range', () => {
+    expect(declaredPageCount('Promo PAS 21 Halaman 1 – 3 Periode 01 – 15 November 2026')).toBe(3)
+    expect(declaredPageCount('Promo PAS 21 Halaman 4 – 6 Periode')).toBe(3)
+    expect(declaredPageCount('halaman 2 berlaku')).toBeNull()
+    expect(declaredPageCount('Promo Kentang Granola Rp. 1.999/100g')).toBeNull()
+  })
+})
+
+describe('largeMediaUrl', () => {
+  it('appends the OCR-viable variant through URL (query-safe)', () => {
+    expect(largeMediaUrl('https://pbs.twimg.com/media/HV7viRqbkAAQlxe.jpg')).toBe(
+      'https://pbs.twimg.com/media/HV7viRqbkAAQlxe.jpg?format=jpg&name=large'
+    )
+    // A pre-parameterized URL is overridden, never doubled (review A6).
+    expect(largeMediaUrl('https://pbs.twimg.com/media/x.jpg?format=jpg&name=900x900')).toBe(
+      'https://pbs.twimg.com/media/x.jpg?format=jpg&name=large'
+    )
+    expect(largeMediaUrl('not a url')).toBeNull()
   })
 })
 
@@ -254,9 +278,70 @@ describe('hari-hari plugin', () => {
       },
     })
     const result = await Effect.runPromise(plugin.listHybrid(context))
-    expect(result).toEqual({ items: [], pages: [], window: null })
+    expect(result).toEqual({ items: [], pages: [], window: null, failedEmbedIds: [] })
     expect(embedFetches).toBe(0)
     expect(context.warnings[0]).toContain('blocked day')
+  })
+
+  it('clamps queued media pages at maxPages with a warning (review A4)', async () => {
+    const config = { ...storeBySlug(loadConfig(), 'hari-hari')!, maxPages: 3 }
+    const plugin = createHariHariPlugin(config)
+    const context = contextWith({})
+    const result = await Effect.runPromise(plugin.listHybrid(context))
+    // The two catalog tweets queue 6 pages; the cap keeps the newest 3.
+    expect(result.pages).toHaveLength(3)
+    expect(result.pages[0]!.filename).toBe('tweet-2116689427107811554-p1.jpg')
+    expect(context.warnings.some((warning) => warning.includes('clamped at maxPages'))).toBe(true)
+  })
+
+  it('warns when a catalog caption carries no eligible photos (review A5)', async () => {
+    const plugin = createHariHariPlugin(storeBySlug(loadConfig(), 'hari-hari')!)
+    const context = contextWith({
+      fetchHtml: (url) => {
+        const id = /id=(\d+)/.exec(url)![1]!
+        if (id === '2116689427107811554') {
+          // The "Halaman 1 – 3" tweet arrives with its photos stripped.
+          return JSON.stringify({
+            id_str: id,
+            text: 'Promo PAS 21 Halaman 1 – 3 Periode 01 – 15 November 2026',
+            mediaDetails: [],
+          })
+        }
+        return loadTweet(id)
+      },
+    })
+    const result = await Effect.runPromise(plugin.listHybrid(context))
+    expect(result.pages.some((page) => page.brochureUrl.endsWith('2116689427107811554'))).toBe(
+      false
+    )
+    expect(context.warnings.some((warning) => warning.includes('no eligible photos'))).toBe(true)
+  })
+
+  it('warns when fewer photos arrive than the caption declares (review A5)', async () => {
+    const plugin = createHariHariPlugin(storeBySlug(loadConfig(), 'hari-hari')!)
+    const context = contextWith({
+      fetchHtml: (url) => {
+        const id = /id=(\d+)/.exec(url)![1]!
+        if (id === '2116689427107811554') {
+          // "Halaman 1 – 3" declares 3 pages; one photo was dropped.
+          return JSON.stringify({
+            id_str: id,
+            text: 'Promo PAS 21 Halaman 1 – 3 Periode 01 – 15 November 2026',
+            mediaDetails: [
+              { type: 'photo', media_url_https: 'https://pbs.twimg.com/media/HV7viRqbkAAQlxe.jpg' },
+            ],
+          })
+        }
+        return loadTweet(id)
+      },
+    })
+    const result = await Effect.runPromise(plugin.listHybrid(context))
+    expect(
+      result.pages.filter((page) => page.brochureUrl.endsWith('2116689427107811554'))
+    ).toHaveLength(1)
+    expect(context.warnings.some((warning) => warning.includes('declares 3 pages but 1'))).toBe(
+      true
+    )
   })
 
   it('skips one failed embed with a warning, never failing the store', async () => {
