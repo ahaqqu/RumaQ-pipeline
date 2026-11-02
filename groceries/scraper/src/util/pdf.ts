@@ -71,16 +71,28 @@ export const PDF_RENDER_TIMEOUT_MS = 300_000
 export const PDF_MAX_OUTPUT_BYTES = 512 * 1024 * 1024
 
 /**
- * A rendered page whose PNG bytes exceed this threshold is re-rendered as
- * JPEG (RumaQ-pipeline issue #1) so the upload fits the backend's 10 MB
- * ingest cap (BROCHURE_MAX_BYTES) with headroom: the 2026-11-01 nightly's
- * photo-dense cover pages were 15.4–26.6 MB. Sized so only pages that
- * cannot possibly ride the cap as PNG pay the re-encode — every page at or
- * under it keeps the lossless PNG path. Byte-size trigger, never timing:
- * the same document always lands the same formats (novelty keys on the
- * rendered bytes' MD5).
+ * The backend's brochure ingest cap — the mirror of RumaQ's
+ * `BROCHURE_MAX_BYTES` (RumaQ backend/src/lib/brochures.ts; the backend owns
+ * the number, this constant pins the renderer's decision to it). Every page
+ * this renderer returns is at or under it: PNG pages via the re-encode
+ * trigger below, re-encoded pages via the post-swap check in
+ * `reencodePageAsJpeg` — a page that leaves this module cannot 413 the
+ * brochure PUT on size.
  */
-export const PAGE_REENCODE_THRESHOLD_BYTES = 9 * 1024 * 1024
+export const BROCHURE_UPLOAD_MAX_BYTES = 10 * 1024 * 1024
+
+/**
+ * A rendered page whose PNG bytes exceed this threshold is re-rendered as
+ * JPEG (RumaQ-pipeline issue #1): the 2026-11-01 nightly's photo-dense cover
+ * pages were 15.4–26.6 MB against the 10 MB cap. Sized 1 MB under
+ * BROCHURE_UPLOAD_MAX_BYTES for decision headroom: pages at or under it keep
+ * the lossless PNG path (comfortably inside the cap), pages over it
+ * re-encode even though some (9–10 MB) would barely fit — the JPEG is always
+ * far smaller, so the conservative direction costs one cheap single-page
+ * render. Byte-size trigger, never timing: the same document always lands
+ * the same formats (novelty keys on the rendered bytes' MD5).
+ */
+export const PAGE_REENCODE_THRESHOLD_BYTES = BROCHURE_UPLOAD_MAX_BYTES - 1024 * 1024
 
 /** Quality of the JPEG re-render — visually transparent for photo-dense flyer pages. */
 export const JPEG_REENCODE_QUALITY = 85
@@ -244,6 +256,94 @@ async function runPdftoppm(
 }
 
 /**
+ * The cumulative output-cap error, shared by the PNG read-back and the
+ * post-swap check so the wording has exactly one definition (only the
+ * trailing context differs).
+ */
+function outputCapError(
+  bin: string,
+  totalBytes: number,
+  maxOutputBytes: number,
+  context?: string
+): PdfRenderError {
+  return new PdfRenderError({
+    message:
+      `${bin} rendered ${totalBytes} bytes of page images — past the ` +
+      `${maxOutputBytes}-byte output cap; the document is likely pathological${context ?? ''}`,
+  })
+}
+
+/**
+ * Re-render one oversize page as JPEG q85 from the SAME on-disk PDF
+ * (`-f N -l N` single-page render) and swap its bytes/`format` in place
+ * (RumaQ-pipeline issue #1). Typed failures, never a silent ride on the
+ * oversize PNG: a non-zero re-render exit or timeout (runPdftoppm), a
+ * missing/empty output file, and — the upload cap — a JPEG whose bytes still
+ * exceed BROCHURE_UPLOAD_MAX_BYTES, which fails here at render time (a store
+ * red at render time beats a 413 red at upload time).
+ */
+async function reencodePageAsJpeg(
+  ctx: {
+    bin: string
+    dir: string
+    input: string
+    dpi: number
+    spawnFn: typeof spawn
+    timeoutMs: number
+  },
+  page: RenderedPage
+): Promise<void> {
+  const jpegPrefix = path.join(ctx.dir, 'page-jpeg')
+  await runPdftoppm(
+    ctx.bin,
+    [
+      '-jpeg',
+      '-jpegopt',
+      `quality=${JPEG_REENCODE_QUALITY}`,
+      '-r',
+      String(ctx.dpi),
+      '-f',
+      String(page.pageNo),
+      '-l',
+      String(page.pageNo),
+      ctx.input,
+      jpegPrefix,
+    ],
+    {
+      spawnFn: ctx.spawnFn,
+      timeoutMs: ctx.timeoutMs,
+      context: `JPEG re-render of page ${page.pageNo}`,
+    }
+  )
+  // pdftoppm zero-pads by the document's page count — match the number,
+  // never the literal name (`-f N -l N` produces exactly one file).
+  const produced = (await readdir(ctx.dir)).flatMap((name) => {
+    const match = JPEG_PAGE_FILE.exec(name)
+    return match && Number(match[1]) === page.pageNo ? [name] : []
+  })
+  if (produced.length === 0) {
+    throw new PdfRenderError({
+      message: `${ctx.bin} produced no JPEG re-render for page ${page.pageNo}`,
+    })
+  }
+  const jpeg = new Uint8Array(await readFile(path.join(ctx.dir, produced[0]!)))
+  if (jpeg.byteLength === 0) {
+    throw new PdfRenderError({
+      message: `${ctx.bin} produced an empty JPEG re-render for page ${page.pageNo}`,
+    })
+  }
+  if (jpeg.byteLength > BROCHURE_UPLOAD_MAX_BYTES) {
+    throw new PdfRenderError({
+      message:
+        `${ctx.bin}'s JPEG re-render of page ${page.pageNo} is ${jpeg.byteLength} bytes — still past ` +
+        `the ${BROCHURE_UPLOAD_MAX_BYTES}-byte brochure ingest cap; the document is likely pathological`,
+    })
+  }
+  page.bytes = jpeg
+  page.format = 'jpeg'
+}
+
+/**
  * The real renderer: writes the PDF to a temp dir, spawns
  * `pdftoppm -png -r {dpi} [-l maxPages]`, and reads the page files in page
  * order. The temp dir is removed whatever the outcome. Spawn ENOENT — the
@@ -259,7 +359,9 @@ async function runPdftoppm(
  * `format: 'jpeg'` — a page that cannot fit the upload cap as PNG must not
  * 413 the nightly when a q≈85 re-render rides it; the re-render runs under
  * the same budgets and its failure is typed (a store red at render time
- * beats a 413 red at upload time).
+ * beats a 413 red at upload time). The swapped JPEG is also checked against
+ * `BROCHURE_UPLOAD_MAX_BYTES` (the backend's ingest cap), so no page this
+ * function returns can 413 the brochure PUT on size.
  */
 export async function renderWithPdftoppm(
   pdf: Uint8Array,
@@ -304,11 +406,7 @@ export async function renderWithPdftoppm(
       const bytes = new Uint8Array(await readFile(path.join(dir, entry.name)))
       totalBytes += bytes.byteLength
       if (totalBytes > maxOutputBytes) {
-        throw new PdfRenderError({
-          message:
-            `${bin} rendered ${totalBytes} bytes of page images — past the ` +
-            `${maxOutputBytes}-byte output cap; the document is likely pathological`,
-        })
+        throw outputCapError(bin, totalBytes, maxOutputBytes)
       }
       pages.push({ pageNo: entry.pageNo, bytes, format: 'png' })
     }
@@ -319,56 +417,21 @@ export async function renderWithPdftoppm(
     // subprocess per oversized page keeps the budget per spawn.
     for (const page of pages) {
       if (page.bytes.byteLength <= reencodeThreshold) continue
-      const jpegPrefix = path.join(dir, 'page-jpeg')
-      await runPdftoppm(
-        bin,
-        [
-          '-jpeg',
-          '-jpegopt',
-          `quality=${JPEG_REENCODE_QUALITY}`,
-          '-r',
-          String(opts.dpi),
-          '-f',
-          String(page.pageNo),
-          '-l',
-          String(page.pageNo),
-          input,
-          jpegPrefix,
-        ],
-        { spawnFn, timeoutMs, context: `JPEG re-render of page ${page.pageNo}` }
-      )
-      // pdftoppm zero-pads by the document's page count — match the number,
-      // never the literal name. A missing/empty output is a typed error,
-      // never a silent ride on the oversize PNG.
-      const produced = (await readdir(dir)).flatMap((name) => {
-        const match = JPEG_PAGE_FILE.exec(name)
-        return match && Number(match[1]) === page.pageNo ? [name] : []
-      })
-      if (produced.length === 0) {
-        throw new PdfRenderError({
-          message: `${bin} produced no JPEG re-render for page ${page.pageNo}`,
-        })
-      }
-      const jpeg = new Uint8Array(await readFile(path.join(dir, produced[0]!)))
-      if (jpeg.byteLength === 0) {
-        throw new PdfRenderError({
-          message: `${bin} produced an empty JPEG re-render for page ${page.pageNo}`,
-        })
-      }
+      const pngBytes = page.bytes.byteLength
+      await reencodePageAsJpeg({ bin, dir, input, dpi: opts.dpi, spawnFn, timeoutMs }, page)
       // The swap usually shrinks the resident set (the JPEG replaces its
-      // PNG), but a pathological page could encode larger — the output cap
-      // stays the honest bound after the swap too, typed like the read-back.
-      totalBytes += jpeg.byteLength - page.bytes.byteLength
+      // PNG), but a pathological page could encode larger — the cumulative
+      // output cap stays the honest bound after the swap too (the per-page
+      // upload cap is enforced inside reencodePageAsJpeg).
+      totalBytes += page.bytes.byteLength - pngBytes
       if (totalBytes > maxOutputBytes) {
-        throw new PdfRenderError({
-          message:
-            `${bin} rendered ${totalBytes} bytes of page images — past the ` +
-            `${maxOutputBytes}-byte output cap; the document is likely pathological ` +
-            `(JPEG re-render of page ${page.pageNo})`,
-        })
+        throw outputCapError(
+          bin,
+          totalBytes,
+          maxOutputBytes,
+          ` (JPEG re-render of page ${page.pageNo})`
+        )
       }
-      page.bytes = jpeg
-      page.format = 'jpeg'
     }
     return pages
   } finally {

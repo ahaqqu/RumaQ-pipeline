@@ -19,6 +19,7 @@ import { Effect } from 'effect'
 import { PdfRenderError } from '../../src/fetch/errors.js'
 import { md5Hash } from '../../src/fetch/state.js'
 import {
+  BROCHURE_UPLOAD_MAX_BYTES,
   JPEG_REENCODE_QUALITY,
   PAGE_REENCODE_THRESHOLD_BYTES,
   PDF_DPI,
@@ -344,10 +345,12 @@ describe('renderWithPdftoppm — oversize page JPEG re-encode (RumaQ-pipeline #1
 
   it('ships the ratified budgets: 9MB trigger under the 10MB backend cap, q85', () => {
     // The backend's BROCHURE_MAX_BYTES is 10 * 1024 * 1024 (RumaQ
-    // backend/src/lib/brochures.ts) and stays unchanged — the trigger sits
-    // 1MB under it so only pages that cannot ride the cap as PNG re-encode.
-    expect(PAGE_REENCODE_THRESHOLD_BYTES).toBe(9 * 1024 * 1024)
-    expect(PAGE_REENCODE_THRESHOLD_BYTES).toBeLessThan(10 * 1024 * 1024)
+    // backend/src/lib/brochures.ts) and stays unchanged — the trigger is
+    // derived 1MB under it (decision headroom), and every page the renderer
+    // returns is checked against the cap (A1: no upload can 413 on size).
+    expect(BROCHURE_UPLOAD_MAX_BYTES).toBe(10 * 1024 * 1024)
+    expect(PAGE_REENCODE_THRESHOLD_BYTES).toBe(BROCHURE_UPLOAD_MAX_BYTES - 1024 * 1024)
+    expect(PAGE_REENCODE_THRESHOLD_BYTES).toBeLessThan(BROCHURE_UPLOAD_MAX_BYTES)
     expect(JPEG_REENCODE_QUALITY).toBe(85)
   })
 
@@ -511,4 +514,28 @@ describe('renderWithPdftoppm — oversize page JPEG re-encode (RumaQ-pipeline #1
     const error = exitError(exit) as PdfRenderError
     expect(error.message).toContain('produced no JPEG re-render for page 1')
   })
+
+  it('fails typed when the re-encoded JPEG still exceeds the backend upload cap', async () => {
+    // A1 (thermos, PR #2): a crafted noisy page can stay under the 512 MB
+    // output cap as PNG while its q85 JPEG passes the 10 MB ingest cap —
+    // that page must fail here, typed, at render time (a store red at
+    // render time beats a 413 red at upload time), so no page the renderer
+    // returns can 413 the brochure PUT on size.
+    const { spawnFn, spawns } = twoPhaseSpawn({
+      pngSizes: [26_614_624],
+      jpegSize: BROCHURE_UPLOAD_MAX_BYTES + 1,
+    })
+    const exit = await Effect.runPromiseExit(
+      Effect.tryPromise({
+        try: () => renderWithPdftoppm(loadFixturePdf(), { dpi: 150, spawnFn }),
+        catch: (cause) => cause as PdfRenderError,
+      })
+    )
+    expect(exit._tag).toBe('Failure')
+    const error = exitError(exit) as PdfRenderError
+    expect(error.message).toContain('still past')
+    expect(error.message).toContain(`${BROCHURE_UPLOAD_MAX_BYTES}-byte brochure ingest cap`)
+    expect(error.message).toContain('JPEG re-render of page 1')
+    expect(spawns).toHaveLength(2) // the full render + the one re-render
+  }, 30_000)
 })
