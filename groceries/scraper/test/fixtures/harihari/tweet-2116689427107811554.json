@@ -1,0 +1,12 @@
+{
+  "__typename": "Tweet",
+  "id_str": "2116689427107811554",
+  "created_at": "2026-11-01T00:31:00.000Z",
+  "text": "Promo PAS 21 Halaman 1 – 3 Periode  01 – 15 November 2026, Produk Fresh halaman 2 berlaku 01 – 07 November 2026, berlaku di seluruh cabang HARI HARI Pasar Swalayan, kunjungi cabang terdekat kami.",
+  "user": { "screen_name": "hariharips" },
+  "mediaDetails": [
+    { "type": "photo", "url": "https://pbs.twimg.com/media/HV7viRqbkAAQlxe.jpg", "media_url_https": "https://pbs.twimg.com/media/HV7viRqbkAAQlxe.jpg", "sizes": { "large": { "w": 1137, "h": 1600 } } },
+    { "type": "photo", "url": "https://pbs.twimg.com/media/HV7viRnagAA8FaH.jpg", "media_url_https": "https://pbs.twimg.com/media/HV7viRnagAA8FaH.jpg", "sizes": { "large": { "w": 1146, "h": 1600 } } },
+    { "type": "photo", "url": "https://pbs.twimg.com/media/HV7viR6acAAn8jn.jpg", "media_url_https": "https://pbs.twimg.com/media/HV7viR6acAAn8jn.jpg", "sizes": { "large": { "w": 1146, "h": 1600 } } }
+  ]
+}

@@ -1,0 +1,10 @@
+{
+  "__typename": "Tweet",
+  "id_str": "2116385592271597569",
+  "created_at": "2026-10-31T04:23:40.000Z",
+  "text": "Promo Ayam Broiler Utuh Rp. 4.090/100g, Periode 31 Oktober – 04 November 2026, Yuk Belanja. https://t.co/Y262lq2RsC",
+  "user": { "screen_name": "hariharips" },
+  "mediaDetails": [
+    { "type": "photo", "media_url_https": "https://pbs.twimg.com/media/HV6pqr789AAbrstw.jpg" }
+  ]
+}

@@ -1,0 +1,373 @@
+// Hari-Hari hybrid plugin tests (issue #375) — status-id extraction from the
+// guest profile DOM, the syndication token formula, price-tweet parsing, and
+// the media→OCR / text→catalog split. Fixtures mirror the live probes of
+// 2026-11-03 (profile.html is the real 148 KB guest page trimmed to the DOM
+// the parser reads; the tweet-*.json files mirror the embed endpoint's
+// probed shape).
+
+import { readFileSync } from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+import { describe, expect, it } from 'vite-plus/test'
+import { Effect } from 'effect'
+
+import {
+  compareStatusIds,
+  createHariHariPlugin,
+  declaredPageCount,
+  extractTweetJson,
+  isAllowedMediaUrl,
+  isCatalogCaption,
+  largeMediaUrl,
+  mediaPagesFromTweet,
+  parsePriceTweet,
+  parseStatusIds,
+  PROFILE_URL,
+  priceTweetToCatalogItem,
+  tweetResultToken,
+  tweetResultUrl,
+  type TweetResult,
+} from '../../src/stores/harihari.js'
+import { loadConfig, storeBySlug } from '../../src/config.js'
+import { fullFetchContext } from '../helpers.js'
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url))
+
+function loadFixture(name: string): string {
+  return readFileSync(path.join(__dirname, '../fixtures/harihari', name), 'utf8')
+}
+
+function loadTweet(id: string): string {
+  return loadFixture(`tweet-${id}.json`)
+}
+
+describe('compareStatusIds', () => {
+  it('orders snowflakes without BigInt: length first, then lexicographic', () => {
+    // 19-digit vs 18-digit: the 19-digit snowflake is newer.
+    expect(compareStatusIds('2116689427107811554', '116689427107811554')).toBeGreaterThan(0)
+    // Same length: decimal lexicographic order is numeric order.
+    expect(compareStatusIds('2116689427107811554', '2116689427107811553')).toBeGreaterThan(0)
+    expect(compareStatusIds('2116689427107811554', '2116689427107811554')).toBe(0)
+  })
+})
+
+describe('tweetResultToken', () => {
+  it('reproduces the verified token for a live id', () => {
+    // Probed 2026-11-03: this id+token pair returned HTTP 200 with the full
+    // embed JSON from cdn.syndication.twimg.com.
+    expect(tweetResultToken('2116689427107811554')).toBe('54prxmwz6gf')
+  })
+
+  it('strips 0 and . characters from the base36 form', () => {
+    const raw = ((Number('2116689427107811554') / 1e15) * Math.PI).toString(36)
+    expect(raw).toMatch(/[0.]/)
+    expect(tweetResultToken('2116689427107811554')).not.toMatch(/[0.]/)
+  })
+
+  it('builds the embed URL', () => {
+    expect(tweetResultUrl('2116689427107811554')).toBe(
+      'https://cdn.syndication.twimg.com/tweet-result?id=2116689427107811554&token=54prxmwz6gf'
+    )
+  })
+})
+
+describe('parseStatusIds', () => {
+  it('dedupes the guest page DOM copies and folds in photo deep links, newest first', () => {
+    const ids = parseStatusIds(loadFixture('profile.html'))
+    expect(ids).toHaveLength(5)
+    expect(ids[0]).toBe('2116689427107811554')
+    expect(ids[ids.length - 1]).toBe('2116385503817920753')
+    expect(ids).toEqual([...ids].sort((a, b) => compareStatusIds(b, a)))
+  })
+
+  it('finds no ids on the login wall', () => {
+    expect(parseStatusIds(loadFixture('login-wall.html'))).toEqual([])
+  })
+})
+
+describe('isCatalogCaption', () => {
+  it('detects the page-range marker decisively, case-insensitively', () => {
+    expect(isCatalogCaption('Promo PAS 21 Halaman 1 – 3 Periode 01 – 15 November 2026')).toBe(true)
+    expect(isCatalogCaption('Produk Fresh halaman 2 berlaku 01 – 07 November 2026')).toBe(true)
+    expect(isCatalogCaption('Promo Kentang Granola Rp. 1.999/100g, Periode 31 Oktober')).toBe(false)
+  })
+})
+
+describe('parsePriceTweet', () => {
+  it('parses the observed per-product tweet shape', () => {
+    const tweet = parsePriceTweet(
+      'Promo Kentang Granola Rp. 1.999/100g, Periode 31 Oktober – 06 November 2026, Yuk Belanja. https://t.co/N59NpDYjhe'
+    )
+    expect(tweet).toEqual({
+      name: 'Kentang Granola',
+      price: 1999,
+      unit: '100g',
+      period: '31 Oktober – 06 November 2026',
+    })
+  })
+
+  it('parses a tweet without a unit or period clause', () => {
+    expect(parsePriceTweet('Promo Kopi Sachet Rp. 12.500')).toEqual({
+      name: 'Kopi Sachet',
+      price: 12500,
+      unit: null,
+      period: null,
+    })
+  })
+
+  it('returns null for catalog captions and non-price chatter', () => {
+    expect(parsePriceTweet('Promo PAS 21 Halaman 1 – 3 Periode 01 – 15 November 2026')).toBeNull()
+    expect(parsePriceTweet('Yuk Belanja di HARI HARI Pasar Swalayan!')).toBeNull()
+    expect(parsePriceTweet('Promo Tidak Ada Harga di sini')).toBeNull()
+  })
+})
+
+describe('declaredPageCount', () => {
+  it('parses the caption page range', () => {
+    expect(declaredPageCount('Promo PAS 21 Halaman 1 – 3 Periode 01 – 15 November 2026')).toBe(3)
+    expect(declaredPageCount('Promo PAS 21 Halaman 4 – 6 Periode')).toBe(3)
+    expect(declaredPageCount('halaman 2 berlaku')).toBeNull()
+    expect(declaredPageCount('Promo Kentang Granola Rp. 1.999/100g')).toBeNull()
+  })
+})
+
+describe('largeMediaUrl', () => {
+  it('appends the OCR-viable variant through URL (query-safe)', () => {
+    expect(largeMediaUrl('https://pbs.twimg.com/media/HV7viRqbkAAQlxe.jpg')).toBe(
+      'https://pbs.twimg.com/media/HV7viRqbkAAQlxe.jpg?format=jpg&name=large'
+    )
+    // A pre-parameterized URL is overridden, never doubled (review A6).
+    expect(largeMediaUrl('https://pbs.twimg.com/media/x.jpg?format=jpg&name=900x900')).toBe(
+      'https://pbs.twimg.com/media/x.jpg?format=jpg&name=large'
+    )
+    expect(largeMediaUrl('not a url')).toBeNull()
+  })
+})
+
+describe('extractTweetJson', () => {
+  it('parses the raw syndication body', () => {
+    const tweet = extractTweetJson(loadTweet('2116385503817920753'))
+    expect(tweet!.id_str).toBe('2116385503817920753')
+  })
+
+  it('parses the browser-tier pre-wrapped body', () => {
+    const wrapped = `<html><head></head><body><pre style="word-wrap: break-word">${loadTweet('2116385503817920753')}</pre></body></html>`
+    expect(extractTweetJson(wrapped)!.id_str).toBe('2116385503817920753')
+  })
+
+  it('returns null for garbage and empty content', () => {
+    expect(extractTweetJson('')).toBeNull()
+    expect(extractTweetJson('<html><body>challenge page</body></html>')).toBeNull()
+    expect(extractTweetJson('{broken json')).toBeNull()
+  })
+})
+
+describe('mediaPagesFromTweet', () => {
+  const tweet = JSON.parse(loadTweet('2116689427107811554')) as TweetResult
+
+  it('maps every photo to an OCR-viable page with the tweet as deep link', () => {
+    const pages = mediaPagesFromTweet(tweet, '2116689427107811554')
+    expect(pages).toHaveLength(3)
+    expect(pages[0]).toEqual({
+      imageUrl: 'https://pbs.twimg.com/media/HV7viRqbkAAQlxe.jpg?format=jpg&name=large',
+      brochureUrl: 'https://x.com/hariharips/status/2116689427107811554',
+      filename: 'tweet-2116689427107811554-p1.jpg',
+    })
+  })
+
+  it('drops off-host media instead of downloading it', () => {
+    const hostile: TweetResult = {
+      id_str: '1',
+      text: 'x',
+      mediaDetails: [
+        { type: 'photo', media_url_https: 'https://evil.example/media/HACK.jpg' },
+        { type: 'video', media_url_https: 'https://pbs.twimg.com/media/VIDEO.mp4' },
+        { type: 'photo', media_url_https: 'not a url' },
+      ],
+    }
+    expect(mediaPagesFromTweet(hostile, '1')).toEqual([])
+  })
+})
+
+describe('isAllowedMediaUrl', () => {
+  it('allows the X photo CDN only', () => {
+    expect(isAllowedMediaUrl('https://pbs.twimg.com/media/HV7viRqbkAAQlxe.jpg')).toBe(true)
+    expect(isAllowedMediaUrl('https://pbs.twimg.com.evil.com/media/x.jpg')).toBe(false)
+    expect(isAllowedMediaUrl('https://x.com/media/x.jpg')).toBe(false)
+    expect(isAllowedMediaUrl('not a url')).toBe(false)
+  })
+})
+
+describe('priceTweetToCatalogItem', () => {
+  it('maps the price tweet onto the catalog item with the tweet deep link', () => {
+    const tweet = parsePriceTweet(
+      'Promo Ayam Broiler Utuh Rp. 4.090/100g, Periode 31 Oktober – 04 November 2026, Yuk Belanja.'
+    )!
+    expect(priceTweetToCatalogItem(tweet, '2116385592271597569')).toEqual({
+      name: 'Ayam Broiler Utuh',
+      brand: null,
+      unit: '100g',
+      price: 4090,
+      pageUrl: 'https://x.com/hariharips/status/2116385592271597569',
+      period: '31 Oktober – 04 November 2026',
+    })
+  })
+})
+
+describe('hari-hari plugin', () => {
+  function contextWith(overrides: {
+    fetchRendered?: (url: string) => string
+    fetchHtml?: (url: string) => string
+  }) {
+    return fullFetchContext({
+      runStartedAt: '2026-11-03T00:00:00Z',
+      fetchRendered: (url) =>
+        overrides.fetchRendered
+          ? Effect.sync(() => overrides.fetchRendered!(url))
+          : Effect.sync(() => {
+              expect(url).toBe(PROFILE_URL)
+              return loadFixture('profile.html')
+            }),
+      fetchHtml: (url) =>
+        overrides.fetchHtml
+          ? Effect.sync(() => overrides.fetchHtml!(url))
+          : Effect.sync(() => {
+              const id = /id=(\d+)/.exec(url)![1]!
+              return loadTweet(id)
+            }),
+    })
+  }
+
+  it('splits the window into price items and OCR pages in one profile fetch', async () => {
+    const plugin = createHariHariPlugin(storeBySlug(loadConfig(), 'hari-hari')!)
+    const fetched: string[] = []
+    const context = contextWith({
+      fetchHtml: (url) => {
+        fetched.push(url)
+        const id = /id=(\d+)/.exec(url)![1]!
+        return loadTweet(id)
+      },
+    })
+    const result = await Effect.runPromise(plugin.listHybrid(context))
+    // One profile fetch + one embed per window tweet.
+    expect(fetched).toHaveLength(5)
+    expect(result.window).toHaveLength(5)
+    // 3 price tweets ride the plain-text price path.
+    // Newest tweet first — the window is snowflake-desc.
+    expect(result.items.map((item) => item.name)).toEqual([
+      'Ayam Broiler Utuh',
+      'Tomat Bandung',
+      'Kentang Granola',
+    ])
+    expect(result.items[0]).toMatchObject({ price: 4090, unit: '100g' })
+    // 2 catalog tweets ride the OCR path with 3 photos each.
+    expect(result.pages).toHaveLength(6)
+    // Newest catalog tweet (PAS 1-3) queues its photos first.
+    expect(result.pages[0]!.filename).toBe('tweet-2116689427107811554-p1.jpg')
+  })
+
+  it('treats a zero-id profile as a blocked day (window null, nothing fetched further)', async () => {
+    const plugin = createHariHariPlugin(storeBySlug(loadConfig(), 'hari-hari')!)
+    let embedFetches = 0
+    const context = contextWith({
+      fetchRendered: () => loadFixture('login-wall.html'),
+      fetchHtml: () => {
+        embedFetches++
+        return '{}'
+      },
+    })
+    const result = await Effect.runPromise(plugin.listHybrid(context))
+    expect(result).toEqual({ items: [], pages: [], window: null, failedEmbedIds: [] })
+    expect(embedFetches).toBe(0)
+    expect(context.warnings[0]).toContain('blocked day')
+  })
+
+  it('clamps queued media pages at maxPages with a warning (review A4)', async () => {
+    const config = { ...storeBySlug(loadConfig(), 'hari-hari')!, maxPages: 3 }
+    const plugin = createHariHariPlugin(config)
+    const context = contextWith({})
+    const result = await Effect.runPromise(plugin.listHybrid(context))
+    // The two catalog tweets queue 6 pages; the cap keeps the newest 3.
+    expect(result.pages).toHaveLength(3)
+    expect(result.pages[0]!.filename).toBe('tweet-2116689427107811554-p1.jpg')
+    expect(context.warnings.some((warning) => warning.includes('clamped at maxPages'))).toBe(true)
+  })
+
+  it('warns when a catalog caption carries no eligible photos (review A5)', async () => {
+    const plugin = createHariHariPlugin(storeBySlug(loadConfig(), 'hari-hari')!)
+    const context = contextWith({
+      fetchHtml: (url) => {
+        const id = /id=(\d+)/.exec(url)![1]!
+        if (id === '2116689427107811554') {
+          // The "Halaman 1 – 3" tweet arrives with its photos stripped.
+          return JSON.stringify({
+            id_str: id,
+            text: 'Promo PAS 21 Halaman 1 – 3 Periode 01 – 15 November 2026',
+            mediaDetails: [],
+          })
+        }
+        return loadTweet(id)
+      },
+    })
+    const result = await Effect.runPromise(plugin.listHybrid(context))
+    expect(result.pages.some((page) => page.brochureUrl.endsWith('2116689427107811554'))).toBe(
+      false
+    )
+    expect(context.warnings.some((warning) => warning.includes('no eligible photos'))).toBe(true)
+  })
+
+  it('warns when fewer photos arrive than the caption declares (review A5)', async () => {
+    const plugin = createHariHariPlugin(storeBySlug(loadConfig(), 'hari-hari')!)
+    const context = contextWith({
+      fetchHtml: (url) => {
+        const id = /id=(\d+)/.exec(url)![1]!
+        if (id === '2116689427107811554') {
+          // "Halaman 1 – 3" declares 3 pages; one photo was dropped.
+          return JSON.stringify({
+            id_str: id,
+            text: 'Promo PAS 21 Halaman 1 – 3 Periode 01 – 15 November 2026',
+            mediaDetails: [
+              { type: 'photo', media_url_https: 'https://pbs.twimg.com/media/HV7viRqbkAAQlxe.jpg' },
+            ],
+          })
+        }
+        return loadTweet(id)
+      },
+    })
+    const result = await Effect.runPromise(plugin.listHybrid(context))
+    expect(
+      result.pages.filter((page) => page.brochureUrl.endsWith('2116689427107811554'))
+    ).toHaveLength(1)
+    expect(context.warnings.some((warning) => warning.includes('declares 3 pages but 1'))).toBe(
+      true
+    )
+  })
+
+  it('skips one failed embed with a warning, never failing the store', async () => {
+    const plugin = createHariHariPlugin(storeBySlug(loadConfig(), 'hari-hari')!)
+    const context = contextWith({
+      fetchHtml: (url) => {
+        const id = /id=(\d+)/.exec(url)![1]!
+        if (id === '2116385554065702969') throw new Error('404 deleted tweet')
+        return loadTweet(id)
+      },
+    })
+    // fetchHtml failures must surface as typed errors — the context helper's
+    // throw would defect, so serve a failing Effect instead.
+    const effect = plugin.listHybrid({
+      ...context,
+      fetchHtml: (url) => {
+        const id = /id=(\d+)/.exec(url)![1]!
+        if (id === '2116385554065702969')
+          return Effect.fail({ _tag: 'FetchHttpStatus', status: 404 } as never)
+        return Effect.succeed(loadTweet(id))
+      },
+    })
+    const result = await Effect.runPromise(effect)
+    expect(result.window).toHaveLength(5)
+    // The deleted tweet's price item is gone; the other two publish.
+    expect(result.items).toHaveLength(2)
+    expect(context.warnings[0]).toContain('2116385554065702969')
+  })
+})

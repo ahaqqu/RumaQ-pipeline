@@ -45,6 +45,10 @@ const PROMPTS: Record<string, string> = {
   'lotte-mart': `Extract all product promotions from this Lotte Mart supermarket brochure image.\n\n${PROMPT_BODY}`,
   hypermart: `Extract all product promotions from this Hypermart supermarket brochure image.\n\n${PROMPT_BODY}`,
   indomaret: `Extract all product promotions from this Indomaret supermarket brochure image.\n\n${PROMPT_BODY}`,
+  // Hari-Hari's OCR half (issue #375): its media pages are the store's own
+  // PAS catalog page scans off the official X account — the same brochure
+  // semantics as every other store's pages.
+  'hari-hari': `Extract all product promotions from this Hari Hari supermarket brochure image.\n\n${PROMPT_BODY}`,
 }
 
 export function getPrompt(storeSlug: string): string {
