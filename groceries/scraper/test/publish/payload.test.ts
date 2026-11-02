@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vite-plus/test'
 import * as v from 'valibot'
 
 import { loadConfig, storeBySlug } from '../../src/config.js'
-import { validateProduct, type RawOcrItem } from '../../src/ocr/parse.js'
+import { validateProduct, type RawOcrItem, type ValidatedProduct } from '../../src/ocr/parse.js'
 import {
   assertPayloadValid,
   buildPayload,
@@ -325,6 +325,57 @@ describe('buildPayload — sourceUrl (issue #380)', () => {
       scrapedAt: '2026-10-24T23:00:05Z',
     })
     expect(payload.items[0]!.sourceUrl).toBeNull()
+    expect(() => assertPayloadValid(payload)).not.toThrow()
+  })
+})
+
+describe('buildPayload — taxonomy (issue #373)', () => {
+  const config = loadConfig()
+  const superindo = storeBySlug(config, 'superindo')!
+
+  const product = validateProduct(
+    {
+      name: 'Minyak Goreng Bimoli',
+      brand: 'Bimoli',
+      unit: '1 L',
+      price: 21500,
+      promo: null,
+      period: null,
+    },
+    'promo_abc.jpg'
+  )[0]!
+
+  const build = (categories?: Map<ValidatedProduct, { category: string; taxoVersion: string }>) =>
+    buildPayload({
+      stores: [superindo],
+      images: [{ storeSlug: 'superindo', brochureUrl: 'https://x/', products: [product] }],
+      scrapedAt: '2026-10-24T23:00:05Z',
+      categories,
+    })
+
+  it('gate off/shadow (no categories map): the payload is byte-identical to the pre-classifier shape', () => {
+    // The golden serialization: no `taxoVersion` KEY at all (omitted, never
+    // null) and category null — the byte-identical pin for RUMAQ_CATEGORY
+    // unset. Any new unconditional field breaks this on purpose: taxonomy
+    // fields may only ride in gate=on.
+    expect(JSON.stringify(build().items[0])).toBe(
+      '{"productKey":"minyak-goreng-bimoli--bimoli--1-l","name":"Minyak Goreng Bimoli","brand":"Bimoli","unit":"1 L","category":null,"storeSlug":"superindo","price":21500,"originalPrice":null,"effectiveUnitPrice":null,"unitQty":1000,"unitQtyUnit":"ml","unitPrice":21500,"promoType":null,"promoLabel":null,"validFrom":null,"validUntil":null,"observedDate":"2026-10-24","matchMethod":"solo","matchConfidence":1,"brochureUrl":"https://x/","sourceUrl":null}'
+    )
+  })
+
+  it('gate on: the classified category + taxoVersion ride the item and still validate', () => {
+    const payload = build(new Map([[product, { category: 'minyak-goreng', taxoVersion: 'v0.2' }]]))
+    const item = payload.items[0]!
+    expect(item.category).toBe('minyak-goreng')
+    expect(item.taxoVersion).toBe('v0.2')
+    expect(() => assertPayloadValid(payload)).not.toThrow()
+  })
+
+  it('gate on with an unclassified product: category null, no taxoVersion key', () => {
+    const payload = build(new Map())
+    const item = payload.items[0]!
+    expect(item.category).toBeNull()
+    expect(JSON.stringify(item)).not.toContain('taxoVersion')
     expect(() => assertPayloadValid(payload)).not.toThrow()
   })
 })

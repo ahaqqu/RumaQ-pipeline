@@ -75,6 +75,10 @@ export interface ImageProducts {
  * normalization (unitQty/unitQtyUnit/unitPrice, issue #368 phase A) rides
  * the validated item: derived here from the listed price via the pure unit
  * parser, null when not normalizable — never a validation failure.
+ * Taxonomy (issue #373): with RUMAQ_CATEGORY=on the classified names ride as
+ * category + taxoVersion; shadow/off pass no `categories` map and the payload
+ * is byte-identical to the pre-classifier shape (category stays null and the
+ * taxoVersion key is omitted entirely, not null).
  */
 export function buildPayload(input: {
   stores: StoreConfig[]
@@ -82,6 +86,8 @@ export function buildPayload(input: {
   scrapedAt: string
   /** Matcher outcome per product object (identity-keyed). */
   outcomes?: Map<ValidatedProduct, MatchOutcome>
+  /** Classification per product object (identity-keyed, gate=on only). */
+  categories?: Map<ValidatedProduct, { category: string; taxoVersion: string }>
 }): IngestPayload {
   const items: IngestItem[] = []
   for (const image of input.images) {
@@ -94,13 +100,14 @@ export function buildPayload(input: {
       const promo = parsePromo(product.promo, product.price)
       const outcome = input.outcomes?.get(product)
       const parsedUnit = parseUnit(product.unit, product.name)
+      const taxonomy = input.categories?.get(product)
       items.push({
         productKey:
           outcome?.productKey ?? makeProductKey(product.name, product.brand, product.unit),
         name: product.name,
         brand: product.brand ?? null,
         unit: product.unit ?? null,
-        category: null,
+        category: taxonomy?.category ?? null,
         storeSlug: image.storeSlug,
         price: product.price,
         // Issue #367: the sanitized strikethrough/original price rides the
@@ -126,6 +133,10 @@ export function buildPayload(input: {
         // image and the retailer page. Null (not undefined) per the payload
         // convention — explicit nulls for absent values.
         sourceUrl: image.sourceUrl ?? null,
+        // Issue #373: rides ONLY in gate=on (conditional spread — the
+        // off/shadow payload must stay byte-identical to the pre-classifier
+        // shape, so the key is omitted, never null).
+        ...(taxonomy ? { taxoVersion: taxonomy.taxoVersion } : {}),
       })
     }
   }
