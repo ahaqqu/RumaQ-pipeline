@@ -235,8 +235,6 @@ export function toCatalogItem(product: AstroProduct, pageUrl: string): CatalogIt
         : null,
     price,
     promoLabels: promoParts.length > 0 ? promoParts : null,
-    validFrom: null,
-    validUntil: null,
     pageUrl,
   }
 }

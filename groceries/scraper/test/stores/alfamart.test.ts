@@ -137,8 +137,6 @@ describe('toCatalogItem', () => {
       unit: null,
       price: 43700,
       promoLabels: ['Diskon 5%'],
-      validFrom: null,
-      validUntil: null,
       pageUrl: campaignUrl,
     })
   })

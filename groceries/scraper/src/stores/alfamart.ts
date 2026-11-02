@@ -222,8 +222,6 @@ export function toCatalogItem(card: AlfamartCard, campaignUrl: string): CatalogI
     // parsePromo's /diskon\s+(\d+)\s*%/ pattern claims discount_pct with
     // zero new parser code (design-arch §1.3).
     promoLabels: card.discountPct !== null ? [`Diskon ${card.discountPct}%`] : null,
-    validFrom: null,
-    validUntil: null,
     // The CAMPAIGN URL is the deep link: one campaign = one outbox batch
     // keyed by page; per-product /p/ deep links need a CatalogItem contract
     // extension — deferred (PM §6.4).

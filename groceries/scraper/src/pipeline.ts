@@ -498,12 +498,18 @@ function catalogItemToRaw(item: CatalogItem): RawOcrItem {
     brand: item.brand,
     unit: item.unit,
     price: item.price,
+    // Issue #375: a catalog source's original/strikethrough price rides the
+    // same sanitize path as the OCR field (null when the card shows none —
+    // no catalog source has yet).
+    originalPrice: item.originalPrice ?? null,
     // Issue #363: a catalog price comes from the site's rendered card text,
     // not OCR, so the OCR misread bounds (the 1M cap) must not apply — only
     // the parse-level gates stay shared.
     priceFromDom: true,
     promo: item.promoLabels ?? null,
-    period: null,
+    // Issue #375 (Tip Top): the source's own period text rides the payload's
+    // parsePeriod — the same flow an OCR item's period takes.
+    period: item.period ?? null,
   }
 }
 

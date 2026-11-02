@@ -1531,6 +1531,53 @@ describe('runPipeline', () => {
     for (const item of astroItems) expect(item.price).toBe(2000000)
   })
 
+  it('turns the Tip Top period header into validFrom/validUntil on the payload (issue #375)', async () => {
+    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    // The katalog fixture's "Periode 01-15 November 2026" header rides every
+    // item as CatalogItem.period; the payload's parsePeriod turns it into the
+    // ISO pair. The dormant jsm page warns and contributes nothing — a
+    // Tuesday fetch of the weekly Fri-Sun page is the expected shape.
+    const katalogHtml = await readFile(path.join(__dirname, 'fixtures/tiptop/katalog.html'), 'utf8')
+    const jsmActiveHtml = await readFile(
+      path.join(__dirname, 'fixtures/tiptop/jsm-active.html'),
+      'utf8'
+    )
+    const fetchMock = async (url: string): Promise<Response> => {
+      if (url === 'https://www.tiptop.co.id/promo-products/katalog') {
+        return new Response(katalogHtml, { status: 200 })
+      }
+      if (url === 'https://www.tiptop.co.id/promo-products/jsm') {
+        return new Response(jsmActiveHtml, { status: 200 })
+      }
+      return new Response('<html><body></body></html>', { status: 200 })
+    }
+    const status = await Effect.runPromise(
+      runPipeline(scopedOptions(stateDir, ['tip-top'], { dryRun: true, fetch: fetchMock }))
+    )
+    const entry = status.stores['tip-top']!
+    expect(entry.itemsExtracted).toBe(4)
+    expect(entry.warnings).toBeUndefined()
+    const payload: IngestPayload = JSON.parse(
+      await readFile(path.join(stateDir, 'payload-2026-10-24T23-00-05-000Z.json'), 'utf8')
+    )
+    const tipTopItems = payload.items.filter((item) => item.storeSlug === 'tip-top')
+    expect(tipTopItems).toHaveLength(4)
+    // Same-month range: the full ISO pair through parsePeriod's range regex.
+    for (const item of tipTopItems.filter((item) => item.sourceUrl!.endsWith('/katalog'))) {
+      expect(item.validFrom).toBe('2026-11-01')
+      expect(item.validUntil).toBe('2026-11-15')
+      expect(item.brochureUrl).toBe('https://www.tiptop.co.id/promo-products/katalog')
+      expect(item.sourceUrl).toBe('https://www.tiptop.co.id/promo-products/katalog')
+    }
+    // Cross-month range ("Periode 30 Okt - 01 Nov 2026"): falls through to
+    // parsePeriod's bare-single-date fallback — an until-only pair, whose
+    // until date is the true end of the JSM window. Pinned, not incidental.
+    const jsmItems = tipTopItems.filter((item) => item.sourceUrl!.endsWith('/jsm'))
+    expect(jsmItems).toHaveLength(1)
+    expect(jsmItems[0]!.validFrom).toBeNull()
+    expect(jsmItems[0]!.validUntil).toBe('2026-11-01')
+  })
+
   it('carries catalog-path rejects with the campaign URL as source (issue #362)', async () => {
     const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
     const pageUrl = 'https://www.astronauts.id/c/kebutuhan-pokok-2721/beras-lokal-5858'
