@@ -110,6 +110,61 @@ export function saveState(state: ScraperState, stateFile: string): Effect.Effect
 }
 
 /**
+ * The X-source policy state (issue #375, Hari-Hari) — a dedicated file next
+ * to the store's novelty state.json (`<stateDir>/<slug>/x-state.json`), so
+ * the novelty machinery and the platform-spend gate never share bytes.
+ * Ids are decimal STRINGS: snowflakes (e.g. 2116689427107811554) exceed
+ * Number.MAX_SAFE_INTEGER, and the compare lives in
+ * stores/harihari.ts (compareStatusIds) — length, then lexicographic.
+ */
+export interface XRunState {
+  /** UTC date (scrapedAt prefix) of the last profile-fetch ATTEMPT. */
+  lastFetchDate: string | null
+  /** Last-seen max status id — the watermark the gap detector compares against. */
+  watermark: string | null
+  /** Oldest id in the last successful window (observability for the gap). */
+  oldestWindowId: string | null
+}
+
+const FRESH_X_STATE: XRunState = { lastFetchDate: null, watermark: null, oldestWindowId: null }
+
+export function loadXState(stateFile: string): Effect.Effect<XRunState, StateIo> {
+  return io('read', stateFile, async () => {
+    let parsed: Partial<XRunState> | undefined
+    try {
+      parsed = JSON.parse(await readFile(stateFile, 'utf8')) as Partial<XRunState>
+    } catch (cause) {
+      // Corrupt JSON starts fresh (one re-spent X fetch day) instead of
+      // bricking the nightly — same recovery contract as loadState above.
+      if ((cause as NodeJS.ErrnoException)?.code) throw cause
+      return FRESH_X_STATE
+    }
+    return {
+      lastFetchDate: typeof parsed?.lastFetchDate === 'string' ? parsed.lastFetchDate : null,
+      watermark: typeof parsed?.watermark === 'string' ? parsed.watermark : null,
+      oldestWindowId: typeof parsed?.oldestWindowId === 'string' ? parsed.oldestWindowId : null,
+    }
+  }).pipe(
+    Effect.catchIf(
+      (error) => (error.cause as NodeJS.ErrnoException)?.code === 'ENOENT',
+      () => Effect.succeed<XRunState>({ ...FRESH_X_STATE })
+    )
+  )
+}
+
+export function saveXState(state: XRunState, stateFile: string): Effect.Effect<void, StateIo> {
+  return io('ensure-dir', path.dirname(stateFile), () =>
+    mkdir(path.dirname(stateFile), { recursive: true })
+  ).pipe(
+    Effect.flatMap(() =>
+      io('write', stateFile, () =>
+        writeFileAtomic(stateFile, JSON.stringify(state, null, 2) + '\n')
+      )
+    )
+  )
+}
+
+/**
  * Extract a safe filename from a URL — or accept a bare filename outright
  * (issue #322: Indomaret's rendered pages arrive named, not URL-addressed).
  * Adds an MD5 prefix so the same basename with different content never

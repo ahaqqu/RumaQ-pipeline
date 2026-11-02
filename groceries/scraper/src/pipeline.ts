@@ -10,7 +10,7 @@ import path from 'node:path'
 
 import { Data, Effect } from 'effect'
 
-import { loadConfig, storeProxyUrl, type ScraperConfig } from './config.js'
+import { loadConfig, storeProxyUrl, type ScraperConfig, type StoreConfig } from './config.js'
 import {
   loadCatalog,
   loadEmbeddingCache,
@@ -29,15 +29,17 @@ import {
 import {
   classifyImages,
   loadState,
+  loadXState,
   pruneImages,
   rememberProcessed,
   saveState,
+  saveXState,
   StateIo,
   type ScraperState,
 } from './fetch/state.js'
 import type { BrowserLauncher } from './fetch/browser.js'
 import { BrowserTierRequired, type FetchError } from './fetch/errors.js'
-import { createStoreFetcher, type FetchLike } from './fetch/strategy.js'
+import { createStoreFetcher, type FetchLike, type StoreFetcher } from './fetch/strategy.js'
 import {
   ChainExhaustedError,
   createOcr,
@@ -93,11 +95,16 @@ import {
   type PublishFailure,
 } from './publish/client.js'
 import { scopedPlugins } from './stores/index.js'
+import { compareStatusIds } from './stores/harihari.js'
 import {
   isCatalogPlugin,
+  isHybridPlugin,
+  type BrochurePage,
   type BrochureStorePlugin,
   type CatalogItem,
   type CatalogStorePlugin,
+  type HybridFetch,
+  type HybridStorePlugin,
   type StorePlugin,
 } from './stores/types.js'
 import { wrapIo } from './util/io.js'
@@ -309,6 +316,67 @@ function processStore(
     sleep: options.sleep,
     launcher: options.launcher,
   })
+
+  return Effect.gen(function* () {
+    const pages = yield* plugin.listBrochurePages({
+      fetchHtml: (url) => fetcher.fetchHtml(url),
+      fetchRendered: (url, opts) => fetcher.fetchRendered(url, opts),
+      fetchDocument: (url) => fetcher.fetchDocument(url),
+      renderPdf: options.renderPdf ?? renderPdfPages,
+      warn: warningChannel(store.slug, entry, log).warn,
+      runStartedAt: scrapedAt,
+    })
+    entry.pagesFound = pages.length
+
+    return yield* runBrochureFlow({
+      store,
+      config,
+      ocrChain,
+      pages,
+      options,
+      scrapedAt,
+      entry,
+      audit,
+      log,
+      fetcher,
+      imagesDir,
+      stateFile,
+      compactDate,
+    })
+  }).pipe(
+    // The browser session (Tier-2 stores) must never outlive the store's
+    // run, whatever exit it takes; close() itself never throws.
+    Effect.onExit(() => Effect.promise(() => fetcher.close()))
+  )
+}
+
+interface BrochureFlowInput {
+  store: StoreConfig
+  config: ScraperConfig
+  ocrChain: ModelChainState
+  pages: BrochurePage[]
+  options: PipelineOptions
+  scrapedAt: string
+  entry: PipelineStatus['stores'][string]
+  audit: AuditPlan
+  log: LogFn
+  fetcher: StoreFetcher
+  imagesDir: string
+  stateFile: string
+  compactDate: string
+}
+
+/**
+ * The brochure flow's shared body (issue #375): novelty-classify the given
+ * pages, OCR the fresh ones, append each image's validated items to the
+ * outbox, upload to R2, and checkpoint the novelty state. Used verbatim by
+ * the brochure stores (processStore) and by the hybrid stores'
+ * media-page half (processHybridStore) — one flow, one at-least-once
+ * discipline, however the pages arrived.
+ */
+function runBrochureFlow(input: BrochureFlowInput): Effect.Effect<ImageProducts[], StoreRunError> {
+  const { store, config, ocrChain, pages, options, scrapedAt, entry, audit, log, fetcher } = input
+  const { imagesDir, stateFile, compactDate } = input
   const ocr: Ocr = createOcr({
     // The shared per-run chain state: rung advances made by this store are
     // visible to the next image and the next store automatically (quota is
@@ -341,16 +409,6 @@ function processStore(
   let freshPageIndex = 0
 
   return Effect.gen(function* () {
-    const pages = yield* plugin.listBrochurePages({
-      fetchHtml: (url) => fetcher.fetchHtml(url),
-      fetchRendered: (url, opts) => fetcher.fetchRendered(url, opts),
-      fetchDocument: (url) => fetcher.fetchDocument(url),
-      renderPdf: options.renderPdf ?? renderPdfPages,
-      warn: warningChannel(store.slug, entry, log).warn,
-      runStartedAt: scrapedAt,
-    })
-    entry.pagesFound = pages.length
-
     const state: ScraperState = yield* loadState(stateFile)
     const classified = yield* classifyImages(pages, state, {
       imagesDir,
@@ -480,11 +538,7 @@ function processStore(
     yield* saveState(state, stateFile)
 
     return imageProducts
-  }).pipe(
-    // The browser session (Tier-2 stores) must never outlive the store's
-    // run, whatever exit it takes; close() itself never throws.
-    Effect.onExit(() => Effect.promise(() => fetcher.close()))
-  )
+  })
 }
 
 /**
@@ -680,8 +734,29 @@ function processCatalogStore(
       warn: warningChannel(store.slug, entry, log).warn,
       runStartedAt: scrapedAt,
     })
+    return yield* runCatalogFlow({ store, items, options, scrapedAt, entry, log })
+  }).pipe(Effect.onExit(() => Effect.promise(() => fetcher.close())))
+}
+
+/**
+ * The catalog flow's shared body (issue #375): group validated-shape items
+ * by source page, one outbox batch per page. Used verbatim by the catalog
+ * stores (processCatalogStore) and by the hybrid stores' text-item half
+ * (processHybridStore) — one flow, one at-least-once discipline.
+ */
+function runCatalogFlow(input: {
+  store: StoreConfig
+  items: CatalogItem[]
+  options: PipelineOptions
+  scrapedAt: string
+  entry: PipelineStatus['stores'][string]
+  log: LogFn
+}): Effect.Effect<ImageProducts[], StoreRunError> {
+  const { store, items, options, scrapedAt, entry, log } = input
+  return Effect.gen(function* () {
     // Pages that yielded at least one item; a page URL is optional on
-    // CatalogItem, and an item without one has no page to count.
+    // CatalogItem, and an item without one has no page to count. (The
+    // hybrid flow overwrites this afterwards with its tweet-page count.)
     const pageUrls = new Set<string>()
     for (const item of items) if (item.pageUrl) pageUrls.add(item.pageUrl)
     entry.pagesFound = pageUrls.size
@@ -734,9 +809,161 @@ function processCatalogStore(
       })
     }
     log(
-      `[pipeline] catalog store ${store.slug}: ${entry.itemsExtracted} items from ${byPage.size} page(s)`
+      `[pipeline] catalog flow ${store.slug}: ${entry.itemsExtracted} items from ${byPage.size} page(s)`
     )
     return imageProducts
+  })
+}
+
+/**
+ * The hybrid store flow (issue #375, Hari-Hari): ONE source publishing
+ * prices in two shapes, each riding its existing pipeline. The
+ * platform-spend gate lives here, not in the plugin:
+ *   - one X profile fetch per UTC day (x-state.json's lastFetchDate) — the
+ *     day is spent by the ATTEMPT, written before the fetch, so a blocked
+ *     day is a skipped day and a manual same-day Scrape-Now can never
+ *     double-fetch. A skip is green: pending outbox lines still replayed
+ *     into this run's payload, warnings tell the story.
+ *   - the snowflake watermark + window-gap detector: the plugin returns the
+ *     full parsed status-id window (newest first); if the oldest id in the
+ *     window is NEWER than the persisted watermark, the window failed to
+ *     reach back to the previous position — tweets may have been missed
+ *     between runs. That is a loud warning (status.json + run report), and
+ *     the affected promo period routes to the manual fallback (IG/FB) per
+ *     the issue — never a silent partial catalog.
+ * BrowserTierRequired is deliberately NOT caught here: the dispatcher's
+ * existing mapping (needsProxy when the proxy env var is unset, red when
+ * set-and-still-challenged) is the lotte pattern the issue mandates.
+ */
+function processHybridStore(
+  plugin: HybridStorePlugin,
+  config: ScraperConfig,
+  ocrChain: ModelChainState,
+  options: PipelineOptions,
+  scrapedAt: string,
+  entry: PipelineStatus['stores'][string],
+  audit: AuditPlan,
+  log: LogFn
+): Effect.Effect<ImageProducts[], StoreRunError> {
+  const store = plugin.config
+  const stateFile = path.join(options.stateDir, store.slug, 'state.json')
+  const xStateFile = path.join(options.stateDir, store.slug, 'x-state.json')
+  // Compact scrape date — the images dir suffix and the R2 key's age segment.
+  const compactDate = scrapedAt.slice(0, 10).replace(/-/g, '')
+  const imagesDir = path.join(options.stateDir, store.slug, 'images', compactDate)
+  const warnChannel = warningChannel(store.slug, entry, log)
+
+  const fetcher = createStoreFetcher(store, {
+    fetch: options.fetch,
+    log,
+    sleep: options.sleep,
+    launcher: options.launcher,
+  })
+
+  return Effect.gen(function* () {
+    const xState = yield* loadXState(xStateFile)
+    const today = scrapedAt.slice(0, 10)
+    if (xState.lastFetchDate === today) {
+      const message =
+        `X profile already fetched today (${today}) — one fetch/day policy, ` +
+        'this run skipped the store (issue #375)'
+      warnChannel.warn(message)
+      return []
+    }
+    // Spend the day BEFORE the fetch: an attempt is a spend. Persisted even
+    // when everything after this point fails — a blocked day is a skipped
+    // day, the next run retries (issue #375 transport rules).
+    yield* saveXState({ ...xState, lastFetchDate: today }, xStateFile)
+
+    const result = yield* plugin
+      .listHybrid({
+        fetchHtml: (url) => fetcher.fetchHtml(url),
+        fetchRendered: (url, opts) => fetcher.fetchRendered(url, opts),
+        fetchDocument: (url) => fetcher.fetchDocument(url),
+        renderPdf: options.renderPdf ?? renderPdfPages,
+        warn: warnChannel.warn,
+        runStartedAt: scrapedAt,
+      })
+      .pipe(
+        // Any non-interstitial X-side failure (transport, HTTP status) is a
+        // blocked day, not a red run: the day's spend is already persisted
+        // above, the warning names the failure, and the window-gap detector
+        // catches whatever was missed once access recovers (issue #375).
+        Effect.catchIf(
+          (error) => !(error instanceof BrowserTierRequired),
+          (error) =>
+            Effect.sync(() => {
+              warnChannel.warn(
+                `X source fetch failed — blocked day skipped (next run retries): ${String(error)}`
+              )
+              return { items: [], pages: [], window: null } satisfies HybridFetch
+            })
+        )
+      )
+
+    // Watermark + window-gap detector. Ids are decimal strings (snowflakes
+    // exceed 2^53); compareStatusIds orders them without BigInt.
+    if (result.window === null) {
+      // The blocked/empty day above: no ids seen, no watermark update — the
+      // NEXT successful window's gap check catches anything missed today.
+      log(`[pipeline] ${store.slug}: no status window this run (blocked day) — watermark kept`)
+    } else if (result.window.length > 0) {
+      const newest = result.window[0]!
+      const oldest = result.window[result.window.length - 1]!
+      if (xState.watermark !== null && compareStatusIds(oldest, xState.watermark) > 0) {
+        warnChannel.warn(
+          `Window gap: oldest fetched status ${oldest} is newer than the watermark ` +
+            `${xState.watermark} — the window failed to reach the previous position and ` +
+            'tweets may have been missed between runs; the affected promo period must be ' +
+            'backfilled through the manual fallback (IG/FB) instead of publishing partial ' +
+            '(issue #375 window-gap detector)'
+        )
+      }
+      const watermark =
+        xState.watermark !== null && compareStatusIds(xState.watermark, newest) > 0
+          ? xState.watermark
+          : newest
+      yield* saveXState({ lastFetchDate: today, watermark, oldestWindowId: oldest }, xStateFile)
+    }
+
+    // Text-tweet prices ride the catalog flow (per-tweet outbox batches,
+    // astro semantics); page scans ride the brochure flow (novelty + OCR +
+    // R2 upload, superindo semantics). Both share THIS store's fetcher —
+    // one browser session, one profile fetch.
+    const catalogBatches = yield* runCatalogFlow({
+      store,
+      items: result.items,
+      options,
+      scrapedAt,
+      entry,
+      log,
+    })
+    const brochureBatches = yield* runBrochureFlow({
+      store,
+      config,
+      ocrChain,
+      pages: result.pages,
+      options,
+      scrapedAt,
+      entry,
+      audit,
+      log,
+      fetcher,
+      imagesDir,
+      stateFile,
+      compactDate,
+    })
+    // pagesFound counts the source surfaces that produced material: the
+    // text tweets' URLs plus the media-carrying tweets' URLs.
+    const sourceUrls = new Set<string>()
+    for (const item of result.items) if (item.pageUrl) sourceUrls.add(item.pageUrl)
+    for (const page of result.pages) sourceUrls.add(page.brochureUrl)
+    entry.pagesFound = sourceUrls.size
+    log(
+      `[pipeline] hybrid store ${store.slug}: ${catalogBatches.length} text batch(es), ` +
+        `${brochureBatches.length} OCR batch(es)`
+    )
+    return [...catalogBatches, ...brochureBatches]
   }).pipe(Effect.onExit(() => Effect.promise(() => fetcher.close())))
 }
 
@@ -858,9 +1085,11 @@ export function runPipeline(
         // dead chain isolates per store (exit 1, run continues, monitor red)
         // instead of aborting the run.
         const imageProducts = yield* (
-          isCatalogPlugin(plugin)
-            ? processCatalogStore(plugin, options, scrapedAt, entry, log)
-            : processStore(plugin, config, ocrChain, options, scrapedAt, entry, audit, log)
+          isHybridPlugin(plugin)
+            ? processHybridStore(plugin, config, ocrChain, options, scrapedAt, entry, audit, log)
+            : isCatalogPlugin(plugin)
+              ? processCatalogStore(plugin, options, scrapedAt, entry, log)
+              : processStore(plugin, config, ocrChain, options, scrapedAt, entry, audit, log)
         ).pipe(
           Effect.catchIf(
             (error) => !(error instanceof QuotaExhausted),

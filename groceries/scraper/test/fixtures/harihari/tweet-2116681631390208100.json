@@ -1,0 +1,12 @@
+{
+  "__typename": "Tweet",
+  "id_str": "2116681631390208100",
+  "created_at": "2026-11-01T00:00:01.000Z",
+  "text": "Promo PAS 21 Halaman 4 – 6 Periode  01 – 15 November 2026, berlaku di seluruh cabang HARI HARI Pasar Swalayan, kunjungi cabang terdekat kami.",
+  "user": { "screen_name": "hariharips" },
+  "mediaDetails": [
+    { "type": "photo", "media_url_https": "https://pbs.twimg.com/media/HV7wj8abcAAJqkxe.jpg" },
+    { "type": "photo", "media_url_https": "https://pbs.twimg.com/media/HV7wj8defAAJqkxf.jpg" },
+    { "type": "photo", "media_url_https": "https://pbs.twimg.com/media/HV7wj8ghiAAJqkxg.jpg" }
+  ]
+}

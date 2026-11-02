@@ -7,7 +7,13 @@ import { allGates, type GateFlags } from './match/gates.js'
 import { parseModelChain } from './util/model-chain.js'
 
 export type FetchStrategy = 'plain' | 'browser'
-export type StoreKind = 'brochure' | 'catalog'
+/**
+ * 'hybrid' (issue #375, Hari-Hari): one source publishing prices in two
+ * shapes — per-product text tweets ride the plain-text price path (catalog
+ * semantics) while page scans ride the existing OCR path (brochure
+ * semantics). Routed by isHybridPlugin, never by kind === 'catalog'.
+ */
+export type StoreKind = 'brochure' | 'catalog' | 'hybrid'
 
 export interface StoreConfig {
   slug: string
@@ -219,6 +225,34 @@ export function loadConfig(): ScraperConfig {
         region: 'jakarta',
         website: 'https://www.tiptop.co.id/',
         maxPages: 10,
+      },
+      {
+        // Hari-Hari (issue #375 wave-2, owner-approved X source) — the first
+        // hybrid store: no live first-party website (harihari.co.id has
+        // served an under-construction page site-wide since 2020), so the
+        // official X account @hariharips is the source. One browser-tier
+        // profile fetch/day (x-state.json gates the spend — an attempt is a
+        // spend, a blocked day is a skipped day, no same-day retry), then
+        // per-tweet embed JSON via cdn.syndication.twimg.com (no auth):
+        // per-product price tweets ("Promo Kentang Granola Rp. 1.999/100g,
+        // Periode 31 Oktober – 06 November 2026") ride the plain-text price
+        // path, catalog page scans (PAS "Halaman 1–3" captions) ride the
+        // existing OCR path at ?format=jpg&name=large. Snowflake watermark +
+        // window-gap detector live in the pipeline (processHybridStore).
+        // Platform caveat owner-accepted 2026-11-01: x.com robots.txt
+        // disallows all automation; the content is the store's own public
+        // posts at ~6 requests/day. Proxy is expected on the VPS (X
+        // hard-gates datacenter ranges) — unset HARIHARI_PROXY_URL is the
+        // by-design needs-proxy skip (lotte pattern). maxPages caps the
+        // embed fetches AND the OCR-queued media pages.
+        slug: 'hari-hari',
+        name: 'Hari-Hari',
+        kind: 'hybrid',
+        strategy: 'browser',
+        region: 'jakarta',
+        website: 'https://x.com/hariharips',
+        maxPages: 10,
+        proxyEnv: 'HARIHARI_PROXY_URL',
       },
     ],
   }

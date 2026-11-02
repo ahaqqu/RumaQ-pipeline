@@ -85,6 +85,27 @@ export interface CatalogStorePlugin {
   listItems(ctx: FetchContext): Effect.Effect<CatalogItem[], FetchError>
 }
 
+/**
+ * One hybrid run's material (issue #375, Hari-Hari): the source publishes
+ * prices in two shapes, and each rides its existing pipeline — per-product
+ * text tweets through the plain-text price path (catalog semantics), page
+ * scans through the existing OCR path (brochure semantics). `window` is the
+ * full parsed status-id window from the profile fetch (newest first) — the
+ * pipeline's watermark + window-gap detector consumes it; null = blocked or
+ * empty day (nothing was seen, no watermark update, the next successful
+ * fetch's gap check catches whatever was missed).
+ */
+export interface HybridFetch {
+  items: CatalogItem[]
+  pages: BrochurePage[]
+  window: string[] | null
+}
+
+export interface HybridStorePlugin {
+  config: StoreConfig
+  listHybrid(ctx: FetchContext): Effect.Effect<HybridFetch, FetchError>
+}
+
 /** Structured item from a catalog-style source — already OCR-free. */
 export interface CatalogItem {
   name: string
@@ -112,8 +133,12 @@ export interface CatalogItem {
   pageUrl?: string | null
 }
 
-export type StorePlugin = BrochureStorePlugin | CatalogStorePlugin
+export type StorePlugin = BrochureStorePlugin | CatalogStorePlugin | HybridStorePlugin
 
 export function isCatalogPlugin(plugin: StorePlugin): plugin is CatalogStorePlugin {
   return plugin.config.kind === 'catalog'
+}
+
+export function isHybridPlugin(plugin: StorePlugin): plugin is HybridStorePlugin {
+  return plugin.config.kind === 'hybrid'
 }
