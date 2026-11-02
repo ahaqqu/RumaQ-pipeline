@@ -151,9 +151,7 @@ describe('tip-top plugin', () => {
       fetchHtml: (url) =>
         Effect.sync(() => {
           fetched.push(url)
-          return url === KATALOG_URL
-            ? loadFixture('katalog.html')
-            : loadFixture('jsm-active.html')
+          return url === KATALOG_URL ? loadFixture('katalog.html') : loadFixture('jsm-active.html')
         }),
     })
     const items = await Effect.runPromise(plugin.listItems(context))
@@ -202,7 +200,9 @@ describe('tip-top plugin', () => {
       runStartedAt: '2026-11-03T00:00:00Z',
       fetchHtml: (url) =>
         Effect.sync(() =>
-          url === KATALOG_URL ? '<html><body>challenge page</body></html>' : loadFixture('katalog.html')
+          url === KATALOG_URL
+            ? '<html><body>challenge page</body></html>'
+            : loadFixture('katalog.html')
         ),
     })
     const exit = await Effect.runPromiseExit(plugin.listItems(context))

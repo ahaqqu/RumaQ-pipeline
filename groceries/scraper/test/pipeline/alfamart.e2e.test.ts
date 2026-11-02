@@ -76,13 +76,15 @@ describe('alfamart catalog E2E (issue #322)', () => {
           // other plain stores' listings serve empty pages. Tip Top's churn
           // sentinel refuses a marker-less empty page, so its URLs serve the
           // site's own dormant empty state (issue #375) — a warning, no items.
-          serveIndomaret(url, () =>
-            new Response(
-              url.includes('tiptop.co.id')
-                ? '<html><body><h3 class="search-result__main__head">Maaf, Belum ada promo untuk saat ini</h3></body></html>'
-                : '<html><body></body></html>',
-              { status: 200 }
-            )
+          serveIndomaret(
+            url,
+            () =>
+              new Response(
+                url.includes('tiptop.co.id')
+                  ? '<html><body><h3 class="search-result__main__head">Maaf, Belum ada promo untuk saat ini</h3></body></html>'
+                  : '<html><body></body></html>',
+                { status: 200 }
+              )
           )!,
         renderPdf: silentIndomaretRender,
         ocrClient: noOcr,

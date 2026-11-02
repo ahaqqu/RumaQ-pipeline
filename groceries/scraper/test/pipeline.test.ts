@@ -1537,10 +1537,7 @@ describe('runPipeline', () => {
     // item as CatalogItem.period; the payload's parsePeriod turns it into the
     // ISO pair. The dormant jsm page warns and contributes nothing — a
     // Tuesday fetch of the weekly Fri-Sun page is the expected shape.
-    const katalogHtml = await readFile(
-      path.join(__dirname, 'fixtures/tiptop/katalog.html'),
-      'utf8'
-    )
+    const katalogHtml = await readFile(path.join(__dirname, 'fixtures/tiptop/katalog.html'), 'utf8')
     const jsmEmptyHtml = await readFile(
       path.join(__dirname, 'fixtures/tiptop/jsm-empty.html'),
       'utf8'
@@ -1560,7 +1557,7 @@ describe('runPipeline', () => {
     const entry = status.stores['tip-top']!
     expect(entry.itemsExtracted).toBe(3)
     expect(entry.warnings).toHaveLength(1)
-    expect(entry.warnings[0]).toContain('/promo-products/jsm')
+    expect(entry.warnings![0]).toContain('/promo-products/jsm')
     const payload: IngestPayload = JSON.parse(
       await readFile(path.join(stateDir, 'payload-2026-10-24T23-00-05-000Z.json'), 'utf8')
     )

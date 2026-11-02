@@ -137,7 +137,11 @@ export function isEmptyPromoPage(html: string): boolean {
  * parseable price (brand teasers, promo-only bundles) are skipped, never
  * guessed — a published item always carries the price the customer pays.
  */
-export function toCatalogItem(card: TipTopCard, pageUrl: string, period: string | null): CatalogItem | null {
+export function toCatalogItem(
+  card: TipTopCard,
+  pageUrl: string,
+  period: string | null
+): CatalogItem | null {
   if (card.price === null) return null
   return {
     name: card.name,
