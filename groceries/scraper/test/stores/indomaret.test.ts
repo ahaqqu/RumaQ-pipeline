@@ -134,6 +134,7 @@ function fakeRender(pagesPerPage: number) {
       Array.from({ length: pagesPerPage }, (_, i) => ({
         pageNo: i + 1,
         bytes: new Uint8Array([0x89, 0x50, pdf.byteLength, i]),
+        format: 'png' as const,
       }))
     )
   }
@@ -208,6 +209,39 @@ describe('indomaret plugin — real hub and detail fixtures', () => {
     expect(new Set(fetchedDocuments).size).toBe(1)
     // Page filenames never collide within a brochure.
     expect(new Set(pages.slice(0, 3).map((page) => page.filename))).toHaveLength(3)
+  })
+
+  it('names a JPEG re-encoded page .jpg and the rest .png — the extension follows the bytes', async () => {
+    // RumaQ-pipeline issue #1: the renderer re-renders oversize pages as
+    // JPEG and declares it via `format`; the stored object key (and the
+    // contentType classifyImages sniffs from the magic bytes) must follow.
+    const jpegPage: RenderedPage = {
+      pageNo: 1,
+      bytes: new Uint8Array([0xff, 0xd8, 0xff, 0xe0]),
+      format: 'jpeg',
+    }
+    const pngPage: RenderedPage = {
+      pageNo: 2,
+      bytes: new Uint8Array([0x89, 0x50, 0x4e, 0x47]),
+      format: 'png',
+    }
+    const { plugin, ctx } = makeCtx({
+      fetchHtml: (url) => Effect.succeed(hubOrDetail(url)),
+      fetchDocument: (url) =>
+        Effect.succeed({
+          bytes: new TextEncoder().encode(`pdf:${url}`),
+          contentType: 'application/pdf',
+        }),
+      render: () => Effect.succeed([jpegPage, pngPage]),
+    })
+    const pages = await Effect.runPromise(plugin.listBrochurePages(ctx))
+    // The fixture serves one pdfUrl across the hub's 10 brochures: 10 × 2 pages.
+    expect(pages).toHaveLength(20)
+    expect(pages[0]!.filename).toBe('PalingMurah-29Okt-page-01.jpg')
+    expect(pages[1]!.filename).toBe('PalingMurah-29Okt-page-02.png')
+    // Every jpeg-declared page lands .jpg, every png page .png.
+    expect(pages.filter((page) => page.filename?.endsWith('.jpg'))).toHaveLength(10)
+    expect(pages.filter((page) => page.filename?.endsWith('.png'))).toHaveLength(10)
   })
 
   it('clamps the budget at render time in hub document order — later PDFs are never fetched', async () => {

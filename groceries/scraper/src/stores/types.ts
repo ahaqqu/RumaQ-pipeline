@@ -29,7 +29,8 @@ export interface BrochurePage {
   /**
    * Filename for the page (R2 object key segment). Defaults to the
    * imageUrl's basename — always md5-prefixed by classifyImages, so a
-   * rendered-page name (`…-page-01.png`) never collides across runs.
+   * rendered-page name (`…-page-01.png` / `…-page-01.jpg`, the extension
+   * following the renderer's declared format) never collides across runs.
    */
   filename?: string
 }
