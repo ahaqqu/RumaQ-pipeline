@@ -463,6 +463,38 @@ describe('classifyImages', () => {
     expect(downloads).toBe(0)
   })
 
+  it('keeps a JPEG re-encoded page consistent: .jpg filename and image/jpeg contentType', async () => {
+    // RumaQ-pipeline issue #1: an oversize page re-rendered as JPEG arrives
+    // with a .jpg filename (the plugin names from the renderer's declared
+    // format) and JPEG magic bytes. The upload target's contentType is
+    // sniffed from the bytes, so filename extension and contentType must
+    // agree — the stored object is served and re-PUT under one truth.
+    const imagesDir = await tempDir()
+    const renderedJpeg = fakeJpeg(1240, 1754, 60 * 1024)
+    const fetcher = {
+      fetchBytes: () => Effect.succeed({ bytes: new Uint8Array(0), contentType: null } as const),
+    }
+    const state = { lastRun: null as string | null, processed: [] as string[] }
+    const page = {
+      imageUrl: 'https://www.indomaret.co.id/wp-content/uploads/PBI-29-OKT-11-NOV-2026.pdf',
+      brochureUrl: 'https://www.indomaret.co.id/pbi-29-okt-11-nov-2026/',
+      bytes: renderedJpeg,
+      filename: 'PBI-29-OKT-11-NOV-2026-page-01.jpg',
+    }
+
+    const result = await Effect.runPromise(
+      classifyImages([page], state, { ...opts, imagesDir, fetcher })
+    )
+    expect(result.newImages).toHaveLength(1)
+    const entry = result.newImages[0]!
+    // Extension survives the md5 prefix and the contentType follows the
+    // magic bytes — exactly the pair the PUT must declare.
+    expect(entry.filename).toBe(
+      'PBI-29-OKT-11-NOV-2026-page-01_' + md5Hash(renderedJpeg).slice(0, 8) + '.jpg'
+    )
+    expect(entry.contentType).toBe('image/jpeg')
+  })
+
   it('names an md5-suffixed file from page.filename so same-basename renders never collide', async () => {
     // Week 2 refresh: same PDF URL, re-rendered bytes — the new md5 prefix
     // lands the file under a fresh name, last week's copy intact.

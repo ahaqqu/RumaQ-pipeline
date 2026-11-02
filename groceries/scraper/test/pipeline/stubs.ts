@@ -35,7 +35,7 @@ const indomaretDetailHtml =
   '</script></body></html>'
 const indomaretPdf = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x34])
 export const silentIndomaretRender = () =>
-  Effect.succeed([{ pageNo: 1, bytes: new Uint8Array(1024) }])
+  Effect.succeed([{ pageNo: 1, bytes: new Uint8Array(1024), format: 'png' as const }])
 
 /**
  * The three indomaret branches every scenario fetch mock needs, in order.

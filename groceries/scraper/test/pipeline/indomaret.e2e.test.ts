@@ -64,11 +64,13 @@ describe('indomaret render path E2E (issue #322)', () => {
       // Other stores' listings serve empty pages.
       return new Response('<html><body></body></html>', { status: 200 })
     }
-    // Fake render: 2 distinct PNG pages per PDF, sized past the 50 KB novelty
-    // gate with 1240x1754 IHDR dimensions (a 150 DPI A4-ish page shape). The
-    // salt is the PDF's own byte length — distinct across the 10 brochures,
-    // deterministic across runs (the property poppler's determinism gives the
-    // real renderer, which the live pdf.test.ts pins).
+    // Fake render: 2 distinct pages per PDF, sized past the 50 KB novelty
+    // gate — page 1 a 1240x1754 PNG (a 150 DPI A4-ish page shape), page 2
+    // the JPEG the oversize re-encode produces (RumaQ-pipeline issue #1),
+    // so one story pins both formats end to end. The salt is the PDF's own
+    // byte length — distinct across the 10 brochures, deterministic across
+    // runs (the property poppler's determinism gives the real renderer,
+    // which the live pdf.test.ts pins).
     const renderCalls: { maxPages?: number }[] = []
     const fakeRender = (pdfBytes: Uint8Array, opts?: { maxPages?: number }) => {
       renderCalls.push({ maxPages: opts?.maxPages })
@@ -76,15 +78,19 @@ describe('indomaret render path E2E (issue #322)', () => {
       return Effect.succeed(
         [1, 2].map((pageNo) => {
           const bytes = new Uint8Array(64 * 1024)
-          bytes.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
           const view = new DataView(bytes.buffer)
-          view.setUint32(8, 13)
-          bytes.set([0x49, 0x48, 0x44, 0x52], 12)
-          view.setUint32(16, 1240)
-          view.setUint32(20, 1754)
+          if (pageNo === 1) {
+            bytes.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+            view.setUint32(8, 13)
+            bytes.set([0x49, 0x48, 0x44, 0x52], 12)
+            view.setUint32(16, 1240)
+            view.setUint32(20, 1754)
+          } else {
+            bytes.set([0xff, 0xd8, 0xff, 0xe0]) // JPEG magic (SOI + APP0)
+          }
           bytes.fill(pageNo, 24)
           bytes.fill(salt, 25)
-          return { pageNo, bytes }
+          return { pageNo, bytes, format: pageNo === 1 ? ('png' as const) : ('jpeg' as const) }
         })
       )
     }
@@ -148,20 +154,27 @@ describe('indomaret render path E2E (issue #322)', () => {
       Array.from({ length: 10 }, (_, i) => 40 - i * 2)
     )
 
-    // OCR saw real PNG declarations, never the PDF's application/pdf.
+    // OCR saw the true per-page declaration — PNG pages image/png, the
+    // re-encode path's JPEG pages image/jpeg, never the PDF's application/pdf.
     expect(inlineMimes.length).toBe(20)
-    expect(inlineMimes.every((mime) => mime === 'image/png')).toBe(true)
+    expect(inlineMimes.filter((mime) => mime === 'image/png')).toHaveLength(10)
+    expect(inlineMimes.filter((mime) => mime === 'image/jpeg')).toHaveLength(10)
 
     // The rendered pages were uploaded as R2 objects and the payload's
     // brochure URLs are the same-origin object URLs (OCR-flow parity: the
-    // rendered PNG pages flow exactly like superindo's downloaded JPGs).
+    // rendered pages flow exactly like superindo's downloaded JPGs). The
+    // PUT's contentType and the object key's extension follow the actual
+    // bytes (RumaQ-pipeline issue #1): .png ↔ image/png, .jpg ↔ image/jpeg.
     expect(puts).toHaveLength(20)
     for (const put of puts) {
-      expect(put.contentType).toBe('image/png')
+      const isJpeg = put.url.endsWith('.jpg')
+      expect(put.contentType).toBe(isJpeg ? 'image/jpeg' : 'image/png')
       expect(put.url).toMatch(
-        /^https:\/\/api\.example\.com\/api\/internal\/brochures\/indomaret\/20261024\/[A-Za-z0-9._()-]+-page-\d{2}_[a-f0-9]{8}\.png$/
+        /^https:\/\/api\.example\.com\/api\/internal\/brochures\/indomaret\/20261024\/[A-Za-z0-9._()-]+-page-\d{2}_[a-f0-9]{8}\.(png|jpg)$/
       )
     }
+    expect(puts.filter((put) => put.url.endsWith('.jpg'))).toHaveLength(10)
+    expect(puts.filter((put) => put.url.endsWith('.png'))).toHaveLength(10)
     const indomaretItems = posted[0]!.items.filter((item) => item.storeSlug === 'indomaret')
     expect(indomaretItems.length).toBeGreaterThanOrEqual(1)
     for (const item of indomaretItems) {

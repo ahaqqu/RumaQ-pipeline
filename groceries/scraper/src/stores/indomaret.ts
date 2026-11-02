@@ -3,10 +3,12 @@
 // is a separate static page whose Real3D-Flipbook config embeds the PDF URL
 // (JSON-escaped, `pdfUrl":"https:\/\/…"`). The plugin walks hub → detail
 // pages → pdfUrl → fetchDocument (gate-free bytes) → renderPdfPages (150
-// DPI PNGs via pdftoppm) and yields pre-fetched page bytes, so the stock
+// DPI PNGs via pdftoppm, oversize pages re-rendered as JPEG per
+// RumaQ-pipeline issue #1) and yields pre-fetched page bytes, so the stock
 // classify → OCR → publish flow runs unchanged: novelty keys on the
-// rendered bytes' MD5 (poppler PNG output is deterministic for identical
-// input), magic-byte sniffing declares image/png, and the maxPages cap
+// rendered bytes' MD5 (poppler output is deterministic for identical
+// input), magic-byte sniffing declares the true contentType, the filename
+// extension follows the renderer's declared format, and the maxPages cap
 // clamps at render time in hub document order (design-arch §1.2/§5 — the
 // last contributing brochure may contribute partially; member/bank/pulsa
 // sections near the hub's end are the first dropped under pressure, the
@@ -213,7 +215,13 @@ export function createIndomaretPlugin(config: StoreConfig): BrochureStorePlugin 
               imageUrl: pdfUrl,
               brochureUrl: detailUrl,
               bytes: page.bytes,
-              filename: `${base}-page-${String(page.pageNo).padStart(2, '0')}.png`,
+              // The extension follows the renderer's declared format
+              // (RumaQ-pipeline issue #1): an oversize page re-rendered as
+              // JPEG must land a .jpg filename — the stored object key and
+              // the sniffed contentType both ride the actual bytes.
+              filename: `${base}-page-${String(page.pageNo).padStart(2, '0')}${
+                page.format === 'jpeg' ? '.jpg' : '.png'
+              }`,
             })
           }
           budget -= rendered.length
