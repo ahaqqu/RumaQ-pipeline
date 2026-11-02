@@ -272,9 +272,13 @@ export function loadConfig(): ScraperConfig {
         // PDF step; yogya.co.id serves a stale *.pel.co.id certificate (a
         // misconfigured domain, not Yogya's infra) — yogyagroup.com is the
         // real first-party surface. maxPages clamps the flattened page list
-        // in hub document order (indomaret precedent): a big first edition
-        // (Serba Hemat ran 40 pages) can consume the whole budget and later
-        // campaigns ride the next run's novelty pass.
+        // over a campaign order that ROTATES by the run's epoch day (review
+        // A1: a fixed hub order clamps the same tail every run — live
+        // 2026-11-03: 5 concurrent campaigns carry 81 pages against this
+        // budget, so rotation + MD5 novelty is what gets every campaign's
+        // pages OCR'd across consecutive runs; any truncation/deferral
+        // warns). Cost decision: maxPages stays 40 (owner flag, not raised
+        // here).
         slug: 'yogya',
         name: 'Yogya',
         kind: 'brochure',

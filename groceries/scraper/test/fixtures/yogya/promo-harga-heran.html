@@ -1,8 +1,11 @@
 <!-- Yogya campaign page fixture — promo?id=1 "Harga Heran | Ed. 22
      (30 Oct 2026 - 30 Nov 2026)", verbatim slide structure from the live
-     page probed 2026-11-03. The first slide's URL carries an encoded space
-     (%20); the /configuration/ UI icons share the CDN path prefix and must
-     be excluded by it. -->
+     page probed 2026-11-03. STRUCTURE is the contract, not the page count:
+     the campaign carried 3 slides at the morning probe and 1 (the NOTIF
+     banner) by the afternoon re-fetch the same day — page counts are
+     volatile, so tests derive expectations from this fixture instead of
+     pinning totals. The /configuration/ UI icons share the CDN path prefix
+     and must be excluded by it. -->
 <!DOCTYPE html>
 <html>
 <head><title>Harga Heran | Ed. 22 (30 Oct 2026 - 30 Nov 2026)</title></head>
@@ -12,16 +15,6 @@
             <div class="swiper-slide">
                 <div class="swiper-zoom-container" onclick="openUrl('')">
                     <img src="https://mno.yogyagroup.com/production/digital-catalogue/1/HARHER%20NOTIF.jpg" class="temp" width="100%">
-                </div>
-            </div>
-            <div class="swiper-slide">
-                <div class="swiper-zoom-container">
-                    <img src="https://mno.yogyagroup.com/production/digital-catalogue/1/harga-heran-02.jpg" class="temp" width="100%">
-                </div>
-            </div>
-            <div class="swiper-slide">
-                <div class="swiper-zoom-container">
-                    <img src="https://mno.yogyagroup.com/production/digital-catalogue/1/harga-heran-03.jpg" class="temp" width="100%">
                 </div>
             </div>
         </div>

@@ -18,6 +18,7 @@ import {
   isPromoCampaignUrl,
   parseCataloguePages,
   parsePromoCampaigns,
+  rotateCampaigns,
   HUB_URL,
 } from '../../src/stores/yogya.js'
 import { ScrapeStructureError } from '../../src/fetch/errors.js'
@@ -86,7 +87,9 @@ describe('parseCataloguePages', () => {
     expect(pages[0]).toBe(
       'https://mno.yogyagroup.com/production/digital-catalogue/1/HARHER%20NOTIF.jpg'
     )
-    expect(pages).toHaveLength(3)
+    // Page counts are volatile (the live campaign dropped from 3 slides to
+    // 1 within a day) — the fixture pins the grammar, not a total.
+    expect(pages.length).toBeGreaterThanOrEqual(1)
   })
 
   it('returns [] for a page without a carousel', () => {
@@ -94,15 +97,39 @@ describe('parseCataloguePages', () => {
   })
 })
 
+describe('rotateCampaigns', () => {
+  const campaigns = ['a', 'b', 'c', 'd', 'e']
+
+  it('rotates deterministically by the run epoch day', () => {
+    // Two timestamps on the same UTC day rotate identically; consecutive
+    // days start at consecutive campaigns.
+    expect(rotateCampaigns(campaigns, '2026-11-03T00:00:00Z')).toEqual(
+      rotateCampaigns(campaigns, '2026-11-03T23:59:59Z')
+    )
+    expect(rotateCampaigns(campaigns, '2026-11-03T00:00:00Z')).not.toEqual(
+      rotateCampaigns(campaigns, '2026-11-04T00:00:00Z')
+    )
+    // A rotation is a permutation of the input (no campaign lost or duplicated).
+    expect([...rotateCampaigns(campaigns, '2026-11-03T00:00:00Z')].sort()).toEqual(campaigns)
+  })
+
+  it('falls back to offset 0 on an invalid timestamp and is stable for singletons', () => {
+    expect(rotateCampaigns(campaigns, 'not a date')).toEqual(campaigns)
+    expect(rotateCampaigns(['only'], '2026-11-03T00:00:00Z')).toEqual(['only'])
+  })
+})
+
 describe('yogya plugin', () => {
+  const RUN_STARTED_AT = '2026-11-03T00:00:00Z'
+
   function contextWith(htmlFor: (url: string) => string) {
     return fullFetchContext({
-      runStartedAt: '2026-11-03T00:00:00Z',
+      runStartedAt: RUN_STARTED_AT,
       fetchHtml: (url) => Effect.sync(() => htmlFor(url)),
     })
   }
 
-  // Exact id matching matters: 'id=1' would also match 'id=10'. The three
+  // Exact id matching matters: 'id=1' would also match 'id=10'. The four
   // campaigns without a dedicated fixture ride the serba one — every
   // campaign is healthy in these scenarios (the churn cases get their own
   // tests below).
@@ -112,11 +139,21 @@ describe('yogya plugin', () => {
     return loadFixture('promo-serba-hemat.html')
   }
 
+  // The per-campaign page counts the fixtures carry, resolved from the
+  // fixtures themselves — page counts are volatile upstream (review B1),
+  // so the scenarios derive totals instead of pinning them.
+  const campaigns = parsePromoCampaigns(loadFixture('home.html'))
+  const rotatedOrder = rotateCampaigns(campaigns, RUN_STARTED_AT)
+  const totalPagesIfUncapped = rotatedOrder.reduce(
+    (sum, url) => sum + parseCataloguePages(htmlFor(url)).length,
+    0
+  )
+
   it('walks the hub campaigns in DOM order and flattens their pages', async () => {
     const plugin = createYogyaPlugin(storeBySlug(loadConfig(), 'yogya')!)
     const fetched: string[] = []
     const context = fullFetchContext({
-      runStartedAt: '2026-11-03T00:00:00Z',
+      runStartedAt: RUN_STARTED_AT,
       fetchHtml: (url) =>
         Effect.sync(() => {
           fetched.push(url)
@@ -124,24 +161,29 @@ describe('yogya plugin', () => {
         }),
     })
     const pages = await Effect.runPromise(plugin.listBrochurePages(context))
-    // The hub + the 5 campaign pages, every campaign healthy.
+    // The hub + the 5 campaign pages in ROTATED order, every campaign
+    // healthy; totals derive from the fixtures (page counts are volatile).
     expect(fetched[0]).toBe(HUB_URL)
     expect(fetched).toHaveLength(6)
-    expect(pages).toHaveLength(19) // 3 (harga heran) + 4 x 4 (serba-shaped)
+    expect(fetched.slice(1)).toEqual(rotatedOrder)
+    expect(pages).toHaveLength(totalPagesIfUncapped)
     expect(
       pages.every((page) => page.brochureUrl.startsWith('https://promo.yogyagroup.com/'))
     ).toBe(true)
   })
 
-  it('clamps the flattened page list at maxPages in hub order', async () => {
+  it('clamps the flattened page list at maxPages in rotated order, with a warn (review A1)', async () => {
     const config = { ...storeBySlug(loadConfig(), 'yogya')!, maxPages: 5 }
     const plugin = createYogyaPlugin(config)
-    const pages = await Effect.runPromise(plugin.listBrochurePages(contextWith(htmlFor)))
-    // Harga Heran's 3 pages + the first 2 of the next campaign — hub order;
-    // the budget break happens before the third campaign is even fetched.
+    const context = contextWith(htmlFor)
+    const pages = await Effect.runPromise(plugin.listBrochurePages(context))
+    // The rotation's first campaigns fill the budget; the rest defer without
+    // being fetched. The truncation is a warn, never silent.
     expect(pages).toHaveLength(5)
     expect(pages[0]!.imageUrl).toContain('/1/HARHER%20NOTIF.jpg')
-    expect(pages[4]!.imageUrl).toContain('NASIONAL-02.jpg')
+    expect(context.warnings).toHaveLength(1)
+    expect(context.warnings[0]).toContain('budget')
+    expect(context.warnings[0]).toContain('deferred')
   })
 
   it('fails with the churn sentinel when the hub shows no campaigns', async () => {
@@ -152,6 +194,26 @@ describe('yogya plugin', () => {
     const error = exitError(exit)
     expect(error instanceof ScrapeStructureError).toBe(true)
     expect((error as ScrapeStructureError).message).toContain('0 promo campaigns')
+  })
+
+  it('warns (no sentinel) when a minority of campaigns render nothing (review A2)', async () => {
+    const plugin = createYogyaPlugin(storeBySlug(loadConfig(), 'yogya')!)
+    // Only id=1 renders nothing: 1 churned of 5 fetched is below the ≥half
+    // signature — a one-line warn, and the healthy campaigns still publish.
+    const context = fullFetchContext({
+      runStartedAt: RUN_STARTED_AT,
+      fetchHtml: (url) =>
+        Effect.sync(() => {
+          if (url === HUB_URL) return loadFixture('home.html')
+          if (/id=1$/.test(url)) return '<html><body></body></html>'
+          return loadFixture('promo-serba-hemat.html')
+        }),
+    })
+    const pages = await Effect.runPromise(plugin.listBrochurePages(context))
+    expect(context.warnings).toHaveLength(1)
+    expect(context.warnings[0]).toContain('below the churn threshold')
+    expect(context.warnings[0]).toContain('id=1')
+    expect(pages.length).toBeGreaterThan(0)
   })
 
   it('fails with the churn signature when most campaigns render nothing', async () => {

@@ -25,11 +25,16 @@
 //     (MAPS/YOGYA ONLINE buttons) share the CDN path prefix and are excluded
 //     by it, not by class guessing.
 //
-// Quota guard: maxPages clamps the flattened page list in hub document
-// order — a big first edition (Serba Hemat ran 40 pages) can consume the
-// whole budget and later campaigns ride the next run's novelty pass. That
-// is the indomaret hub-order precedent; the scraper monitor's per-store
-// counts make the spend visible.
+// Quota guard: maxPages clamps the flattened page list, and a FIXED hub
+// order would clamp the same tail every run (live 2026-11-03: 5 concurrent
+// campaigns carry 81 pages against a 40-page budget — hub order truncates
+// Pasti Hemat and starves the rest permanently, because the page list is
+// rebuilt identically each run and novelty never sees the dropped pages).
+// The campaign order therefore ROTATES deterministically by the run's epoch
+// day (rotateCampaigns — indomaret's self-healing pattern): consecutive
+// runs start at consecutive campaigns, so every campaign gets its turn at
+// the budget while MD5 novelty keeps already-OCR'd pages free on revisit.
+// Any budget truncation/deferral is a warn, never silent.
 
 import * as cheerio from 'cheerio'
 import { Effect } from 'effect'
@@ -69,6 +74,23 @@ export function isPromoCampaignUrl(url: string): boolean {
   } catch {
     return false
   }
+}
+
+/**
+ * Deterministic per-run rotation of the campaign list (review A1): with a
+ * fixed hub order the maxPages clamp truncates the same campaigns every
+ * run — the "next run's novelty pass" rationale is false because the page
+ * list is rebuilt identically. Rotating by the run's epoch day spreads the
+ * budget across campaigns over consecutive runs. Invalid runStartedAt
+ * falls back to offset 0 (never NaN).
+ */
+export function rotateCampaigns(campaigns: string[], runStartedAt: string): string[] {
+  if (campaigns.length <= 1) return campaigns
+  const epochDays = Math.floor(Date.parse(runStartedAt) / 86_400_000)
+  const offset = Number.isFinite(epochDays)
+    ? ((epochDays % campaigns.length) + campaigns.length) % campaigns.length
+    : 0
+  return [...campaigns.slice(offset), ...campaigns.slice(0, offset)]
 }
 
 /**
@@ -138,15 +160,29 @@ export function createYogyaPlugin(config: StoreConfig): BrochureStorePlugin {
           })
         }
 
-        // maxPages is the store-wide page budget: the flattened page list is
-        // clamped in hub document order (indomaret precedent), so the
-        // Gemini quota never sees more than maxPages pages per run.
+        // maxPages is the store-wide page budget over the ROTATED campaign
+        // order (review A1): the rotation, not hub DOM order, decides which
+        // campaigns the budget reaches this run, so consecutive runs cover
+        // different campaigns instead of starving the same tail forever.
+        const rotated = rotateCampaigns(campaigns, ctx.runStartedAt)
         const pages: BrochurePage[] = []
         const churnedCampaigns: string[] = []
-        for (const campaignUrl of campaigns) {
-          if (pages.length >= config.maxPages) break
+        const fetchedCampaigns: string[] = []
+        let truncatedBy: string | null = null
+        const deferredCampaigns: string[] = []
+        for (const campaignUrl of rotated) {
+          if (truncatedBy !== null) {
+            // The budget is spent — remaining campaigns are deferred, not
+            // fetched (review A1: the deferral is a warn below, and the
+            // rotation gives them the budget on a later run).
+            deferredCampaigns.push(campaignUrl)
+            continue
+          }
           const html = yield* ctx.fetchHtml(campaignUrl)
           const imageUrls = parseCataloguePages(html)
+          // Fetched = the page was actually visited (churned pages count —
+          // the fetch happened; only deferred campaigns stay out).
+          fetchedCampaigns.push(campaignUrl)
           if (imageUrls.length === 0) {
             // A campaign page whose carousel holds no catalogue images is a
             // structural anomaly (redesign, challenge page) — counted for
@@ -154,22 +190,50 @@ export function createYogyaPlugin(config: StoreConfig): BrochureStorePlugin {
             churnedCampaigns.push(campaignUrl)
             continue
           }
-          for (const imageUrl of imageUrls) {
-            if (pages.length >= config.maxPages) break
+          const fit = config.maxPages - pages.length
+          if (imageUrls.length <= fit) {
+            for (const imageUrl of imageUrls) {
+              pages.push({ imageUrl, brochureUrl: campaignUrl })
+            }
+            continue
+          }
+          // The campaign does not fit whole: queue its head, mark the
+          // truncation, and defer everything after it.
+          for (const imageUrl of imageUrls.slice(0, fit)) {
             pages.push({ imageUrl, brochureUrl: campaignUrl })
           }
+          truncatedBy = campaignUrl
         }
-        // The churn signature (FetchContext contract): ≥ half the visited
-        // campaigns yielded nothing.
-        if (campaigns.length > 0 && churnedCampaigns.length * 2 >= campaigns.length) {
+        // Review A1: a budget clamp is a warn naming what was dropped — the
+        // rotation covers it on a later run, but the shortfall must be
+        // observable in status.json, never silent.
+        if (truncatedBy !== null || deferredCampaigns.length > 0) {
+          ctx.warn(
+            `Yogya page budget (${config.maxPages}) reached — ` +
+              (truncatedBy ? `campaign truncated mid-list: ${truncatedBy}` : 'budget exhausted') +
+              (deferredCampaigns.length > 0
+                ? `; deferred to a later run (rotation covers them): ${deferredCampaigns.join(', ')}`
+                : '')
+          )
+        }
+        // The churn signature (FetchContext contract): ≥ half the FETCHED
+        // campaigns yielded nothing (review A2: below the threshold the
+        // churned campaigns are still a one-line warn — never silent).
+        if (fetchedCampaigns.length > 0 && churnedCampaigns.length * 2 >= fetchedCampaigns.length) {
           return yield* new ScrapeStructureError({
             url: HUB_URL,
             message:
-              `Yogya ${churnedCampaigns.length}/${campaigns.length} visited campaign pages ` +
+              `Yogya ${churnedCampaigns.length}/${fetchedCampaigns.length} visited campaign pages ` +
               'rendered 0 catalogue images — the site structure changed (issue #375 sentinel: ' +
               `never a silent zero; churned: ${churnedCampaigns.slice(0, 5).join(', ')}` +
               `${churnedCampaigns.length > 5 ? ', …' : ''})`,
           })
+        }
+        if (churnedCampaigns.length > 0) {
+          ctx.warn(
+            `Yogya ${churnedCampaigns.length}/${fetchedCampaigns.length} campaign pages rendered ` +
+              `no catalogue images (below the churn threshold): ${churnedCampaigns.join(', ')}`
+          )
         }
         return pages
       })
