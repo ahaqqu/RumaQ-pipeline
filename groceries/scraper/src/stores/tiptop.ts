@@ -21,18 +21,24 @@
 //     price — they are skipped, never guessed.
 //   - period: the tab header's "Periode 01-15 November 2026" h3 — rides every
 //     item from that page as `period`; the payload's parsePeriod turns it
-//     into validFrom/validUntil (cross-month ranges like "30 Okt - 01 Nov"
-//     stay unparseable there — the shared parser's documented limit, not
-//     this plugin's).
+//     into validFrom/validUntil. Cross-month ranges ("30 Okt - 01 Nov") fall
+//     through parsePeriod's range regex to its bare-single-date fallback and
+//     yield an until-only pair — the until date happens to be the true end
+//     of a JSM window, so the behavior is correct by construction; pinned by
+//     the pipeline test (validFrom: null, validUntil: the last date).
 //   - NO strikethrough/original price exists in the observed grammar (live
 //     page plus every archived snapshot — one `product__price` span, zero
 //     del/strike markup). The CatalogItem.originalPrice plumbing added for
 //     this store (issue #375) is ready for the day the DOM grows one; this
 //     parser commits to what the pages actually show.
-//   - the full catalog also exists as a per-period PDF (header "Download"
-//     link) — a future indomaret-style brochure path if deeper coverage is
-//     ever needed; the card sample (≤ 12/period) is the sanctioned source
-//     here per the issue's "plain-HTML price-source path".
+//   - the card grid is SERVER-CAPPED at 12 (`<!--max 12 img -->` in the
+//     page plus a client-side "Lihat Selengkapnya" toggle): a period with
+//     more than 12 products publishes the first 12 only — the plugin warns
+//     when a page rides the cap so the truncation is observable in
+//     status.json. Deeper coverage is the per-period PDF (header "Download"
+//     link) — a future indomaret-style brochure path; the capped sample is
+//     the sanctioned source here per the issue's "plain-HTML price-source
+//     path".
 
 import * as cheerio from 'cheerio'
 import { Effect } from 'effect'
@@ -50,6 +56,14 @@ export const PROMO_PAGES = [KATALOG_URL, JSM_URL]
 /** The site's own "no active promo" declaration (dormant jsm weeks). */
 export const EMPTY_PROMO_SELECTOR = 'h3.search-result__main__head'
 const EMPTY_PROMO_TEXT = 'belum ada promo'
+
+/**
+ * The card grid's server-side cap (`<!--max 12 img -->` plus a client-side
+ * "Lihat Selengkapnya" toggle — the rest of a big period only exists behind
+ * the per-period PDF). A page AT the cap is warned so a truncating period is
+ * observable in status.json, never a silent partial.
+ */
+export const CARD_GRID_CAP = 12
 
 /** One parsed promo card — the normalization input. */
 export interface TipTopCard {
@@ -173,6 +187,13 @@ export function createTipTopPlugin(config: StoreConfig): CatalogStorePlugin {
             continue
           }
           const page = parsePromoCards(html)
+          if (page.cards.length >= CARD_GRID_CAP) {
+            ctx.warn(
+              `Tip Top page rides the server's 12-card grid cap — a larger period publishes ` +
+                `only the first ${CARD_GRID_CAP} cards here (deeper coverage is the per-period ` +
+                `PDF): ${url}`
+            )
+          }
           let pageCounted = 0
           for (const card of page.cards) {
             const item = toCatalogItem(card, url, page.period)

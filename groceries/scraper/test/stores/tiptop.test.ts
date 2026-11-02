@@ -13,6 +13,7 @@ import { describe, expect, it } from 'vite-plus/test'
 import { Effect } from 'effect'
 
 import {
+  CARD_GRID_CAP,
   createTipTopPlugin,
   isEmptyPromoPage,
   JSM_URL,
@@ -209,6 +210,32 @@ describe('tip-top plugin', () => {
     const error = exitError(exit)
     expect(error instanceof ScrapeStructureError).toBe(true)
     expect((error as ScrapeStructureError).message).toContain('held no priced cards')
+  })
+
+  it('warns when a page rides the server 12-card grid cap', async () => {
+    const plugin = createTipTopPlugin(storeBySlug(loadConfig(), 'tip-top')!)
+    // Synthesize a page AT the cap: the site's own <!--max 12 img --> grid
+    // plus the client-side "Lihat Selengkapnya" toggle mean a bigger period
+    // publishes only these — the warning makes the truncation observable.
+    const card = (n: number) =>
+      `<a href="https://www.tiptop.co.id/files/uploads/promoproduct/p${n}.jpg" class="pop-link product katalog katalog-box">` +
+      `<img src="https://www.tiptop.co.id/files/uploads/promoproduct/p${n}-400x400.jpg" alt="Produk ${n}" class="product__img">` +
+      `<span class="product__name">Produk Uji ${n}</span>` +
+      `<span class="product__price">Rp. 10.000</span><p>Harga /pcs</p></a>`
+    const capped = loadFixture('katalog.html').replace(
+      '</div>\n                    </div>\n                </div>',
+      Array.from({ length: CARD_GRID_CAP }, (_, i) => card(i + 1)).join('') + '</div>'
+    )
+    const context = fullFetchContext({
+      runStartedAt: '2026-11-03T00:00:00Z',
+      fetchHtml: (url) =>
+        Effect.sync(() =>
+          url === KATALOG_URL ? capped : loadFixture('jsm-empty.html')
+        ),
+    })
+    const items = await Effect.runPromise(plugin.listItems(context))
+    expect(items.length).toBeGreaterThanOrEqual(CARD_GRID_CAP)
+    expect(context.warnings.some((warning) => warning.includes('12-card grid cap'))).toBe(true)
   })
 
   it('caps fetched pages at maxPages', async () => {

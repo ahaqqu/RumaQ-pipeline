@@ -1538,8 +1538,8 @@ describe('runPipeline', () => {
     // ISO pair. The dormant jsm page warns and contributes nothing — a
     // Tuesday fetch of the weekly Fri-Sun page is the expected shape.
     const katalogHtml = await readFile(path.join(__dirname, 'fixtures/tiptop/katalog.html'), 'utf8')
-    const jsmEmptyHtml = await readFile(
-      path.join(__dirname, 'fixtures/tiptop/jsm-empty.html'),
+    const jsmActiveHtml = await readFile(
+      path.join(__dirname, 'fixtures/tiptop/jsm-active.html'),
       'utf8'
     )
     const fetchMock = async (url: string): Promise<Response> => {
@@ -1547,7 +1547,7 @@ describe('runPipeline', () => {
         return new Response(katalogHtml, { status: 200 })
       }
       if (url === 'https://www.tiptop.co.id/promo-products/jsm') {
-        return new Response(jsmEmptyHtml, { status: 200 })
+        return new Response(jsmActiveHtml, { status: 200 })
       }
       return new Response('<html><body></body></html>', { status: 200 })
     }
@@ -1555,20 +1555,29 @@ describe('runPipeline', () => {
       runPipeline(scopedOptions(stateDir, ['tip-top'], { dryRun: true, fetch: fetchMock }))
     )
     const entry = status.stores['tip-top']!
-    expect(entry.itemsExtracted).toBe(3)
-    expect(entry.warnings).toHaveLength(1)
-    expect(entry.warnings![0]).toContain('/promo-products/jsm')
+    expect(entry.itemsExtracted).toBe(4)
+    expect(entry.warnings).toBeUndefined()
     const payload: IngestPayload = JSON.parse(
       await readFile(path.join(stateDir, 'payload-2026-10-24T23-00-05-000Z.json'), 'utf8')
     )
     const tipTopItems = payload.items.filter((item) => item.storeSlug === 'tip-top')
-    expect(tipTopItems).toHaveLength(3)
-    for (const item of tipTopItems) {
+    expect(tipTopItems).toHaveLength(4)
+    // Same-month range: the full ISO pair through parsePeriod's range regex.
+    for (const item of tipTopItems.filter((item) =>
+      item.sourceUrl!.endsWith('/katalog')
+    )) {
       expect(item.validFrom).toBe('2026-11-01')
       expect(item.validUntil).toBe('2026-11-15')
       expect(item.brochureUrl).toBe('https://www.tiptop.co.id/promo-products/katalog')
       expect(item.sourceUrl).toBe('https://www.tiptop.co.id/promo-products/katalog')
     }
+    // Cross-month range ("Periode 30 Okt - 01 Nov 2026"): falls through to
+    // parsePeriod's bare-single-date fallback — an until-only pair, whose
+    // until date is the true end of the JSM window. Pinned, not incidental.
+    const jsmItems = tipTopItems.filter((item) => item.sourceUrl!.endsWith('/jsm'))
+    expect(jsmItems).toHaveLength(1)
+    expect(jsmItems[0]!.validFrom).toBeNull()
+    expect(jsmItems[0]!.validUntil).toBe('2026-11-01')
   })
 
   it('carries catalog-path rejects with the campaign URL as source (issue #362)', async () => {
