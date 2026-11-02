@@ -229,9 +229,7 @@ describe('tip-top plugin', () => {
     const context = fullFetchContext({
       runStartedAt: '2026-11-03T00:00:00Z',
       fetchHtml: (url) =>
-        Effect.sync(() =>
-          url === KATALOG_URL ? capped : loadFixture('jsm-empty.html')
-        ),
+        Effect.sync(() => (url === KATALOG_URL ? capped : loadFixture('jsm-empty.html'))),
     })
     const items = await Effect.runPromise(plugin.listItems(context))
     expect(items.length).toBeGreaterThanOrEqual(CARD_GRID_CAP)

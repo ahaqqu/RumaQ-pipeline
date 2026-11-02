@@ -1563,9 +1563,7 @@ describe('runPipeline', () => {
     const tipTopItems = payload.items.filter((item) => item.storeSlug === 'tip-top')
     expect(tipTopItems).toHaveLength(4)
     // Same-month range: the full ISO pair through parsePeriod's range regex.
-    for (const item of tipTopItems.filter((item) =>
-      item.sourceUrl!.endsWith('/katalog')
-    )) {
+    for (const item of tipTopItems.filter((item) => item.sourceUrl!.endsWith('/katalog'))) {
       expect(item.validFrom).toBe('2026-11-01')
       expect(item.validUntil).toBe('2026-11-15')
       expect(item.brochureUrl).toBe('https://www.tiptop.co.id/promo-products/katalog')
