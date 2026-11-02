@@ -260,6 +260,29 @@ export function loadConfig(): ScraperConfig {
         maxPages: 10,
         proxyEnv: 'HARIHARI_PROXY_URL',
       },
+      {
+        // Yogya (yogyagroup.com, issue #375 wave-2) — plain-fetch brochure
+        // store over the group's own digital-catalogue pages, the superindo
+        // shape: the homepage's #katalog_promosi section links the active
+        // campaigns (promo.yogyagroup.com/promo?id=N, DOM order = freshness
+        // contract), each campaign page server-renders its full-page
+        // catalogue JPGs in a static swiper carousel (mno.yogyagroup.com
+        // /digital-catalogue/, UI icons excluded by the /configuration/ path).
+        // Probed 2026-11-03: 1080x1527 JPEGs ~475 KB/page, no anti-bot, no
+        // PDF step; yogya.co.id serves a stale *.pel.co.id certificate (a
+        // misconfigured domain, not Yogya's infra) — yogyagroup.com is the
+        // real first-party surface. maxPages clamps the flattened page list
+        // in hub document order (indomaret precedent): a big first edition
+        // (Serba Hemat ran 40 pages) can consume the whole budget and later
+        // campaigns ride the next run's novelty pass.
+        slug: 'yogya',
+        name: 'Yogya',
+        kind: 'brochure',
+        strategy: 'plain',
+        region: 'yogyakarta',
+        website: 'https://www.yogyagroup.com/',
+        maxPages: 40,
+      },
     ],
   }
 }

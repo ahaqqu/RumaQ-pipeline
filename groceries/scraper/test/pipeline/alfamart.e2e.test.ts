@@ -73,19 +73,32 @@ describe('alfamart catalog E2E (issue #322)', () => {
         dryRun: false,
         fetch: async (url: string) =>
           // Indomaret rides its silent chain (see pipeline/stubs.ts); the
-          // other plain stores' listings serve empty pages. Tip Top's churn
-          // sentinel refuses a marker-less empty page, so its URLs serve the
-          // site's own dormant empty state (issue #375) — a warning, no items.
-          serveIndomaret(
-            url,
-            () =>
-              new Response(
-                url.includes('tiptop.co.id')
-                  ? '<html><body><h3 class="search-result__main__head">Maaf, Belum ada promo untuk saat ini</h3></body></html>'
-                  : '<html><body></body></html>',
+          // other plain stores' listings serve empty pages. Stores whose
+          // sentinels refuse a marker-less empty page get minimal honest
+          // states: Tip Top its own dormant empty state (issue #375), Yogya
+          // a one-campaign hub whose image download then fails — a benign
+          // classifyImages skip, so noOcr still never fires (issue #375).
+          serveIndomaret(url, () => {
+            if (url === 'https://www.yogyagroup.com/') {
+              return new Response(
+                '<html><body><div id="katalog_promosi"><a href="https://promo.yogyagroup.com/promo?id=1">c</a></div></body></html>',
                 { status: 200 }
               )
-          )!,
+            }
+            if (url.includes('promo.yogyagroup.com')) {
+              return new Response(
+                '<html><body><div class="swiper-slide"><img src="https://mno.yogyagroup.com/production/digital-catalogue/1/p1.jpg" class="temp"></div></body></html>',
+                { status: 200 }
+              )
+            }
+            if (url.includes('tiptop.co.id')) {
+              return new Response(
+                '<html><body><h3 class="search-result__main__head">Maaf, Belum ada promo untuk saat ini</h3></body></html>',
+                { status: 200 }
+              )
+            }
+            return new Response('<html><body></body></html>', { status: 200 })
+          })!,
         renderPdf: silentIndomaretRender,
         ocrClient: noOcr,
         publishFetch,

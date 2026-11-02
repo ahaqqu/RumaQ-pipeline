@@ -49,6 +49,9 @@ const PROMPTS: Record<string, string> = {
   // PAS catalog page scans off the official X account — the same brochure
   // semantics as every other store's pages.
   'hari-hari': `Extract all product promotions from this Hari Hari supermarket brochure image.\n\n${PROMPT_BODY}`,
+  // Yogya (issue #375): the digital-catalogue page scans off the group's own
+  // CDN — the same brochure semantics as every other store's pages.
+  yogya: `Extract all product promotions from this Yogya supermarket brochure image.\n\n${PROMPT_BODY}`,
 }
 
 export function getPrompt(storeSlug: string): string {

@@ -8,6 +8,7 @@ import { createHypermartPlugin } from './hypermart.js'
 import { createIndomaretPlugin } from './indomaret.js'
 import { createLottePlugin } from './lotte.js'
 import { createSuperindoPlugin } from './superindo.js'
+import { createYogyaPlugin } from './yogya.js'
 import { createTipTopPlugin } from './tiptop.js'
 import type { StorePlugin } from './types.js'
 
@@ -20,6 +21,7 @@ export function createPlugin(config: StoreConfig): StorePlugin {
   if (config.slug === 'alfamart') return createAlfamartPlugin(config)
   if (config.slug === 'tip-top') return createTipTopPlugin(config)
   if (config.slug === 'hari-hari') return createHariHariPlugin(config)
+  if (config.slug === 'yogya') return createYogyaPlugin(config)
   // A config/registry mismatch — one guard for both.
   throw new Error(`No plugin registered for store "${config.slug}".`)
 }
