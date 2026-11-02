@@ -59,7 +59,7 @@ function fakeJpegBytes(): Uint8Array<ArrayBuffer> {
  * navigation serves that tweet's JSON. State counts navigations so a
  * same-day skip can prove zero X traffic.
  */
-function hariHariBrowser(profileHtml: string) {
+function hariHariBrowser(profileHtml: string, failEmbedId?: string) {
   const state = { pages: 0, closed: false, navigations: [] as string[] }
   const launcher: BrowserLauncher = {
     async launch() {
@@ -76,6 +76,9 @@ function hariHariBrowser(profileHtml: string) {
             async content() {
               if (url.includes('cdn.syndication')) {
                 const id = /id=(\d+)/.exec(url)![1]!
+                // A per-tweet failure rides the browser tier (the embeds are
+                // browser navigations) — content() 404-shaped garbage.
+                if (id === failEmbedId) return 'Not Found'
                 return loadFixture(`tweet-${id}.json`)
               }
               return profileHtml
@@ -137,6 +140,7 @@ async function readXState(stateDir: string): Promise<{
   lastFetchDate: string | null
   watermark: string | null
   oldestWindowId: string | null
+  failedEmbedIds: string[]
 }> {
   return JSON.parse(await readFile(path.join(stateDir, 'hari-hari', 'x-state.json'), 'utf8'))
 }
@@ -167,7 +171,9 @@ describe('hari-hari hybrid E2E (issue #375)', () => {
 
     // The watermark landed: newest window id.
     const xState = await readXState(stateDir)
-    expect(xState.lastFetchDate).toBe('2026-11-01')
+    // 2026-11-01T23:00:05Z is 2026-11-02 06:00 WIB — the gate keys on the
+    // operator's calendar day (review A2).
+    expect(xState.lastFetchDate).toBe('2026-11-02')
     expect(xState.watermark).toBe('2116689427107811554')
     expect(xState.oldestWindowId).toBe('2116385503817920753')
     expect(entry.warnings).toBeUndefined() // no gap: the window reached back past the fresh watermark
@@ -245,10 +251,40 @@ describe('hari-hari hybrid E2E (issue #375)', () => {
     expect(entry.warnings![0]).toContain('blocked day')
     // The day is spent and the watermark untouched.
     const xState = await readXState(stateDir)
-    expect(xState.lastFetchDate).toBe('2026-11-01')
+    expect(xState.lastFetchDate).toBe('2026-11-02')
     expect(xState.watermark).toBe('2116681631390208100')
     // Only the profile navigation happened; no embeds on a blocked day.
     expect(browser.state.navigations).toHaveLength(1)
     void emptyLotte
+  })
+
+  it('warns when an embed failure leaves the window unprocessed (review A1)', async () => {
+    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-harihari-'))
+    // Run 1: Tomat Bandung's embed 404s (browser-tier garbage) — its id
+    // lands in failedEmbedIds.
+    const first = hariHariBrowser(loadFixture('profile.html'), '2116385554065702969')
+    await Effect.runPromise(runPipeline(baseOptions(stateDir, first.launcher)))
+    const spent = await readXState(stateDir)
+    expect(spent.failedEmbedIds).toEqual(['2116385554065702969'])
+
+    // Run 2 (next WIB day): the window has moved on — the failed id is gone,
+    // so that tweet can never be fetched logged-out again. Loud warning.
+    const second = hariHariBrowser(loadFixture('profile-shifted.html'))
+    const status = await Effect.runPromise(
+      runPipeline(
+        baseOptions(stateDir, second.launcher, {
+          now: () => new Date('2026-11-02T23:00:05Z'),
+        })
+      )
+    )
+    const entry = status.stores['hari-hari']!
+    expect(
+      entry.warnings!.some(
+        (warning) => warning.includes('2116385554065702969') && warning.includes('manual fallback')
+      )
+    ).toBe(true)
+    // The lost list is consumed: this run's embeds all succeeded.
+    const xState = await readXState(stateDir)
+    expect(xState.failedEmbedIds).toEqual([])
   })
 })

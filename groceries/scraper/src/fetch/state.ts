@@ -118,15 +118,27 @@ export function saveState(state: ScraperState, stateFile: string): Effect.Effect
  * stores/harihari.ts (compareStatusIds) — length, then lexicographic.
  */
 export interface XRunState {
-  /** UTC date (scrapedAt prefix) of the last profile-fetch ATTEMPT. */
+  /** Asia/Jakarta calendar day of the last profile-fetch ATTEMPT. */
   lastFetchDate: string | null
   /** Last-seen max status id — the watermark the gap detector compares against. */
   watermark: string | null
   /** Oldest id in the last successful window (observability for the gap). */
   oldestWindowId: string | null
+  /**
+   * Embeds that failed or were unreadable in the last run (issue #375
+   * review A1): an id still in the next window is recovered/retried by the
+   * embed sweep; an id that left the window unprocessed is a lost tweet —
+   * the pipeline warns loudly and routes to the manual fallback.
+   */
+  failedEmbedIds: string[]
 }
 
-const FRESH_X_STATE: XRunState = { lastFetchDate: null, watermark: null, oldestWindowId: null }
+const FRESH_X_STATE: XRunState = {
+  lastFetchDate: null,
+  watermark: null,
+  oldestWindowId: null,
+  failedEmbedIds: [],
+}
 
 export function loadXState(stateFile: string): Effect.Effect<XRunState, StateIo> {
   return io('read', stateFile, async () => {
@@ -143,6 +155,9 @@ export function loadXState(stateFile: string): Effect.Effect<XRunState, StateIo>
       lastFetchDate: typeof parsed?.lastFetchDate === 'string' ? parsed.lastFetchDate : null,
       watermark: typeof parsed?.watermark === 'string' ? parsed.watermark : null,
       oldestWindowId: typeof parsed?.oldestWindowId === 'string' ? parsed.oldestWindowId : null,
+      failedEmbedIds: Array.isArray(parsed?.failedEmbedIds)
+        ? parsed.failedEmbedIds.filter((id): id is string => typeof id === 'string')
+        : [],
     }
   }).pipe(
     Effect.catchIf(

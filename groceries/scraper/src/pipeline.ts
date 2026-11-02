@@ -819,11 +819,13 @@ function runCatalogFlow(input: {
  * The hybrid store flow (issue #375, Hari-Hari): ONE source publishing
  * prices in two shapes, each riding its existing pipeline. The
  * platform-spend gate lives here, not in the plugin:
- *   - one X profile fetch per UTC day (x-state.json's lastFetchDate) — the
- *     day is spent by the ATTEMPT, written before the fetch, so a blocked
- *     day is a skipped day and a manual same-day Scrape-Now can never
- *     double-fetch. A skip is green: pending outbox lines still replayed
- *     into this run's payload, warnings tell the story.
+ *   - one X profile fetch per Asia/Jakarta calendar day (x-state.json's
+ *     lastFetchDate) — the day is spent by the ATTEMPT, written before the
+ *     fetch, so a blocked day is a skipped day and a manual same-day
+ *     (same-WIB-day) Scrape-Now can never double-fetch, and an early-morning
+ *     manual scrape cannot starve that night's 06:00 WIB automated fetch. A
+ *     skip is green: pending outbox lines still replayed into this run's
+ *     payload, warnings tell the story.
  *   - the snowflake watermark + window-gap detector: the plugin returns the
  *     full parsed status-id window (newest first); if the oldest id in the
  *     window is NEWER than the persisted watermark, the window failed to
@@ -835,6 +837,16 @@ function runCatalogFlow(input: {
  * existing mapping (needsProxy when the proxy env var is unset, red when
  * set-and-still-challenged) is the lotte pattern the issue mandates.
  */
+/**
+ * The Asia/Jakarta calendar day of an ISO UTC timestamp, as YYYY-MM-DD
+ * (en-CA; no dependency) — the one-fetch/day gate's key (review A2): the
+ * nightly fires 06:00 WIB, so the operator's day is the meaningful
+ * boundary.
+ */
+function jakartaDate(isoUtc: string): string {
+  return new Date(isoUtc).toLocaleDateString('en-CA', { timeZone: 'Asia/Jakarta' })
+}
+
 function processHybridStore(
   plugin: HybridStorePlugin,
   config: ScraperConfig,
@@ -862,7 +874,10 @@ function processHybridStore(
 
   return Effect.gen(function* () {
     const xState = yield* loadXState(xStateFile)
-    const today = scrapedAt.slice(0, 10)
+    // Review A2: the gate keys on the Asia/Jakarta calendar day (en-CA
+    // renders ISO YYYY-MM-DD; no dependency) — the operator's day, not the
+    // UTC date the 23:00 UTC fire time would otherwise spend 7 hours early.
+    const today = jakartaDate(scrapedAt)
     if (xState.lastFetchDate === today) {
       const message =
         `X profile already fetched today (${today}) — one fetch/day policy, ` +
@@ -896,10 +911,34 @@ function processHybridStore(
               warnChannel.warn(
                 `X source fetch failed — blocked day skipped (next run retries): ${String(error)}`
               )
-              return { items: [], pages: [], window: null } satisfies HybridFetch
+              return {
+                items: [],
+                pages: [],
+                window: null,
+                failedEmbedIds: [],
+              } satisfies HybridFetch
             })
         )
       )
+
+    // Review A1: embeds that failed in a PREVIOUS run and are gone from
+    // today's window are lost tweets — the guest window is the only
+    // retrieval surface, so an id that slid out unprocessed can never be
+    // re-fetched logged-out. Same manual-fallback semantics as the gap.
+    // (A blocked day keeps the list: the ids may still be in tomorrow's
+    // window, and the embed sweep retries them there.)
+    if (result.window !== null && xState.failedEmbedIds.length > 0) {
+      const windowSet = new Set(result.window)
+      const lost = xState.failedEmbedIds.filter((id) => !windowSet.has(id))
+      if (lost.length > 0) {
+        warnChannel.warn(
+          `Embed failures from earlier runs left the guest window unprocessed ` +
+            `(${lost.join(', ')}) — those tweets can no longer be fetched logged-out; ` +
+            'the affected promo period must be backfilled through the manual fallback ' +
+            '(IG/FB) (issue #375 gap semantics for partial embed failures)'
+        )
+      }
+    }
 
     // Watermark + window-gap detector. Ids are decimal strings (snowflakes
     // exceed 2^53); compareStatusIds orders them without BigInt.
@@ -923,7 +962,15 @@ function processHybridStore(
         xState.watermark !== null && compareStatusIds(xState.watermark, newest) > 0
           ? xState.watermark
           : newest
-      yield* saveXState({ lastFetchDate: today, watermark, oldestWindowId: oldest }, xStateFile)
+      yield* saveXState(
+        {
+          lastFetchDate: today,
+          watermark,
+          oldestWindowId: oldest,
+          failedEmbedIds: result.failedEmbedIds,
+        },
+        xStateFile
+      )
     }
 
     // Text-tweet prices ride the catalog flow (per-tweet outbox batches,

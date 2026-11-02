@@ -99,6 +99,13 @@ export interface HybridFetch {
   items: CatalogItem[]
   pages: BrochurePage[]
   window: string[] | null
+  /**
+   * Status ids whose embed failed or was unreadable THIS run (issue #375
+   * review A1): the pipeline persists them, and an id that later leaves the
+   * ~5-tweet guest window unprocessed is a lost tweet — a loud warning, the
+   * same manual-fallback semantics as the window gap.
+   */
+  failedEmbedIds: string[]
 }
 
 export interface HybridStorePlugin {

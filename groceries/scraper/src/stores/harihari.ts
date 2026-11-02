@@ -187,6 +187,40 @@ export function isCatalogCaption(text: string): boolean {
   return /halaman\s*\d/i.test(text)
 }
 
+/**
+ * The page count a catalog caption declares ("Halaman 1 – 3" → 3), or null
+ * when the caption carries no parseable range. The comparison against the
+ * photos that actually arrived makes a dropped upload observable (review
+ * A5) — a warn, not a failure: OCR of what did arrive is still worth
+ * publishing, and the manual fallback covers the gap.
+ */
+export function declaredPageCount(text: string): number | null {
+  const range = /halaman\s*(\d+)\s*[\u2013\u2014-]\s*(\d+)/i.exec(text)
+  if (!range) return null
+  const first = Number.parseInt(range[1]!, 10)
+  const last = Number.parseInt(range[2]!, 10)
+  if (!Number.isFinite(first) || !Number.isFinite(last) || last < first) return null
+  return last - first + 1
+}
+
+/**
+ * The OCR-viable variant URL (probed 2026-11-03: 200, image/jpeg,
+ * 1137x1600), built through URL so a media URL that ever arrives with an
+ * existing query string is overridden correctly instead of doubled ('?…?…'
+ * would fold the intended params into a value and silently serve the
+ * original size).
+ */
+export function largeMediaUrl(mediaUrl: string): string | null {
+  try {
+    const url = new URL(mediaUrl)
+    url.searchParams.set('format', 'jpg')
+    url.searchParams.set('name', 'large')
+    return url.toString()
+  } catch {
+    return null
+  }
+}
+
 export function mediaPagesFromTweet(tweet: TweetResult, statusId: string): BrochurePage[] {
   const photos = (tweet.mediaDetails ?? []).filter(
     (media): media is { type: 'photo'; media_url_https: string } =>
@@ -195,13 +229,17 @@ export function mediaPagesFromTweet(tweet: TweetResult, statusId: string): Broch
       isAllowedMediaUrl(media.media_url_https)
   )
   const tweetUrl = `https://x.com/${PROFILE_HANDLE}/status/${statusId}`
-  return photos.map((photo, index) => ({
-    // ?format=jpg&name=large — the OCR-viable variant (probed 2026-11-03:
-    // 200, image/jpeg, 1137x1600).
-    imageUrl: `${photo.media_url_https}?format=jpg&name=large`,
-    brochureUrl: tweetUrl,
-    filename: `tweet-${statusId}-p${index + 1}.jpg`,
-  }))
+  const pages: BrochurePage[] = []
+  photos.forEach((photo, index) => {
+    const imageUrl = largeMediaUrl(photo.media_url_https)
+    if (imageUrl === null) return
+    pages.push({
+      imageUrl,
+      brochureUrl: tweetUrl,
+      filename: `tweet-${statusId}-p${index + 1}.jpg`,
+    })
+  })
+  return pages
 }
 
 export function createHariHariPlugin(config: StoreConfig): HybridStorePlugin {
@@ -221,14 +259,17 @@ export function createHariHariPlugin(config: StoreConfig): HybridStorePlugin {
             `X profile rendered 0 status ids — treated as a blocked day (login wall or ` +
               `interstitial): ${PROFILE_URL}`
           )
-          return { items: [], pages: [], window: null }
+          return { items: [], pages: [], window: null, failedEmbedIds: [] }
         }
 
         // maxPages is the per-run navigation budget (alfamart precedent:
-        // 1 profile + maxPages embeds); the guest window is server-capped
-        // at ~5 today, so the budget is headroom, not the operative limit.
+        // 1 profile + maxPages embeds) AND the OCR-page budget (review A4:
+        // the queued media pages are clamped below). The guest window is
+        // server-capped at ~5 today, so the budget is headroom, not the
+        // operative limit.
         const items: CatalogItem[] = []
         const pages: BrochurePage[] = []
+        const failedEmbedIds: string[] = []
         for (const id of ids.slice(0, Math.max(1, config.maxPages))) {
           // Per-tweet tolerance: one deleted tweet (404 — permanent, no
           // retry) or a malformed embed is a warning, never a store failure.
@@ -243,17 +284,39 @@ export function createHariHariPlugin(config: StoreConfig): HybridStorePlugin {
               }
             )
           )
-          if (embed === null) continue
+          if (embed === null) {
+            failedEmbedIds.push(id)
+            continue
+          }
           const tweet = extractTweetJson(embed)
           if (!tweet || typeof tweet.text !== 'string') {
             ctx.warn(`Hari-Hari embed for status ${id} was unreadable — skipped`)
+            failedEmbedIds.push(id)
             continue
           }
 
           // Catalog captions are decisive: their page scans ride the OCR
           // path even if a caption ever mentions a price.
           if (isCatalogCaption(tweet.text)) {
-            pages.push(...mediaPagesFromTweet(tweet, id))
+            const captionPages = mediaPagesFromTweet(tweet, id)
+            if (captionPages.length === 0) {
+              // A "Halaman" caption with zero eligible photos — the period's
+              // pages are lost (review A5: never a silent leaf).
+              ctx.warn(
+                `Hari-Hari catalog caption carried no eligible photos — period pages lost: ` +
+                  `${id} (manual fallback covers the period)`
+              )
+            } else {
+              const declared = declaredPageCount(tweet.text)
+              if (declared !== null && captionPages.length < declared) {
+                ctx.warn(
+                  `Hari-Hari caption declares ${declared} pages but ${captionPages.length} ` +
+                    `photos arrived — partial catalog period (manual fallback covers the ` +
+                    `gap): ${id}`
+                )
+              }
+              pages.push(...captionPages)
+            }
             continue
           }
           const priceTweet = parsePriceTweet(tweet.text)
@@ -275,7 +338,18 @@ export function createHariHariPlugin(config: StoreConfig): HybridStorePlugin {
             )
           }
         }
-        return { items, pages, window: ids }
+        // Review A4: the OCR-page budget is an enforced invariant, like
+        // every other store's cap — the newest tweets queue first (window
+        // order), the overflow rides a later run's novelty pass.
+        const cappedPages = pages.length > config.maxPages ? pages.slice(0, config.maxPages) : pages
+        if (cappedPages.length < pages.length) {
+          ctx.warn(
+            `Hari-Hari queued ${pages.length} media pages, clamped at maxPages ` +
+              `(${config.maxPages}) — ${pages.length - cappedPages.length} page(s) ride a ` +
+              'later run (novelty keeps the dropped images from re-OCR)'
+          )
+        }
+        return { items, pages: cappedPages, window: ids, failedEmbedIds }
       })
     },
   }
