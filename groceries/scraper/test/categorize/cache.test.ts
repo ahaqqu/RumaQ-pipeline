@@ -99,6 +99,15 @@ describe('category cache (#373)', () => {
             confidence: 1,
             source: 'oracle',
           },
+          // A well-formed entry whose category is not a sealed bucket slug
+          // (thermos A2): dropped too — the name recomputes instead of
+          // propagating a non-bucket string into the payload/filter domain.
+          [nameHash('bad-bucket')]: {
+            category: 'not-a-bucket',
+            taxoVersion: 'v0.2',
+            confidence: 1,
+            source: 'jev',
+          },
           'garbage-key': 'garbage',
         },
       }),

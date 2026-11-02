@@ -8,8 +8,10 @@
 import { BUCKETS } from './taxonomy.js'
 
 /**
- * One sealed rule: a name regex and the bucket it answers. `RegExp` with the
- * `i` flag where the sealed block had `re.I`; first hit wins down the array.
+ * One sealed rule: a name regex and the bucket it answers. The sealed
+ * patterns are lowercase and matched against a lowercased name
+ * (`classifyByRules`) — equivalent to the sealed block's `re.I`; the
+ * literals carry no flags by design. First hit wins down the array.
  */
 export const RULES: ReadonlyArray<readonly [RegExp, string]> = [
   [

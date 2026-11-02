@@ -178,3 +178,52 @@ describe('runBackfill (#373)', () => {
     }
   })
 })
+
+describe('runBackfill — no-progress guard (thermos A1, #373)', () => {
+  it('a full page of unclassifiable names stops after ONE pass — never spins into maxPasses', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'rumaq-backfill-'))
+    let queueReads = 0
+    let writeBacks = 0
+    // Jev down for every name; the rules head has no hit for either — the
+    // terminal no-progress state (~28% of a 932 catalog is rules-null, so a
+    // full 200-page of these is reachable with Jev down).
+    const jevFailing: JevClient = {
+      classify: () => Effect.fail({ _tag: 'JevError', message: 'down' } as never),
+    }
+    const summary = await Effect.runPromise(
+      runBackfill({
+        stateDir: dir,
+        ingestUrl: `${BASE}/api/internal/ingest/prices`,
+        ingestSecret: 's3cret',
+        pageSize: 2,
+        jevClient: jevFailing,
+        fetch: async (url) => {
+          if (url.includes('/api/internal/prices/backfill/queue')) {
+            queueReads++
+            // The same full page every read — nothing ever leaves the queue.
+            return new Response(
+              JSON.stringify({
+                products: [
+                  { productKey: 'zzzx--gadget--pro', name: 'ZZZX Gadget Pro' },
+                  { productKey: 'qqqw--thing--x', name: 'QQQ Thing X' },
+                ],
+                hasMore: false,
+              }),
+              { status: 200 }
+            )
+          }
+          if (url.includes('/api/internal/prices/backfill/categories')) {
+            writeBacks++
+            return new Response('{}', { status: 200 })
+          }
+          return new Response('{}', { status: 404 })
+        },
+        log: () => {},
+      })
+    )
+    expect(queueReads).toBe(1)
+    expect(writeBacks).toBe(0)
+    expect(summary.unclassified).toBe(2)
+    expect(summary.classified).toBe(0)
+  })
+})

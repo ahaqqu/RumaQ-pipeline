@@ -253,3 +253,47 @@ describe('createJevClient default wiring', () => {
     expect(typeof client.classify).toBe('function')
   })
 })
+
+describe('classifyItems — sealed-domain guard (thermos A2, #373)', () => {
+  it('an out-of-bucket Jev choice is not an answer: the rules head decides', async () => {
+    const jev = jevStub({ 'Beras Ramos 5kg': { choice: 'bukan-bucket', confidence: 0.99 } })
+    const outcome = await Effect.runPromise(
+      classifyItems([item('Beras Ramos 5kg')], {
+        jev: jev.client,
+        cache: emptyCache('v0.2'),
+        cacheFile: null,
+        sleep: noSleep,
+        log: () => {},
+      })
+    )
+    // Jev was called, but its non-sealed choice never rides: the rules head
+    // answers instead (a guessed bucket is worse than none).
+    expect(jev.calls).toEqual(['Beras Ramos 5kg'])
+    expect(outcome.byName.get('Beras Ramos 5kg')).toMatchObject({
+      category: 'beras',
+      source: 'rules',
+      confidence: null,
+    })
+    expect(outcome.stats.fallbackRules).toBe(1)
+    // The cache holds the rules answer — not the out-of-domain choice.
+    expect(Object.values(outcome.cache.entries)).toEqual([
+      { category: 'beras', taxoVersion: 'v0.2', confidence: null, source: 'rules' },
+    ])
+  })
+
+  it('an out-of-bucket choice for a rules-null name stays null (never a guessed bucket)', async () => {
+    const jev = jevStub({ 'ZZZX Gadget Pro': { choice: 'garbage-slug', confidence: 0.9 } })
+    const outcome = await Effect.runPromise(
+      classifyItems([item('ZZZX Gadget Pro')], {
+        jev: jev.client,
+        cache: emptyCache('v0.2'),
+        cacheFile: null,
+        sleep: noSleep,
+        log: () => {},
+      })
+    )
+    expect(outcome.byName.get('ZZZX Gadget Pro')).toMatchObject({ category: null, source: 'rules' })
+    // Nothing cached — a re-run retries Jev once the classifier behaves.
+    expect(Object.keys(outcome.cache.entries)).toEqual([])
+  })
+})

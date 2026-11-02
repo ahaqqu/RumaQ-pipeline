@@ -12,6 +12,7 @@ import path from 'node:path'
 
 import { Data, Effect } from 'effect'
 
+import { BUCKETS } from './taxonomy.js'
 import { writeFileAtomic, wrapIo } from '../util/io.js'
 
 export class CategoryCacheIo extends Data.TaggedError('CategoryCacheIo')<{
@@ -51,8 +52,12 @@ function isEntry(value: unknown): value is CategoryCacheEntry {
   if (typeof value !== 'object' || value === null) return false
   const entry = value as Partial<CategoryCacheEntry>
   return (
+    // The category must be a SEALED bucket slug (issue #373): a hand-edited
+    // or drifted cache entry must fail safe — the name recomputes (Jev /
+    // rules) instead of propagating a non-bucket string into the payload
+    // and the explorer's filter domain.
     typeof entry.category === 'string' &&
-    entry.category.length > 0 &&
+    BUCKETS.includes(entry.category) &&
     typeof entry.taxoVersion === 'string' &&
     (entry.source === 'jev' || entry.source === 'rules') &&
     (entry.confidence === null || typeof entry.confidence === 'number')

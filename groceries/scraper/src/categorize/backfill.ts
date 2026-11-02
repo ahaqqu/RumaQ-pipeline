@@ -203,6 +203,17 @@ export function runBackfill(
             `${applied.observationsStamped} stamp(s), ${applied.unknownProducts} unknown key(s)`
         )
       }
+      if (answers.length === 0) {
+        // Nothing can leave the queue this pass: the next pass would read
+        // the identical page and re-attempt every name — paid Jev calls for
+        // zero progress, up to maxPasses. Stop; the job is idempotent, so a
+        // re-run (next night, Jev healthy) resumes where this one stopped.
+        log(
+          `[backfill] ${page.products.length} name(s) unclassifiable this pass ` +
+            '(no rules hit, Jev unavailable/failed) — stopping; re-run when the classifier is healthy'
+        )
+        return false
+      }
       return page.products.length >= pageSize || page.hasMore
     })
 

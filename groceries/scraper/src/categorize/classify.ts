@@ -14,7 +14,8 @@ import type { RunTaxonomy } from '@rumaq/contract'
 import { nameHash, saveCategoryCache, type CategoryCache } from './cache.js'
 import type { JevClient } from './jev.js'
 import { classifyByRules } from './rules.js'
-import { TAXO_VERSION } from './taxonomy.js'
+import { BUCKETS, TAXO_VERSION } from './taxonomy.js'
+import { parsePromo } from '../match/promo.js'
 import { makeProductKey } from '../publish/payload.js'
 import type { ValidatedProduct } from '../ocr/parse.js'
 
@@ -162,7 +163,20 @@ export function classifyItems(
             Effect.map((answer) => ({ ok: true as const, answer })),
             Effect.catch(() => Effect.succeed({ ok: false as const }))
           )
-          if (answered.ok) {
+          // Domain guard (issue #373): a choice outside the sealed 48
+          // buckets is not an answer — it must never ride the payload, the
+          // cache, or the explorer's filter domain (the Worker contract
+          // accepts any producer string, so the producer is the gate).
+          // Treat it like a failed call: the rules head decides below (a
+          // guessed bucket is worse than none).
+          const inDomain = answered.ok && BUCKETS.includes(answered.answer.choice)
+          if (answered.ok && !inDomain) {
+            log(
+              `[taxonomy] Jev answered '${answered.answer.choice}' for "${name}" — ` +
+                'not a sealed bucket; falling back to rules'
+            )
+          }
+          if (answered.ok && inDomain) {
             jevFailed = false
             const { choice, confidence } = answered.answer
             // The disagreement guard (sealed rules head vs Jev): a rules
@@ -212,7 +226,11 @@ export function classifyItems(
       if (classification.flagged && classification.confidence !== null) {
         const item = firstItem
         const productKey = entryProductKey(item)
-        const effective = item.product.price
+        // Promo-aware like the matcher's records (matcher.ts): the shared
+        // review card renders this field next to match-pair records, so the
+        // effective-unit-price semantics must agree (raw price only when no
+        // promo parses).
+        const effective = parsePromo(item.product.promo, item.product.price).effectiveUnitPrice
         flags.push({
           name,
           confidence: classification.confidence,
