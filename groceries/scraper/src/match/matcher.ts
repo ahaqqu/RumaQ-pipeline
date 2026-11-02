@@ -138,7 +138,9 @@ export interface ReviewItemRecord {
   matchMethod: 'exact' | 'embedding' | 'ai'
   /** best.score (exact = 1.0). */
   confidence: number
-  reason: 'price_ratio' | 'verifier_unresolved'
+  // Issue #373: 'taxonomy' rides the same record/queue — a classification
+  // flag (low confidence / rules↔Jev disagreement) frozen as a self-pair.
+  reason: 'price_ratio' | 'verifier_unresolved' | 'taxonomy'
 }
 
 /** The B-side evidence fields a review record needs — CatalogEntry and the

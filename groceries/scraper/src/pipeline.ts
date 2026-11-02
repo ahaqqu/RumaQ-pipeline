@@ -56,8 +56,23 @@ import {
   summarizeAudit,
   type AuditPlan,
 } from './ocr/audit.js'
+import {
+  classifyItems,
+  storeTaxonomy,
+  type ClassificationOutcome,
+  type ClassifyItem,
+} from './categorize/classify.js'
+import { gateActive, parseCategoryGate, type CategoryGate } from './categorize/gate.js'
+import { createJevClient, type JevClient } from './categorize/jev.js'
+import { loadCategoryCache } from './categorize/cache.js'
+import { TAXO_VERSION } from './categorize/taxonomy.js'
 import { validateProduct, type RawOcrItem, type ValidatedProduct } from './ocr/parse.js'
-import { assertPayloadValid, buildPayload, type ImageProducts } from './publish/payload.js'
+import {
+  assertPayloadValid,
+  buildPayload,
+  makeProductKey,
+  type ImageProducts,
+} from './publish/payload.js'
 import { loadOutbox, retireOutbox, type OutboxIo } from './publish/outbox.js'
 import { postRunReport } from './publish/runs.js'
 import {
@@ -70,6 +85,7 @@ import {
   type RejectedItem,
   type RunAudit,
   type RunReport,
+  type RunTaxonomy,
 } from '@rumaq/contract'
 import {
   publishPayload,
@@ -181,6 +197,14 @@ export interface PipelineStatus {
        */
       audit?: RunAudit
       /**
+       * Taxonomy-classification metrics (issue #373) — the RUMAQ_CATEGORY
+       * shadow/on audit surface. Absent when the gate is off or the store
+       * had no classified items. Rides status.json AND the run report (the
+       * report schema carries it additively, like audit); in shadow mode the
+       * classifications themselves never re-enter the payload.
+       */
+      taxonomy?: RunTaxonomy
+      /**
        * Brochure images uploaded to R2 this run (issue #293). status.json
        * only — reportRun strips it before posting.
        */
@@ -205,6 +229,10 @@ export interface PipelineOptions {
   ocrClient?: GeminiClient
   embedClient?: EmbeddingClient
   verifyClient?: GeminiClient
+  /** Jev classifier override (issue #373; tests inject a stub). Default:
+   * createJevClient() — resolved lazily, JEV_API_KEY read at classify time,
+   * and a missing key degrades to the rules head instead of failing. */
+  jevClient?: JevClient
   /** Gemini API key override; defaults to GEMINI_API_KEY. */
   geminiApiKey?: string
   publishFetch?: PublishFetch
@@ -752,6 +780,19 @@ export function runPipeline(
     gate: auditGate,
     shadowModel: resolveShadowModel(ocrChain.chain, process.env.RUMAQ_OCR_AUDIT_MODEL),
   }
+  // Taxonomy gate (issue #373): the exact audit-gate pattern — off by
+  // default, an unrecognized value logs and stays off. The Jev client is
+  // built only when the gate classifies; off makes zero calls, zero cost.
+  const categoryGate: CategoryGate = parseCategoryGate(process.env.RUMAQ_CATEGORY)
+  const categoryEnv = process.env.RUMAQ_CATEGORY
+  if (categoryEnv && categoryGate.mode === 'off' && categoryEnv.trim().toLowerCase() !== 'off') {
+    log(
+      `[taxonomy] RUMAQ_CATEGORY='${categoryEnv}' not recognized (off | shadow | on) — taxonomy stays off`
+    )
+  }
+  const jev: JevClient | null = gateActive(categoryGate)
+    ? (options.jevClient ?? createJevClient({ sleep: options.sleep, log }))
+    : null
   // scopedPlugins (→ activePlugins) is the single source of truth for which
   // stores run: both the work list and the status map come from it, so they
   // cannot drift. A scope that matches nothing fails before any IO.
@@ -912,12 +953,87 @@ export function runPipeline(
         })
       }
 
+      // Taxonomy stage (issue #373): after matching, so outbox replays and
+      // fresh items classify together over the name-hash cache — each unique
+      // product name classifies once per taxonomy version. Off makes zero
+      // calls and leaves the payload untouched; shadow classifies + logs
+      // (metrics + review flags ride the report, the payload stays
+      // category-less); on attaches category + taxoVersion to the items.
+      let taxonomy: ClassificationOutcome | null = null
+      let categoryByProduct:
+        | Map<ValidatedProduct, { category: string; taxoVersion: string }>
+        | undefined
+      if (gateActive(categoryGate)) {
+        const classifyInput: ClassifyItem[] = []
+        for (const batch of allImageProducts) {
+          for (const product of batch.products) {
+            const outcome = outcomeByProduct.get(product)
+            classifyInput.push({
+              product,
+              storeSlug: batch.storeSlug,
+              itemBrochureUrl: batch.brochureObjectUrl ?? batch.brochureUrl ?? null,
+              itemSourceUrl: batch.sourceUrl ?? null,
+              productKey:
+                outcome?.productKey ?? makeProductKey(product.name, product.brand, product.unit),
+            })
+          }
+        }
+        const catCacheFile = path.join(options.stateDir, 'category-cache.json')
+        // A cache IO failure degrades to a fresh in-run cache — a lost cache
+        // costs Jev calls, never the run.
+        const cache = yield* loadCategoryCache(catCacheFile, TAXO_VERSION).pipe(
+          Effect.catch(() => Effect.succeed({ taxoVersion: TAXO_VERSION, entries: {} }))
+        )
+        taxonomy = yield* classifyItems(classifyInput, {
+          jev,
+          cache,
+          cacheFile: catCacheFile,
+          sleep: options.sleep,
+          log,
+        })
+        const itemsByStore = new Map<string, ClassifyItem[]>()
+        for (const item of classifyInput) {
+          const list = itemsByStore.get(item.storeSlug)
+          if (list) list.push(item)
+          else itemsByStore.set(item.storeSlug, [item])
+        }
+        for (const { plugin, entry } of runs) {
+          entry.taxonomy = storeTaxonomy(
+            itemsByStore.get(plugin.config.slug) ?? [],
+            taxonomy.byName
+          )
+        }
+        // Flags ride the existing review queue (reason 'taxonomy') — the
+        // report's 200-pair cap bounds them with the matcher's pairs.
+        status.reviewItems = [...(status.reviewItems ?? []), ...taxonomy.flags.map((f) => f.record)]
+        log(
+          `[taxonomy] ${taxonomy.stats.classified} classified, ` +
+            `${taxonomy.stats.cacheHits} cache hits, ${taxonomy.stats.fallbackRules} rules fallback — ` +
+            `${taxonomy.stats.lowConfidence} low-confidence, ${taxonomy.stats.disagreements} disagreement(s) → review`
+        )
+        if (categoryGate.mode === 'on') {
+          categoryByProduct = new Map()
+          for (const item of classifyInput) {
+            const c = taxonomy.byName.get(item.product.name)
+            if (c?.category) {
+              categoryByProduct.set(item.product, {
+                category: c.category,
+                taxoVersion: TAXO_VERSION,
+              })
+            }
+          }
+        }
+      }
+
       status.stage = 'publish'
       const payload = buildPayload({
         stores: config.stores,
         images: allImageProducts,
         scrapedAt,
         outcomes: outcomeByProduct,
+        // Gate=on only (issue #373): shadow/off pass undefined so the payload
+        // stays byte-identical to the pre-classifier shape.
+        categories: categoryByProduct,
       })
       // Producer-side contract check: a schema violation is a pipeline bug and
       // exits 1 before the payload leaves the VPS (belt-and-braces for the

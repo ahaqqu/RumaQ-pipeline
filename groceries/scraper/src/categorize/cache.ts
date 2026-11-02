@@ -1,0 +1,116 @@
+// Name-hash category cache (issue #373, "Jev primary — each unique product
+// name classified once"): the categorizer's durable state in the state dir
+// (category-cache.json), mirroring catalog.json / embeddings.json — typed IO
+// errors, ENOENT (or a corrupt file) is a fresh start, atomic saves. Keys are
+// sha-256 of the product name; a taxoVersion bump invalidates wholesale (a
+// v0.3 answer must never masquerade as a v0.2 one), the same way the
+// embedding cache keys on its model.
+
+import { createHash } from 'node:crypto'
+import { mkdir, readFile } from 'node:fs/promises'
+import path from 'node:path'
+
+import { Data, Effect } from 'effect'
+
+import { writeFileAtomic, wrapIo } from '../util/io.js'
+
+export class CategoryCacheIo extends Data.TaggedError('CategoryCacheIo')<{
+  op: string
+  path: string
+  cause: unknown
+  message: string
+}> {}
+
+const io = wrapIo(CategoryCacheIo)
+
+/** Where the name was answered: Jev (primary) or the sealed rules head. */
+export type CategorySource = 'jev' | 'rules'
+
+export interface CategoryCacheEntry {
+  category: string
+  taxoVersion: string
+  confidence: number | null
+  source: CategorySource
+}
+
+export interface CategoryCache {
+  taxoVersion: string
+  entries: Record<string, CategoryCacheEntry>
+}
+
+export function emptyCache(taxoVersion: string): CategoryCache {
+  return { taxoVersion, entries: {} }
+}
+
+/** The cache key: sha-256 of the exact product name (hex). */
+export function nameHash(name: string): string {
+  return createHash('sha256').update(name, 'utf8').digest('hex')
+}
+
+function isEntry(value: unknown): value is CategoryCacheEntry {
+  if (typeof value !== 'object' || value === null) return false
+  const entry = value as Partial<CategoryCacheEntry>
+  return (
+    typeof entry.category === 'string' &&
+    entry.category.length > 0 &&
+    typeof entry.taxoVersion === 'string' &&
+    (entry.source === 'jev' || entry.source === 'rules') &&
+    (entry.confidence === null || typeof entry.confidence === 'number')
+  )
+}
+
+/**
+ * Load the cache. A taxoVersion mismatch returns an empty cache — entries
+ * from another taxonomy version are incomparable (the embedding cache's
+ * model-change precedent).
+ */
+export function loadCategoryCache(
+  cacheFile: string,
+  taxoVersion: string
+): Effect.Effect<CategoryCache, CategoryCacheIo> {
+  return io('read', cacheFile, async () => {
+    let parsed: { taxoVersion?: unknown; entries?: unknown }
+    try {
+      parsed = JSON.parse(await readFile(cacheFile, 'utf8')) as {
+        taxoVersion?: unknown
+        entries?: unknown
+      }
+    } catch (cause) {
+      // Corrupt file (truncated by a crash): pay the re-classification cost,
+      // never brick the run. Real IO errors keep their typed mapping.
+      if ((cause as NodeJS.ErrnoException)?.code) throw cause
+      return emptyCache(taxoVersion)
+    }
+    if (
+      parsed.taxoVersion !== taxoVersion ||
+      !parsed.entries ||
+      typeof parsed.entries !== 'object'
+    ) {
+      return emptyCache(taxoVersion)
+    }
+    const entries: Record<string, CategoryCacheEntry> = {}
+    for (const [key, value] of Object.entries(parsed.entries)) {
+      if (isEntry(value)) entries[key] = value
+    }
+    return { taxoVersion, entries }
+  }).pipe(
+    Effect.catchIf(
+      (error) => (error.cause as NodeJS.ErrnoException)?.code === 'ENOENT',
+      () => Effect.succeed(emptyCache(taxoVersion))
+    )
+  )
+}
+
+export function saveCategoryCache(
+  cache: CategoryCache,
+  cacheFile: string
+): Effect.Effect<void, CategoryCacheIo> {
+  return io('ensure-dir', path.dirname(cacheFile), () =>
+    mkdir(path.dirname(cacheFile), { recursive: true })
+  ).pipe(
+    Effect.flatMap(() =>
+      // Temp file + rename: an interrupted save can never truncate the cache.
+      io('write', cacheFile, () => writeFileAtomic(cacheFile, JSON.stringify(cache) + '\n'))
+    )
+  )
+}
