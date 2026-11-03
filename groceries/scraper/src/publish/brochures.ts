@@ -9,12 +9,18 @@
 
 import { Effect } from 'effect'
 
+// The upload cap's one definition (util/pdf.ts) mirrors RumaQ's
+// BROCHURE_MAX_BYTES (backend/src/lib/brochures.ts) — the renderer's
+// re-encode threshold derives from it, and the upload boundary below
+// enforces it so no PUT can 413 on size from this side of the Worker.
+import { BROCHURE_UPLOAD_MAX_BYTES } from '../util/pdf.js'
 import { isPermanentClientStatus, withRetries } from '../util/retry.js'
 import {
   PublishConfigError,
   PublishError,
   PublishHttpStatus,
   PublishRejected,
+  PublishUploadOversize,
   type FetchLike,
   type PublishFailure,
 } from './client.js'
@@ -60,9 +66,13 @@ export function brochureObjectUrl(target: BrochureUploadTarget): string {
 
 /**
  * Upload one brochure image. Dry-run skips the PUT entirely (mirroring the
- * ingest POST skip). Failures reuse the publish client's typed errors: 401/
- * 403 are PublishRejected; every permanent 4xx (400 bad key, 404 wrong URL,
- * 413 oversize, 415 type) is fatal; 5xx and transport errors retry.
+ * ingest POST skip) but still WARNs when the bytes would be refused at the
+ * cap below — a rehearsal must observe the coming failure class, not show
+ * green on a run a real run would fail. Failures reuse the publish client's
+ * typed errors: bytes past BROCHURE_UPLOAD_MAX_BYTES are refused before any
+ * HTTP request (PublishUploadOversize — issue #8 defense in depth); 401/403
+ * are PublishRejected; every permanent 4xx (400 bad key, 404 wrong URL, 413
+ * oversize, 415 type) is fatal; 5xx and transport errors retry.
  */
 export function uploadBrochure(
   bytes: Uint8Array,
@@ -70,14 +80,46 @@ export function uploadBrochure(
   options: BrochureUploadOptions
 ): Effect.Effect<void, PublishFailure> {
   return Effect.suspend(() => {
-    if (options.dryRun) return Effect.void
+    const log = options.log ?? (() => {})
+    if (options.dryRun) {
+      // Rehearsal observability (thermos A2, PR #9): the PUT stays skipped —
+      // zero HTTP, same as the ingest POST skip — but an oversize page must
+      // not pass silently: the cap refusal below is what a real run does,
+      // and rehearsal is where an operator should first see it coming.
+      if (bytes.byteLength > BROCHURE_UPLOAD_MAX_BYTES) {
+        log(
+          `[brochure-upload] WARN: ${target.filename} is ${bytes.byteLength} bytes — past the ` +
+            `${BROCHURE_UPLOAD_MAX_BYTES}-byte ingest cap; a real run refuses this upload ` +
+            `(PublishUploadOversize) before any HTTP request. The deployed artifact likely ` +
+            `predates the renderer's re-encode (stale or wrong-repo deploy; see issue #8)`
+        )
+      }
+      return Effect.void
+    }
     const fetchFn = options.fetch ?? fetch
     const retries = options.retries ?? 3
     const backoffMs = options.backoffMs ?? 5000
     const timeoutMs = options.timeoutMs ?? DEFAULT_BROCHURE_TIMEOUT_MS
-    const log = options.log ?? (() => {})
 
     return resolveConfig(target, options).pipe(
+      // Upload-boundary cap (RumaQ-pipeline issue #8, defense in depth): the
+      // renderer refuses to return an oversize page, but the bytes re-read from
+      // disk here are the LAST look before the Worker — the one boundary that
+      // must never exceed the ingest cap, whatever produced them (a stale or
+      // wrong-repo artifact predating the re-encode shipped exactly this 413 on
+      // 2026-11-03). Refused typed with zero HTTP traffic: no doomed PUT, no
+      // remote 413 to misread as a backend change.
+      Effect.filterOrFail(
+        () => bytes.byteLength <= BROCHURE_UPLOAD_MAX_BYTES,
+        () =>
+          new PublishUploadOversize({
+            message:
+              `Brochure page ${target.filename} is ${bytes.byteLength} bytes — past the ` +
+              `${BROCHURE_UPLOAD_MAX_BYTES}-byte ingest cap; upload refused before any HTTP ` +
+              `request. The renderer's re-encode should have bounded this page — the deployed ` +
+              `artifact likely predates it (stale or wrong-repo deploy; see issue #8)`,
+          })
+      ),
       Effect.flatMap(({ endpoint, secret }) =>
         withRetries(
           Effect.tryPromise({

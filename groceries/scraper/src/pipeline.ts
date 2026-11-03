@@ -517,8 +517,13 @@ function runBrochureFlow(input: BrochureFlowInput): Effect.Effect<ImageProducts[
         sleep: options.sleep,
         log,
       }
+      // Always called: dry-run skips the PUT inside uploadBrochure but still
+      // WARNs on oversize bytes (thermos A2, PR #9) — a rehearsal must observe
+      // the coming refusal, so the guard cannot sit behind a call-site skip.
+      // The status counter stays production-only: nothing uploaded, nothing
+      // counted.
+      yield* uploadBrochure(bytes, uploadTarget, uploadOptions)
       if (!options.dryRun) {
-        yield* uploadBrochure(bytes, uploadTarget, uploadOptions)
         entry.brochuresUploaded = (entry.brochuresUploaded ?? 0) + 1
       }
 
@@ -1042,6 +1047,14 @@ export function runPipeline(
   // state is shared across stores because the Gemini quota is key-scoped.
   const ocrChain = createModelChain(config.ocr.modelChain, 'ocr')
   const verifierChain = createModelChain(config.ocr.verifierModelChain, 'verifier')
+  // Build provenance (RumaQ-pipeline issue #8): the deploy bakes the source
+  // commit into the artifact (scripts/deploy/groceries-vps.sh, bun --define),
+  // and every run announces it. In production a MISSING commit means the
+  // bundle predates the stamping — or is not this repo's build at all (the
+  // 2026-11-03 nightly shipped RumaQ's pre-#2 scraper/ because a fix deploy
+  // was run from the wrong repo; nothing in the run's own output said so).
+  // In dev/tests the variable is simply unset.
+  log(`[pipeline] commit ${process.env.RUMAQ_BUILD_COMMIT?.trim() || 'unknown'}`)
   log(`[chain] ocr (${ocrChain.chain.length} rungs): ${ocrChain.chain.join(' → ')}`)
   log(`[chain] verifier (${verifierChain.chain.length} rungs): ${verifierChain.chain.join(' → ')}`)
   // Shadow-audit gate (issue #367): off by default — with RUMAQ_OCR_AUDIT

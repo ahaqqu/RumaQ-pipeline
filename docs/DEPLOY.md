@@ -20,7 +20,12 @@ Underlying script: `scripts/deploy/groceries-vps.sh` (ported from RumaQ
 1. **build** — `bun build groceries/scraper/src/main.ts` (playwright-core
    external) → `dist/index.js` (CLI), `dist/agent.js` (Scrape Now agent), plus
    the real `node_modules/playwright-core/` package (copied `-L`, never a
-   symlink; falls back to the workspace-root copy if bun hoists it).
+   symlink; falls back to the workspace-root copy if bun hoists it). The build
+   bakes its source commit into the bundle (`git rev-parse --short=12 HEAD`,
+   `-dirty`-suffixed on an uncommitted tree) via `--define`; every run's first
+   log line announces it (`[pipeline] commit <sha>`) — issue #8's stale/wrong-
+   repo deploy is thereby visible in the nightly's own output, and `unknown`
+   in production means the bundle is not a stamped build of this repo.
 2. **package** — tar the stage's contents at the archive root;
    `scripts/deploy/artifact.sh` verifies locally: required entries
    (`./dist/index.js`, `./dist/agent.js`,
@@ -54,8 +59,21 @@ sets repo variable `VPS_HOST` and secret `VPS_DEPLOY_SSH_KEY` (and optionally
 2. `ssh rumaq-vps systemctl start rumaq-scraper-selfcheck.service &&
    systemctl status rumaq-scraper-selfcheck.service` — green.
 3. `ssh rumaq-vps journalctl -u rumaq-scraper-agent -n 50` — no new errors.
-4. Fresh-bundle check: a string unique to the latest main commit (e.g. a new
-   log line or literal) is greppable in `/srv/rumaq-scraper/dist/index.js`.
+4. Fresh-bundle check: the stamp is baked inside a template literal — the
+   bundle reads `[pipeline] commit ${"581a99860123"?.trim() || "unknown"}` (bun
+   replaces the `--define` but does not constant-fold it) — so the sha is never
+   adjacent to `commit ` and the grep must span the `${"` wrapper (verified
+   against a real `--define` build):
+   `grep -oE 'commit \$\{?"[0-9a-f-]+' /srv/rumaq-scraper/dist/index.js`. The
+   evaluated value also rides the runtime banner:
+   `journalctl -u rumaq-scraper-agent -n 50 | grep -m1 'commit '`.
+   - Match → a stamped build of this repo: prints `commit ${"581a99860123`
+     (a `-dirty` tree trails into the suffix) — the sha must be the one you
+     just deployed; any other sha is a stale stamped build → alarm.
+   - No output (grep exits 1) → an unstamped bundle: a pre-stamp artifact or a
+     wrong-repo build — `unknown` cannot match, `u` is outside the hex class →
+     alarm (the 2026-11-03 nightly shipped RumaQ's pre-#2 `scraper/` exactly
+     this way).
 5. Next nightly (23:00 UTC / 06:00 WIB) shows a green run report across all
    stores on `/admin/scrape`.
 
@@ -120,6 +138,10 @@ main moves ahead.
 
 ## Concurrent-deploy rule
 
-Until the RumaQ deletion PR merges, both repos can ship artifacts
-(last-upload-wins). After cutover only this repo ships; RumaQ's
-`deploy.sh vps` is break-glass only.
+RumaQ #387 removed its `scraper/` (split complete), closing the
+last-upload-wins window — while it was open, a "fix deploy" run from the RumaQ
+checkout shipped that repo's pre-#2 scraper to this box and produced the
+2026-11-03 nightly's repeat 413 (issue #8) with nothing in the run's own
+output to say so; the build-provenance stamp above is the guard against any
+recurrence. Only this repo ships now; RumaQ's `deploy.sh vps` is gone from its
+main tree — if you find yourself running it, you are in the wrong checkout.

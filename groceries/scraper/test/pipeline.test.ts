@@ -19,6 +19,7 @@ import { exitError, fakeBrowserLauncher } from './helpers.js'
 import type { GeminiClient } from '../src/ocr/gemini.js'
 import type { EmbeddingClient } from '../src/match/embedding.js'
 import { md5Hash } from '../src/fetch/state.js'
+import { BROCHURE_UPLOAD_MAX_BYTES } from '../src/util/pdf.js'
 import type { IngestPayload, RunReport } from '@rumaq/contract'
 import {
   emptyLotte,
@@ -34,8 +35,8 @@ import {
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
 /** Same fake JPEG shape as test/fetch/state.test.ts, padded past the size gate. */
-function fakeJpegBytes(): Uint8Array<ArrayBuffer> {
-  const bytes = new Uint8Array(64 + 60 * 1024)
+function fakeJpegBytes(size = 64 + 60 * 1024): Uint8Array<ArrayBuffer> {
+  const bytes = new Uint8Array(size)
   const view = new DataView(bytes.buffer)
   view.setUint16(0, 0xffd8)
   view.setUint8(2, 0xff)
@@ -1948,6 +1949,44 @@ describe('runPipeline --stores scoping (docs/plan/scrape-now.md §2)', () => {
     expect(failure!.exitCode).toBe(1)
     expect(failure!.message).toContain('unknown-store')
   })
+
+  it('announces the build commit in the run-start banner (issue #8)', async () => {
+    // The deploy bakes the source commit into the artifact (bun --define on
+    // RUMAQ_BUILD_COMMIT); every run's first log line carries it, so a stale
+    // or wrong-repo artifact — the 2026-11-03 nightly's actual root cause —
+    // is visible in the run's own output instead of as an unexplained 413.
+    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const logs: string[] = []
+    process.env.RUMAQ_BUILD_COMMIT = 'f4c49c744a3a'
+    try {
+      await Effect.runPromiseExit(
+        runPipeline(
+          scopedOptions(stateDir, ['unknown-store'], {
+            dryRun: true,
+            log: (message) => logs.push(message),
+          })
+        )
+      )
+    } finally {
+      delete process.env.RUMAQ_BUILD_COMMIT
+    }
+    expect(logs).toContain('[pipeline] commit f4c49c744a3a')
+  })
+
+  it('logs the commit as unknown when the build carried no stamp (dev/test)', async () => {
+    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const logs: string[] = []
+    delete process.env.RUMAQ_BUILD_COMMIT
+    await Effect.runPromiseExit(
+      runPipeline(
+        scopedOptions(stateDir, ['unknown-store'], {
+          dryRun: true,
+          log: (message) => logs.push(message),
+        })
+      )
+    )
+    expect(logs).toContain('[pipeline] commit unknown')
+  })
 })
 
 describe('brochure uploads (issue #293)', () => {
@@ -1973,7 +2012,7 @@ describe('brochure uploads (issue #293)', () => {
     return { puts, posted, publishFetch }
   }
 
-  async function liveScenario() {
+  async function liveScenario(jpeg: Uint8Array<ArrayBuffer> = fakeJpegBytes()) {
     const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
     const katalogHtml = await readFile(
       path.join(__dirname, 'fixtures/superindo/katalog-super-hemat.html'),
@@ -1983,7 +2022,6 @@ describe('brochure uploads (issue #293)', () => {
       path.join(__dirname, 'fixtures/superindo/promo-koran.html'),
       'utf8'
     )
-    const jpeg = fakeJpegBytes()
     const ocrClient: GeminiClient = {
       models: { generateContent: async () => ({ text: JSON.stringify(ocrItems) }) },
     }
@@ -2057,6 +2095,32 @@ describe('brochure uploads (issue #293)', () => {
       await readFile(path.join(stateDir, 'payload-2026-10-24T23-00-05-000Z.json'), 'utf8')
     )
     expect(payload.items[0]!.brochureUrl).toMatch(/^\/api\/brochures\/superindo\/20261024\//)
+  })
+
+  // Thermos A2 (PR #9): a rehearsal must observe the oversize failure class
+  // this PR defends against — before the fix, the cap guard sat behind both
+  // the dry-run short-circuit and the call-site skip, so a stale artifact
+  // rehearsed green and failed only in production.
+  it('dry-run rehearsal WARNs the coming cap refusal — still zero HTTP, still green', async () => {
+    // fakeJpegBytes shape, padded one byte past the ingest cap: only the byte
+    // count differs, so the novelty gates pass and the page reaches the
+    // upload boundary oversize (the 2026-11-03 artifact's shape).
+    const { base } = await liveScenario(fakeJpegBytes(BROCHURE_UPLOAD_MAX_BYTES + 1))
+    const { puts, publishFetch } = makeUploadCapture()
+    const logs: string[] = []
+    const status = await Effect.runPromise(
+      runPipeline({ ...base, dryRun: true, publishFetch, log: (message) => logs.push(message) })
+    )
+
+    expect(puts).toHaveLength(0)
+    expect(status.stores['superindo']!.brochuresUploaded).toBeUndefined()
+    const warns = logs.filter((message) => message.includes('[brochure-upload] WARN'))
+    expect(warns.length).toBeGreaterThanOrEqual(1)
+    expect(warns[0]).toContain(String(BROCHURE_UPLOAD_MAX_BYTES + 1))
+    expect(warns[0]).toContain(String(BROCHURE_UPLOAD_MAX_BYTES))
+    // The rehearsal itself stays green — it reports the coming refusal, it
+    // does not fail the run the way the production refusal does.
+    expect(status.stage).toBe('done')
   })
 
   it('replays an upload failure: outbox retained, image not remembered, run exits 1 after publish', async () => {
