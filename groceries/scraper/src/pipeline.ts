@@ -112,6 +112,14 @@ import { createLog, logRejectedItem, type LogFn } from './util/log.js'
 import { createModelChain, type ModelChainState, type RungDeath } from './util/model-chain.js'
 import { renderPdfPages } from './util/pdf.js'
 import { QuotaExhausted } from './util/retry.js'
+import {
+  runTimingSnapshot,
+  storeTimingSnapshot,
+  StageClock,
+  timedSleep,
+  type RunTiming,
+  type StoreTiming,
+} from './util/timing.js'
 
 export class PipelineFailure extends Data.TaggedError('PipelineFailure')<{
   message: string
@@ -151,6 +159,26 @@ export interface PipelineStatus {
     accepted?: number
     skipped?: number
   }
+  /**
+   * Issue #409: per-stage wall-clock timing, so one status.json answers
+   * "which process took long" (a nightly can run ~70 minutes). Finalized on
+   * both the success and failure paths before the report posts and the
+   * status file is written. totalMs is finishedAt − runStartedAt;
+   * fetchMs/ocrMs/uploadMs sum the per-store blocks (stores run
+   * sequentially); matchMs/taxonomyMs/publishMs time the global stages (the
+   * match sweep, the taxonomy gate, the payload build + ingest POST —
+   * single sweeps over all stores, hence run-level only). sleepMs
+   * accumulates every requested wait duration across all scopes (fetch
+   * ladder backoffs, OCR/verifier backoffs, ingest backoffs, browser
+   * challenge polls) — the hidden cost made visible. It is a cross-cutting
+   * breakdown, NOT a partition: stage spans are wall clock, so a stage's
+   * span includes any waits inside it and sleepMs OVERLAPS the stage times
+   * (the remainder is the actual work time). Waits are counted by their
+   * requested duration, whatever the journal calls them ("Sleeping Nms"
+   * quota waits, "Retrying in Nms" ladder/publish waits). Rides status.json
+   * AND the run report (additive, like modelsUsed).
+   */
+  timing?: RunTiming
   stores: Record<
     string,
     {
@@ -216,6 +244,22 @@ export interface PipelineStatus {
        * only — reportRun strips it before posting.
        */
       brochuresUploaded?: number
+      /**
+       * Issue #409: this store's stage timing (see the report schema's
+       * runStoreTimingSchema for the mapping). fetchMs covers source-page
+       * discovery plus novelty classification (incl. image downloads);
+       * ocrMs the primary + shadow OCR calls; uploadMs the R2 brochure
+       * PUTs; sleepMs the requested wait durations waited inside this
+       * store's scope — a cross-cutting breakdown that OVERLAPS the wall-
+       * clock spans above, not a partition of them (the journal lines are
+       * "Sleeping Nms" quota waits and "Retrying in Nms" ladder/publish
+       * waits); totalMs the wall clock around the store's whole run —
+       * frozen even when the store FAILED (the partial block is what
+       * survived). Match and publish are global sweeps, so they carry no
+       * per-store share — their time is status.timing.matchMs/publishMs.
+       * Rides status.json AND the run report (additive, like modelsUsed).
+       */
+      timing?: StoreTiming
     }
   >
 }
@@ -302,7 +346,8 @@ function processStore(
   scrapedAt: string,
   entry: PipelineStatus['stores'][string],
   audit: AuditPlan,
-  log: LogFn
+  log: LogFn,
+  clock: StageClock
 ): Effect.Effect<ImageProducts[], StoreRunError> {
   const store = plugin.config
   const stateFile = path.join(options.stateDir, store.slug, 'state.json')
@@ -318,6 +363,7 @@ function processStore(
   })
 
   return Effect.gen(function* () {
+    clock.start('fetch')
     const pages = yield* plugin.listBrochurePages({
       fetchHtml: (url) => fetcher.fetchHtml(url),
       fetchRendered: (url, opts) => fetcher.fetchRendered(url, opts),
@@ -326,6 +372,7 @@ function processStore(
       warn: warningChannel(store.slug, entry, log).warn,
       runStartedAt: scrapedAt,
     })
+    clock.stop('fetch')
     entry.pagesFound = pages.length
 
     return yield* runBrochureFlow({
@@ -342,6 +389,7 @@ function processStore(
       imagesDir,
       stateFile,
       compactDate,
+      clock,
     })
   }).pipe(
     // The browser session (Tier-2 stores) must never outlive the store's
@@ -364,6 +412,8 @@ interface BrochureFlowInput {
   imagesDir: string
   stateFile: string
   compactDate: string
+  /** Issue #409: the store's clock — fetch/ocr/upload spans accumulate here. */
+  clock: StageClock
 }
 
 /**
@@ -375,7 +425,8 @@ interface BrochureFlowInput {
  * discipline, however the pages arrived.
  */
 function runBrochureFlow(input: BrochureFlowInput): Effect.Effect<ImageProducts[], StoreRunError> {
-  const { store, config, ocrChain, pages, options, scrapedAt, entry, audit, log, fetcher } = input
+  const { store, config, ocrChain, pages, options, scrapedAt, entry, audit, log, fetcher, clock } =
+    input
   const { imagesDir, stateFile, compactDate } = input
   const ocr: Ocr = createOcr({
     // The shared per-run chain state: rung advances made by this store are
@@ -410,6 +461,9 @@ function runBrochureFlow(input: BrochureFlowInput): Effect.Effect<ImageProducts[
 
   return Effect.gen(function* () {
     const state: ScraperState = yield* loadState(stateFile)
+    // Novelty classification downloads the candidate images — fetch work,
+    // not OCR (issue #409 mapping).
+    clock.start('fetch')
     const classified = yield* classifyImages(pages, state, {
       imagesDir,
       minImageSizeKb: config.novelty.minImageSizeKb,
@@ -417,6 +471,7 @@ function runBrochureFlow(input: BrochureFlowInput): Effect.Effect<ImageProducts[
       fetcher,
       log,
     })
+    clock.stop('fetch')
     entry.newImages = classified.newImages.length
     entry.existingImages = classified.existingImages.length
     entry.skipped = classified.skipped.length
@@ -438,7 +493,9 @@ function runBrochureFlow(input: BrochureFlowInput): Effect.Effect<ImageProducts[
       const bytes = yield* ioTry('read', image.filePath, () => readFile(image.filePath)).pipe(
         Effect.map((buffer) => new Uint8Array(buffer))
       )
+      clock.start('ocr')
       const rawItems = yield* ocr.ocrImage(bytes, image.contentType)
+      clock.stop('ocr')
       // Observability (issue #347): the rung that just succeeded is what this
       // store actually OCR'd with — recorded store-scoped and de-duplicated,
       // so the audit trail is the ordered set of rungs, not per-page noise.
@@ -478,6 +535,9 @@ function runBrochureFlow(input: BrochureFlowInput): Effect.Effect<ImageProducts[
       // failures are swallowed inside runShadowAudit (sample skipped, store
       // never fails) — and the diff lands in entry.audit as measurement only.
       if (shadowOcr && shouldSamplePage(audit.gate, freshPageIndex)) {
+        // The shadow sample is an OCR model call — it counts as ocrMs (the
+        // gate is measurement-only; off by default it never opens a span).
+        clock.start('ocr')
         const shadowItems = yield* runShadowAudit(
           shadowOcr,
           store.slug,
@@ -485,6 +545,7 @@ function runBrochureFlow(input: BrochureFlowInput): Effect.Effect<ImageProducts[
           image.contentType,
           log
         )
+        clock.stop('ocr')
         if (shadowItems) {
           diffOcrItems(products, shadowItems, image.filename, auditAcc)
           entry.audit = summarizeAudit(auditAcc)
@@ -522,7 +583,9 @@ function runBrochureFlow(input: BrochureFlowInput): Effect.Effect<ImageProducts[
       // the coming refusal, so the guard cannot sit behind a call-site skip.
       // The status counter stays production-only: nothing uploaded, nothing
       // counted.
+      clock.start('upload')
       yield* uploadBrochure(bytes, uploadTarget, uploadOptions)
+      clock.stop('upload')
       if (!options.dryRun) {
         entry.brochuresUploaded = (entry.brochuresUploaded ?? 0) + 1
       }
@@ -717,7 +780,8 @@ function processCatalogStore(
   options: PipelineOptions,
   scrapedAt: string,
   entry: PipelineStatus['stores'][string],
-  log: LogFn
+  log: LogFn,
+  clock: StageClock
 ): Effect.Effect<ImageProducts[], StoreRunError> {
   const store = plugin.config
   const fetcher = createStoreFetcher(store, {
@@ -731,6 +795,7 @@ function processCatalogStore(
   })
 
   return Effect.gen(function* () {
+    clock.start('fetch')
     const items = yield* plugin.listItems({
       fetchHtml: (url) => fetcher.fetchHtml(url),
       fetchRendered: (url, opts) => fetcher.fetchRendered(url, opts),
@@ -739,6 +804,9 @@ function processCatalogStore(
       warn: warningChannel(store.slug, entry, log).warn,
       runStartedAt: scrapedAt,
     })
+    clock.stop('fetch')
+    // The catalog flow is local validation + outbox appends — no fetch, no
+    // OCR, no uploads, so no further spans (issue #409 mapping).
     return yield* runCatalogFlow({ store, items, options, scrapedAt, entry, log })
   }).pipe(Effect.onExit(() => Effect.promise(() => fetcher.close())))
 }
@@ -860,7 +928,8 @@ function processHybridStore(
   scrapedAt: string,
   entry: PipelineStatus['stores'][string],
   audit: AuditPlan,
-  log: LogFn
+  log: LogFn,
+  clock: StageClock
 ): Effect.Effect<ImageProducts[], StoreRunError> {
   const store = plugin.config
   const stateFile = path.join(options.stateDir, store.slug, 'state.json')
@@ -895,6 +964,7 @@ function processHybridStore(
     // day, the next run retries (issue #375 transport rules).
     yield* saveXState({ ...xState, lastFetchDate: today }, xStateFile)
 
+    clock.start('fetch')
     const result = yield* plugin
       .listHybrid({
         fetchHtml: (url) => fetcher.fetchHtml(url),
@@ -925,6 +995,7 @@ function processHybridStore(
             })
         )
       )
+    clock.stop('fetch')
 
     // Review A1: embeds that failed in a PREVIOUS run and are gone from
     // today's window are lost tweets — the guest window is the only
@@ -1004,6 +1075,7 @@ function processHybridStore(
       imagesDir,
       stateFile,
       compactDate,
+      clock,
     })
     // pagesFound counts the source surfaces that produced material: the
     // text tweets' URLs plus the media-carrying tweets' URLs.
@@ -1041,7 +1113,15 @@ export function runPipeline(
 ): Effect.Effect<PipelineStatus, PipelineFailure> {
   const log = options.log ?? createLog('pipeline')
   const config = loadConfig()
-  const scrapedAt = (options.now ?? (() => new Date()))().toISOString()
+  const now = options.now ?? (() => new Date())
+  const scrapedAt = now().toISOString()
+  // Issue #409: the run-level clock + sleep accumulator. The per-store clocks
+  // (store loop below) forward their sleeps here too, so run-level sleepMs is
+  // every requested wait across all scopes while each store keeps its own
+  // share; the match/taxonomy/publish spans and their components' sleeps
+  // (verifier backoffs, Jev waits, ingest retry backoffs) land only here.
+  const runClock = new StageClock(() => now().getTime())
+  const runSleep = timedSleep([runClock], options.sleep)
   // Per-run chain state (issue #347): one OCR chain + one verifier chain over
   // the configured rungs. Created fresh per run — no cross-run memory; the
   // state is shared across stores because the Gemini quota is key-scoped.
@@ -1084,7 +1164,7 @@ export function runPipeline(
     )
   }
   const jev: JevClient | null = gateActive(categoryGate)
-    ? (options.jevClient ?? createJevClient({ sleep: options.sleep, log }))
+    ? (options.jevClient ?? createJevClient({ sleep: runSleep, log }))
     : null
   // scopedPlugins (→ activePlugins) is the single source of truth for which
   // stores run: both the work list and the status map come from it, so they
@@ -1144,12 +1224,45 @@ export function runPipeline(
         // OCR surface maps whole-chain death to ChainExhaustedError, so a
         // dead chain isolates per store (exit 1, run continues, monitor red)
         // instead of aborting the run.
+        //
+        // Issue #409: the store's clock rides a scoped options copy, so every
+        // component sleep (fetch ladder, challenge polls, OCR backoffs, R2
+        // upload retries) routes through the wrapper and lands on BOTH clocks
+        // — the store's share and the run total — without touching the
+        // component call sites. Spans of the same label are sequential, and
+        // stores run sequentially, so the run-level sums stay exact.
+        const storeClock = new StageClock(() => now().getTime())
+        const storeOptions: PipelineOptions = {
+          ...options,
+          sleep: timedSleep([storeClock, runClock], options.sleep),
+        }
+        const storeStartedAtMs = now().getTime()
         const imageProducts = yield* (
           isHybridPlugin(plugin)
-            ? processHybridStore(plugin, config, ocrChain, options, scrapedAt, entry, audit, log)
+            ? processHybridStore(
+                plugin,
+                config,
+                ocrChain,
+                storeOptions,
+                scrapedAt,
+                entry,
+                audit,
+                log,
+                storeClock
+              )
             : isCatalogPlugin(plugin)
-              ? processCatalogStore(plugin, options, scrapedAt, entry, log)
-              : processStore(plugin, config, ocrChain, options, scrapedAt, entry, audit, log)
+              ? processCatalogStore(plugin, storeOptions, scrapedAt, entry, log, storeClock)
+              : processStore(
+                  plugin,
+                  config,
+                  ocrChain,
+                  storeOptions,
+                  scrapedAt,
+                  entry,
+                  audit,
+                  log,
+                  storeClock
+                )
         ).pipe(
           Effect.catchIf(
             (error) => !(error instanceof QuotaExhausted),
@@ -1178,6 +1291,19 @@ export function runPipeline(
                 entry.error = String(error)
                 return [] as ImageProducts[]
               })
+          ),
+          // Frozen on every exit (failure included — a store that died mid-OCR
+          // keeps its partial fetch/ocr/upload blocks), before the error
+          // propagates: a later QuotaExhausted abort must not lose it. The
+          // closed blocks fold back into the run clock so the run-level
+          // fetchMs/ocrMs/uploadMs are exactly the per-store sums.
+          Effect.ensuring(
+            Effect.sync(() => {
+              entry.timing = storeTimingSnapshot(storeClock, now().getTime() - storeStartedAtMs)
+              runClock.add('fetch', entry.timing.fetchMs)
+              runClock.add('ocr', entry.timing.ocrMs)
+              runClock.add('upload', entry.timing.uploadMs)
+            })
           )
         )
         allImageProducts.push(...imageProducts)
@@ -1211,6 +1337,11 @@ export function runPipeline(
       }
       const outcomeByProduct = new Map<ValidatedProduct, MatchOutcome>()
       if (matchInput.length > 0) {
+        // Issue #409: the match sweep is one global pass over every store's
+        // items (plus the catalog/cache checkpoints that close the stage) —
+        // run-level matchMs, no per-store share. The verifier's backoff
+        // sleeps ride runSleep, so they land in run-level sleepMs.
+        runClock.start('match')
         const catalog = yield* loadCatalog(catalogFile)
         const cache = yield* loadEmbeddingCache(embeddingsFile, config.consolidation.embeddingModel)
         const matched = yield* runMatch(
@@ -1226,7 +1357,7 @@ export function runPipeline(
             apiKey: options.geminiApiKey,
             embedClient: options.embedClient,
             verifyClient: options.verifyClient,
-            sleep: options.sleep,
+            sleep: runSleep,
             log,
           },
           scrapedAt
@@ -1243,6 +1374,7 @@ export function runPipeline(
         // The cache is only mutated on embedding success; a failed sweep
         // persists whatever earlier runs accrued.
         yield* saveEmbeddingCache(matched.cache, embeddingsFile)
+        runClock.stop('match')
         matchInput.forEach((input, i) => {
           outcomeByProduct.set(input.product, matched.outcomes[i]!)
         })
@@ -1259,6 +1391,10 @@ export function runPipeline(
         | Map<ValidatedProduct, { category: string; taxoVersion: string }>
         | undefined
       if (gateActive(categoryGate)) {
+        // Issue #409: the taxonomy gate is a run-level stage like match (one
+        // classification pass over all items; off makes zero calls and no
+        // span). Jev's rate-limit waits ride runSleep → sleepMs.
+        runClock.start('taxonomy')
         const classifyInput: ClassifyItem[] = []
         for (const batch of allImageProducts) {
           for (const product of batch.products) {
@@ -1283,7 +1419,6 @@ export function runPipeline(
           jev,
           cache,
           cacheFile: catCacheFile,
-          sleep: options.sleep,
           log,
         })
         const itemsByStore = new Map<string, ClassifyItem[]>()
@@ -1318,9 +1453,16 @@ export function runPipeline(
             }
           }
         }
+        runClock.stop('taxonomy')
       }
 
       status.stage = 'publish'
+      // Issue #409: the publish stage = payload build + producer-side contract
+      // check + the ingest POST (its 429 backoffs ride runSleep → sleepMs).
+      // The R2 brochure uploads already counted per-store (uploadMs) inside
+      // the scrape loop; outbox retire and image prune are post-publish
+      // housekeeping outside the span.
+      runClock.start('publish')
       const payload = buildPayload({
         stores: config.stores,
         images: allImageProducts,
@@ -1343,7 +1485,11 @@ export function runPipeline(
         fetch: options.publishFetch,
         ingestUrl: options.ingestUrl,
         ingestSecret: options.ingestSecret,
-        sleep: options.sleep,
+        // The ingest POST's retry backoffs are part of the publish stage's
+        // wall time and of sleepMs (issue #409) — the raw options.sleep would
+        // bypass the run clock entirely (undefined in production, leaving the
+        // client's own setTimeout default uncounted).
+        sleep: runSleep,
         log,
       })
       status.publish = {
@@ -1351,6 +1497,7 @@ export function runPipeline(
         accepted: result.response?.accepted,
         skipped: result.response?.skipped,
       }
+      runClock.stop('publish')
       log(
         result.mode === 'dry-run'
           ? `[publish] Dry-run — payload written to ${result.payloadFile}`
@@ -1389,7 +1536,7 @@ export function runPipeline(
       // prune failure never fails an already-published run.
       for (const { plugin } of runs) {
         yield* pruneImages(path.join(options.stateDir, plugin.config.slug, 'images'), {
-          now: (options.now ?? (() => new Date()))(),
+          now: now(),
           log,
         }).pipe(
           Effect.catchIf(
@@ -1431,8 +1578,20 @@ export function runPipeline(
     exitCode: 0 | 1 | 2,
     error?: string
   ): Effect.Effect<void> {
+    // Issue #409: finalize the run timing block here — both the success and
+    // failure paths pass through reportRun, and writeStatus runs after — so
+    // status.json always carries it and the report posts the SAME block.
+    // totalMs is finishedAt − runStartedAt off ONE shared read (B2) — the
+    // two claims describe the same instant; a stage span still open at a
+    // mid-flight failure counts its elapsed time up to this read (the
+    // StageClock open-span rule).
+    const finished = now()
+    const finishedAt = finished.toISOString()
+    status.timing = runTimingSnapshot(
+      runClock,
+      finished.getTime() - Date.parse(status.runStartedAt)
+    )
     if (options.dryRun) return Effect.void
-    const finishedAt = (options.now ?? (() => new Date()))().toISOString()
     const match = status.match
     // Issue #294: at most 200 review pairs ride the report — a degraded run
     // (verifier quota exhausted on a big batch) can flag in the hundreds,
@@ -1482,6 +1641,7 @@ export function runPipeline(
           }
         : null,
       publish: status.publish ?? null,
+      timing: status.timing,
       error: error ?? null,
     }
     return postRunReport(report, {

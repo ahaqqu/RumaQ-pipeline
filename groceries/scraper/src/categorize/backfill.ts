@@ -144,7 +144,6 @@ export function runBackfill(
         jev,
         cache,
         cacheFile,
-        sleep: options.sleep,
         log,
       })
       summary.classified += outcome.stats.classified
