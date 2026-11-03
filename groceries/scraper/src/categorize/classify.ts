@@ -72,7 +72,6 @@ export interface ClassifyDeps {
   jev: JevClient | null
   cache: CategoryCache
   cacheFile: string | null
-  sleep?: (ms: number) => Promise<void>
   log?: (message: string) => void
 }
 

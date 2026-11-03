@@ -17,8 +17,6 @@ import {
 } from '../../src/categorize/classify.js'
 import { createJevClient, type JevClient } from '../../src/categorize/jev.js'
 
-const noSleep = async () => {}
-
 function jevStub(answers: Record<string, { choice: string; confidence: number } | 'FAIL'>) {
   const calls: string[] = []
   const client: JevClient = {
@@ -65,7 +63,6 @@ describe('classifyItems (#373)', () => {
         jev: first.client,
         cache: emptyCache('v0.2'),
         cacheFile,
-        sleep: noSleep,
       })
     )
     expect(run1.byName.get('Beras Ramos 5kg')).toMatchObject({
@@ -85,7 +82,6 @@ describe('classifyItems (#373)', () => {
         jev: second.client,
         cache: loaded,
         cacheFile,
-        sleep: noSleep,
       })
     )
     expect(run2.byName.get('Beras Ramos 5kg')).toMatchObject({ category: 'beras', source: 'cache' })
@@ -109,7 +105,6 @@ describe('classifyItems (#373)', () => {
         jev: jev.client,
         cache,
         cacheFile,
-        sleep: noSleep,
       })
     )
     expect(jev.calls).toEqual(['Tepung Terigu 1kg'])
@@ -123,7 +118,6 @@ describe('classifyItems (#373)', () => {
         jev: failing.client,
         cache: emptyCache('v0.2'),
         cacheFile: null,
-        sleep: noSleep,
       })
     )
     expect(outcome.byName.get('Beras Ramos 5kg')).toMatchObject({
@@ -157,7 +151,6 @@ describe('classifyItems (#373)', () => {
         jev: jev.client,
         cache: emptyCache('v0.2'),
         cacheFile: null,
-        sleep: noSleep,
       })
     )
     expect(outcome.stats.lowConfidence).toBe(1)
@@ -184,7 +177,6 @@ describe('classifyItems (#373)', () => {
         jev: jev.client,
         cache: emptyCache('v0.2'),
         cacheFile: null,
-        sleep: noSleep,
       })
     )
     const classification = outcome.byName.get('Susu Dancow Full Cream 800gr')
@@ -202,7 +194,6 @@ describe('classifyItems (#373)', () => {
         jev: jev.client,
         cache: emptyCache('v0.2'),
         cacheFile: null,
-        sleep: noSleep,
       })
     )
     expect(outcome.stats).toMatchObject({
@@ -222,7 +213,6 @@ describe('classifyItems (#373)', () => {
         jev: jev.client,
         cache: emptyCache('v0.2'),
         cacheFile: null,
-        sleep: noSleep,
       })
     )
     expect(jev.calls).toEqual(['Beras Ramos 5kg'])
@@ -262,7 +252,6 @@ describe('classifyItems — sealed-domain guard (thermos A2, #373)', () => {
         jev: jev.client,
         cache: emptyCache('v0.2'),
         cacheFile: null,
-        sleep: noSleep,
         log: () => {},
       })
     )
@@ -288,7 +277,6 @@ describe('classifyItems — sealed-domain guard (thermos A2, #373)', () => {
         jev: jev.client,
         cache: emptyCache('v0.2'),
         cacheFile: null,
-        sleep: noSleep,
         log: () => {},
       })
     )

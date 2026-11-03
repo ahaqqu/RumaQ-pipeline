@@ -3,10 +3,12 @@
 // by status.json and the run report instead of journal spelunking. The clock
 // is deliberately dumb: labelled start/stop spans accumulate (same-label
 // spans are sequential, never nested), sleeps attribute their REQUESTED wait
-// — the sum of the journal's "Sleeping Nms" lines — which stays deterministic
-// under the injected test sleep (instant resolve), and snapshots round to
-// integer milliseconds. Overhead is one map lookup per span boundary:
-// per stage and per store, never per item.
+// duration — the journal's "Sleeping Nms" (quota) and "Retrying in Nms"
+// (ladder/publish) lines — which stays deterministic under the injected test
+// sleep (instant resolve), and snapshots round to integer milliseconds.
+// Stage spans are wall clock, so sleepMs is a cross-cutting breakdown that
+// OVERLAPS the stage times, never a partition of them. Overhead is one map
+// lookup per span boundary: per stage and per store, never per item.
 
 export type TimingLabel = 'fetch' | 'ocr' | 'upload' | 'match' | 'taxonomy' | 'publish'
 

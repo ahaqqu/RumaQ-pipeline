@@ -167,11 +167,16 @@ export interface PipelineStatus {
    * fetchMs/ocrMs/uploadMs sum the per-store blocks (stores run
    * sequentially); matchMs/taxonomyMs/publishMs time the global stages (the
    * match sweep, the taxonomy gate, the payload build + ingest POST —
-   * single sweeps over all stores, hence run-level only); sleepMs
-   * accumulates every requested wait across all scopes (fetch rate limits,
-   * OCR/verifier backoffs, browser challenge polls) — the hidden cost,
-   * separated from work time. Rides status.json AND the run report
-   * (additive, like modelsUsed).
+   * single sweeps over all stores, hence run-level only). sleepMs
+   * accumulates every requested wait duration across all scopes (fetch
+   * ladder backoffs, OCR/verifier backoffs, ingest backoffs, browser
+   * challenge polls) — the hidden cost made visible. It is a cross-cutting
+   * breakdown, NOT a partition: stage spans are wall clock, so a stage's
+   * span includes any waits inside it and sleepMs OVERLAPS the stage times
+   * (the remainder is the actual work time). Waits are counted by their
+   * requested duration, whatever the journal calls them ("Sleeping Nms"
+   * quota waits, "Retrying in Nms" ladder/publish waits). Rides status.json
+   * AND the run report (additive, like modelsUsed).
    */
   timing?: RunTiming
   stores: Record<
@@ -244,13 +249,15 @@ export interface PipelineStatus {
        * runStoreTimingSchema for the mapping). fetchMs covers source-page
        * discovery plus novelty classification (incl. image downloads);
        * ocrMs the primary + shadow OCR calls; uploadMs the R2 brochure
-       * PUTs; sleepMs the rate-limit/retry/challenge waits waited inside
-       * this store's scope (the sum of its "Sleeping Nms" journal lines);
-       * totalMs the wall clock around the store's whole run — frozen even
-       * when the store FAILED (the partial block is what survived). Match
-       * and publish are global sweeps, so they carry no per-store share —
-       * their time is status.timing.matchMs/publishMs. Rides status.json
-       * AND the run report (additive, like modelsUsed).
+       * PUTs; sleepMs the requested wait durations waited inside this
+       * store's scope — a cross-cutting breakdown that OVERLAPS the wall-
+       * clock spans above, not a partition of them (the journal lines are
+       * "Sleeping Nms" quota waits and "Retrying in Nms" ladder/publish
+       * waits); totalMs the wall clock around the store's whole run —
+       * frozen even when the store FAILED (the partial block is what
+       * survived). Match and publish are global sweeps, so they carry no
+       * per-store share — their time is status.timing.matchMs/publishMs.
+       * Rides status.json AND the run report (additive, like modelsUsed).
        */
       timing?: StoreTiming
     }
@@ -1412,7 +1419,6 @@ export function runPipeline(
           jev,
           cache,
           cacheFile: catCacheFile,
-          sleep: options.sleep,
           log,
         })
         const itemsByStore = new Map<string, ClassifyItem[]>()
@@ -1479,7 +1485,11 @@ export function runPipeline(
         fetch: options.publishFetch,
         ingestUrl: options.ingestUrl,
         ingestSecret: options.ingestSecret,
-        sleep: options.sleep,
+        // The ingest POST's retry backoffs are part of the publish stage's
+        // wall time and of sleepMs (issue #409) — the raw options.sleep would
+        // bypass the run clock entirely (undefined in production, leaving the
+        // client's own setTimeout default uncounted).
+        sleep: runSleep,
         log,
       })
       status.publish = {
@@ -1571,11 +1581,16 @@ export function runPipeline(
     // Issue #409: finalize the run timing block here — both the success and
     // failure paths pass through reportRun, and writeStatus runs after — so
     // status.json always carries it and the report posts the SAME block.
-    // totalMs shares this finishedAt (finishedAt − runStartedAt); a stage
-    // span still open at a mid-flight failure counts its elapsed time up to
-    // this read (the StageClock open-span rule).
-    const finishedAt = now().toISOString()
-    status.timing = runTimingSnapshot(runClock, now().getTime() - Date.parse(status.runStartedAt))
+    // totalMs is finishedAt − runStartedAt off ONE shared read (B2) — the
+    // two claims describe the same instant; a stage span still open at a
+    // mid-flight failure counts its elapsed time up to this read (the
+    // StageClock open-span rule).
+    const finished = now()
+    const finishedAt = finished.toISOString()
+    status.timing = runTimingSnapshot(
+      runClock,
+      finished.getTime() - Date.parse(status.runStartedAt)
+    )
     if (options.dryRun) return Effect.void
     const match = status.match
     // Issue #294: at most 200 review pairs ride the report — a degraded run
