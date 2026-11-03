@@ -383,8 +383,11 @@ probed live on 2026-10-28:
 
 Today (PR3): the only monitoring surfaces are on the box — journald per-run logs and
 exit codes (0/1/2), `status.json` in the state dir (structured last-run summary incl.
-per-store errors), `rejected-items.log`, pending outbox files as the publish-failure
-tell, and the post-deploy self-check. Nothing notifies anyone when the nightly run
+per-store errors and, since issue #409, per-stage/per-store timing: each store carries
+`timing` {fetchMs, ocrMs, uploadMs, sleepMs, totalMs} and the run a run-level block that
+adds matchMs/taxonomyMs/publishMs — sleepMs separates rate-limit/retry waits from work
+time, so one file answers "which process took long"), `rejected-items.log`, pending
+outbox files as the publish-failure tell, and the post-deploy self-check. Nothing notifies anyone when the nightly run
 fails, and the app has no visibility into runs.
 
 Planned, in two parts:
