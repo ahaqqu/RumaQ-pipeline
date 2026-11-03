@@ -1948,6 +1948,44 @@ describe('runPipeline --stores scoping (docs/plan/scrape-now.md §2)', () => {
     expect(failure!.exitCode).toBe(1)
     expect(failure!.message).toContain('unknown-store')
   })
+
+  it('announces the build commit in the run-start banner (issue #8)', async () => {
+    // The deploy bakes the source commit into the artifact (bun --define on
+    // RUMAQ_BUILD_COMMIT); every run's first log line carries it, so a stale
+    // or wrong-repo artifact — the 2026-11-03 nightly's actual root cause —
+    // is visible in the run's own output instead of as an unexplained 413.
+    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const logs: string[] = []
+    process.env.RUMAQ_BUILD_COMMIT = 'f4c49c744a3a'
+    try {
+      await Effect.runPromiseExit(
+        runPipeline(
+          scopedOptions(stateDir, ['unknown-store'], {
+            dryRun: true,
+            log: (message) => logs.push(message),
+          })
+        )
+      )
+    } finally {
+      delete process.env.RUMAQ_BUILD_COMMIT
+    }
+    expect(logs).toContain('[pipeline] commit f4c49c744a3a')
+  })
+
+  it('logs the commit as unknown when the build carried no stamp (dev/test)', async () => {
+    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const logs: string[] = []
+    delete process.env.RUMAQ_BUILD_COMMIT
+    await Effect.runPromiseExit(
+      runPipeline(
+        scopedOptions(stateDir, ['unknown-store'], {
+          dryRun: true,
+          log: (message) => logs.push(message),
+        })
+      )
+    )
+    expect(logs).toContain('[pipeline] commit unknown')
+  })
 })
 
 describe('brochure uploads (issue #293)', () => {

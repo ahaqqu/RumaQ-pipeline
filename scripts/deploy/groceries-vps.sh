@@ -89,12 +89,29 @@ build_artifact() {
   local root_dir="$1" stage="$2" artifact="$3"
   local scraper_dir="$root_dir/groceries/scraper"
   command -v bun >/dev/null 2>&1 || die "bun is required to build the scraper"
-  log "building the scraper bundle (playwright-core external)"
+  # Build provenance (RumaQ-pipeline issue #8): bake the source commit into
+  # the bundle so every nightly run announces what it is running. A stale or
+  # wrong-repo artifact — the 2026-11-03 nightly shipped RumaQ's pre-#2
+  # scraper/ because the "fix deploy" was run from the wrong checkout — is
+  # then visible in the run's own first log lines ([pipeline] commit …)
+  # instead of surfacing as an unexplained 413. Unset (dev/test) reads as
+  # 'unknown'; -dirty flags a tree with uncommitted changes. Visibility only:
+  # a dirty-tree deploy is never refused here.
+  local commit
+  commit="$(git -C "$root_dir" rev-parse --short=12 HEAD 2>/dev/null || true)"
+  if [ -z "$commit" ]; then
+    commit="unknown"
+  elif [ -n "$(git -C "$root_dir" status --porcelain 2>/dev/null | head -n 1)" ]; then
+    commit="${commit}-dirty"
+  fi
+  log "building from commit ${commit}"
+  local build_args=(--define "process.env.RUMAQ_BUILD_COMMIT=\"${commit}\"")
   bun install --frozen-lockfile --cwd "$root_dir"
   mkdir -p "$stage/dist" "$stage/node_modules"
   bun build "$scraper_dir/src/main.ts" \
     --target=bun \
     --external playwright-core \
+    "${build_args[@]}" \
     --outfile "$stage/dist/index.js"
   # The Scrape Now agent ships beside the CLI — same tree, same node_modules;
   # it imports no playwright, nothing to mark external.
