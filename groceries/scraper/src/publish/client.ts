@@ -35,7 +35,26 @@ export class PublishError extends Data.TaggedError('PublishError')<{
   message: string
 }> {}
 
-export type PublishFailure = PublishConfigError | PublishRejected | PublishHttpStatus | PublishError
+/**
+ * A brochure page whose bytes exceed BROCHURE_UPLOAD_MAX_BYTES, refused at
+ * the upload boundary BEFORE any HTTP request (RumaQ-pipeline issue #8
+ * defense in depth). The renderer already re-encodes oversize pages (util/
+ * pdf.ts), so this firing in production means an upstream invariant broke —
+ * most plausibly a stale or wrong-repo artifact that predates the re-encode
+ * (the 2026-11-03 nightly's actual root cause). The distinct tag keeps that
+ * diagnosis a one-line read in status.json, instead of a remote HTTP 413
+ * that looks like a backend change.
+ */
+export class PublishUploadOversize extends Data.TaggedError('PublishUploadOversize')<{
+  message: string
+}> {}
+
+export type PublishFailure =
+  | PublishConfigError
+  | PublishRejected
+  | PublishHttpStatus
+  | PublishError
+  | PublishUploadOversize
 
 export interface PublishOptions {
   ingestUrl?: string

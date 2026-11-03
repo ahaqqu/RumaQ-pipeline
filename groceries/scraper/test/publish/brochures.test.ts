@@ -1,13 +1,16 @@
 // uploadBrochure unit tests (issue #293): URL derivation, bearer/content-type
 // headers, and the failure taxonomy shared with publish/client.ts — 401/403
 // PublishRejected, permanent 4xx (404/400/413/415) fatal, 5xx and transport
-// errors retryable, dry-run a no-op, missing config a typed failure.
+// errors retryable, dry-run a no-op, missing config a typed failure — plus
+// the upload-boundary cap (issue #8): oversize bytes are refused typed
+// before any HTTP request, whatever produced them.
 
 import { describe, expect, it } from 'vite-plus/test'
 import { Effect } from 'effect'
 
 import { exitError } from '../helpers.js'
 
+import { BROCHURE_UPLOAD_MAX_BYTES } from '../../src/util/pdf.js'
 import {
   DEFAULT_BROCHURE_TIMEOUT_MS,
   brochureObjectUrl,
@@ -15,7 +18,12 @@ import {
   uploadBrochure,
   type BrochureUploadTarget,
 } from '../../src/publish/brochures.js'
-import { PublishConfigError, PublishHttpStatus, PublishRejected } from '../../src/publish/client.js'
+import {
+  PublishConfigError,
+  PublishHttpStatus,
+  PublishRejected,
+  PublishUploadOversize,
+} from '../../src/publish/client.js'
 
 const noSleep = async () => {}
 
@@ -177,5 +185,84 @@ describe('uploadBrochure', () => {
 
   it('documents the default per-attempt timeout (60s, matching the ingest POST)', () => {
     expect(DEFAULT_BROCHURE_TIMEOUT_MS).toBe(60_000)
+  })
+})
+
+describe('uploadBrochure — the upload-boundary cap (issue #8)', () => {
+  const options = {
+    ingestUrl: 'https://api.example.com/api/internal/ingest/prices',
+    ingestSecret: 's3cret',
+    dryRun: false,
+    sleep: noSleep,
+  }
+
+  // The 2026-11-03 nightly's exact failing artifact: the box's deployed
+  // bundle predates #2's re-encode (a fix deploy ran from the wrong repo),
+  // so this page rode as its full-size PNG and the Worker answered 413. The
+  // boundary must refuse such bytes BEFORE any HTTP request, whatever
+  // produced them — no doomed PUT, no remote 413 to misdiagnose.
+  const TEBUS_HEBOH_PAGE_01_BYTES = 20_871_606
+
+  function makeBytes(n: number): Uint8Array {
+    const data = new Uint8Array(n)
+    data[0] = 0x89 // PNG magic prefix — shape only, the cap is byte-count
+    data[1] = 0x50
+    data[2] = 0x4e
+    data[3] = 0x47
+    return data
+  }
+
+  it('refuses the exact 2026-11-03 failing artifact typed, with zero HTTP traffic', async () => {
+    const oversize = makeBytes(TEBUS_HEBOH_PAGE_01_BYTES)
+    let calls = 0
+    const failure = await Effect.runPromiseExit(
+      uploadBrochure(oversize, target, {
+        ...options,
+        fetch: async () => {
+          calls++
+          return new Response('{}', { status: 200 })
+        },
+      })
+    )
+    expect(failure._tag).toBe('Failure')
+    const error = exitError(failure) as PublishUploadOversize
+    expect(error).toBeInstanceOf(PublishUploadOversize)
+    expect(error.message).toContain(target.filename)
+    expect(error.message).toContain(String(TEBUS_HEBOH_PAGE_01_BYTES))
+    expect(error.message).toContain(String(BROCHURE_UPLOAD_MAX_BYTES))
+    expect(calls).toBe(0)
+  })
+
+  it('refuses one byte over the cap and PUTs exactly at the cap', async () => {
+    const overFailure = await Effect.runPromiseExit(
+      uploadBrochure(makeBytes(BROCHURE_UPLOAD_MAX_BYTES + 1), target, { ...options })
+    )
+    expect(overFailure._tag).toBe('Failure')
+    expect(exitError(overFailure)).toBeInstanceOf(PublishUploadOversize)
+
+    const atCap = makeBytes(BROCHURE_UPLOAD_MAX_BYTES)
+    const exit = await Effect.runPromiseExit(
+      uploadBrochure(atCap, target, {
+        ...options,
+        fetch: okFetch({ attempts: 0 }),
+      })
+    )
+    expect(exit._tag).toBe('Success')
+  })
+
+  it('never retries the refusal — one typed failure, no backoff waits', async () => {
+    let calls = 0
+    const failure = await Effect.runPromiseExit(
+      uploadBrochure(makeBytes(BROCHURE_UPLOAD_MAX_BYTES + 1), target, {
+        ...options,
+        retries: 3,
+        fetch: async () => {
+          calls++
+          return new Response('{}', { status: 200 })
+        },
+      })
+    )
+    expect(failure._tag).toBe('Failure')
+    expect(calls).toBe(0)
   })
 })
