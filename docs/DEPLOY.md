@@ -59,11 +59,21 @@ sets repo variable `VPS_HOST` and secret `VPS_DEPLOY_SSH_KEY` (and optionally
 2. `ssh rumaq-vps systemctl start rumaq-scraper-selfcheck.service &&
    systemctl status rumaq-scraper-selfcheck.service` — green.
 3. `ssh rumaq-vps journalctl -u rumaq-scraper-agent -n 50` — no new errors.
-4. Fresh-bundle check: `grep -o 'commit [0-9a-f-]*' /srv/rumaq-scraper/dist/index.js`
-   (or grep the banner in the logs) — the build-stamped commit must be the one
-   you just deployed; `unknown` or a stale sha means the box is not running
-   this repo's build (the 2026-11-03 nightly shipped RumaQ's pre-#2 `scraper/`
-   exactly this way).
+4. Fresh-bundle check: the stamp is baked inside a template literal — the
+   bundle reads `[pipeline] commit ${"581a99860123"?.trim() || "unknown"}` (bun
+   replaces the `--define` but does not constant-fold it) — so the sha is never
+   adjacent to `commit ` and the grep must span the `${"` wrapper (verified
+   against a real `--define` build):
+   `grep -oE 'commit \$\{?"[0-9a-f-]+' /srv/rumaq-scraper/dist/index.js`. The
+   evaluated value also rides the runtime banner:
+   `journalctl -u rumaq-scraper-agent -n 50 | grep -m1 'commit '`.
+   - Match → a stamped build of this repo: prints `commit ${"581a99860123`
+     (a `-dirty` tree trails into the suffix) — the sha must be the one you
+     just deployed; any other sha is a stale stamped build → alarm.
+   - No output (grep exits 1) → an unstamped bundle: a pre-stamp artifact or a
+     wrong-repo build — `unknown` cannot match, `u` is outside the hex class →
+     alarm (the 2026-11-03 nightly shipped RumaQ's pre-#2 `scraper/` exactly
+     this way).
 5. Next nightly (23:00 UTC / 06:00 WIB) shows a green run report across all
    stores on `/admin/scrape`.
 

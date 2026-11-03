@@ -517,8 +517,13 @@ function runBrochureFlow(input: BrochureFlowInput): Effect.Effect<ImageProducts[
         sleep: options.sleep,
         log,
       }
+      // Always called: dry-run skips the PUT inside uploadBrochure but still
+      // WARNs on oversize bytes (thermos A2, PR #9) — a rehearsal must observe
+      // the coming refusal, so the guard cannot sit behind a call-site skip.
+      // The status counter stays production-only: nothing uploaded, nothing
+      // counted.
+      yield* uploadBrochure(bytes, uploadTarget, uploadOptions)
       if (!options.dryRun) {
-        yield* uploadBrochure(bytes, uploadTarget, uploadOptions)
         entry.brochuresUploaded = (entry.brochuresUploaded ?? 0) + 1
       }
 

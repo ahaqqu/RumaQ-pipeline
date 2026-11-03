@@ -66,10 +66,12 @@ export function brochureObjectUrl(target: BrochureUploadTarget): string {
 
 /**
  * Upload one brochure image. Dry-run skips the PUT entirely (mirroring the
- * ingest POST skip). Failures reuse the publish client's typed errors: bytes
- * past BROCHURE_UPLOAD_MAX_BYTES are refused before any HTTP request
- * (PublishUploadOversize — issue #8 defense in depth); 401/403 are
- * PublishRejected; every permanent 4xx (400 bad key, 404 wrong URL, 413
+ * ingest POST skip) but still WARNs when the bytes would be refused at the
+ * cap below — a rehearsal must observe the coming failure class, not show
+ * green on a run a real run would fail. Failures reuse the publish client's
+ * typed errors: bytes past BROCHURE_UPLOAD_MAX_BYTES are refused before any
+ * HTTP request (PublishUploadOversize — issue #8 defense in depth); 401/403
+ * are PublishRejected; every permanent 4xx (400 bad key, 404 wrong URL, 413
  * oversize, 415 type) is fatal; 5xx and transport errors retry.
  */
 export function uploadBrochure(
@@ -78,12 +80,26 @@ export function uploadBrochure(
   options: BrochureUploadOptions
 ): Effect.Effect<void, PublishFailure> {
   return Effect.suspend(() => {
-    if (options.dryRun) return Effect.void
+    const log = options.log ?? (() => {})
+    if (options.dryRun) {
+      // Rehearsal observability (thermos A2, PR #9): the PUT stays skipped —
+      // zero HTTP, same as the ingest POST skip — but an oversize page must
+      // not pass silently: the cap refusal below is what a real run does,
+      // and rehearsal is where an operator should first see it coming.
+      if (bytes.byteLength > BROCHURE_UPLOAD_MAX_BYTES) {
+        log(
+          `[brochure-upload] WARN: ${target.filename} is ${bytes.byteLength} bytes — past the ` +
+            `${BROCHURE_UPLOAD_MAX_BYTES}-byte ingest cap; a real run refuses this upload ` +
+            `(PublishUploadOversize) before any HTTP request. The deployed artifact likely ` +
+            `predates the renderer's re-encode (stale or wrong-repo deploy; see issue #8)`
+        )
+      }
+      return Effect.void
+    }
     const fetchFn = options.fetch ?? fetch
     const retries = options.retries ?? 3
     const backoffMs = options.backoffMs ?? 5000
     const timeoutMs = options.timeoutMs ?? DEFAULT_BROCHURE_TIMEOUT_MS
-    const log = options.log ?? (() => {})
 
     return resolveConfig(target, options).pipe(
       // Upload-boundary cap (RumaQ-pipeline issue #8, defense in depth): the

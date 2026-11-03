@@ -265,4 +265,44 @@ describe('uploadBrochure — the upload-boundary cap (issue #8)', () => {
     expect(failure._tag).toBe('Failure')
     expect(calls).toBe(0)
   })
+
+  // Thermos A2 (PR #9): the cap guard sat behind the dry-run short-circuit,
+  // so a rehearsal — the mode used to preview a run — showed green on pages a
+  // real run would refuse. Dry-run must announce the coming refusal (same
+  // facts the typed error carries) while keeping the zero-HTTP semantics.
+  it('WARNs the coming refusal in dry-run, with the same facts, still zero HTTP', async () => {
+    const logs: string[] = []
+    let calls = 0
+    const exit = await Effect.runPromiseExit(
+      uploadBrochure(makeBytes(TEBUS_HEBOH_PAGE_01_BYTES), target, {
+        ...options,
+        dryRun: true,
+        log: (message) => logs.push(message),
+        fetch: async () => {
+          calls++
+          return new Response('{}', { status: 200 })
+        },
+      })
+    )
+    expect(exit._tag).toBe('Success')
+    expect(calls).toBe(0)
+    expect(logs).toHaveLength(1)
+    expect(logs[0]).toContain('[brochure-upload] WARN')
+    expect(logs[0]).toContain(target.filename)
+    expect(logs[0]).toContain(String(TEBUS_HEBOH_PAGE_01_BYTES))
+    expect(logs[0]).toContain(String(BROCHURE_UPLOAD_MAX_BYTES))
+  })
+
+  it('dry-run at-cap bytes stay silent — the WARN is the oversize signal only', async () => {
+    const logs: string[] = []
+    const exit = await Effect.runPromiseExit(
+      uploadBrochure(makeBytes(BROCHURE_UPLOAD_MAX_BYTES), target, {
+        ...options,
+        dryRun: true,
+        log: (message) => logs.push(message),
+      })
+    )
+    expect(exit._tag).toBe('Success')
+    expect(logs).toHaveLength(0)
+  })
 })
