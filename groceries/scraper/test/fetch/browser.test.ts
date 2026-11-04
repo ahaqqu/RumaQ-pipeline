@@ -321,6 +321,19 @@ describe('createBrowserFetcher', () => {
     await fetcher.close()
   })
 
+  it('the F5 escalation reads "an F5 policy block" (issue #15 B3)', async () => {
+    // "F5" is vowel-initial when spoken (eff-five) — the escalation
+    // message must not read "a F5".
+    const { launcher } = scriptedLauncher([f5BlockHtml()])
+    const fetcher = createBrowserFetcher(browserStore, { launcher, sleep: async () => {} })
+    const failure = await Effect.runPromiseExit(fetcher.fetchHtml('https://www.yogyagroup.com/'))
+    expect(failure._tag).toBe('Failure')
+    const message = (exitError(failure) as Error).message
+    expect(message).toContain('an F5 policy block')
+    expect(message).not.toContain('a F5')
+    await fetcher.close()
+  })
+
   it('fails typed after exhausting navigation retries', async () => {
     const { launcher, closes } = scriptedLauncher([new Error('net::ERR_TIMED_OUT')])
     const fetcher = createBrowserFetcher(browserStore, {

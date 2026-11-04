@@ -111,6 +111,16 @@ function challengeSelfResolves(kind: ChallengeKind): boolean {
 }
 
 /**
+ * Spoken-form article for a verdict kind (issue #15 B3): "F5" is
+ * pronounced eff-five — vowel-initial — so the escalation reads "an F5
+ * policy block", while "a Trend Micro TSP challenge" stays
+ * consonant-initial.
+ */
+function kindArticle(kind: ChallengeKind): string {
+  return /^(F5|[AEIOU])/.test(kind) ? 'an' : 'a'
+}
+
+/**
  * The real launcher — playwright-core's chromium with a realistic context.
  * `playwright-core` is imported lazily: a Superindo-only run (or the test
  * suite) must not pay for it, and the VPS bundle keeps it external.
@@ -348,10 +358,10 @@ export function createBrowserFetcher(
             // C1) was escalated on the first read — the message must not
             // claim a settle wait that never happened.
             const settleNote = settleRan
-              ? `still served a ${persisted} challenge ` +
+              ? `still served ${kindArticle(persisted)} ${persisted} challenge ` +
                 `(waited ${challengeSettleMs}ms for self-resolution)`
-              : `served a ${persisted} (a policy block never self-resolves — ` +
-                'no settle window burned)'
+              : `served ${kindArticle(persisted)} ${persisted} (this verdict never ` +
+                'self-resolves — no settle window burned)'
             return yield* new BrowserTierRequired({
               url,
               message:
