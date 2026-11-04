@@ -326,21 +326,28 @@ export function createBrowserFetcher(
               : anchoredWait
           }
           let response = yield* readContent()
-          const kind = challengeKind(response)
-          if (kind !== null && challengeSelfResolves(kind)) {
+          const firstKind = challengeKind(response)
+          // Issue #15 A1: whether the settle window RAN is captured from
+          // the FIRST read's kind, never re-derived from the persisted one
+          // — a mid-settle TSP→F5 swap (the challenge's own reload lands
+          // on the policy block) DID burn the window, and the escalation
+          // must not claim otherwise.
+          const settleRan = firstKind !== null && challengeSelfResolves(firstKind)
+          if (settleRan) {
             log(
-              `[browser ${url}] ${kind} interstitial — waiting up to ` +
+              `[browser ${url}] ${firstKind} interstitial — waiting up to ` +
                 `${challengeSettleMs}ms for the challenge to self-resolve`
             )
             response = yield* settleChallenge(response)
           }
           const persisted = challengeKind(response)
           if (persisted !== null) {
-            // A self-resolving challenge says "still" (the settle window
-            // ran); the F5 policy block (issue #13) was escalated on the
-            // first read — the message must not claim a settle wait that
-            // never happened.
-            const settleNote = challengeSelfResolves(persisted)
+            // Keyed on settleRan (issue #15 A1): a self-resolving
+            // challenge that persisted says "still" (the settle window
+            // ran); a kind that opted out of self-resolution (issue #15
+            // C1) was escalated on the first read — the message must not
+            // claim a settle wait that never happened.
+            const settleNote = settleRan
               ? `still served a ${persisted} challenge ` +
                 `(waited ${challengeSettleMs}ms for self-resolution)`
               : `served a ${persisted} (a policy block never self-resolves — ` +
