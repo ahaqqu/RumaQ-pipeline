@@ -11,7 +11,7 @@ import type { StoreConfig } from '../config.js'
 import { storeProxyUrl } from '../config.js'
 import { isPermanentClientStatus, withRetries } from '../util/retry.js'
 import { BrowserTierRequired, FetchError, FetchHttpStatus, FetchTransport } from './errors.js'
-import { hasF5BlockPageMarkers, looksLikeTspInterstitial } from './challenge.js'
+import { browserChallengeKind, type ChallengeKind as SharedChallengeKind } from './challenge.js'
 
 /** One browser tab: navigate, wait for rendered anchors, read content. */
 export interface BrowserPage {
@@ -70,26 +70,26 @@ function looksLikeIncapsulaChallenge(html: string): boolean {
   return html.includes('_Incapsula_Resource') || /visid_incap_|incap_ses_|___utmvc/.test(html)
 }
 
-type ChallengeKind = 'Incapsula' | 'Trend Micro TSP' | 'F5 policy block'
+type ChallengeKind = 'Incapsula' | SharedChallengeKind
 
 /**
  * Names the bot challenge an HTML body carries, or null when it looks
- * clean. Incapsula keeps its size gate (real Lotte pages carry the
- * protection script); Trend Micro TSP (issue #417) keys on the
- * markers-plus-no-title interstitial shape — its ~46 KB script-only page
- * is over the Incapsula gate, and a healthy page carrying a TSP beacon
- * must never read as a challenge. The F5 policy block (issue #13) needs NO
- * shape gate: its "Request Rejected"/"Your support ID is" conjunction is
- * block-template text F5 never emits on a healthy response — a titled page
- * defeats the TSP gate, but these strings only ever appear on the verdict
- * page itself. The named kind flows into the logs and the Tier-3 verdict
- * so the operator sees WHICH gate blocked the egress.
+ * clean. Incapsula keeps its own size gate here — it is a browser-local
+ * fingerprint (real Lotte pages carry the protection script, and the plain
+ * tier never sees Lotte HTML), so the shared verdict table has no row for
+ * it. The shared fingerprints walk the canonical table (issue #15 B1):
+ * each row carries its browser-tier shape gate, so the TSP entry still
+ * demands the markers-AND-no-title interstitial shape — its ~46 KB
+ * script-only page is over the Incapsula gate, and a healthy page carrying
+ * a TSP beacon must never read as a challenge — while the F5 policy block
+ * (issue #13) needs NO shape gate: its "Request Rejected"/"Your support ID
+ * is" conjunction is block-template text F5 never emits on a healthy
+ * response. The named kind flows into the logs and the Tier-3 verdict so
+ * the operator sees WHICH gate blocked the egress.
  */
 function challengeKind(html: string): ChallengeKind | null {
   if (looksLikeIncapsulaChallenge(html)) return 'Incapsula'
-  if (looksLikeTspInterstitial(html)) return 'Trend Micro TSP'
-  if (hasF5BlockPageMarkers(html)) return 'F5 policy block'
-  return null
+  return browserChallengeKind(html)
 }
 
 /**

@@ -26,7 +26,7 @@ import {
   NonImageContent,
   NotPdfContent,
 } from './errors.js'
-import { hasF5BlockPageMarkers, hasTspChallengeMarkers } from './challenge.js'
+import { sniffChallengeVerdict } from './challenge.js'
 
 export const DEFAULT_HEADERS: Record<string, string> = {
   'User-Agent':
@@ -220,34 +220,19 @@ export function createFetcher(
       // parses as "valid" HTML the caller then empties — the Yogya hub's
       // Trend Micro TSP gate produced a misleading ScrapeStructureError
       // ("structure changed") for what is an access problem. Sniff the
-      // markers here so the verdict is a typed AntiBotChallenge. Fatal by
+      // canonical verdict table (challenge.ts, issue #15 B1) here so the
+      // verdict is a typed AntiBotChallenge with the table's own copy —
+      // one row per fingerprint, no per-site message building. Fatal by
       // construction: retrying the same challenged request only burns the
       // ladder, exactly like the NonImageContent gate above. Issue #13 adds
       // the F5 "Request Rejected" policy block (the edge's 2026-11-05
       // escalation): same 200-disguised access failure, same typed verdict.
-      Effect.flatMap((html) =>
-        hasTspChallengeMarkers(html)
-          ? Effect.fail(
-              new AntiBotChallenge({
-                url,
-                message:
-                  `HTTP 200 for ${url} is a bot-challenge interstitial (Trend Micro TSP ` +
-                  'markers) — the egress is challenged; this is an access problem, not a ' +
-                  'site structure change (issue #417)',
-              })
-            )
-          : hasF5BlockPageMarkers(html)
-            ? Effect.fail(
-                new AntiBotChallenge({
-                  url,
-                  message:
-                    `HTTP 200 for ${url} is an F5 "Request Rejected" policy-block page ` +
-                    '— the egress is blocked by policy; this is an access problem, not a ' +
-                    'site structure change (issue #13)',
-                })
-              )
-            : Effect.succeed(html)
-      )
+      Effect.flatMap((html) => {
+        const verdict = sniffChallengeVerdict(html, url)
+        return verdict !== null
+          ? Effect.fail(new AntiBotChallenge({ url, message: verdict.message }))
+          : Effect.succeed(html)
+      })
     )
 
   return {
