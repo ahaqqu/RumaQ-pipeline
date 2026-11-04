@@ -202,7 +202,7 @@ export function withRetries<A, E>(
  */
 export function withQuotaPolicy<A, E>(
   effect: Effect.Effect<A, E>,
-  options: Omit<RetryOptions, 'isFatal'> & { isFatal?: (error: unknown) => boolean } = {}
+  options: RetryOptions = {}
 ): Effect.Effect<A, E> {
   const retries = options.retries ?? 2
   const context = options.context ?? 'call'
