@@ -184,11 +184,31 @@ export function saveXState(state: XRunState, stateFile: string): Effect.Effect<v
  * (issue #322: Indomaret's rendered pages arrive named, not URL-addressed).
  * Adds an MD5 prefix so the same basename with different content never
  * overwrites.
+ *
+ * The result always fits the Worker's URL-safe key charset
+ * `[A-Za-z0-9._()-]` (backend/src/lib/brochures.ts parseBrochureKey /
+ * FILENAME_PATTERN — the filename is a path segment on BOTH the PUT and the
+ * public GET route, so that charset is deliberate and the scraper normalizes
+ * instead of asking the Worker to loosen it). Issue #17: Yogya catalogs
+ * percent-encode spaces in image names (`Floor%20Display%2044_….jpg`); a
+ * literal `%20` used to ride the upload's `encodeURIComponent` as `%2520`
+ * and the Worker answered 404 "Invalid brochure key". So: guarded
+ * `decodeURIComponent` first (a malformed escape like a lone `%` keeps the
+ * raw basename instead of throwing), then every char outside the charset
+ * becomes `_` (runs collapsed). Parentheses survive — real store fixtures
+ * carry them (e.g. "HEMAT_E_20_(1)_DKI").
  */
 export function filenameFromUrl(url: string, md5Prefix = ''): string {
   let name = /^[a-z][a-z0-9+.-]*:\/\//i.test(url)
     ? path.basename(new URL(url).pathname)
     : path.basename(url)
+  try {
+    name = decodeURIComponent(name)
+  } catch {
+    // Malformed percent-escape — keep the raw basename; sanitize handles the
+    // stray `%` below.
+  }
+  name = name.replace(/[^A-Za-z0-9._()-]+/g, '_')
   if (!name || !name.includes('.')) {
     name = `promo_${new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14)}.jpg`
   }
