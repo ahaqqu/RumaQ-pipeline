@@ -21,6 +21,31 @@ export function hasTspChallengeMarkers(html: string): boolean {
 }
 
 /**
+ * F5 ASM-style policy-block fingerprints (issue #13, the 2026-11-05 Yogya
+ * drift): overnight the edge escalated from the TSP challenge to serving
+ * its FIXED block page over HTTP 200 — a ~246-byte titled page whose body
+ * is verbatim template text (`<title>Request Rejected</title>` +
+ * "The requested URL was rejected. … Your support ID is: <digits>"). Unlike
+ * the TSP beacon global (which protection scripts inject into healthy
+ * pages), F5 never emits these strings outside the block template — but
+ * either string alone is conceivable inside benign page copy, so the
+ * CONJUNCTION is the verdict-grade marker set. The template guarantees
+ * co-occurrence on every real block, and requiring both keeps a lone
+ * "Request Rejected" mention from parking a store in a needs-proxy skip no
+ * proxy config resolves (PR #11 review A1's plain-tier false-positive
+ * lesson). No title/size gate on purpose: unlike the TSP detection-mode
+ * beacon, these strings are never part of a healthy response, so the
+ * plain tier's markers-only sniff and the browser tier can key on the
+ * same predicate.
+ */
+const F5_BLOCK_MARKERS = ['Request Rejected', 'Your support ID is'] as const
+
+/** True when the HTML carries F5's "Request Rejected" policy-block template text. */
+export function hasF5BlockPageMarkers(html: string): boolean {
+  return F5_BLOCK_MARKERS.every((marker) => html.includes(marker))
+}
+
+/**
  * The TSP INTERSTITIAL shape, not just a marker: markers AND no `<title>`.
  * The browser tier keys on this shape so a healthy page that ever carries
  * the TSP beacon script (its detection mode) is not mistaken for a
