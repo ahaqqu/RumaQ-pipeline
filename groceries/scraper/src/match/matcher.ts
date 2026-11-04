@@ -23,7 +23,12 @@ import { makeProductKey } from '../publish/payload.js'
 import type { ValidatedProduct } from '../ocr/parse.js'
 import type { GeminiClient } from '../ocr/gemini.js'
 import type { ModelChainState } from '../util/model-chain.js'
-import { verifyPairs, type VerifyOutcome, type VerifyPair } from '../ocr/verify.js'
+import {
+  emptyVerifierMetrics,
+  verifyPairs,
+  type VerifyOutcome,
+  type VerifyPair,
+} from '../ocr/verify.js'
 import {
   cosineSimilarity,
   embedNames,
@@ -102,8 +107,16 @@ export interface MatchStats {
   solo: number
   reviewItems: number
   verifierPairs: number
+  /** Issue #418: generateContent calls the verifier actually made. */
+  verifierCalls: number
+  /** Issue #418: 503 UNAVAILABLE responses seen across all verifier attempts. */
+  verifierSaturationErrors: number
   embeddingsDegraded: boolean
   verifierQuotaExhausted: boolean
+  /** Issue #418: the per-run call or wall-clock budget stopped the sweep. */
+  verifierBudgetExhausted: boolean
+  /** Issue #418: N consecutive failed pairs skipped the remaining sweep. */
+  verifierBreakerTripped: boolean
 }
 
 /**
@@ -193,12 +206,19 @@ export interface MatchDeps {
   /** The verifier's own per-run model chain (issue #347). */
   verifierChain: ModelChainState
   verifierRetries: number
+  /** Issue #418: per-run verifier budget — max calls / max wall-clock ms. */
+  verifierMaxCalls?: number
+  verifierMaxMs?: number
+  /** Issue #418: consecutive failed pairs that trip the verifier breaker. */
+  verifierBreakerThreshold?: number
   /** slug → display name (for the verifier prompt's store labels). */
   storeNames: Record<string, string>
   apiKey?: string
   embedClient?: EmbeddingClient
   verifyClient?: GeminiClient
   sleep?: (ms: number) => Promise<void>
+  /** Injectable clock for the verifier's wall-clock budget (issue #418). */
+  now?: () => number
   log?: (message: string) => void
 }
 
@@ -285,8 +305,12 @@ export function runMatch(
     ai: 0,
     solo: 0,
     verifierPairs: 0,
+    verifierCalls: 0,
+    verifierSaturationErrors: 0,
     embeddingsDegraded: false,
     verifierQuotaExhausted: false,
+    verifierBudgetExhausted: false,
+    verifierBreakerTripped: false,
   }
   const reviewItems: ReviewItemRecord[] = []
 
@@ -474,6 +498,10 @@ export function runMatch(
         apiKey: deps.apiKey,
         model: deps.verifierChain,
         retries: deps.verifierRetries,
+        maxCalls: deps.verifierMaxCalls,
+        maxMs: deps.verifierMaxMs,
+        breakerThreshold: deps.verifierBreakerThreshold,
+        now: deps.now,
         client: deps.verifyClient,
         sleep: deps.sleep,
         log,
@@ -485,10 +513,16 @@ export function runMatch(
           return Effect.succeed({
             answers: Array<'YES' | 'NO' | null>(pairs.length).fill(null),
             quotaExhausted: false,
+            metrics: emptyVerifierMetrics(),
           } satisfies VerifyOutcome)
         })
       )
       counters.verifierQuotaExhausted = verdict.quotaExhausted
+      counters.verifierCalls = verdict.metrics.calls
+      counters.verifierSaturationErrors = verdict.metrics.saturationErrors
+      counters.verifierBudgetExhausted =
+        verdict.metrics.callBudgetExhausted || verdict.metrics.timeBudgetExhausted
+      counters.verifierBreakerTripped = verdict.metrics.breakerTripped
       held.forEach(
         ({ item, candidate, outcomeIndex, itemEffective, entrySnapshot, gate5Flagged }, i) => {
           const answer = verdict.answers[i]

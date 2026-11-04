@@ -277,6 +277,53 @@ describe('runMatch — AI verifier (gate 6)', () => {
     expect(stats.verifierQuotaExhausted).toBe(true)
     for (const outcome of outcomes) expect(outcome.matchMethod).toBe('ai')
   })
+
+  it('surfaces the #418 breaker and its metrics in the match stats', async () => {
+    const seeded = await seedCatalog()
+    // A saturated model: every verifier attempt 503s. With the breaker at 2
+    // consecutive failed pairs, pairs 3+ are skipped without calls.
+    const verifier: GeminiClient & { calls: number } = {
+      calls: 0,
+      models: {
+        generateContent: async () => {
+          verifier.calls++
+          throw new Error('503 UNAVAILABLE')
+        },
+      },
+    }
+    const items: MatchInputItem[] = [
+      { storeSlug: 'lotte-mart', product: product({ name: 'Indomie Goreng Kuah' }) },
+      { storeSlug: 'lotte-mart', product: product({ name: 'Indomie Goreng Sedap' }) },
+      { storeSlug: 'lotte-mart', product: product({ name: 'Indomie Goreng Kuah 2' }) },
+      { storeSlug: 'lotte-mart', product: product({ name: 'Indomie Goreng Sedap 2' }) },
+    ]
+    const { stats } = await run(
+      items,
+      deps({
+        // All four names ride the ambiguous band (cos ≈ 0.707 vs the seeded
+        // entry) so every one of them is held for the verifier.
+        embedClient: embedClient({
+          ...vectors,
+          'Indomie Goreng Kuah 2': [1, 1],
+          'Indomie Goreng Sedap 2': [1, 1],
+        }),
+        verifyClient: verifier,
+        verifierBreakerThreshold: 2,
+        verifierMaxCalls: 400,
+        verifierMaxMs: 30 * 60 * 1000,
+      }),
+      seeded
+    )
+    // Pairs 1-2 burn their ladders (3 saturated attempts each); the breaker
+    // trips and pairs 3-4 never call. Everything lands in review as
+    // verifier_unresolved — the match stands, nothing is guessed.
+    expect(stats.verifierPairs).toBe(4)
+    expect(stats.verifierCalls).toBe(6)
+    expect(stats.verifierSaturationErrors).toBe(6)
+    expect(stats.verifierBreakerTripped).toBe(true)
+    expect(stats.verifierBudgetExhausted).toBe(false)
+    expect(stats.reviewItems).toBe(4)
+  })
 })
 
 describe('runMatch — price plausibility (gate 5)', () => {

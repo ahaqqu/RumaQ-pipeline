@@ -18,6 +18,11 @@ describe('loadConfig', () => {
       priceRatioMax: 3.0,
       embeddingModel: 'gemini-embedding-001',
       verifierRetries: 3,
+      // Issue #418 defaults: the per-run budget (calls / wall-clock ms) and
+      // the consecutive-failure breaker threshold.
+      verifierMaxCalls: 400,
+      verifierMaxMs: 30 * 60 * 1000,
+      verifierBreakerThreshold: 5,
       gates: {
         gate0UnitType: true,
         gate1Brand: true,
@@ -28,6 +33,39 @@ describe('loadConfig', () => {
         gate6AiVerifier: true,
       },
     })
+  })
+
+  it('reads the verifier resilience overrides as positive ints only (issue #418)', () => {
+    // Unset / garbage / <=0 all mean "not configured": there is no env path
+    // to an unlimited budget — that is the failure mode #418 bounds.
+    const previous = { ...process.env }
+    try {
+      process.env.RUMAQ_VERIFIER_MAX_CALLS = '50'
+      process.env.RUMAQ_VERIFIER_MAX_MS = '1000'
+      process.env.RUMAQ_VERIFIER_BREAKER_THRESHOLD = '2'
+      expect(loadConfig().consolidation).toMatchObject({
+        verifierMaxCalls: 50,
+        verifierMaxMs: 1000,
+        verifierBreakerThreshold: 2,
+      })
+      process.env.RUMAQ_VERIFIER_MAX_CALLS = '0'
+      process.env.RUMAQ_VERIFIER_MAX_MS = '-5'
+      process.env.RUMAQ_VERIFIER_BREAKER_THRESHOLD = 'garbage'
+      expect(loadConfig().consolidation).toMatchObject({
+        verifierMaxCalls: 400,
+        verifierMaxMs: 30 * 60 * 1000,
+        verifierBreakerThreshold: 5,
+      })
+    } finally {
+      for (const key of [
+        'RUMAQ_VERIFIER_MAX_CALLS',
+        'RUMAQ_VERIFIER_MAX_MS',
+        'RUMAQ_VERIFIER_BREAKER_THRESHOLD',
+      ]) {
+        if (key in previous) process.env[key] = previous[key]!
+        else delete process.env[key]
+      }
+    }
   })
 
   it('keeps the novelty gates from haqita base_scraper defaults', () => {
