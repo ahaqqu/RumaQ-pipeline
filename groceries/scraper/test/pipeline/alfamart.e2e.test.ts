@@ -43,9 +43,15 @@ describe('alfamart catalog E2E (issue #322)', () => {
     // Per-URL serving: every /promo/{slug} detail page vs the listing (whose
     // URL has no trailing slash) — exercises fakeBrowserLauncher's
     // URL-fragment mapping; the detail fragment must match first.
+    // Yogya rides the browser tier since issue #417, so its minimal honest
+    // one-campaign state lives here in the launcher mapping too.
     const alfamartBrowser = fakeBrowserLauncher({
       '/promo/': detailHtml,
       'alfagift.id/promo': listingHtml,
+      'www.yogyagroup.com':
+        '<html><body><div id="katalog_promosi"><a href="https://promo.yogyagroup.com/promo?id=1">c</a></div></body></html>',
+      'promo.yogyagroup.com':
+        '<html><body><div class="swiper-slide"><img src="https://mno.yogyagroup.com/production/digital-catalogue/1/p1.jpg" class="temp"></div></body></html>',
     })
     // The OCR client must never fire for a catalog-only run.
     const noOcr: GeminiClient = {
@@ -75,22 +81,12 @@ describe('alfamart catalog E2E (issue #322)', () => {
           // Indomaret rides its silent chain (see pipeline/stubs.ts); the
           // other plain stores' listings serve empty pages. Stores whose
           // sentinels refuse a marker-less empty page get minimal honest
-          // states: Tip Top its own dormant empty state (issue #375), Yogya
-          // a one-campaign hub whose image download then fails — a benign
+          // states: Tip Top its own dormant empty state (issue #375); Yogya
+          // rides the browser tier since issue #417 (its one-campaign state
+          // lives in the launcher mapping above) while its brochure image
+          // download still rides this plain tier and fails benignly as a
           // classifyImages skip, so noOcr still never fires (issue #375).
           serveIndomaret(url, () => {
-            if (url === 'https://www.yogyagroup.com/') {
-              return new Response(
-                '<html><body><div id="katalog_promosi"><a href="https://promo.yogyagroup.com/promo?id=1">c</a></div></body></html>',
-                { status: 200 }
-              )
-            }
-            if (url.includes('promo.yogyagroup.com')) {
-              return new Response(
-                '<html><body><div class="swiper-slide"><img src="https://mno.yogyagroup.com/production/digital-catalogue/1/p1.jpg" class="temp"></div></body></html>',
-                { status: 200 }
-              )
-            }
             if (url.includes('tiptop.co.id')) {
               return new Response(
                 '<html><body><h3 class="search-result__main__head">Maaf, Belum ada promo untuk saat ini</h3></body></html>',

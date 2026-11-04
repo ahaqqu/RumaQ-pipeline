@@ -828,6 +828,43 @@ describe('runPipeline', () => {
     }
   })
 
+  it('maps a plain-tier challenge sniff to the needs-proxy skip too (issue #417)', async () => {
+    // The Yogya regression's dispatcher surface: a plain store whose 200
+    // body carries the TSP markers raises AntiBotChallenge — the run stays
+    // green with the store row marked, exactly like a challenged browser
+    // store, until the per-store proxy env var is configured.
+    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const { reported, publishFetch } = makeReportCapture()
+    const challengeHtml = await readFile(
+      path.join(__dirname, 'fixtures/challenge/tsp-interstitial.html'),
+      'utf8'
+    )
+    const previousProxy = process.env.SUPERINDO_PROXY_URL
+    delete process.env.SUPERINDO_PROXY_URL
+    try {
+      const status = await Effect.runPromise(
+        runPipeline(
+          scopedOptions(stateDir, ['superindo'], {
+            dryRun: false,
+            publishFetch,
+            ingestUrl: 'https://api.example.com/api/internal/ingest/prices',
+            ingestSecret: 's3cret',
+            fetch: async () => new Response(challengeHtml, { status: 200 }),
+          })
+        )
+      )
+      expect(status.stage).toBe('done')
+      expect(reported).toHaveLength(1)
+      expect(reported[0]!.status).toBe('success')
+      expect(reported[0]!.exitCode).toBe(0)
+      expect(reported[0]!.perStore['superindo']!.needsProxy).toBe(true)
+      expect(reported[0]!.perStore['superindo']!.error).toContain('SUPERINDO_PROXY_URL')
+    } finally {
+      if (previousProxy !== undefined) process.env.SUPERINDO_PROXY_URL = previousProxy
+      else delete process.env.SUPERINDO_PROXY_URL
+    }
+  })
+
   it('caps the review pairs on the run report at 200 with the truncation visible (issue #294)', async () => {
     const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
     const { reported, posted, publishFetch } = makeReportCapture()

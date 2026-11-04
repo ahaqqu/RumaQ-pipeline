@@ -11,6 +11,7 @@ import type { StoreConfig } from '../config.js'
 import { storeProxyUrl } from '../config.js'
 import { isPermanentClientStatus, withRetries } from '../util/retry.js'
 import { BrowserTierRequired, FetchError, FetchHttpStatus, FetchTransport } from './errors.js'
+import { looksLikeTspInterstitial } from './challenge.js'
 
 /** One browser tab: navigate, wait for rendered anchors, read content. */
 export interface BrowserPage {
@@ -42,9 +43,10 @@ export interface BrowserFetcherOptions {
   /** Per-navigation timeout; a stalled challenge becomes a retryable error. */
   timeoutMs?: number
   /**
-   * Bounded window an Incapsula interstitial gets to self-resolve (its JS
-   * sets the incap cookies and reloads after domcontentloaded) before the
-   * verdict escalates to BrowserTierRequired. Injectable for tests.
+   * Bounded window a challenge interstitial (Incapsula, or Trend Micro TSP
+   * per issue #417) gets to self-resolve (its JS sets cookies and reloads
+   * after domcontentloaded) before the verdict escalates to
+   * BrowserTierRequired. Injectable for tests.
    */
   challengeSettleMs?: number
   launcher?: BrowserLauncher
@@ -66,6 +68,21 @@ const CHALLENGE_POLL_INTERVAL_MS = 1_000
 function looksLikeIncapsulaChallenge(html: string): boolean {
   if (html.length >= CHALLENGE_MAX_HTML_BYTES) return false
   return html.includes('_Incapsula_Resource') || /visid_incap_|incap_ses_|___utmvc/.test(html)
+}
+
+/**
+ * Names the bot challenge an HTML body carries, or null when it looks
+ * clean. Incapsula keeps its size gate (real Lotte pages carry the
+ * protection script); Trend Micro TSP (issue #417) keys on the
+ * markers-plus-no-title interstitial shape — its ~46 KB script-only page
+ * is over the Incapsula gate, and a healthy page carrying a TSP beacon
+ * must never read as a challenge. The named kind flows into the logs and
+ * the Tier-3 verdict so the operator sees WHICH gate blocked the egress.
+ */
+function challengeKind(html: string): 'Incapsula' | 'Trend Micro TSP' | null {
+  if (looksLikeIncapsulaChallenge(html)) return 'Incapsula'
+  if (looksLikeTspInterstitial(html)) return 'Trend Micro TSP'
+  return null
 }
 
 /**
@@ -220,19 +237,19 @@ export function createBrowserFetcher(
               message: `Content read failed for ${url}: ${String(cause)}`,
             }),
         })
-      // Wait out an Incapsula interstitial that is still resolving: the
-      // challenge's own JS sets the incap cookies and triggers a reload
-      // AFTER domcontentloaded, so the first content() read can race it.
-      // Poll until the markers clear or the settle window closes — the
-      // caller then re-checks and escalates to Tier 3 only if the
-      // challenge persists.
+      // Wait out an interstitial that is still resolving (Incapsula, or
+      // Trend Micro TSP — issue #417): the challenge's own JS sets its
+      // cookies and triggers a reload AFTER domcontentloaded, so the first
+      // content() read can race it. Poll until the challenge clears or the
+      // settle window closes — the caller then re-checks and escalates to
+      // Tier 3 only if the challenge persists.
       const settleChallenge = (initial: string): Effect.Effect<string, FetchTransport> =>
         Effect.gen(function* () {
           let html = initial
           for (let waited = 0; waited < challengeSettleMs; waited += CHALLENGE_POLL_INTERVAL_MS) {
             yield* Effect.promise(() => sleep(CHALLENGE_POLL_INTERVAL_MS))
             html = yield* readContent()
-            if (!looksLikeIncapsulaChallenge(html)) return html
+            if (challengeKind(html) === null) return html
           }
           return html
         })
@@ -284,18 +301,20 @@ export function createBrowserFetcher(
               : anchoredWait
           }
           let response = yield* readContent()
-          if (looksLikeIncapsulaChallenge(response)) {
+          const kind = challengeKind(response)
+          if (kind !== null) {
             log(
-              `[browser ${url}] Incapsula interstitial — waiting up to ` +
+              `[browser ${url}] ${kind} interstitial — waiting up to ` +
                 `${challengeSettleMs}ms for the challenge to self-resolve`
             )
             response = yield* settleChallenge(response)
           }
-          if (looksLikeIncapsulaChallenge(response)) {
+          const persisted = challengeKind(response)
+          if (persisted !== null) {
             return yield* new BrowserTierRequired({
               url,
               message:
-                `Browser tier still served an Incapsula challenge for ${url} ` +
+                `Browser tier still served a ${persisted} challenge for ${url} ` +
                 `(waited ${challengeSettleMs}ms for self-resolution) — ` +
                 'Tier 3 (per-store proxy) is required for this egress IP',
             })

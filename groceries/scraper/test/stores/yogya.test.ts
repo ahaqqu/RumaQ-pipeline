@@ -21,7 +21,7 @@ import {
   rotateCampaigns,
   HUB_URL,
 } from '../../src/stores/yogya.js'
-import { ScrapeStructureError } from '../../src/fetch/errors.js'
+import { AntiBotChallenge, ScrapeStructureError } from '../../src/fetch/errors.js'
 import { loadConfig, storeBySlug } from '../../src/config.js'
 import { exitError, fullFetchContext } from '../helpers.js'
 
@@ -196,6 +196,25 @@ describe('yogya plugin', () => {
     expect((error as ScrapeStructureError).message).toContain('0 promo campaigns')
   })
 
+  it('raises AntiBotChallenge when the hub is a TSP challenge interstitial (issue #417)', async () => {
+    // The 2026-11-04 regression: a 200 challenge body parses as "valid"
+    // HTML with zero campaigns — the hub sentinel must name the challenge,
+    // never wear the "structure changed" disguise. The synthetic fixture
+    // pins the interstitial shape (window["bobcmn"] + /TSPD/, no title).
+    const plugin = createYogyaPlugin(storeBySlug(loadConfig(), 'yogya')!)
+    const challengeHtml = readFileSync(
+      path.join(__dirname, '../fixtures/challenge/tsp-interstitial.html'),
+      'utf8'
+    )
+    const exit = await Effect.runPromiseExit(
+      plugin.listBrochurePages(contextWith(() => challengeHtml))
+    )
+    const error = exitError(exit)
+    expect(error instanceof AntiBotChallenge).toBe(true)
+    expect((error as AntiBotChallenge).message).toContain('bot-challenge interstitial')
+    expect((error as AntiBotChallenge).message).toContain('not a site structure change')
+  })
+
   it('warns (no sentinel) when a minority of campaigns render nothing (review A2)', async () => {
     const plugin = createYogyaPlugin(storeBySlug(loadConfig(), 'yogya')!)
     // Only id=1 renders nothing: 1 churned of 5 fetched is below the ≥half
@@ -232,10 +251,13 @@ describe('yogya plugin', () => {
 })
 
 describe('yogya config entry', () => {
-  it('is registered as a plain brochure store', () => {
+  it('is registered as a browser-tier brochure store with the Tier-3 proxy lever', () => {
     const store = storeBySlug(loadConfig(), 'yogya')!
     expect(store.kind).toBe('brochure')
-    expect(store.strategy).toBe('plain')
+    // Issue #417: plain → browser (the lotte-mart pattern) after the hub
+    // began serving the Trend Micro TSP challenge over HTTP 200.
+    expect(store.strategy).toBe('browser')
+    expect(store.proxyEnv).toBe('YOGYA_PROXY_URL')
     expect(store.region).toBe('yogyakarta')
     expect(store.website).toBe('https://www.yogyagroup.com/')
   })
