@@ -261,31 +261,39 @@ export function loadConfig(): ScraperConfig {
         proxyEnv: 'HARIHARI_PROXY_URL',
       },
       {
-        // Yogya (yogyagroup.com, issue #375 wave-2) — plain-fetch brochure
-        // store over the group's own digital-catalogue pages, the superindo
-        // shape: the homepage's #katalog_promosi section links the active
-        // campaigns (promo.yogyagroup.com/promo?id=N, DOM order = freshness
+        // Yogya (yogyagroup.com, issue #375 wave-2) — brochure store over
+        // the group's own digital-catalogue pages: the homepage's
+        // #katalog_promosi section links the active campaigns
+        // (promo.yogyagroup.com/promo?id=N, DOM order = freshness
         // contract), each campaign page server-renders its full-page
         // catalogue JPGs in a static swiper carousel (mno.yogyagroup.com
-        // /digital-catalogue/, UI icons excluded by the /configuration/ path).
-        // Probed 2026-11-03: 1080x1527 JPEGs ~475 KB/page, no anti-bot, no
-        // PDF step; yogya.co.id serves a stale *.pel.co.id certificate (a
-        // misconfigured domain, not Yogya's infra) — yogyagroup.com is the
-        // real first-party surface. maxPages clamps the flattened page list
-        // over a campaign order that ROTATES by the run's epoch day (review
-        // A1: a fixed hub order clamps the same tail every run — live
-        // 2026-11-03: 5 concurrent campaigns carry 81 pages against this
-        // budget, so rotation + MD5 novelty is what gets every campaign's
-        // pages OCR'd across consecutive runs; any truncation/deferral
-        // warns). Cost decision: maxPages stays 40 (owner flag, not raised
-        // here).
+        // /digital-catalogue/, UI icons excluded by the /configuration/
+        // path). Probed clean 2026-11-03 (1080x1527 JPEGs ~475 KB/page, no
+        // PDF step); on 2026-11-04 the hub began serving a Trend Micro TSP
+        // bot-challenge interstitial over HTTP 200 to the VPS egress
+        // (issue #417) — moved plain → browser (the lotte-mart pattern:
+        // the challenge usually self-resolves under real JS, and a
+        // persisting challenge escalates to the Tier-3 decision). The
+        // challenge is IP-triggered, so clean-IP probes stay green while
+        // the VPS is gated; YOGYA_PROXY_URL is the Tier-3 fallback (unset
+        // = by-design needs-proxy skip, lotte pattern). yogya.co.id serves
+        // a stale *.pel.co.id certificate (a misconfigured domain, not
+        // Yogya's infra) — yogyagroup.com is the real first-party surface.
+        // maxPages clamps the flattened page list over a campaign order
+        // that ROTATES by the run's epoch day (review A1: a fixed hub
+        // order clamps the same tail every run — live 2026-11-03: 5
+        // concurrent campaigns carry 81 pages against this budget, so
+        // rotation + MD5 novelty is what gets every campaign's pages OCR'd
+        // across consecutive runs; any truncation/deferral warns). Cost
+        // decision: maxPages stays 40 (owner flag, not raised here).
         slug: 'yogya',
         name: 'Yogya',
         kind: 'brochure',
-        strategy: 'plain',
+        strategy: 'browser',
         region: 'yogyakarta',
         website: 'https://www.yogyagroup.com/',
         maxPages: 40,
+        proxyEnv: 'YOGYA_PROXY_URL',
       },
     ],
   }

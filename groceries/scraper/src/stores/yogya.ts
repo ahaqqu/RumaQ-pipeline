@@ -1,9 +1,18 @@
-// Yogya / Toserba Yogya (issue #375 wave-2) — plain-fetch brochure store
-// over the group's own digital-catalogue pages, the superindo shape: the
-// homepage's "katalog promosi" section links the active campaigns, and each
-// campaign page server-renders its full-page catalogue JPGs in a static
-// swiper carousel — no OCR-free structured data, but no anti-bot either and
-// no PDF step (probed 2026-11-03: 1080x1527 JPEGs, ~475 KB/page).
+// Yogya / Toserba Yogya (issue #375 wave-2) — brochure store over the
+// group's own digital-catalogue pages: the homepage's "katalog promosi"
+// section links the active campaigns, and each campaign page server-renders
+// its full-page catalogue JPGs in a static swiper carousel — no OCR-free
+// structured data and no PDF step (probed 2026-11-03: 1080x1527 JPEGs,
+// ~475 KB/page). The hub rides the Tier-2 browser ladder since issue #417:
+// on 2026-11-04 www.yogyagroup.com began serving a Trend Micro TSP
+// bot-challenge interstitial over HTTP 200 to the VPS egress, which a
+// plain fetch parses as "valid" HTML with zero campaigns — the browser
+// tier's settle window gives the challenge its self-resolution shot, and a
+// persisting challenge escalates to the Tier-3 proxy decision (lotte-mart
+// pattern). The hub sentinel below still sniffs the TSP markers so a
+// challenge that slips past the fetcher's interstitial shape (e.g. a
+// titled variant) is diagnosed as AntiBotChallenge, never as a fake
+// "structure changed".
 //
 // Domain note (verified 2026-11-03): yogya.co.id serves a stale TLS
 // certificate for *.pel.co.id — a misconfigured/mispointed domain, not
@@ -40,7 +49,8 @@ import * as cheerio from 'cheerio'
 import { Effect } from 'effect'
 
 import type { StoreConfig } from '../config.js'
-import { ScrapeStructureError, type FetchError } from '../fetch/errors.js'
+import { hasTspChallengeMarkers } from '../fetch/challenge.js'
+import { AntiBotChallenge, ScrapeStructureError, type FetchError } from '../fetch/errors.js'
 import type { BrochurePage, BrochureStorePlugin, FetchContext } from './types.js'
 
 export const HUB_URL = 'https://www.yogyagroup.com/'
@@ -152,6 +162,21 @@ export function createYogyaPlugin(config: StoreConfig): BrochureStorePlugin {
         const hub = yield* ctx.fetchHtml(HUB_URL)
         const campaigns = parsePromoCampaigns(hub)
         if (campaigns.length === 0) {
+          // A 200 challenge interstitial parses as "valid" HTML with zero
+          // campaigns (issue #417) — when the TSP markers are present the
+          // verdict must name the challenge, never wear the structure
+          // sentinel. The browser tier normally catches the interstitial
+          // upstream (settle window → BrowserTierRequired); this sniff is
+          // the backstop for shape variants the fetcher misses.
+          if (hasTspChallengeMarkers(hub)) {
+            return yield* new AntiBotChallenge({
+              url: HUB_URL,
+              message:
+                'Yogya hub served a bot-challenge interstitial (Trend Micro TSP markers) ' +
+                'instead of #katalog_promosi — an access problem, not a site structure ' +
+                'change (issue #417)',
+            })
+          }
           return yield* new ScrapeStructureError({
             url: HUB_URL,
             message:
