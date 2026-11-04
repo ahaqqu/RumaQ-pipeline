@@ -275,6 +275,65 @@ describe('createBrowserFetcher', () => {
     await fetcher.close()
   })
 
+  it('a mid-settle TSP-to-F5 swap reports the settle window it burned (issue #15 A1)', async () => {
+    // The challenge's own reload can land on the F5 policy block: the
+    // FIRST read is the TSP interstitial (self-resolving — the settle
+    // window runs), every later read is the fixed block page. The
+    // escalation must key on the first read's kind — wording re-derived
+    // from the persisted F5 kind would claim "no settle window burned"
+    // while the window HAD burned (the mirror inaccuracy of the pre-#13
+    // message this ladder set out to fix).
+    const interstitial = challengeHtml()
+    let reads = 0
+    const launcher: BrowserLauncher = {
+      launch: async () => ({
+        newPage: async () => ({
+          goto: async () => {},
+          waitFor: async () => {},
+          content: async () => {
+            reads++
+            return reads === 1 ? interstitial : f5BlockHtml()
+          },
+          close: async () => {},
+        }),
+        close: async () => {},
+      }),
+    }
+    const sleeps = vi.fn(async () => {})
+    const fetcher = createBrowserFetcher(browserStore, {
+      launcher,
+      retries: 3,
+      backoffMs: 1,
+      challengeSettleMs: 2_000,
+      sleep: sleeps,
+    })
+    const failure = await Effect.runPromiseExit(fetcher.fetchHtml('https://www.yogyagroup.com/'))
+    expect(failure._tag).toBe('Failure')
+    const error = exitError(failure)
+    expect(error).toMatchObject({ _tag: 'BrowserTierRequired' })
+    expect((error as Error).message).toContain('F5 policy block')
+    // The settle window ran, and the message says so — never the
+    // no-settle wording.
+    expect((error as Error).message).toContain('waited 2000ms for self-resolution')
+    expect((error as Error).message).not.toContain('no settle window burned')
+    // The window really ran: the settle polls happened.
+    expect(sleeps).toHaveBeenCalled()
+    await fetcher.close()
+  })
+
+  it('the F5 escalation reads "an F5 policy block" (issue #15 B3)', async () => {
+    // "F5" is vowel-initial when spoken (eff-five) — the escalation
+    // message must not read "a F5".
+    const { launcher } = scriptedLauncher([f5BlockHtml()])
+    const fetcher = createBrowserFetcher(browserStore, { launcher, sleep: async () => {} })
+    const failure = await Effect.runPromiseExit(fetcher.fetchHtml('https://www.yogyagroup.com/'))
+    expect(failure._tag).toBe('Failure')
+    const message = (exitError(failure) as Error).message
+    expect(message).toContain('an F5 policy block')
+    expect(message).not.toContain('a F5')
+    await fetcher.close()
+  })
+
   it('fails typed after exhausting navigation retries', async () => {
     const { launcher, closes } = scriptedLauncher([new Error('net::ERR_TIMED_OUT')])
     const fetcher = createBrowserFetcher(browserStore, {

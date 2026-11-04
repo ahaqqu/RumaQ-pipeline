@@ -267,6 +267,28 @@ describe('createFetcher', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1)
   })
 
+  it('serves a large page quoting the F5 template — the A2 size bound caps the conjunction', async () => {
+    // Issue #15 A2: a benign page quoting the complete F5 verdict template
+    // verbatim (a help/FAQ page) grows with its page; the ~246-byte verdict
+    // template does not. Above the 4096-char bound the conjunction is page
+    // copy, not the verdict — served, never a sticky needs-proxy skip.
+    const quotingCopy =
+      '<html><head><title>Help — why was Request Rejected shown?</title></head><body>' +
+      '<p>The edge block page reads verbatim: "The requested URL was rejected. Please ' +
+      'consult with your administrator. Your support ID is: 123456."</p>' +
+      '<p>' +
+      'lorem ipsum dolor sit amet '.repeat(500) +
+      '</p></body></html>'
+    expect(quotingCopy.length).toBeGreaterThan(4096)
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => htmlResponse(quotingCopy))
+    const fetcher = createFetcher(plainStore, { fetch: fetchMock, sleep: async () => {} })
+    const html = await Effect.runPromise(fetcher.fetchHtml('https://example.com/faq'))
+    expect(html).toContain('support ID is: 123456')
+    // Fatal-by-construction verdicts never burn the ladder — serving the
+    // page re-requests nothing either: exactly one fetch happened.
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
   it('routes browser stores through the Tier-2 ladder, not plain fetches', async () => {
     const fetchMock = vi.fn(async () => htmlResponse('<html></html>'))
     const lotteBrowser = fakeBrowserLauncher('<html><body>listing</body></html>')

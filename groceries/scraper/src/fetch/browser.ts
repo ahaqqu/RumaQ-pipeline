@@ -11,7 +11,11 @@ import type { StoreConfig } from '../config.js'
 import { storeProxyUrl } from '../config.js'
 import { isPermanentClientStatus, withRetries } from '../util/retry.js'
 import { BrowserTierRequired, FetchError, FetchHttpStatus, FetchTransport } from './errors.js'
-import { hasF5BlockPageMarkers, looksLikeTspInterstitial } from './challenge.js'
+import {
+  browserChallengeKind,
+  challengeSelfResolves as fingerprintSelfResolves,
+  type ChallengeKind as SharedChallengeKind,
+} from './challenge.js'
 
 /** One browser tab: navigate, wait for rendered anchors, read content. */
 export interface BrowserPage {
@@ -70,39 +74,50 @@ function looksLikeIncapsulaChallenge(html: string): boolean {
   return html.includes('_Incapsula_Resource') || /visid_incap_|incap_ses_|___utmvc/.test(html)
 }
 
-type ChallengeKind = 'Incapsula' | 'Trend Micro TSP' | 'F5 policy block'
+type ChallengeKind = 'Incapsula' | SharedChallengeKind
 
 /**
  * Names the bot challenge an HTML body carries, or null when it looks
- * clean. Incapsula keeps its size gate (real Lotte pages carry the
- * protection script); Trend Micro TSP (issue #417) keys on the
- * markers-plus-no-title interstitial shape — its ~46 KB script-only page
- * is over the Incapsula gate, and a healthy page carrying a TSP beacon
- * must never read as a challenge. The F5 policy block (issue #13) needs NO
- * shape gate: its "Request Rejected"/"Your support ID is" conjunction is
- * block-template text F5 never emits on a healthy response — a titled page
- * defeats the TSP gate, but these strings only ever appear on the verdict
- * page itself. The named kind flows into the logs and the Tier-3 verdict
- * so the operator sees WHICH gate blocked the egress.
+ * clean. Incapsula keeps its own size gate here — it is a browser-local
+ * fingerprint (real Lotte pages carry the protection script, and the plain
+ * tier never sees Lotte HTML), so the shared verdict table has no row for
+ * it. The shared fingerprints walk the canonical table (issue #15 B1):
+ * each row carries its browser-tier shape gate, so the TSP entry still
+ * demands the markers-AND-no-title interstitial shape — its ~46 KB
+ * script-only page is over the Incapsula gate, and a healthy page carrying
+ * a TSP beacon must never read as a challenge — while the F5 policy block
+ * (issue #13) needs NO shape gate: its "Request Rejected"/"Your support ID
+ * is" conjunction is block-template text F5 never emits on a healthy
+ * response. The named kind flows into the logs and the Tier-3 verdict so
+ * the operator sees WHICH gate blocked the egress.
  */
 function challengeKind(html: string): ChallengeKind | null {
   if (looksLikeIncapsulaChallenge(html)) return 'Incapsula'
-  if (looksLikeTspInterstitial(html)) return 'Trend Micro TSP'
-  if (hasF5BlockPageMarkers(html)) return 'F5 policy block'
-  return null
+  return browserChallengeKind(html)
 }
 
 /**
- * Whether the named gate can clear itself in the browser (its JS sets
- * cookies and reloads after domcontentloaded): Incapsula and Trend Micro
- * TSP interstitials can. The F5 policy block is a VERDICT page — a fixed
- * template with no script, nothing to self-resolve — so waiting out the
- * settle window on it would poll an unchanging body for the full window
- * before the same escalation; it goes straight to Tier 3 on the first
- * read (issue #13: no settle burn on a policy block).
+ * Whether the named gate gets the settle window (issue #15 C1: OPT-IN).
+ * Incapsula is the browser-local kind and clears itself like the TSP
+ * interstitial does (its JS sets cookies and reloads after
+ * domcontentloaded); the shared fingerprints must declare `selfResolves`
+ * in the verdict table; a kind in neither place defaults to NO settle
+ * burn — the old blacklist (`kind !== 'F5 policy block'`) granted every
+ * future kind the window by default, the exact burn a verdict-style gate
+ * (no script, nothing to self-resolve) must never take.
  */
 function challengeSelfResolves(kind: ChallengeKind): boolean {
-  return kind !== 'F5 policy block'
+  return kind === 'Incapsula' || fingerprintSelfResolves(kind)
+}
+
+/**
+ * Spoken-form article for a verdict kind (issue #15 B3): "F5" is
+ * pronounced eff-five — vowel-initial — so the escalation reads "an F5
+ * policy block", while "a Trend Micro TSP challenge" stays
+ * consonant-initial.
+ */
+function kindArticle(kind: ChallengeKind): string {
+  return /^(F5|[AEIOU])/.test(kind) ? 'an' : 'a'
 }
 
 /**
@@ -321,25 +336,32 @@ export function createBrowserFetcher(
               : anchoredWait
           }
           let response = yield* readContent()
-          const kind = challengeKind(response)
-          if (kind !== null && challengeSelfResolves(kind)) {
+          const firstKind = challengeKind(response)
+          // Issue #15 A1: whether the settle window RAN is captured from
+          // the FIRST read's kind, never re-derived from the persisted one
+          // — a mid-settle TSP→F5 swap (the challenge's own reload lands
+          // on the policy block) DID burn the window, and the escalation
+          // must not claim otherwise.
+          const settleRan = firstKind !== null && challengeSelfResolves(firstKind)
+          if (settleRan) {
             log(
-              `[browser ${url}] ${kind} interstitial — waiting up to ` +
+              `[browser ${url}] ${firstKind} interstitial — waiting up to ` +
                 `${challengeSettleMs}ms for the challenge to self-resolve`
             )
             response = yield* settleChallenge(response)
           }
           const persisted = challengeKind(response)
           if (persisted !== null) {
-            // A self-resolving challenge says "still" (the settle window
-            // ran); the F5 policy block (issue #13) was escalated on the
-            // first read — the message must not claim a settle wait that
-            // never happened.
-            const settleNote = challengeSelfResolves(persisted)
-              ? `still served a ${persisted} challenge ` +
+            // Keyed on settleRan (issue #15 A1): a self-resolving
+            // challenge that persisted says "still" (the settle window
+            // ran); a kind that opted out of self-resolution (issue #15
+            // C1) was escalated on the first read — the message must not
+            // claim a settle wait that never happened.
+            const settleNote = settleRan
+              ? `still served ${kindArticle(persisted)} ${persisted} challenge ` +
                 `(waited ${challengeSettleMs}ms for self-resolution)`
-              : `served a ${persisted} (a policy block never self-resolves — ` +
-                'no settle window burned)'
+              : `served ${kindArticle(persisted)} ${persisted} (this verdict never ` +
+                'self-resolves — no settle window burned)'
             return yield* new BrowserTierRequired({
               url,
               message:
