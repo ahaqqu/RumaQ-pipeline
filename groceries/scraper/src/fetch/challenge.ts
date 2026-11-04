@@ -33,16 +33,29 @@ export function hasTspChallengeMarkers(html: string): boolean {
  * co-occurrence on every real block, and requiring both keeps a lone
  * "Request Rejected" mention from parking a store in a needs-proxy skip no
  * proxy config resolves (PR #11 review A1's plain-tier false-positive
- * lesson). No title/size gate on purpose: unlike the TSP detection-mode
- * beacon, these strings are never part of a healthy response, so the
- * plain tier's markers-only sniff and the browser tier can key on the
- * same predicate.
+ * lesson). Size bound (issue #15 A2): the conjunction's residual
+ * false-positive class is a BENIGN page quoting the complete template
+ * verbatim (a help/FAQ page copying the F5 verdict text). The real verdict
+ * page is ~246 bytes and fixed, while quoting copy grows with its page —
+ * so a body over F5_MAX_TEMPLATE_BYTES chars is page copy, not the
+ * verdict, and falls through to the structure sentinels; 4096 still gives
+ * ≥16x the real template as operator-customization headroom. The gate
+ * lives inside the shared predicate, so the plain tier's markers-only
+ * sniff and the browser tier keep keying on the SAME evidence (no title
+ * gate: unlike the TSP detection-mode beacon, these strings are never
+ * part of a healthy response).
  */
 const F5_BLOCK_MARKERS = ['Request Rejected', 'Your support ID is'] as const
 
+/** Generous ceiling for the F5 verdict template (issue #15 A2; ≥16x the real ~246-byte page). */
+const F5_MAX_TEMPLATE_BYTES = 4096
+
 /** True when the HTML carries F5's "Request Rejected" policy-block template text. */
 export function hasF5BlockPageMarkers(html: string): boolean {
-  return F5_BLOCK_MARKERS.every((marker) => html.includes(marker))
+  return (
+    html.length <= F5_MAX_TEMPLATE_BYTES &&
+    F5_BLOCK_MARKERS.every((marker) => html.includes(marker))
+  )
 }
 
 /**

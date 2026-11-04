@@ -9,6 +9,7 @@ import { describe, expect, it } from 'vite-plus/test'
 import {
   browserChallengeKind,
   challengeSelfResolves,
+  hasF5BlockPageMarkers,
   sniffChallengeVerdict,
   sniffHubChallengeVerdict,
   type ChallengeKind,
@@ -91,5 +92,40 @@ describe('challengeSelfResolves (issue #15 C1: settle is opt-in)', () => {
     // window on it.
     const futureKind = 'Some future verdict gate' as unknown as ChallengeKind
     expect(challengeSelfResolves(futureKind)).toBe(false)
+  })
+})
+
+describe('hasF5BlockPageMarkers size bound (issue #15 A2)', () => {
+  /** The block template's verbatim text, as a quoting page would carry it. */
+  const template =
+    '<html><head><title>Request Rejected</title></head><body>The requested URL was rejected. ' +
+    'Your support ID is: 123456</body></html>'
+
+  /** A page of an exact char length that quotes the complete template. */
+  function quotingPage(totalChars: number): string {
+    return (template + 'x'.repeat(totalChars)).slice(0, totalChars)
+  }
+
+  it('flags the real ~246-byte verdict page', () => {
+    expect(hasF5BlockPageMarkers(template)).toBe(true)
+  })
+
+  it('still flags a quoting page at the 4096 bound', () => {
+    const atBound = quotingPage(4096)
+    expect(atBound.length).toBe(4096)
+    expect(hasF5BlockPageMarkers(atBound)).toBe(true)
+  })
+
+  it('a quoting page above the bound is page copy, not the verdict', () => {
+    // A help/FAQ page quoting the complete F5 template verbatim grows
+    // with its page; the verdict template does not. Without the bound
+    // such a body typed as AntiBotChallenge in every tier — a sticky
+    // needs-proxy skip no proxy config resolves.
+    expect(hasF5BlockPageMarkers(quotingPage(4097))).toBe(false)
+    expect(hasF5BlockPageMarkers(quotingPage(50_000))).toBe(false)
+  })
+
+  it('still requires the full conjunction regardless of size', () => {
+    expect(hasF5BlockPageMarkers(template.replace('Your support ID is: 123456', ''))).toBe(false)
   })
 })
