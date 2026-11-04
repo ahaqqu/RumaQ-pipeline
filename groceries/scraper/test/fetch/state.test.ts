@@ -158,6 +158,51 @@ describe('filenameFromUrl', () => {
     expect(name.toLowerCase().startsWith('promo-flyer-001')).toBe(true)
     expect(name.includes('?')).toBe(false)
   })
+
+  // Local mirror of the Worker's FILENAME_PATTERN —
+  // backend/src/lib/brochures.ts parseBrochureKey. The filename is a path
+  // segment on BOTH the PUT and the public GET route, so the upload only
+  // succeeds when the name already fits this charset (issue #17: a literal
+  // `%20` rode the PUT's encodeURIComponent as `%2520` → 404).
+  const WORKER_FILENAME_PATTERN = /^[A-Za-z0-9._()-]{1,200}$/
+
+  it('decodes percent-escapes into the Worker charset (issue #17)', () => {
+    const name = filenameFromUrl(
+      'https://image.staticyogya.com/promo/Floor%20Display%2044_c3dd1ee5.jpg',
+      '0123456789abcdef'
+    )
+    expect(name).toBe('Floor_Display_44_c3dd1ee5_01234567.jpg')
+    expect(WORKER_FILENAME_PATTERN.test(name)).toBe(true)
+  })
+
+  it('keeps a malformed percent-escape instead of throwing', () => {
+    const url = 'http://example.com/broken%2Zname.jpg'
+    expect(() => filenameFromUrl(url)).not.toThrow()
+    // The stray `%` (outside the Worker charset) becomes `_`; the rest rides.
+    expect(filenameFromUrl(url)).toBe('broken_2Zname.jpg')
+  })
+
+  it('preserves parentheses across decode and sanitize', () => {
+    expect(filenameFromUrl('http://example.com/HEMAT_E_20_(1)_DKI.jpg')).toBe(
+      'HEMAT_E_20_(1)_DKI.jpg'
+    )
+    // Encoded ones decode into the preserved set too.
+    expect(filenameFromUrl('http://example.com/HEMAT%20E%20%281%29_DKI.jpg')).toBe(
+      'HEMAT_E_(1)_DKI.jpg'
+    )
+  })
+
+  it('embeds the md5 prefix after sanitization', () => {
+    const name = filenameFromUrl('http://example.com/Floor%20Display.jpg', 'abcdef1234')
+    expect(name).toBe('Floor_Display_abcdef12.jpg')
+  })
+
+  it('is idempotent — sanitize(sanitize(x)) === sanitize(x)', () => {
+    const once = filenameFromUrl('https://cdn.example.com/Floor%20Display%2044.jpg')
+    const twice = filenameFromUrl(once)
+    expect(twice).toBe(once)
+    expect(WORKER_FILENAME_PATTERN.test(once)).toBe(true)
+  })
 })
 
 describe('probeImageDimensions', () => {
