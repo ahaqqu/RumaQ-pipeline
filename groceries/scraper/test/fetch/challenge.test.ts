@@ -8,8 +8,10 @@ import { describe, expect, it } from 'vite-plus/test'
 
 import {
   browserChallengeKind,
+  challengeSelfResolves,
   sniffChallengeVerdict,
   sniffHubChallengeVerdict,
+  type ChallengeKind,
 } from '../../src/fetch/challenge.js'
 
 /** Marker-only TSP body (no title) — the interstitial's fingerprint half. */
@@ -69,5 +71,25 @@ describe('challenge verdict table (issue #15 B1)', () => {
     expect(browserChallengeKind(TSP_BODY)).toBe('Trend Micro TSP')
     // F5: the conjunction needs no shape gate in either tier.
     expect(browserChallengeKind(F5_BODY)).toBe('F5 policy block')
+  })
+})
+
+describe('challengeSelfResolves (issue #15 C1: settle is opt-in)', () => {
+  it('the TSP interstitial opts in — its JS sets cookies and reloads', () => {
+    expect(challengeSelfResolves('Trend Micro TSP')).toBe(true)
+  })
+
+  it('the F5 policy block opts out — a fixed verdict page, no script', () => {
+    expect(challengeSelfResolves('F5 policy block')).toBe(false)
+  })
+
+  it('a kind outside the table defaults to NO settle burn', () => {
+    // The C1 inversion: the old browser-side blacklist
+    // (`kind !== 'F5 policy block'`) granted every future kind the settle
+    // window by default. Opt-in flips the default — a fingerprint must
+    // DECLARE selfResolves in the table before the browser burns the
+    // window on it.
+    const futureKind = 'Some future verdict gate' as unknown as ChallengeKind
+    expect(challengeSelfResolves(futureKind)).toBe(false)
   })
 })

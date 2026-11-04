@@ -11,7 +11,11 @@ import type { StoreConfig } from '../config.js'
 import { storeProxyUrl } from '../config.js'
 import { isPermanentClientStatus, withRetries } from '../util/retry.js'
 import { BrowserTierRequired, FetchError, FetchHttpStatus, FetchTransport } from './errors.js'
-import { browserChallengeKind, type ChallengeKind as SharedChallengeKind } from './challenge.js'
+import {
+  browserChallengeKind,
+  challengeSelfResolves as fingerprintSelfResolves,
+  type ChallengeKind as SharedChallengeKind,
+} from './challenge.js'
 
 /** One browser tab: navigate, wait for rendered anchors, read content. */
 export interface BrowserPage {
@@ -93,16 +97,17 @@ function challengeKind(html: string): ChallengeKind | null {
 }
 
 /**
- * Whether the named gate can clear itself in the browser (its JS sets
- * cookies and reloads after domcontentloaded): Incapsula and Trend Micro
- * TSP interstitials can. The F5 policy block is a VERDICT page — a fixed
- * template with no script, nothing to self-resolve — so waiting out the
- * settle window on it would poll an unchanging body for the full window
- * before the same escalation; it goes straight to Tier 3 on the first
- * read (issue #13: no settle burn on a policy block).
+ * Whether the named gate gets the settle window (issue #15 C1: OPT-IN).
+ * Incapsula is the browser-local kind and clears itself like the TSP
+ * interstitial does (its JS sets cookies and reloads after
+ * domcontentloaded); the shared fingerprints must declare `selfResolves`
+ * in the verdict table; a kind in neither place defaults to NO settle
+ * burn — the old blacklist (`kind !== 'F5 policy block'`) granted every
+ * future kind the window by default, the exact burn a verdict-style gate
+ * (no script, nothing to self-resolve) must never take.
  */
 function challengeSelfResolves(kind: ChallengeKind): boolean {
-  return kind !== 'F5 policy block'
+  return kind === 'Incapsula' || fingerprintSelfResolves(kind)
 }
 
 /**

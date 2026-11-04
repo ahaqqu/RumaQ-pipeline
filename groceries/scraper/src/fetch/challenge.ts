@@ -55,7 +55,10 @@ export function hasF5BlockPageMarkers(html: string): boolean {
  *   - `matches` is the plain tier's verdict evidence (markers only);
  *   - `browserShapeGate` is the EXTRA shape the browser tier demands on
  *     top of the markers — TSP needs the no-title interstitial shape, F5
- *     needs none (null).
+ *     needs none (null);
+ *   - `selfResolves` opts the fingerprint into the browser settle window
+ *     (issue #15 C1): the capability is DECLARED per row, so a future
+ *     verdict-style gate defaults to NO settle burn until it opts in.
  */
 export type ChallengeKind = 'Trend Micro TSP' | 'F5 policy block'
 
@@ -66,6 +69,8 @@ interface ChallengeFingerprint {
   readonly matches: (html: string) => boolean
   /** Extra browser-tier shape demanded beyond the markers; null = none. */
   readonly browserShapeGate: ((html: string) => boolean) | null
+  /** Whether the challenge clears itself in the browser (issue #15 C1). */
+  readonly selfResolves: boolean
   /** Plain-tier copy: what the 200 body is, article included. */
   readonly served: string
   /** Plain-tier copy: why the body is an access problem. */
@@ -88,6 +93,9 @@ const CHALLENGE_FINGERPRINTS: readonly ChallengeFingerprint[] = [
     // healthy Lotte page. Evidence (probe 2026-11-04): the interstitial
     // is script-only with no title.
     browserShapeGate: (html) => !/<title[\s>]/i.test(html),
+    // The challenge's own JS sets its cookies and reloads after
+    // domcontentloaded — the settle window is its self-resolution shot.
+    selfResolves: true,
     served: 'a bot-challenge interstitial (Trend Micro TSP markers)',
     reason: 'the egress is challenged',
     hubServed: 'a bot-challenge interstitial (Trend Micro TSP markers)',
@@ -100,6 +108,10 @@ const CHALLENGE_FINGERPRINTS: readonly ChallengeFingerprint[] = [
     // these strings are never part of a healthy response, and a titled
     // page defeats the TSP gate but IS the F5 verdict.
     browserShapeGate: null,
+    // A fixed verdict page: no script, nothing to self-resolve — waiting
+    // out the settle window would poll an unchanging body for the full
+    // window before the same escalation (issue #13: no settle burn).
+    selfResolves: false,
     served: 'an F5 "Request Rejected" policy-block page',
     reason: 'the egress is blocked by policy',
     hubServed: 'an F5 "Request Rejected" policy block',
@@ -173,4 +185,14 @@ export function browserChallengeKind(html: string): ChallengeKind | null {
       (candidate.browserShapeGate === null || candidate.browserShapeGate(html))
   )
   return row?.kind ?? null
+}
+
+/**
+ * Whether the named shared fingerprint opted into the browser settle
+ * window (issue #15 C1): the table DECLARES the capability per row, and a
+ * kind outside the table defaults to NO — a future fingerprint must
+ * explicitly opt in before the browser burns the window on it.
+ */
+export function challengeSelfResolves(kind: ChallengeKind): boolean {
+  return CHALLENGE_FINGERPRINTS.some((row) => row.kind === kind && row.selfResolves)
 }
