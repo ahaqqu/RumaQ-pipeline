@@ -110,10 +110,12 @@ export interface RetryOptions {
   sleep?: (ms: number) => Promise<void>
   log?: (message: string) => void
   /**
-   * Upper bound on any single wait — exponential transient waits AND
-   * parsed rate-limit delays alike. Off by default (the engines' existing
-   * behavior); the AI verifier passes a cap so a degraded model cannot
-   * inflate the stage with unbounded server-hint sleeps (issue #418).
+   * Upper bound on the PRE-JITTER wait — exponential transient waits AND
+   * parsed rate-limit delays alike; jitter (if any) rides after the cap, so
+   * the worst single wait is ≈ cap × 1.25, not the cap itself. Off by
+   * default (the engines' existing behavior); the AI verifier passes a cap
+   * so a degraded model cannot inflate the stage with unbounded server-hint
+   * sleeps (issue #418).
    */
   backoffCapMs?: number
   /**

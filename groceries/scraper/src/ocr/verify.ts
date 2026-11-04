@@ -45,12 +45,13 @@ Reply with exactly one word: YES or NO`
 
 /**
  * Issue #418 backoff policy: the verifier is best-effort, so its waits are
- * bounded harder than the OCR ladder's — no single wait (transient or a
- * server-parsed rate-limit hint) exceeds this, and every wait carries ±25%
- * jitter. A server "retry in 120s" hint is honored only up to the cap:
- * retrying a 429 early just burns a counted attempt, which the budget and
- * breaker account for. The STAGE is bounded by the budget + breaker below,
- * not by this constant.
+ * bounded harder than the OCR ladder's — the cap applies BEFORE jitter: the
+ * pre-jitter wait (transient or a server-parsed rate-limit hint) never
+ * exceeds this, and every wait then carries ±25% jitter on top, so the worst
+ * single wait is ≈ cap × 1.25. A server "retry in 120s" hint is honored only
+ * up to the cap: retrying a 429 early just burns a counted attempt, which
+ * the budget and breaker account for. The STAGE is bounded by the budget +
+ * breaker below, not by this constant.
  */
 export const VERIFIER_BACKOFF_CAP_MS = 30_000
 
