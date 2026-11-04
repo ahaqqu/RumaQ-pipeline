@@ -26,7 +26,7 @@ import {
   NonImageContent,
   NotPdfContent,
 } from './errors.js'
-import { hasTspChallengeMarkers } from './challenge.js'
+import { hasF5BlockPageMarkers, hasTspChallengeMarkers } from './challenge.js'
 
 export const DEFAULT_HEADERS: Record<string, string> = {
   'User-Agent':
@@ -222,7 +222,9 @@ export function createFetcher(
       // ("structure changed") for what is an access problem. Sniff the
       // markers here so the verdict is a typed AntiBotChallenge. Fatal by
       // construction: retrying the same challenged request only burns the
-      // ladder, exactly like the NonImageContent gate above.
+      // ladder, exactly like the NonImageContent gate above. Issue #13 adds
+      // the F5 "Request Rejected" policy block (the edge's 2026-11-05
+      // escalation): same 200-disguised access failure, same typed verdict.
       Effect.flatMap((html) =>
         hasTspChallengeMarkers(html)
           ? Effect.fail(
@@ -234,7 +236,17 @@ export function createFetcher(
                   'site structure change (issue #417)',
               })
             )
-          : Effect.succeed(html)
+          : hasF5BlockPageMarkers(html)
+            ? Effect.fail(
+                new AntiBotChallenge({
+                  url,
+                  message:
+                    `HTTP 200 for ${url} is an F5 "Request Rejected" policy-block page ` +
+                    '— the egress is blocked by policy; this is an access problem, not a ' +
+                    'site structure change (issue #13)',
+                })
+              )
+            : Effect.succeed(html)
       )
     )
 

@@ -11,7 +11,7 @@ import type { StoreConfig } from '../config.js'
 import { storeProxyUrl } from '../config.js'
 import { isPermanentClientStatus, withRetries } from '../util/retry.js'
 import { BrowserTierRequired, FetchError, FetchHttpStatus, FetchTransport } from './errors.js'
-import { looksLikeTspInterstitial } from './challenge.js'
+import { hasF5BlockPageMarkers, looksLikeTspInterstitial } from './challenge.js'
 
 /** One browser tab: navigate, wait for rendered anchors, read content. */
 export interface BrowserPage {
@@ -70,19 +70,39 @@ function looksLikeIncapsulaChallenge(html: string): boolean {
   return html.includes('_Incapsula_Resource') || /visid_incap_|incap_ses_|___utmvc/.test(html)
 }
 
+type ChallengeKind = 'Incapsula' | 'Trend Micro TSP' | 'F5 policy block'
+
 /**
  * Names the bot challenge an HTML body carries, or null when it looks
  * clean. Incapsula keeps its size gate (real Lotte pages carry the
  * protection script); Trend Micro TSP (issue #417) keys on the
  * markers-plus-no-title interstitial shape — its ~46 KB script-only page
  * is over the Incapsula gate, and a healthy page carrying a TSP beacon
- * must never read as a challenge. The named kind flows into the logs and
- * the Tier-3 verdict so the operator sees WHICH gate blocked the egress.
+ * must never read as a challenge. The F5 policy block (issue #13) needs NO
+ * shape gate: its "Request Rejected"/"Your support ID is" conjunction is
+ * block-template text F5 never emits on a healthy response — a titled page
+ * defeats the TSP gate, but these strings only ever appear on the verdict
+ * page itself. The named kind flows into the logs and the Tier-3 verdict
+ * so the operator sees WHICH gate blocked the egress.
  */
-function challengeKind(html: string): 'Incapsula' | 'Trend Micro TSP' | null {
+function challengeKind(html: string): ChallengeKind | null {
   if (looksLikeIncapsulaChallenge(html)) return 'Incapsula'
   if (looksLikeTspInterstitial(html)) return 'Trend Micro TSP'
+  if (hasF5BlockPageMarkers(html)) return 'F5 policy block'
   return null
+}
+
+/**
+ * Whether the named gate can clear itself in the browser (its JS sets
+ * cookies and reloads after domcontentloaded): Incapsula and Trend Micro
+ * TSP interstitials can. The F5 policy block is a VERDICT page — a fixed
+ * template with no script, nothing to self-resolve — so waiting out the
+ * settle window on it would poll an unchanging body for the full window
+ * before the same escalation; it goes straight to Tier 3 on the first
+ * read (issue #13: no settle burn on a policy block).
+ */
+function challengeSelfResolves(kind: ChallengeKind): boolean {
+  return kind !== 'F5 policy block'
 }
 
 /**
@@ -302,7 +322,7 @@ export function createBrowserFetcher(
           }
           let response = yield* readContent()
           const kind = challengeKind(response)
-          if (kind !== null) {
+          if (kind !== null && challengeSelfResolves(kind)) {
             log(
               `[browser ${url}] ${kind} interstitial — waiting up to ` +
                 `${challengeSettleMs}ms for the challenge to self-resolve`
@@ -311,11 +331,19 @@ export function createBrowserFetcher(
           }
           const persisted = challengeKind(response)
           if (persisted !== null) {
+            // A self-resolving challenge says "still" (the settle window
+            // ran); the F5 policy block (issue #13) was escalated on the
+            // first read — the message must not claim a settle wait that
+            // never happened.
+            const settleNote = challengeSelfResolves(persisted)
+              ? `still served a ${persisted} challenge ` +
+                `(waited ${challengeSettleMs}ms for self-resolution)`
+              : `served a ${persisted} (a policy block never self-resolves — ` +
+                'no settle window burned)'
             return yield* new BrowserTierRequired({
               url,
               message:
-                `Browser tier still served a ${persisted} challenge for ${url} ` +
-                `(waited ${challengeSettleMs}ms for self-resolution) — ` +
+                `Browser tier ${settleNote} for ${url} — ` +
                 'Tier 3 (per-store proxy) is required for this egress IP',
             })
           }
