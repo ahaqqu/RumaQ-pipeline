@@ -19,12 +19,14 @@ import { storeProxyUrl } from '../config.js'
 import { isPermanentClientStatus, withRetries } from '../util/retry.js'
 import { createBrowserFetcher, type BrowserLauncher, type RenderedFetchOptions } from './browser.js'
 import {
+  AntiBotChallenge,
   type FetchError,
   FetchHttpStatus,
   FetchTransport,
   NonImageContent,
   NotPdfContent,
 } from './errors.js'
+import { hasTspChallengeMarkers } from './challenge.js'
 
 export const DEFAULT_HEADERS: Record<string, string> = {
   'User-Agent':
@@ -213,6 +215,26 @@ export function createFetcher(
               message: `Body read failed for ${url}: ${String(cause)}`,
             }),
         })
+      ),
+      // Issue #417: a bot-challenge interstitial arrives as HTTP 200 and
+      // parses as "valid" HTML the caller then empties — the Yogya hub's
+      // Trend Micro TSP gate produced a misleading ScrapeStructureError
+      // ("structure changed") for what is an access problem. Sniff the
+      // markers here so the verdict is a typed AntiBotChallenge. Fatal by
+      // construction: retrying the same challenged request only burns the
+      // ladder, exactly like the NonImageContent gate above.
+      Effect.flatMap((html) =>
+        hasTspChallengeMarkers(html)
+          ? Effect.fail(
+              new AntiBotChallenge({
+                url,
+                message:
+                  `HTTP 200 for ${url} is a bot-challenge interstitial (Trend Micro TSP ` +
+                  'markers) — the egress is challenged; this is an access problem, not a ' +
+                  'site structure change (issue #417)',
+              })
+            )
+          : Effect.succeed(html)
       )
     )
 

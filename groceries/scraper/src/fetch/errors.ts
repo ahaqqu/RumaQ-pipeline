@@ -45,6 +45,23 @@ export class NotPdfContent extends Data.TaggedError('NotPdfContent')<{
 }> {}
 
 /**
+ * A bot-challenge interstitial served over HTTP 200 (issue #417: Yogya's
+ * www.yogyagroup.com hub behind Trend Micro TSP — `window["bobcmn"]` /
+ * `/TSPD/` markers, 2 script tags, no title). An ACCESS problem, never a
+ * structure change: the plain tier raises it from its challenge sniff and
+ * store plugins raise it from their hub sentinels, so the #375 "structure
+ * changed" sentinel keeps its meaning instead of wearing a challenge
+ * disguise. The dispatcher surfaces it exactly like BrowserTierRequired:
+ * a needs-proxy skip while the store's proxy env var is unset, red once
+ * set-and-still-challenged. Fatal by construction — a challenge verdict
+ * never burns the retry ladder.
+ */
+export class AntiBotChallenge extends Data.TaggedError('AntiBotChallenge')<{
+  url: string
+  message: string
+}> {}
+
+/**
  * Structural churn on a scraped surface: the anchors/config the parser
  * contract keys on are gone (zero brochure links on a hub, zero product
  * cards on a campaign page). Goes red — never a silent zero — while riding
@@ -72,6 +89,7 @@ export class PdfRenderError extends Data.TaggedError('PdfRenderError')<{
 
 export type FetchError =
   | BrowserTierRequired
+  | AntiBotChallenge
   | FetchTransport
   | FetchHttpStatus
   | NonImageContent

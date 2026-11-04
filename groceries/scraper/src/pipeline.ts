@@ -38,7 +38,7 @@ import {
   type ScraperState,
 } from './fetch/state.js'
 import type { BrowserLauncher } from './fetch/browser.js'
-import { BrowserTierRequired, type FetchError } from './fetch/errors.js'
+import { AntiBotChallenge, BrowserTierRequired, type FetchError } from './fetch/errors.js'
 import { createStoreFetcher, type FetchLike, type StoreFetcher } from './fetch/strategy.js'
 import {
   ChainExhaustedError,
@@ -1268,12 +1268,17 @@ export function runPipeline(
             (error) => !(error instanceof QuotaExhausted),
             (error) =>
               Effect.sync(() => {
-                // A Tier-2 store the browser tier cannot reach is a Tier-3
-                // (per-store proxy) decision (§2). With the proxy env var
-                // unset that is a permanent, expected state — not a nightly
-                // failure: mark it and keep the run green until credentials
-                // are configured; the monitor shows the gap on the store row.
-                if (error instanceof BrowserTierRequired && !storeProxyUrl(plugin.config)) {
+                // A challenged store (the browser tier cannot reach it, or
+                // the plain tier's sniff raised AntiBotChallenge — issue
+                // #417) is a Tier-3 (per-store proxy) decision (§2). With
+                // the proxy env var unset that is a permanent, expected
+                // state — not a nightly failure: mark it and keep the run
+                // green until credentials are configured; the monitor shows
+                // the gap on the store row.
+                if (
+                  (error instanceof BrowserTierRequired || error instanceof AntiBotChallenge) &&
+                  !storeProxyUrl(plugin.config)
+                ) {
                   const envVar = plugin.config.proxyEnv ?? 'a per-store proxy env var'
                   entry.needsProxy = true
                   entry.error =

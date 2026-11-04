@@ -1,5 +1,9 @@
 // Tier-2 browser ladder tests — fake launcher, no chromium needed.
 
+import { readFileSync } from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+
 import { describe, expect, it } from 'vite-plus/test'
 import { Effect } from 'effect'
 
@@ -13,6 +17,8 @@ import { FetchTransport } from '../../src/fetch/errors.js'
 import { exitError } from '../helpers.js'
 import type { StoreConfig } from '../../src/config.js'
 
+const __dirname = path.dirname(fileURLToPath(import.meta.url))
+
 const browserStore: StoreConfig = {
   slug: 'lotte-mart',
   name: 'Lotte Mart',
@@ -20,6 +26,11 @@ const browserStore: StoreConfig = {
   strategy: 'browser',
   region: 'jakarta',
   maxPages: 40,
+}
+
+/** The synthetic Trend Micro TSP interstitial (issue #417). */
+function challengeHtml(): string {
+  return readFileSync(path.join(__dirname, '../fixtures/challenge/tsp-interstitial.html'), 'utf8')
 }
 
 /** Scripted launcher: each goto either throws (transport) or returns html. */
@@ -182,6 +193,48 @@ describe('createBrowserFetcher', () => {
     const fetcher = createBrowserFetcher(browserStore, { launcher, sleep: async () => {} })
     const html = await Effect.runPromise(fetcher.fetchHtml('https://www.lottemart.co.id/'))
     expect(html).toContain('promo/page.jpg')
+    await fetcher.close()
+  })
+
+  it('escalates to Tier 3 when a Trend Micro TSP interstitial persists (issue #417)', async () => {
+    // The Yogya regression: the TSP gate serves the script-only challenge
+    // over HTTP 200. The settle window applies (same ladder as Incapsula)
+    // and a persisting challenge escalates to the Tier-3 decision, naming
+    // WHICH gate blocked the egress.
+    const { launcher, gotos } = scriptedLauncher([challengeHtml()])
+    const fetcher = createBrowserFetcher(browserStore, {
+      launcher,
+      retries: 3,
+      backoffMs: 1,
+      challengeSettleMs: 2_000,
+      sleep: async () => {},
+    })
+    const failure = await Effect.runPromiseExit(fetcher.fetchHtml('https://www.yogyagroup.com/'))
+    expect(failure._tag).toBe('Failure')
+    expect(exitError(failure)).toMatchObject({ _tag: 'BrowserTierRequired' })
+    expect((exitError(failure) as Error).message).toContain('Trend Micro TSP')
+    expect(gotos()).toBe(1)
+    await fetcher.close()
+  })
+
+  it('a titled page carrying TSP markers is NOT a challenge (issue #417 shape gate)', async () => {
+    // The TSP detection mode can beacon on a healthy page (like Lotte's
+    // always-on protection script); the browser tier keys on the
+    // markers-AND-no-title INTERSTITIAL shape, so a titled, content-bearing
+    // page is served — never escalated.
+    const healthyWithBeacon =
+      '<html><head><title>Katalog Promosi — Yogya</title></head><body>' +
+      '<script>window["bobcmn"]="beacon";</script>' +
+      '<div id="katalog_promosi"><a href="/promo?id=1">k</a></div>' +
+      '</body></html>'
+    const { launcher } = scriptedLauncher([healthyWithBeacon])
+    const fetcher = createBrowserFetcher(browserStore, {
+      launcher,
+      challengeSettleMs: 5_000,
+      sleep: async () => {},
+    })
+    const html = await Effect.runPromise(fetcher.fetchHtml('https://www.yogyagroup.com/'))
+    expect(html).toContain('katalog_promosi')
     await fetcher.close()
   })
 

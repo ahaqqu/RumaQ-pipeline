@@ -2,15 +2,26 @@
 // for browser stores (port of the behavior in haqita base_scraper.py).
 // Fetcher methods are Effects — driven through Effect.runPromise.
 
+import { readFileSync } from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+
 import { describe, expect, it, vi } from 'vite-plus/test'
 import { Effect } from 'effect'
 
 import { fakeBrowserLauncher } from '../helpers.js'
 
 import { createFetcher, createStoreFetcher, DEFAULT_HEADERS } from '../../src/fetch/strategy.js'
-import { NotPdfContent } from '../../src/fetch/errors.js'
+import { AntiBotChallenge, NotPdfContent } from '../../src/fetch/errors.js'
 import { exitError } from '../helpers.js'
 import type { StoreConfig } from '../../src/config.js'
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url))
+
+/** The synthetic Trend Micro TSP interstitial (issue #417). */
+function challengeHtml(): string {
+  return readFileSync(path.join(__dirname, '../fixtures/challenge/tsp-interstitial.html'), 'utf8')
+}
 
 const plainStore: StoreConfig = {
   slug: 'superindo',
@@ -183,6 +194,34 @@ describe('createFetcher', () => {
       string
     >
     expect(secondHeaders.Cookie).toBe('session=abc123')
+  })
+
+  it('raises a typed AntiBotChallenge when a 200 body is a bot-challenge interstitial (issue #417)', async () => {
+    // The Yogya regression: the Trend Micro TSP interstitial arrives as
+    // HTTP 200 and used to flow into the parser as "valid" HTML, whose
+    // zero-campaign read wore the misleading ScrapeStructureError disguise.
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) =>
+      htmlResponse(challengeHtml())
+    )
+    const fetcher = createFetcher(plainStore, { fetch: fetchMock, sleep: async () => {} })
+    const exit = await Effect.runPromiseExit(fetcher.fetchHtml('https://www.yogyagroup.com/'))
+    const error = exitError(exit) as AntiBotChallenge
+    expect(error._tag).toBe('AntiBotChallenge')
+    expect(error.message).toContain('bot-challenge interstitial')
+    expect(error.message).toContain('Trend Micro TSP')
+    expect(error.message).toContain('not a site structure change')
+    // Fatal by construction: a challenge verdict never burns the retry ladder.
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('serves a healthy hub untouched by the challenge sniff (issue #417 false-positive guard)', async () => {
+    // The real hub fixture (captured clean 2026-11-03) carries no TSP
+    // markers — the sniff must pass it through unharmed.
+    const homeHtml = readFileSync(path.join(__dirname, '../fixtures/yogya/home.html'), 'utf8')
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => htmlResponse(homeHtml))
+    const fetcher = createFetcher(plainStore, { fetch: fetchMock, sleep: async () => {} })
+    const html = await Effect.runPromise(fetcher.fetchHtml('https://www.yogyagroup.com/'))
+    expect(html).toContain('katalog_promosi')
   })
 
   it('routes browser stores through the Tier-2 ladder, not plain fetches', async () => {

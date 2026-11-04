@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<html>
+<!--
+  Synthetic Trend Micro TSP bot-challenge interstitial (issue #417): the
+  shape www.yogyagroup.com served the VPS egress on 2026-11-04 — HTTP 200,
+  ~46 KB, 2 script tags, no title element, zero #katalog_promosi and zero
+  promo.yogyagroup.com/promo?id= links. Trimmed to the fingerprints the
+  challenge sniffing keys on: the window["bobcmn"] global and the /TSPD/
+  endpoint path. (The comment deliberately avoids writing the title tag's
+  markup — the browser tier's shape gate keys on markers-AND-no-title, and
+  this fixture must keep the no-title half.)
+-->
+<head>
+  <script>
+    window["bobcmn"] = "1111101c1a01012b0b0b0b/TSPD/abs/a1b2c3d4";
+  </script>
+</head>
+<body></body>
+<script src="/TSPD/?type=11"></script>
+</html>
