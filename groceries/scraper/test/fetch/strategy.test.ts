@@ -23,6 +23,14 @@ function challengeHtml(): string {
   return readFileSync(path.join(__dirname, '../fixtures/challenge/tsp-interstitial.html'), 'utf8')
 }
 
+/** The REAL F5 "Request Rejected" policy block, support ID sanitized (issue #13). */
+function f5BlockHtml(): string {
+  return readFileSync(
+    path.join(__dirname, '../fixtures/challenge/f5-request-rejected.html'),
+    'utf8'
+  )
+}
+
 const plainStore: StoreConfig = {
   slug: 'superindo',
   name: 'Superindo',
@@ -222,6 +230,41 @@ describe('createFetcher', () => {
     const fetcher = createFetcher(plainStore, { fetch: fetchMock, sleep: async () => {} })
     const html = await Effect.runPromise(fetcher.fetchHtml('https://www.yogyagroup.com/'))
     expect(html).toContain('katalog_promosi')
+  })
+
+  it('raises a typed AntiBotChallenge when a 200 body is an F5 policy block (issue #13)', async () => {
+    // The 2026-11-05 drift: the edge escalated from the TSP challenge to
+    // serving its fixed "Request Rejected" block page over HTTP 200 — a
+    // TITLED page the TSP shape gate cannot catch, so the conjunction of
+    // its template markers is the plain-tier verdict evidence.
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) =>
+      htmlResponse(f5BlockHtml())
+    )
+    const fetcher = createFetcher(plainStore, { fetch: fetchMock, sleep: async () => {} })
+    const exit = await Effect.runPromiseExit(fetcher.fetchHtml('https://www.yogyagroup.com/'))
+    const error = exitError(exit) as AntiBotChallenge
+    expect(error._tag).toBe('AntiBotChallenge')
+    expect(error.message).toContain('Request Rejected')
+    expect(error.message).toContain('policy-block page')
+    expect(error.message).toContain('not a site structure change')
+    // Fatal by construction: a block verdict never burns the retry ladder.
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not flag a page carrying only ONE F5 marker (issue #13 conjunction guard)', async () => {
+    // PR #11 review A1's plain-tier false-positive lesson: a lone
+    // "Request Rejected" mention (form errors, copy) must never park a
+    // store in a needs-proxy skip — only the full template conjunction is
+    // verdict-grade.
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) =>
+      htmlResponse(
+        '<html><head><title>Form error</title></head><body>Request Rejected</body></html>'
+      )
+    )
+    const fetcher = createFetcher(plainStore, { fetch: fetchMock, sleep: async () => {} })
+    const html = await Effect.runPromise(fetcher.fetchHtml('https://example.com/'))
+    expect(html).toContain('Request Rejected')
+    expect(fetchMock).toHaveBeenCalledTimes(1)
   })
 
   it('routes browser stores through the Tier-2 ladder, not plain fetches', async () => {

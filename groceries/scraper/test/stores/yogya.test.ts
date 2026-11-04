@@ -215,6 +215,31 @@ describe('yogya plugin', () => {
     expect((error as AntiBotChallenge).message).toContain('not a site structure change')
   })
 
+  it('never yields the "0 promo campaigns" sentinel for an F5 policy block (issue #13)', async () => {
+    // The 2026-11-05 drift: the edge escalated to an F5 "Request Rejected"
+    // policy block over HTTP 200 — a TITLED page, so the TSP shape gate
+    // never matches it, and a markers-only TSP backstop missed it too:
+    // the block page reached the parser and fired the misleading
+    // ScrapeStructureError("0 promo campaigns … site structure changed").
+    // The fixture is the REAL 246-byte body (support ID sanitized).
+    const plugin = createYogyaPlugin(storeBySlug(loadConfig(), 'yogya')!)
+    const f5BlockHtml = readFileSync(
+      path.join(__dirname, '../fixtures/challenge/f5-request-rejected.html'),
+      'utf8'
+    )
+    const exit = await Effect.runPromiseExit(
+      plugin.listBrochurePages(contextWith(() => f5BlockHtml))
+    )
+    const error = exitError(exit)
+    expect(error instanceof AntiBotChallenge).toBe(true)
+    expect(error instanceof ScrapeStructureError).toBe(false)
+    expect((error as AntiBotChallenge).message).toContain('Request Rejected')
+    expect((error as AntiBotChallenge).message).toContain('policy block')
+    // The exact misleading wording the drift produced — a block page must
+    // never reach it.
+    expect((error as AntiBotChallenge).message).not.toContain('0 promo campaigns')
+  })
+
   it('warns (no sentinel) when a minority of campaigns render nothing (review A2)', async () => {
     const plugin = createYogyaPlugin(storeBySlug(loadConfig(), 'yogya')!)
     // Only id=1 renders nothing: 1 churned of 5 fetched is below the ≥half

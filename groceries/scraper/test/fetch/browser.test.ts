@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { describe, expect, it } from 'vite-plus/test'
+import { describe, expect, it, vi } from 'vite-plus/test'
 import { Effect } from 'effect'
 
 import {
@@ -31,6 +31,14 @@ const browserStore: StoreConfig = {
 /** The synthetic Trend Micro TSP interstitial (issue #417). */
 function challengeHtml(): string {
   return readFileSync(path.join(__dirname, '../fixtures/challenge/tsp-interstitial.html'), 'utf8')
+}
+
+/** The REAL F5 "Request Rejected" policy block, support ID sanitized (issue #13). */
+function f5BlockHtml(): string {
+  return readFileSync(
+    path.join(__dirname, '../fixtures/challenge/f5-request-rejected.html'),
+    'utf8'
+  )
 }
 
 /** Scripted launcher: each goto either throws (transport) or returns html. */
@@ -235,6 +243,35 @@ describe('createBrowserFetcher', () => {
     })
     const html = await Effect.runPromise(fetcher.fetchHtml('https://www.yogyagroup.com/'))
     expect(html).toContain('katalog_promosi')
+    await fetcher.close()
+  })
+
+  it('escalates an F5 policy block straight to Tier 3, no settle burn (issue #13)', async () => {
+    // The 2026-11-05 drift: the edge now serves a fixed "Request Rejected"
+    // policy block over HTTP 200. Unlike the TSP interstitial it HAS a
+    // title and NO self-resolution script — waiting out the settle window
+    // would poll an unchanging body for the full window before the same
+    // escalation — so the verdict lands on the FIRST read: one navigation,
+    // zero settle polls, no retry burn, and the block page never flows
+    // through as content.
+    const { launcher, gotos } = scriptedLauncher([f5BlockHtml()])
+    const sleeps = vi.fn(async () => {})
+    const fetcher = createBrowserFetcher(browserStore, {
+      launcher,
+      retries: 3,
+      backoffMs: 1,
+      challengeSettleMs: 8_000,
+      sleep: sleeps,
+    })
+    const failure = await Effect.runPromiseExit(fetcher.fetchHtml('https://www.yogyagroup.com/'))
+    expect(failure._tag).toBe('Failure')
+    expect(exitError(failure)).toMatchObject({ _tag: 'BrowserTierRequired' })
+    expect((exitError(failure) as Error).message).toContain('F5 policy block')
+    expect((exitError(failure) as Error).message).toContain('never self-resolves')
+    // One navigation (no retry ladder), and the settle window never ran
+    // (no per-second polls) — the policy block escalated immediately.
+    expect(gotos()).toBe(1)
+    expect(sleeps).not.toHaveBeenCalled()
     await fetcher.close()
   })
 

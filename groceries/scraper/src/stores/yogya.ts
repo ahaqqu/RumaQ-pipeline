@@ -49,7 +49,7 @@ import * as cheerio from 'cheerio'
 import { Effect } from 'effect'
 
 import type { StoreConfig } from '../config.js'
-import { hasTspChallengeMarkers } from '../fetch/challenge.js'
+import { hasF5BlockPageMarkers, hasTspChallengeMarkers } from '../fetch/challenge.js'
 import { AntiBotChallenge, ScrapeStructureError, type FetchError } from '../fetch/errors.js'
 import type { BrochurePage, BrochureStorePlugin, FetchContext } from './types.js'
 
@@ -167,7 +167,11 @@ export function createYogyaPlugin(config: StoreConfig): BrochureStorePlugin {
           // verdict must name the challenge, never wear the structure
           // sentinel. The browser tier normally catches the interstitial
           // upstream (settle window → BrowserTierRequired); this sniff is
-          // the backstop for shape variants the fetcher misses.
+          // the backstop for shape variants the fetcher misses. Issue #13
+          // adds the F5 "Request Rejected" policy block (the edge's
+          // 2026-11-05 escalation, a TITLED page the fetcher's shape gates
+          // have no marker for): same verdict discipline — access problem,
+          // never a fake "structure changed".
           if (hasTspChallengeMarkers(hub)) {
             return yield* new AntiBotChallenge({
               url: HUB_URL,
@@ -175,6 +179,15 @@ export function createYogyaPlugin(config: StoreConfig): BrochureStorePlugin {
                 'Yogya hub served a bot-challenge interstitial (Trend Micro TSP markers) ' +
                 'instead of #katalog_promosi — an access problem, not a site structure ' +
                 'change (issue #417)',
+            })
+          }
+          if (hasF5BlockPageMarkers(hub)) {
+            return yield* new AntiBotChallenge({
+              url: HUB_URL,
+              message:
+                'Yogya hub served an F5 "Request Rejected" policy block ' +
+                'instead of #katalog_promosi — the egress is blocked by policy, an ' +
+                'access problem, not a site structure change (issue #13)',
             })
           }
           return yield* new ScrapeStructureError({
