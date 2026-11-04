@@ -9,8 +9,10 @@ import {
   classifyQuotaError,
   isModelFatalError,
   isSaturationError,
+  jitterWait,
   parseRetryDelay,
   QuotaExhausted,
+  retryWait,
   withQuotaPolicy,
   withRetries,
 } from '../../src/util/retry.js'
@@ -247,5 +249,79 @@ describe('withQuotaPolicy', () => {
     )
     expect(log).toHaveBeenCalledWith(expect.stringContaining('Rate limit hit'))
     expect(sleep).toHaveBeenCalledWith(45_000)
+  })
+})
+
+// Issue #418: the opt-in wait shaping (cap + jitter) and the opt-in
+// fail-fast class on withQuotaPolicy — the verifier's budget error must
+// escape the ladder without a sleep or a retry.
+
+describe('retryWait / jitterWait', () => {
+  it('caps both exponential and server-parsed waits when backoffCapMs is set', () => {
+    expect(retryWait(31_000, { backoffCapMs: 30_000 })).toBe(30_000)
+    expect(retryWait(2_000, { backoffCapMs: 30_000 })).toBe(2_000)
+    expect(retryWait(120_000, {})).toBe(120_000) // cap off = unchanged
+  })
+
+  it('applies jitter after the cap and defaults to identity', () => {
+    expect(retryWait(45_000, { backoffCapMs: 30_000, jitter: (ms) => ms + 5 })).toBe(30_005)
+    expect(retryWait(1_000)).toBe(1_000)
+  })
+
+  it('jitterWait stays within ±ratio of the wait (rounded, non-negative)', () => {
+    for (let i = 0; i < 50; i++) {
+      const jittered = jitterWait(10_000, 0.25, Math.random)
+      expect(jittered).toBeGreaterThanOrEqual(7_500)
+      expect(jittered).toBeLessThanOrEqual(12_500)
+    }
+    expect(jitterWait(1_000, 0.25, () => 1)).toBe(1_250)
+    expect(jitterWait(1_000, 0.25, () => 0)).toBe(750)
+    expect(jitterWait(0, 0.25, () => 1)).toBe(0)
+  })
+})
+
+describe('withQuotaPolicy — opt-in isFatal (issue #418)', () => {
+  class Budget extends Data.TaggedError('Budget')<{ message: string }> {}
+
+  it('fails fast on the caller-fatal class: no retry, no sleep', async () => {
+    const sleep = vi.fn(async () => {})
+    let attempts = 0
+    const effect = Effect.suspend(() => {
+      attempts++
+      return Effect.fail(new Budget({ message: 'call budget spent' }))
+    })
+    await expect(
+      Effect.runPromise(
+        withQuotaPolicy(effect, {
+          retries: 3,
+          sleep,
+          isFatal: (error) => error instanceof Budget,
+        })
+      )
+    ).rejects.toThrow('call budget spent')
+    expect(attempts).toBe(1)
+    expect(sleep).not.toHaveBeenCalled()
+  })
+
+  it('leaves the built-in classes intact: a transient 503 still retries', async () => {
+    const sleep = vi.fn(async () => {})
+    let attempts = 0
+    const effect = Effect.suspend(() => {
+      attempts++
+      return attempts < 2
+        ? Effect.fail(new Transient({ message: '503 UNAVAILABLE' }))
+        : Effect.succeed('ok')
+    })
+    await expect(
+      Effect.runPromise(
+        withQuotaPolicy(effect, {
+          retries: 2,
+          sleep,
+          isFatal: () => false,
+        })
+      )
+    ).resolves.toBe('ok')
+    expect(attempts).toBe(2)
+    expect(sleep).toHaveBeenCalledTimes(1)
   })
 })

@@ -109,6 +109,47 @@ export interface RetryOptions {
   /** Injectable for tests; defaults to real sleeping. */
   sleep?: (ms: number) => Promise<void>
   log?: (message: string) => void
+  /**
+   * Upper bound on the PRE-JITTER wait — exponential transient waits AND
+   * parsed rate-limit delays alike; jitter (if any) rides after the cap, so
+   * the worst single wait is ≈ cap × 1.25, not the cap itself. Off by
+   * default (the engines' existing behavior); the AI verifier passes a cap
+   * so a degraded model cannot inflate the stage with unbounded server-hint
+   * sleeps (issue #418).
+   */
+  backoffCapMs?: number
+  /**
+   * Jitter applied to the computed wait (after capping) — spreads retries
+   * out so a saturated upstream never sees a synchronized herd. Off by
+   * default; production passes `jitterWait` (below). Injectable so tests
+   * stay deterministic.
+   */
+  jitter?: (waitMs: number) => number
+}
+
+/** The effective wait for an attempt: exponential or server-parsed, then
+ * capped, then jittered — the order that keeps the cap meaningful while
+ * letting jitter still spread the herd around it. */
+export function retryWait(
+  waitMs: number,
+  options: Pick<RetryOptions, 'backoffCapMs' | 'jitter'> = {}
+): number {
+  const capped =
+    options.backoffCapMs !== undefined ? Math.min(waitMs, options.backoffCapMs) : waitMs
+  return options.jitter ? options.jitter(capped) : capped
+}
+
+/**
+ * Production jitter: ±ratio symmetric multiplicative noise (default ±25%),
+ * rounded so sleeps stay integer milliseconds. Tests inject a stub `jitter`
+ * instead and never see randomness.
+ */
+export function jitterWait(
+  waitMs: number,
+  ratio = 0.25,
+  random: () => number = Math.random
+): number {
+  return Math.max(0, Math.round(waitMs * (1 + ratio * (2 * random() - 1))))
 }
 
 /**
@@ -132,7 +173,7 @@ export function withRetries<A, E>(
         () => true,
         (error) => {
           if (options.isFatal?.(error) || n >= retries) return Effect.fail(error)
-          const wait = backoffMs * 2 ** n
+          const wait = retryWait(backoffMs * 2 ** n, options)
           return Effect.sync(() => {
             log(
               `[${context}] Attempt ${n + 1} failed (${errorText(error)}). Retrying in ${wait}ms...`
@@ -154,11 +195,14 @@ export function withRetries<A, E>(
  * deprecated model never recovers by retrying —, per-minute rate limits
  * sleep the delay parsed from the error payload (60s fallback), everything
  * else backs off exponentially. On the final attempt the real error is
- * re-failed — a persistent rate limit surfaces as itself.
+ * re-failed — a persistent rate limit surfaces as itself. An opt-in
+ * `isFatal` (default absent, behavior unchanged) lets a call site add its
+ * own fail-fast class — the verifier's budget exhaustion (issue #418) —
+ * checked after the two built-ins.
  */
 export function withQuotaPolicy<A, E>(
   effect: Effect.Effect<A, E>,
-  options: Omit<RetryOptions, 'isFatal'> = {}
+  options: RetryOptions = {}
 ): Effect.Effect<A, E> {
   const retries = options.retries ?? 2
   const context = options.context ?? 'call'
@@ -172,11 +216,15 @@ export function withQuotaPolicy<A, E>(
         (error) => {
           if (error instanceof QuotaExhausted) return Effect.fail(error)
           if (isModelFatalError(error)) return Effect.fail(error)
+          if (options.isFatal?.(error)) return Effect.fail(error)
           if (n >= retries) return Effect.fail(error)
           const errStr = errorText(error)
           const isRateLimit = isQuotaSignal(errStr, errStr.toLowerCase())
           // parseRetryDelay speaks seconds (haqita convention); sleep speaks ms.
-          const waitTime = isRateLimit ? (parseRetryDelay(errStr) ?? 60) * 1000 : 2 ** n * 1000
+          const waitTime = retryWait(
+            isRateLimit ? (parseRetryDelay(errStr) ?? 60) * 1000 : 2 ** n * 1000,
+            options
+          )
           return Effect.sync(() => {
             if (isRateLimit) {
               log(

@@ -1358,22 +1358,38 @@ export function runPipeline(
             embeddingModel: config.consolidation.embeddingModel,
             verifierChain,
             verifierRetries: config.consolidation.verifierRetries,
+            // Issue #418: the verifier's per-run budget + breaker — a
+            // degraded model degrades to flagged-for-review, never stalls.
+            verifierMaxCalls: config.consolidation.verifierMaxCalls,
+            verifierMaxMs: config.consolidation.verifierMaxMs,
+            verifierBreakerThreshold: config.consolidation.verifierBreakerThreshold,
             storeNames: Object.fromEntries(config.stores.map((store) => [store.slug, store.name])),
             apiKey: options.geminiApiKey,
             embedClient: options.embedClient,
             verifyClient: options.verifyClient,
             sleep: runSleep,
+            now: () => now().getTime(),
             log,
           },
           scrapedAt
         )
         status.match = matched.stats
         status.reviewItems = matched.reviewItems
+        // Issue #418: verifier degradation is visible data, never silent —
+        // the journal names the cause, the report/status carry the flags.
+        const verifierDegraded = [
+          matched.stats.verifierQuotaExhausted && 'quota exhausted',
+          matched.stats.verifierBudgetExhausted && 'budget exhausted',
+          matched.stats.verifierBreakerTripped && 'breaker tripped',
+        ]
+          .filter(Boolean)
+          .join(', ')
         log(
           `[match] ${matched.stats.exact} exact, ${matched.stats.embedding} embedding, ` +
             `${matched.stats.ai} ai-verified, ${matched.stats.solo} new — ` +
             `${matched.stats.reviewItems} flagged for review` +
-            (matched.stats.embeddingsDegraded ? ' (embeddings degraded: exact-only)' : '')
+            (matched.stats.embeddingsDegraded ? ' (embeddings degraded: exact-only)' : '') +
+            (verifierDegraded ? ` (verifier degraded: ${verifierDegraded})` : '')
         )
         yield* saveCatalog(matched.catalog, catalogFile)
         // The cache is only mutated on embedding success; a failed sweep
@@ -1640,6 +1656,17 @@ export function runPipeline(
             solo: match.solo,
             reviewItems: match.reviewItems,
             embeddingsDegraded: match.embeddingsDegraded,
+            // Issue #418: verifier resilience telemetry — pairs/calls/the
+            // 503 count plus the degradation flags (quota / budget /
+            // breaker), so the monitor sees a degraded verifier instead of
+            // inferring it from a review-count spike. All additive fields
+            // on the contract's match block (nullish there).
+            verifierPairs: match.verifierPairs,
+            verifierCalls: match.verifierCalls,
+            verifierSaturationErrors: match.verifierSaturationErrors,
+            verifierQuotaExhausted: match.verifierQuotaExhausted,
+            verifierBreakerTripped: match.verifierBreakerTripped,
+            verifierBudgetExhausted: match.verifierBudgetExhausted,
             reviewItemPairs,
             reviewItemsTotal: reviewPairs.length,
             reviewItemsTruncated: reviewPairs.length > reviewItemPairs.length,

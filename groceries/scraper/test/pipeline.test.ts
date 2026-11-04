@@ -972,6 +972,16 @@ describe('runPipeline', () => {
     expect(report.match!.reviewItemPairs).toHaveLength(200)
     expect(report.match!.reviewItemsTotal).toBe(report.match!.reviewItems)
     expect(report.match!.reviewItemsTruncated).toBe(true)
+    // Issue #418: the verifier telemetry rides the report — every held pair
+    // made exactly one (unparseable) call, and a healthy-if-useless sweep
+    // carries no degradation flags.
+    expect(report.match!.verifierPairs).toBe(status.match!.verifierPairs)
+    expect(report.match!.verifierPairs).toBeGreaterThan(200)
+    expect(report.match!.verifierCalls).toBe(report.match!.verifierPairs)
+    expect(report.match!.verifierSaturationErrors).toBe(0)
+    expect(report.match!.verifierQuotaExhausted).toBe(false)
+    expect(report.match!.verifierBreakerTripped).toBe(false)
+    expect(report.match!.verifierBudgetExhausted).toBe(false)
     for (const pair of report.match!.reviewItemPairs!) {
       expect(pair.reason).toBe('verifier_unresolved')
       expect(pair.matchMethod).toBe('ai')

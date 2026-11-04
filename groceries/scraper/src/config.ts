@@ -51,6 +51,22 @@ export interface ScraperConfig {
     embeddingModel: string
     /** AI-verifier retries (config.yaml ai_verifier.max_retries). */
     verifierRetries: number
+    /**
+     * AI-verifier resilience (issue #418): per-run budget — at most this
+     * many generateContent attempts and this much wall-clock for the whole
+     * verifier sweep; past either, remaining pairs degrade to
+     * flagged-for-review (never guessed). Defaults keep a healthy sweep
+     * (~111 pairs x ≤4 attempts) comfortably inside and bound the stage far
+     * below the ~45-min backoff cost the 2026-11-04 503 storm produced.
+     */
+    verifierMaxCalls: number
+    verifierMaxMs: number
+    /**
+     * AI-verifier circuit breaker (issue #418): this many CONSECUTIVE
+     * hard-failed pairs skip the remaining verifier sweep — a degraded model
+     * stops burning quota immediately instead of one doomed ladder per pair.
+     */
+    verifierBreakerThreshold: number
     /** Per-gate feature flags — port of config.yaml `consolidation.gates`. */
     gates: GateFlags
   }
@@ -62,6 +78,16 @@ export interface ScraperConfig {
 }
 
 const env = (name: string, fallback: string): string => process.env[name] ?? fallback
+
+/**
+ * A positive-integer override with a fallback: unset, garbage, and ≤0 all
+ * mean "not configured" (the shipped default applies — there is no env path
+ * to an unlimited budget, which is the failure mode #418 exists to bound).
+ */
+const positiveIntEnv = (name: string, fallback: number): number => {
+  const parsed = Number.parseInt(process.env[name]?.trim() ?? '', 10)
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback
+}
 
 /**
  * The vision failover chain (issue #347), in order. The head is the quality
@@ -107,6 +133,9 @@ export function loadConfig(): ScraperConfig {
       priceRatioMax: 3.0,
       embeddingModel: env('GEMINI_EMBEDDING_MODEL', 'gemini-embedding-001'),
       verifierRetries: 3,
+      verifierMaxCalls: positiveIntEnv('RUMAQ_VERIFIER_MAX_CALLS', 400),
+      verifierMaxMs: positiveIntEnv('RUMAQ_VERIFIER_MAX_MS', 30 * 60 * 1000),
+      verifierBreakerThreshold: positiveIntEnv('RUMAQ_VERIFIER_BREAKER_THRESHOLD', 5),
       // allGates() is the single all-on source — a new gate flag must never
       // be remembered here AND in gates.ts separately.
       gates: allGates(),
