@@ -1,3 +1,4 @@
+import { availableParallelism } from 'node:os'
 import { defineConfig } from 'vite-plus'
 
 export default defineConfig({
@@ -55,6 +56,15 @@ export default defineConfig({
           environment: 'node',
           include: ['test/**/*.test.ts', 'src/**/*.test.ts'],
           testTimeout: 15000,
+          // Vitest's default maxWorkers is availableParallelism() - 1, which
+          // collapses to ONE worker on CI's private-repo runners (2 vCPU):
+          // the 49 files then run in strict sequence and the suite takes
+          // ~36 s. Two workers fill both cores without oversubscribing
+          // (measured 32.9 s -> 21.2 s at a 2-CPU limit). This only lifts the
+          // degenerate case — every machine with 3+ cores keeps the default —
+          // and every file still gets its own isolated worker, so test
+          // isolation is unchanged.
+          maxWorkers: Math.max(2, availableParallelism() - 1),
         },
       },
     ],
