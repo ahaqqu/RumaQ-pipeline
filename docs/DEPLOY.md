@@ -47,9 +47,12 @@ the script; the box's env file is root-only and read by systemd, never by the
 deploy.
 
 CI: `.github/workflows/deploy-vps.yml` runs the same script on main pushes
-that touch `groceries/`, `contract/`, the root manifests or `scripts/`
-(path filter: `scripts/github/needs-deploy.sh`). It activates when the owner
-sets repo variable `VPS_HOST` and secret `VPS_DEPLOY_SSH_KEY` (and optionally
+that touch `groceries/`, `contract/`, the root manifests or `scripts/` — a
+push path filter that mirrors `scripts/github/needs-deploy.sh`, which stays as
+the second-line check for a push that mixes pipeline and non-pipeline files.
+A merge outside those paths (docs, README, AGENTS.md, other workflows) never
+starts a runner at all. It activates when the owner sets repo variable
+`VPS_HOST` and secret `VPS_DEPLOY_SSH_KEY` (and optionally
 `VPS_USER=rumaq-deploy`); until then the job skips.
 
 ## Post-deploy verification

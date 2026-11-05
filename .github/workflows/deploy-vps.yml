@@ -3,9 +3,23 @@ name: Deploy VPS
 # Ship the groceries scraper to the box on main pushes that touch the
 # pipeline's world, or on demand. The deploy itself is self-verifying
 # (artifact verifier, rumaq-scraper-selfcheck.service, shared doctor gate).
+#
+# The push filter mirrors scripts/github/needs-deploy.sh: a merge that cannot
+# change what the box runs never starts a runner. This repo is private and a
+# job bills a whole minute even when it only concludes "nothing to do", which
+# is exactly what every docs/README/AGENTS merge used to cost. needs-deploy.sh
+# stays as the second-line check for a push that mixes pipeline and
+# non-pipeline files.
 on:
   push:
     branches: [main]
+    paths:
+      - 'groceries/**'
+      - 'contract/**'
+      - 'package.json'
+      - 'bun.lock'
+      - 'scripts/**'
+      - '.github/workflows/deploy-vps.yml'
   workflow_dispatch:
 
 concurrency:
@@ -15,6 +29,8 @@ concurrency:
 jobs:
   deploy-vps:
     runs-on: ubuntu-latest
+    # A hung ssh/rsync must never ride GitHub's 360-minute default job timeout.
+    timeout-minutes: 10
     permissions:
       actions: read
       contents: read
