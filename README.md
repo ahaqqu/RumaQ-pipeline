@@ -97,7 +97,7 @@ groceries/scraper/  rumaq-scraper — the grocery price pipeline (moved
                     plugins: superindo, lotte-mart, hypermart, indomaret,
                     alfamart, astro, tip-top, hari-hari, yogya)
 scripts/            shared deploy/test/style/CI entrypoints
-docs/               ARCHITECTURE.md (scraper sections), DEPLOY.md (runbook),
+docs/               ARCHITECTURE.md (system architecture), DEPLOY.md (runbook),
                     plan/ (moved plans)
 ```
 
