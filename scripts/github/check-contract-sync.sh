@@ -34,7 +34,10 @@ pinned_sha() {
 fetch_rumaq_file() {
   local sha="$1" f="$2" out="$3"
   mkdir -p "$(dirname "$out")"
-  curl -fsSL "https://raw.githubusercontent.com/${RUMAQ_REPO}/${sha}/contract/${f}" -o "$out" ||
+  # Bounded: a stalled connection must fail the gate in ~30 s, never hold the
+  # CI job open until its timeout (this script runs in every CI build).
+  curl -fsSL --connect-timeout 10 --max-time 30 --retry 2 --retry-delay 1 \
+    "https://raw.githubusercontent.com/${RUMAQ_REPO}/${sha}/contract/${f}" -o "$out" ||
     die "could not fetch contract/${f} from ${RUMAQ_REPO}@${sha}"
 }
 
@@ -72,7 +75,8 @@ case "$MODE" in
       echo "No contract drift: vendored copy matches ${RUMAQ_REPO} main."
       exit 0
     fi
-    HEAD_SHA="$(curl -fsSL "https://api.github.com/repos/${RUMAQ_REPO}/commits/main" | grep -m1 '"sha"' | cut -d'"' -f4)"
+    HEAD_SHA="$(curl -fsSL --connect-timeout 10 --max-time 30 --retry 2 --retry-delay 1 \
+      "https://api.github.com/repos/${RUMAQ_REPO}/commits/main" | grep -m1 '"sha"' | cut -d'"' -f4)"
     TITLE="Contract drift: ${RUMAQ_REPO}@${HEAD_SHA}"
     BODY="The vendored contract/ no longer matches \`${RUMAQ_REPO}\` main (${HEAD_SHA}).
 Pinned here at \`${PINNED}\`. Run \`./scripts/sync-contract.sh ${HEAD_SHA}\`, review the diff, run the suite, and open a PR."

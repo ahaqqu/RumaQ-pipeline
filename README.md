@@ -128,8 +128,12 @@ timer, sudoers, root-only env) lives in [ahaqqu/vps](https://github.com/ahaqqu/v
 `rumaq/` — see `docs/DEPLOY.md`.
 
 CI: `.github/workflows/ci.yml` gates PRs (style, tests, artifact invariants,
-audit, contract-sync check); `.github/workflows/deploy-vps.yml` deploys on
-pushes to `main` that touch the pipeline's world (gated on `vars.VPS_HOST`);
+audit, contract-sync check). It runs for opened, synchronized or
+ready-for-review PRs that touch anything but docs — a docs-only PR, or a push
+to a draft PR, runs the same gate locally through `./scripts/github/ci.sh`
+instead of billing a runner. `.github/workflows/deploy-vps.yml` deploys on
+pushes to `main` that touch the pipeline's world (the same path filter as
+`scripts/github/needs-deploy.sh`, gated on `vars.VPS_HOST`);
 `.github/workflows/contract-drift.yml` files an issue when RumaQ's contract
 moves ahead of the vendored copy.
 

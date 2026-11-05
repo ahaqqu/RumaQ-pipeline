@@ -2,9 +2,26 @@ name: CI
 
 # Pull-request gate (and on-demand verification of a main SHA via
 # workflow_dispatch). Pushes to main are deployed by deploy-vps.yml.
+#
+# This repo is private, so a job is billed in minutes rounded up to the next
+# whole minute: 61 seconds costs two, 59 seconds costs one. The triggers below
+# therefore refuse to allocate a runner for a change that cannot move the
+# result:
+#
+#   - a docs/markdown-only PR cannot break the scraper, the deploy artifact or
+#     the vendored contract, so it runs nothing. There is no branch protection
+#     on this repo (it needs a paid plan), so a filtered run cannot leave a PR
+#     waiting on a required check that never reports. Revisit this the day
+#     required checks are switched on;
+#   - a draft PR is work in progress: the same gate runs locally through
+#     ./scripts/github/ci.sh, and this job starts on ready_for_review.
 on:
   pull_request:
     branches: [main]
+    types: [opened, reopened, synchronize, ready_for_review]
+    paths-ignore:
+      - 'docs/**'
+      - '**.md'
   workflow_dispatch:
 
 concurrency:
@@ -14,6 +31,12 @@ concurrency:
 jobs:
   ci:
     runs-on: ubuntu-latest
+    # A hung download must never ride GitHub's 360-minute default job timeout:
+    # one such run would spend a fifth of the monthly private-repo quota.
+    timeout-minutes: 8
+    if: >-
+      github.event_name != 'pull_request' ||
+      github.event.pull_request.draft == false
     steps:
       - uses: actions/checkout@v7
 
@@ -27,7 +50,28 @@ jobs:
       # this the scraper's live pdftoppm render tests (test/util/pdf.test.ts)
       # would skip in every CI run and the real render path — spawn args,
       # page naming, ordering, -l budget — would ship CI-untested.
+      #
+      # The package lives in noble's `main` pocket, so the index refresh is
+      # narrowed to that one pocket instead of the image's four (measured in a
+      # clean noble container: 16.7 s -> 10.9 s for the whole step). Every
+      # path falls back to the image's own sources, so the install itself is
+      # never skipped — only its price can degrade.
       - name: Install poppler-utils (scraper live pdftoppm tests)
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends poppler-utils
+        run: |
+          set -euo pipefail
+          codename="$(. /etc/os-release && printf '%s' "$VERSION_CODENAME")"
+          printf 'deb http://archive.ubuntu.com/ubuntu %s main\n' "$codename" >/tmp/ci-poppler.list
+          if ! sudo apt-get update -qq \
+              -o Dir::Etc::sourcelist=/tmp/ci-poppler.list \
+              -o Dir::Etc::sourceparts=- \
+              -o Acquire::Languages=none; then
+            echo "restricted index failed, falling back to the image sources"
+            sudo apt-get update
+          fi
+          if ! sudo apt-get install -y --no-install-recommends poppler-utils; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends poppler-utils
+          fi
+          pdftoppm -v | head -n1
 
       - run: bash ./scripts/github/ci.sh

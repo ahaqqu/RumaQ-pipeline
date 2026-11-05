@@ -12,6 +12,8 @@ on:
 jobs:
   drift:
     runs-on: ubuntu-latest
+    # A hung fetch must never ride GitHub's 360-minute default job timeout.
+    timeout-minutes: 10
     permissions:
       issues: write
       contents: read
