@@ -1,32 +1,260 @@
-# Architecture — groceries scraper (rumaq-scraper)
+# Architecture — groceries scraper
 
-This file holds the scraper sections moved from RumaQ `docs/ARCHITECTURE.md`
-(ahaqqu/RumaQ#376 split). The public app, the ingest backend
-(`/api/internal/*`) and the publish contract source (`contract/src/index.ts`)
-live in [ahaqqu/RumaQ](https://github.com/ahaqqu/RumaQ); this repository
-produces the data. Paths below are this repo's.
+This document describes the system at the architecture level: boundaries,
+components, data flow, data shape, guarantees and design decisions. It
+deliberately avoids file paths, function names, configuration keys and other
+implementation detail. That detail lives in the code and its module comments;
+a separate technical document would duplicate it and drift.
 
-Grocery price data is produced by the `groceries/scraper/` pipeline package — a headless TypeScript/Bun port of the retired haqita pipeline (full plan: [`docs/plan/haqita-integration.md`](plan/haqita-integration.md)). The package runs on [Effect-TS](https://effect.website) (`effect` v4): modules compose `Effect` values with typed tagged errors (`Data.TaggedError`), the pipeline is `Effect.gen`, and the CLI seam keeps the nightly unit green: a failed run is logged to the journal and recorded in `status.json` with its own exit code (1 failure / 2 quota — since issue #347 the quota exit is a backstop only: a dead model chain isolates per store and exits 1), and retried by the next night's timer — seven consecutive failed nights trip the freshness gate instead (owner decision 2026-10-27: one bad run must never read as "service down"):
+At a glance: a nightly or on-demand collector reads nine grocery sources, turns
+brochures or structured catalogues into validated product rows, matches them to
+one canonical catalogue, and publishes a single normalized snapshot to RumaQ.
+This repository owns collection; RumaQ owns the product and contract; the host
+repository owns runtime configuration.
 
-- Superindo brochure pages are scraped with plain fetch (realistic Chrome headers, cookie jar, retry ladder), filtered for novelty by URL+MD5 state so unchanged pages are downloaded once per run (the bytes are needed to compute the MD5) but never re-OCR'd or re-published. Every outbound request has a per-attempt timeout (30s fetch / 60s ingest POST) so a stalled peer surfaces as a retryable transport error instead of hanging the unattended daily job, and permanent 4xx (everything but the transient 429/408/425) fails fast without burning the retry backoff.
-- Lotte Mart sits behind Imperva Incapsula: its listing page rides the Tier-2 browser ladder (headless Chromium via `playwright-core`, realistic UA/viewport/locale, one session per store run, tabs per page) while brochure images download over plain fetch — the CDN is not challenge-protected. If the browser tier itself gets the interstitial (tiny page + Incapsula markers), that is a Tier-3 per-store-proxy decision, not a retry. Until proxy credentials are configured (`LOTTE_PROXY_URL` in the VPS env file), that state is first-class: the pipeline marks the store `needsProxy` and keeps the run green — the monitor shows the amber per-store gap instead of a red failed store every night. With credentials set, a persisting challenge is a real failure again. `groceries/scraper/scripts/check-lotte.ts` remains the plain-fetch reachability probe for the tier decision from a given egress IP, probing both the global header set and haqita's actual Lotte override. haqita itself scraped Lotte with plain requests and no browser, but that success was egress-IP-dependent, not header-dependent: a 2026-10-28 probe replaying haqita's exact client (python-requests) and headers (`Accept-Language: en-US,en;q=0.5`, kept verbatim as Lotte's `headerOverrides`) still received the Incapsula challenge from a Jakarta Telkom residential IP — headers alone do not lift the challenge.
-- The Tier-3 free proxy is a **reverse SSH tunnel to the operator's home box** (validated 2026-10-28: browser traffic from the VPS through the tunnel egresses as the home residential IP and clears the Incapsula challenge, which the VPS's Vienna datacenter IP never does). The home box runs two root-free user units — `lotte-connect-proxy` (a minimal loopback CONNECT proxy, `~/.config/lotte-tunnel/proxy.py`) and `lotte-tunnel` (`ssh -N -R 127.0.0.1:18080:127.0.0.1:3128`, keepalive loop, dedicated `lotte_tunnel_ed25519` key restricted on the VPS to `permitlisten=127.0.0.1:18080`); `Linger=yes` keeps them alive across reboots without a login session. Enabling the pipeline side is an operator edit of the root-only `/etc/rumaq/scraper.env` (`LOTTE_PROXY_URL=http://127.0.0.1:18080`) plus a unit restart — env files are operator-owned bytes, so no repository script writes them. If the home box is down at the 23:00 UTC fire time, the store fails visibly (transport error, red run) and recovers the next night — Superindo is unaffected.
-- Astro (astronauts.id, quick-commerce) is the first **catalog-kind** store: no images and no OCR — its category pages server-render the inventory JSON inside the Next.js flight stream, and the plugin extracts the product objects structurally (the API's key order varies between responses, so no first-key anchor). The direct API is unusable (app-version gate `EC1001` + device-fingerprint header), and the SSR route only exposes page 0, so coverage is 30 items per category for the three staples (beras, minyak goreng, daging ayam — plan §6.1); the page list is overridable without a redeploy via the `ASTRO_CATEGORY_PAGES` env var. Catalog items flow through the same outbox → match → publish path as OCR'd items, one batch per source page.
-- Hypermart (hypermart.co.id, issue #322) is the **superindo shape end to end** — plain-tier brochure pages with zero new pipeline engineering: the weekly koran on `/promo-koran/` is ~11 full-page JPGs sitting in the static WordPress HTML, harvested from both Elementor carriers (lightbox `href`s + WP Fastest Cache lazy divs) and filtered by host allowlist → `/wp-content/uploads/` path → `.jpg` extension → the `JAWA-*` basename glob, which by construction excludes the bank-promo carousel and the stale-2020 `JAWA-8.pdf` download decoy. DOM order is page order; the region picker (23 sibling pages) is a store-side navigation RumaQ ignores (ALL JAWA only). Filenames refresh **in place** weekly (`cache-control: max-age=604800`), so novelty keys on the content MD5 (`fetch/state.ts`), never the URL — the property is pinned by a same-URL-new-bytes regression test, not rebuilt (design-arch §1.1/§3).
-- Indomaret (indomaret.co.id, issue #322) ships its ~10 weekly brochures as **static PDFs** behind per-brochure pages whose Real3D-Flipbook config embeds the `pdfUrl` (JSON-escaped; the global JS template's empty `pdfUrl` must never win). The plugin walks hub → detail pages → `pdfUrl` → a new gate-free `fetchDocument` (a document fetch is honest about being non-image, so the OCR download path's `NonImageContent` gate does not apply) → `util/pdf.ts`'s rasterizer — poppler's `pdftoppm` at 150 DPI PNG behind an injectable seam, where a page rendering past the 9 MB oversize trigger is re-rendered as JPEG q≈85 from the same on-disk PDF so it fits the backend's 10 MB brochure ingest cap (RumaQ-pipeline issue #1; the declared `format` drives the `.jpg`/`.png` filename) — and yields **pre-fetched page bytes**, so the stock classify → OCR → publish flow runs unchanged: novelty keys on the rendered bytes' MD5 (poppler output is deterministic; pinned by a live test), magic-byte sniffing declares the true content type, and the maxPages cap clamps at **render time in hub document order** (a PDF whose pages would all be dropped is never downloaded). Two loud failure modes, never silent zeros: a missing `pdftoppm` binary fails the store with a typed `PdfRenderError` naming the binary (VPS poppler provisioning is deferred to the github.com/ahaqqu/vps migration — owner directive 2026-10-30), and structural churn (zero brochure links on the hub, a detail page with no `pdfUrl`) fails with the `ScrapeStructureError` sentinel (design-arch §1.2).
-- Alfamart (alfagift.id, issue #322) is the first **`catalog` + `browser`** store: a Nuxt shell whose gateway API is fingerprint-gated (FingerprintJS visitorId on every call — the API itself stays out of scope), while an anonymous headless browser renders structured promo cards. The DOM contract is anchored on the site's own **URL grammar, never class names**: `/promo/{slug}` campaign anchors on the `/promo` listing (freshest first, verified once at bring-up; the code commits to DOM listing order; the maxPages slice happens **before any detail visit**, so the Chromium budget is hard-bounded at 1 + maxPages navigations/cycle) and `/p/{slug}-{id}` product anchors whose card is found by a bounded ancestor climb (≤ 5 levels) to the nearest container carrying an `Rp` price. The post-discount price is what the customer pays; the badge `%` rides `parsePromo`'s existing discount_pct pattern with zero new parser code; within-run dedupe keys on the product href. Zero campaigns on the listing or zero cards on a campaign page fail with the `ScrapeStructureError` sentinel — a gateway 401/403 leaves no cards, so the red store is the ops signal until proxy credentials are configured. Since ≤ 2026-10-31 the gateway hard-403s datacenter IPs outright, before FingerprintJS even runs (issue #335 probes, 2026-11-01: zero promo anchors render from the VPS for 152 s+), so scraping needs residential egress — validated 2026-11-01 from the box through the existing Tier-3 lotte tunnel (`http://127.0.0.1:18080`: 109 anchors in ~18 s). Enabling it is an operator edit of the root-only `/etc/rumaq/scraper.env` (`ALFAMART_PROXY_URL=http://127.0.0.1:18080`) — env files are operator-owned bytes, so no repository script writes them. The fetch machinery grew one capability: `fetchRendered(url, { waitForSelector })` (`BrowserPage.waitFor` → `page.waitForSelector`, riding the navigation's retry engine; the plain tier aliases it away), and the latent D5 break was fixed — `processCatalogStore` forwards `options.launcher`, without which the first catalog+browser store would have booted real Playwright inside tests (design-arch §1.3/§2).
-- Tip Top (tiptop.co.id, issue #375 wave-2) is the first **plain-fetch catalog store with per-card promo periods**: the biweekly `/promo-products/katalog` and the weekly `/promo-products/jsm` share one server-rendered template whose `a.pop-link` cards carry the discounted price directly in the HTML (`span.product__price`), a `Harga /x` unit line, and promo text (`Beli 2 Gratis 1*`, `Diskon 50%`) — no OCR, no R2, no novelty state (astro semantics). The tab header's `Periode 01-15 November 2026` h3 rides every item as `CatalogItem.period` and becomes the payload's `validFrom`/`validUntil` through the existing parsePeriod flow (cross-month ranges like `30 Okt - 01 Nov` stay unparseable there — the shared parser's documented limit); `CatalogItem.originalPrice` plumbing was added alongside (issue #375) but no Tip Top DOM has ever shown a strikethrough price (live 2026-11-03 plus every 2025 Wayback snapshot — one price span, zero del/strike markup), so no parser code pretends otherwise. The never-read `validFrom`/`validUntil` placeholder fields on `CatalogItem` were removed in the same stroke — parsePeriod is the one canonical date path. The dormant page state is the site's own declaration (`Maaf, Belum ada promo untuk saat ini`) — a warning, never churn; a non-dormant page holding zero priced cards trips the ≥half churn sentinel. Card sample ≤ 12/period; the full catalog also ships as a per-period PDF behind the header's Download link — a future indomaret-style brochure path if deeper coverage is ever needed. Zero anti-bot observed 2026-11-03, template unchanged across the 2025-02 → 2026-11 Wayback snapshots.
-- Hari-Hari (issue #375 wave-2, owner-approved X source) is the first **hybrid** store — one source publishing prices in two shapes, each riding its existing pipeline. The store has no live first-party website (harihari.co.id has served an under-construction page site-wide since 2020, wildcard DNS, zero archived promo content), so the source is the official X account @hariharips: the logged-out profile page server-renders the latest ~5 tweets (a server-side payload cap), and each tweet's full caption + media come from cdn.syndication.twimg.com/tweet-result with the token formula ((id/1e15)*Math.PI).toString(36) minus '0'/'.' — no auth. Per-product price tweets ("Promo Kentang Granola Rp. 1.999/100g, Periode 31 Oktober – 06 November 2026") ride the plain-text price path (catalog flow, per-tweet outbox batches); the catalog page scans (PAS "Halaman 1–3" captions, 3 photos/tweet) ride the unchanged brochure flow at ?format=jpg&name=large (novelty + OCR + R2) — both halves share one browser-tier fetcher and one profile fetch. "Halaman <n>" in a caption marks a catalog tweet decisively, so a caption mentioning a price can never parse as a price tweet. Platform spend is gated in the pipeline, not the plugin: one X profile fetch per Asia/Jakarta calendar day (x-state.json's lastFetchDate — the day is spent by the ATTEMPT, written before the fetch, so a blocked day is a skipped day, a same-WIB-day Scrape Now can never double-fetch, and an early-morning manual scrape cannot starve that night's automated fetch); a blocked day is green with its warning. Two gap detectors guard the ~5-tweet window: the snowflake watermark (oldest-in-window id vs the persisted last-seen max — decimal strings, never floats) fires when the window fails to reach back to the previous position, and embed failures from earlier runs that later leave the window unprocessed are named and routed the same way — both direct the affected promo period to the manual fallback (IG/FB) instead of publishing partial. BrowserTierRequired stays on the dispatcher's lotte mapping (needsProxy while HARIHARI_PROXY_URL is unset). Cold start: history deeper than the 5-tweet window is a one-time manual backfill; daily accumulation maintains it from there. Owner-accepted caveat 2026-11-01: x.com robots.txt disallows all automation — the content is the store's own public posts at ~6 requests/day.
-- Yogya (yogyagroup.com, issue #375 wave-2) is the **superindo shape over the group's own digital-catalogue pages**: the homepage's `#katalog_promosi` section links the active campaigns (`promo.yogyagroup.com/promo?id=N` — DOM order is the freshness contract, utm params stripped, campaign ids never parsed), and each campaign page server-renders its full-page catalogue JPGs in a static swiper carousel (`mno.yogyagroup.com` `/digital-catalogue/`, the MAPS/YOGYA-ONLINE UI icons excluded by their `/configuration/` path). Probed clean 2026-11-03 (1080x1527 JPEGs ~475 KB/page, no PDF step — classify → OCR → publish unchanged); on 2026-11-04 the hub began serving a Trend Micro TSP bot-challenge interstitial over HTTP 200 to the VPS egress (issue #417 — `window["bobcmn"]`/`/TSPD/` markers, 2 script tags, no title), which a plain fetch parses as "valid" HTML with zero campaigns, so the store rides the **Tier-2 browser ladder** since (the lotte-mart pattern: the settle window gives the challenge its self-resolution shot, a persisting challenge escalates to the Tier-3 decision, and `YOGYA_PROXY_URL` is the fallback lever — unset means by-design needs-proxy skip). The challenge is IP-triggered — a clean-IP probe the same day returned a 236 KB titled hub with zero markers, which is also why the plain tier's marker sniff, the hub's AntiBotChallenge backstop and the browser ladder all walk the canonical challenge-verdict table in `fetch/challenge.ts` (one row per fingerprint: markers, browser shape gate, settle opt-in, verdict copy — issue #15 B1), false-positive-safe on healthy pages. On 2026-11-05 the edge escalated again (issue #13): from the TSP challenge to an F5 ASM-style policy block served over HTTP 200 — a fixed ~246-byte TITLED page ("Request Rejected" / "Your support ID is: …") that defeats the TSP shape gate on both halves, so both tiers' sniffs and the hub backstop key on the CONJUNCTION of its verbatim template markers (F5 never emits them on a healthy response), capped by a 4096-char size bound so a benign page quoting the template verbatim cannot park a store in a needs-proxy skip (issue #15 A2); in the browser tier a policy block never self-resolves, so it escalates straight to the Tier-3 decision without burning the settle window (the settle window is opt-in per challenge kind, issue #15 C1). `yogya.co.id` serves a stale `*.pel.co.id` certificate (a misconfigured domain, not Yogya's infra — verified against the live cert); yogyagroup.com is the real first-party surface and both hosts are allowlisted. maxPages clamps the flattened page list over a campaign order that ROTATES by the run's epoch day (review A1: a fixed hub order would clamp the same tail every run — live 2026-11-03: 5 concurrent campaigns carry 81 pages against the 40-page budget, so hub order permanently truncated Pasti Hemat and starved the rest; the rotation plus MD5 novelty gets every campaign's pages OCR'd across consecutive runs, and any truncation/deferral warns). Below-threshold campaign churn (a visited page with no carousel) is a one-line warn (review A2); zero campaigns on the hub (marker-free) or ≥half the fetched campaigns rendering no carousel images trip the ScrapeStructureError sentinel, while a marker-carrying hub trips the typed `AntiBotChallenge` so "structure changed" never disguises an access problem.
-- New pages go through Gemini vision OCR (prompt ported verbatim from haqita) with a quota-aware retry policy; the page's real content type (magic bytes, then server declaration, then URL extension — clamped to the image types Gemini accepts) is threaded into the OCR call so a PNG page is never declared jpeg; invalid items land in `rejected-items.log` in the state dir. Both vision surfaces (OCR + verifier) ride a 5-rung Gemini model fallback chain (issue #347): a daily-quota 429, a 503 saturation that outlived the retry ladder, or a model-fatal 404 advances to the next rung for the rest of the run (per-run state, one journal line per advance, per-store `modelsUsed` in status.json/report); only when every rung is dead does the OCR store fail — as `ChainExhaustedError` under per-store isolation, so the run continues and the monitor reddens — while the verifier degrades to null answers as before. The verifier is additionally budget- and breaker-guarded (issue #418): its waits are capped (30s) and jittered, a per-run budget bounds Gemini calls (default 400) and stage wall-clock (default 30 min), and a circuit breaker (default 5 consecutive hard-failed pairs) skips the remaining sweep — past any of them the leftover borderline pairs degrade to flagged-for-review (never silently guessed), the journal names the cause, and the run report carries the telemetry (`verifierPairs`/`verifierCalls`/`verifierSaturationErrors` + the quota/budget/breaker flags) so the monitor sees a degraded verifier instead of inferring it from a review-count spike.
-- OCR'd items are matched against a persistent **canonical catalog** (`catalog.json` in the state dir) — the redesign at the heart of the port: every item resolves against the growing catalog (gates 0–3 exact/brand/token, gate 4 Gemini embeddings with an on-disk cache keyed by model, gate 5 price plausibility, gate 6 the verbatim-prompt Gemini YES/NO verifier for the ambiguous band). Confident unmatched items found new entries, so later items in the same run cross-store match against them; verifier NOs found separate entries. Embedding/verifier outages (including quota) degrade to fewer matches instead of failing the run — the OCR is already paid for. Promo text is parsed into real `promoType`/`effectiveUnitPrice` (ported promo parser; discounts apply no math because the OCR price is already post-discount).
-- Extracted items are published to `POST /api/internal/ingest/prices` (bearer `HAQITA_INGEST_SECRET`) with their match outcome (`matchMethod` exact/embedding/ai, or `solo` + confidence 1.0 for first sightings — no cross-store identity claim). The pipeline defaults to dry-run until go-live (`RUMAQ_PUBLISH=true` in the env file flips the nightly job).
-- Delivery is at-least-once via a publish outbox: each OCR'd image appends its items to `run-<scrapedAt>.jsonl` **before** the novelty state checkpoints that image, so a crash between the two costs at most one re-OCR of the image — never paid-for items stranded outside every outbox file. Each outbox line carries the extracting run's `scrapedAt`, so when the next run replays pending files into its payload the items keep their original `observedDate` (the ingest upsert's conflict key includes `observed_date`, making replay idempotent across days); files are retired only after a successful real publish. A store whose run dies mid-way (fully-dead model chain, `ChainExhaustedError`) keeps its already-OCR'd items pending in the outbox — they do not ride the failing run's payload and replay on the next run, while the healthy stores' items still publish that same night.
-- Each OCR'd page's evidence image is `PUT` to the Worker's internal brochure endpoint (`/api/internal/brochures/<store>/<date>/<file>`, same bearer channel) after the outbox append and before the novelty checkpoint, so an upload failure replays next run. Filenames are normalized into the Worker's deliberate URL-safe key charset (`[A-Za-z0-9._()-]`, backend `parseBrochureKey` — the filename is a path segment on BOTH the PUT and the public GET route, so the scraper normalizes instead of asking the Worker to loosen it): `filenameFromUrl` (`fetch/state.ts`) decodes the basename's percent-escapes (guarded — a malformed escape keeps the raw name) and replaces every char outside the charset with `_` (runs collapsed; parentheses survive — store fixtures carry them; the MD5 uniqueness prefix is unchanged). Issue #17: Yogya's `Floor%20Display%2044_….jpg` used to keep its literal `%20`, double-encode to `%2520` under the PUT's `encodeURIComponent`, and 404 "Invalid brochure key". The upload boundary re-checks the 10 MB ingest cap (`BROCHURE_UPLOAD_MAX_BYTES`) **after** the renderer's re-encode already bounded the page: bytes past it are refused typed (`PublishUploadOversize`, issue #8) with zero HTTP traffic, so no stale or wrong-repo artifact can turn a broken render guarantee into a remote HTTP 413 again — that is exactly how the 2026-11-03 nightly 413'd despite deployed main carrying the fix (the "fix deploy" was run from the RumaQ checkout, whose `scraper/` still predated the re-encode). Every run also announces its build provenance in the first log line (`[pipeline] commit <sha>`, baked at build time by the deploy) — an unstamped bundle in production is itself the alarm that the box is not running this repo's build.
-- On-demand runs (**Scrape Now**, [`docs/plan/scrape-now.md`](plan/scrape-now.md)): the admin UI queues a command in D1 (`scrape_commands`, one run at a time); a long-running `rumaq-scraper-agent.service` on the VPS polls `GET /api/internal/scrape/next` over the same bearer channel every 15s, claims it, runs `index.js --publish --stores=<slugs>` under `flock` on `<stateDir>/run.lock` (the nightly's `ExecStart` holds the same lock with `flock -n`, so a manual run and the nightly can never overlap — a collided nightly skips and retries tomorrow), streams the child's output lines back as events (idempotent by `(command_id, seq)`; the agent's ring buffer keeps the tail and flags `logTruncated`), and posts a terminal finish with the pipeline's real exit code (scoped runs, unlike the nightly, do not soft-exit). Admin reads the live log via incremental polling of `GET /api/admin/scrape/commands/:id/events?afterSeq=N`.
-- The ingest contract is the single shared Valibot schema in the `@rumaq/contract` workspace package (`contract/src/index.ts` — vendored here at a pinned SHA, source of truth in RumaQ), a declared dependency of the scraper.
-- The matcher, normalizer, promo parser and gates were ported from haqita and verified by diff-testing against the original Python on identical inputs (value-identical everywhere; the one deliberate divergence: impossible OCR dates like "45 Mei" are rejected to null instead of emitting `2026-05-45`, which the contract's date regex would have accepted).
+## System context
 
-Scraper environment (VPS, root-only `/etc/rumaq/scraper.env`): `GEMINI_API_KEY` (OCR/embeddings/verifier), `RUMAQ_INGEST_URL` + `RUMAQ_INGEST_SECRET` (publish), `RUMAQ_PUBLISH=true` (live), optional `RUMAQ_SCRAPER_STATE_DIR` (defaults `./state`; `/var/lib/rumaq-scraper` on the VPS) and per-store `*_PROXY_URL` (Tier 3). `groceries/scraper/env.example` documents these variables but is non-authoritative; the host template is `ahaqqu/vps` `rumaq/env/scraper.env.example`. Local/manual runs: `./groceries/scraper/scripts/run.sh` (dry-run) or `--publish`; `--self-check` is the post-deploy gate.
+```mermaid
+flowchart TD
+    sources[Retailer sources] --> pipeline[Groceries pipeline]
+    gemini[Gemini API] --> pipeline
+    jev[Jev API optional] --> pipeline
+    host[Host configuration] -.-> pipeline
+    pipeline --> rumaq[RumaQ app + ingest backend]
+```
 
-The scraper's host configuration — system user, the four units, the live nightly timer, the deploy contract, the deploy identity's grant and the root-only env file — lives in [`ahaqqu/vps`](https://github.com/ahaqqu/vps) `rumaq/`, installed by that repo's root applier; this repository writes no unit, sudoers, timer or env file. Deploys are commit-based and scripted: `./scripts/deploy.sh groceries vps` (`scripts/deploy/groceries-vps.sh`) builds `dist/index.js`, `dist/agent.js` and the real `playwright-core` package, verifies the archive (required entries, regular files only, no `browsers/`, within the contract's size caps), uploads it to `/srv/vps-incoming/rumaq.tar.gz` as `rumaq-deploy`, runs `sudo -n /usr/local/sbin/vps-deploy rumaq`, then runs the shared box sweep (`bash /srv/vps-ops/doctor.sh`) as the same identity — a missing or failing sweep fails the deploy. The helper verifies the artifact, swaps the tree, preserves the Chromium revision cache in `browsers/`, restarts the Scrape Now agent, and proves the tree runs via `rumaq-scraper-selfcheck.service` — a deploy that cannot prove the nightly job runs has not deployed. A `playwright-core` bump installs its Chromium revision from the uploaded artifact via `scripts/deploy/browser-revision.sh`, which also heals the modes the installer leaves for the service user. CI runs the same script from this repo's `deploy-vps.yml` when a main push touches the pipeline's world; the job is gated on `vars.VPS_HOST`, and the cutover is complete (the `rumaq-deploy` identity holds this repository's key). The nightly timer (23:00 UTC = 06:00 WIB) is live and managed there; a deploy never enables or disables it.
+RumaQ is the public product: it owns the app, the ingest backend, the
+published data model and the publish contract. This repository is private: it
+owns collection, anti-scraping posture, per-store techniques, extraction and
+matching. Host configuration is operator-managed in
+[ahaqqu/vps](https://github.com/ahaqqu/vps) and is not part of this repository.
+
+## Design principles
+
+- **Private collection, public product.** Sensitive egress and per-store
+  techniques stay here; RumaQ only receives normalized price observations.
+- **Contract-first.** The publish schema is owned by RumaQ, vendored here at a
+  pinned revision, and changed there before it changes here.
+- **Per-store isolation.** One store's failure never blocks the other stores'
+  publish. A store that needs an unavailable proxy is a visible, expected skip
+  rather than a red run.
+- **Accuracy over coverage.** Prefer rejecting an item, creating a new product
+  entry, or flagging a pair for human review over publishing a guess.
+- **At-least-once delivery.** Extracted items are staged before publishing and
+  replayed after a failure; the ingest side is idempotent, so replay cannot
+  duplicate an observation.
+- **Plain-first fetching.** Use the simplest fetch that works; escalate to a
+  browser or a proxy only when the source requires it.
+- **Separated responsibilities.** Host configuration, contract ownership and
+  the public product stay in their own repositories.
+- **Observable runs.** Every run leaves a durable outcome and a per-store
+  report; failures are visible without reading logs first.
+
+## Components
+
+- **Orchestrator** — sequences the stages, isolates stores, owns run state,
+  timing and reporting.
+- **Store plugins** — one per source; discover the current offers and extract
+  the source's raw shape. Plugins do not reach into another store's logic.
+- **Fetch ladder** — plain HTTPS, headless browser and per-store proxy tiers,
+  with retries, timeouts, cookies and challenge verdicts.
+- **Brochure extraction** — content-based novelty, vision extraction,
+  validation, staging and page-image evidence.
+- **Catalogue extraction** — structured product cards or category data; no
+  image or OCR step.
+- **Matcher** — resolves items against the persistent canonical product
+  catalogue using deterministic checks, embeddings and an AI verifier for
+  ambiguous pairs.
+- **Publisher** — builds and validates the contract payload, publishes or
+  dry-runs, retires staged data and posts the run report.
+- **Triggers** — the nightly timer and the on-demand agent that pulls commands
+  from RumaQ.
+- **State and reporting** — per-store novelty, staged items, catalogue and
+  caches, last-run status and review items.
+
+## Data flow
+
+1. **Trigger.** The nightly timer starts a full run; an on-demand request can
+   target selected stores. Only one run executes at a time.
+2. **Replay.** Items staged by a previous failed run are loaded into this run
+   before any new work is published.
+3. **Discover and fetch.** Each store plugin finds its current brochures,
+   catalogue pages or posts. Assets are downloaded, filtered for size and
+   deduplicated by content.
+4. **Extract.** Brochure pages go to vision extraction; catalogue sources
+   return structured rows directly; hybrid sources do both.
+5. **Validate and stage.** Each item is validated, appended to the run's staged
+   batch and, for brochures, accompanied by the page image as evidence.
+6. **Match.** All items — fresh and replayed — are resolved against the
+   canonical product catalogue. An optional category pass may follow.
+7. **Publish.** One normalized snapshot is validated and sent to RumaQ. After
+   a successful publish, staged items are retired and old page images pruned.
+8. **Report.** The run's outcome, per-store counters and timing are recorded
+   for operators and the admin monitor.
+
+## Data model
+
+- **Canonical product.** A normalized identity derived from product name,
+  brand and size/unit, with known name variants, the stores that carry it and
+  its last-seen price. The catalogue is persistent and grows as new products
+  are confidently identified.
+- **Observation.** One price sighting: store, selling price, original price
+  when shown, promo text and period, unit and effective unit price, observed
+  date, and the source page or page image.
+- **Brochure page.** A store's page image or rendered PDF page, addressed by
+  content rather than by URL so an unchanged page is recognized.
+- **Run state.** Per-store novelty history, staged batches, recent status,
+  counters, timings and review items.
+- **Category (optional).** A product category and taxonomy revision when
+  category labelling is enabled.
+
+Published prices live in RumaQ's price store; brochure images live in RumaQ's
+page archive. Identity and observation keys are stable, so a retried publish
+updates rather than duplicates.
+
+## Store model
+
+| Store      | Source                        | Extraction | Access  | Constraint                                                 |
+| ---------- | ----------------------------- | ---------- | ------- | ---------------------------------------------------------- |
+| Superindo  | Weekly brochure pages         | Vision     | Plain   | Baseline brochure source.                                  |
+| Lotte Mart | Weekly brochure pages         | Vision     | Browser | Bot protection; residential egress may be required.        |
+| Hypermart  | Weekly brochure pages         | Vision     | Plain   | —                                                          |
+| Indomaret  | Weekly brochure PDFs          | Vision     | Plain   | Pages are rendered from the PDF.                           |
+| Yogya      | Digital catalogue pages       | Vision     | Browser | Bot protection; residential egress may be required.        |
+| Alfamart   | Promo product cards           | Structured | Browser | Client fingerprinting; residential egress may be required. |
+| Astro      | Category pages                | Structured | Plain   | No OCR.                                                    |
+| Tip Top    | Promo product cards           | Structured | Plain   | No OCR; promo periods.                                     |
+| Hari-Hari  | Official X posts + page scans | Hybrid     | Browser | One profile fetch per day; missed-window warnings.         |
+
+The vision path covers brochure page images and rendered PDF pages. The
+structured path reads product cards or category data directly. The hybrid path
+publishes text prices through the structured path and page scans through the
+vision path.
+
+## Fetch and access
+
+- The first tier is plain HTTPS with realistic browser headers, a cookie jar,
+  explicit timeouts and bounded retries.
+- The second tier is a headless browser for pages that need JavaScript or a
+  challenge to clear. Static assets may still use the plain tier.
+- The third tier is a per-store proxy for IP-based blocks. It is
+  operator-provided; credentials and tunnel details are not in this
+  repository.
+- Challenges are classified before parsing, so a block page is reported as an
+  access problem rather than mistaken for a structural change.
+- When a store needs a proxy and none is configured, the store is marked as
+  needing a proxy and the run stays green. With a proxy configured, a
+  persisting challenge is a real store failure.
+- The VPS has no inbound ports. On-demand runs are pulled from RumaQ's command
+  queue, and the nightly timer runs independently.
+
+## Extraction and accuracy
+
+- Brochure pages are deduplicated by content, not URL, so re-serving the same
+  page under a new name does not cause re-extraction.
+- Vision extraction returns a strict structured row shape. The prompt fixes
+  the price rules: the discounted price wins when two prices are shown, prices
+  are integer rupiah, and no discount math is applied.
+- Rows with a missing or invalid name or price are rejected and counted. Units
+  are cleaned, and impossible promo dates are dropped rather than published.
+- Catalogue sources skip OCR and feed the same validation path from structured
+  data.
+- Matching is layered: deterministic brand, unit and name checks first, then
+  name similarity, then unit and price plausibility. Only confident candidates
+  match automatically.
+- Ambiguous pairs go to a Gemini verifier. A YES keeps the match; a NO starts a
+  new product entry; an unavailable or inconclusive verifier leaves the pair
+  flagged for human review rather than silently guessed.
+- Unmatched confident items start new catalogue entries, so later items in the
+  same run can match against them.
+- An optional audit re-extracts a sample of fresh pages with a second model and
+  records agreement. An optional category pass uses Jev with a fixed-rule
+  fallback; low-confidence answers and disagreements go to review.
+- Vision, embeddings and the verifier all use Gemini. A fallback chain of
+  vision models absorbs quota, capacity and model-retirement failures. LLM
+  output is always bounded by deterministic validation and review paths.
+
+## Delivery and consistency
+
+- Extracted items are staged before the novelty checkpoint that marks the page
+  as processed, so a crash costs at most one re-extraction, never
+  already-paid-for items.
+- Staged items are replayed into the next run after a failure. They carry the
+  original observation date, so replay preserves the historical snapshot.
+- The ingest contract is validated on the producer side before any network
+  call.
+- A live publish retires staged items only after success. A dry-run never
+  consumes staged items.
+- A failed store keeps its staged items for the next run; healthy stores still
+  publish their snapshot that same run. The run is marked failed only after
+  the healthy stores' data has been published.
+- Brochure page uploads are idempotent and retried; an upload failure leaves
+  the item staged for replay.
+- Page images are pruned after a retention window to bound disk use on the
+  VPS.
+
+## Deployment and operations
+
+- The pipeline runs on a VPS as a systemd one-shot with a nightly timer. A
+  long-running agent handles on-demand commands.
+- A shared lock ensures the nightly run and an on-demand run never overlap; a
+  colliding nightly skips and retries at the next schedule.
+- The deployable artifact contains the CLI, the agent and the browser runtime.
+  It is built, verified, uploaded and swapped as one unit.
+- A deploy proves the new tree runs before it is considered successful and is
+  gated by a shared host check. The browser runtime cache survives deploys.
+- Host configuration — units, timer, proxy credentials, the root-only secrets
+  file and the deploy identity — lives in the operator's host configuration
+  repository, not here.
+- CI gates style, tests, artifact invariants, dependency audit and contract
+  sync. Main-branch pushes that touch the pipeline's world deploy to the VPS.
+- The publish contract is synced deliberately at a pinned revision; drift from
+  RumaQ is reported rather than silently picked up.
+
+## Security and privacy
+
+- This repository is private because anti-scraping posture, per-store
+  techniques and egress details are operationally and commercially sensitive.
+- RumaQ receives only the normalized publish payload; it does not need store
+  credentials, proxy details or raw source pages beyond the brochure evidence
+  it serves.
+- The VPS has no inbound ports; on-demand commands are pulled over an
+  authenticated internal channel.
+- Secrets live only in the operator-owned host environment. They are not baked
+  into the artifact or written by repository scripts.
+- The data is public retailer pricing; there is no user PII. Source choices
+  with platform-terms caveats are explicitly owner-approved.
+
+## Constraints and non-goals
+
+- This is not a general-purpose crawler. Each store plugin is source-specific.
+- It is not real-time; freshness is nightly or on-demand.
+- It does not own the public app, the ingest backend or the publish contract.
+- It does not own host units, timers, environment files or proxy tunnels.
+- Per-store access failures are expected in an anti-bot arms race; they are
+  surfaced, not hidden. Coverage is deliberately bounded by page budgets and
+  accuracy checks.
+- Historical issue-by-issue implementation notes are not architecture; they
+  belong in code comments and GitHub issues.
+
+## Change boundaries
+
+- **New pipeline or store:** follow the repository agent instructions; keep to
+  the domain folder, add the test project and, if deployed, a deploy script.
+  Never reach into another pipeline's folder.
+- **Contract change:** change the contract in RumaQ first, then sync the
+  vendored revision here. Never edit the vendored contract directly.
+- **Host change:** change units, timers, environment paths or sudoers in the
+  host configuration repository. Never edit the box directly.
+- **Architecture doc:** update this file only when a component, boundary,
+  guarantee or store category changes. Implementation detail belongs in the
+  code and its comments.
+
+## Related documents
+
+- [README](../README.md) — high-level run and store summary.
+- [DEPLOY](DEPLOY.md) — operator deploy and verification runbook.
+- [RumaQ](https://github.com/ahaqqu/RumaQ) — public app, ingest backend and
+  contract source.
+- [ahaqqu/vps](https://github.com/ahaqqu/vps) — host configuration and
+  operator-owned runtime files.

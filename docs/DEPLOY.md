@@ -74,7 +74,7 @@ sets repo variable `VPS_HOST` and secret `VPS_DEPLOY_SSH_KEY` (and optionally
      wrong-repo build — `unknown` cannot match, `u` is outside the hex class →
      alarm (the 2026-11-03 nightly shipped RumaQ's pre-#2 `scraper/` exactly
      this way).
-5. Next nightly (23:00 UTC / 06:00 WIB) shows a green run report across all
+5. Next nightly (13:00 UTC / 20:00 WIB) shows a green run report across all
    stores on `/admin/scrape`.
 
 ### Playwright-core bump (deploy rolls back on self-check)

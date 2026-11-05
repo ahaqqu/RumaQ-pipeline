@@ -6,7 +6,7 @@
 #   ./groceries/scraper/scripts/run.sh                 # dry-run (payload written to state dir)
 #   ./groceries/scraper/scripts/run.sh --publish       # POST to RUMAQ_INGEST_URL
 #
-# Environment (see docs/ARCHITECTURE.md §Secrets):
+# Environment (see groceries/scraper/env.example):
 #   GEMINI_API_KEY           required for OCR
 #   RUMAQ_INGEST_URL         required with --publish
 #   RUMAQ_INGEST_SECRET      required with --publish

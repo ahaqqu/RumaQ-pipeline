@@ -5,6 +5,87 @@ backend live in [ahaqqu/RumaQ](https://github.com/ahaqqu/RumaQ); this repo holds
 the pipelines that produce data for it, so anti-scraping posture, per-store
 techniques and egress details stay out of the public tree.
 
+## How it works
+
+The pipeline collects current grocery prices from nine stores and publishes
+them to RumaQ as one normalized snapshot. It runs nightly and can be triggered
+on demand for selected stores; a dry-run produces the snapshot without sending
+it.
+
+### From brochure to RumaQ
+
+```mermaid
+flowchart LR
+    A[Find current brochures] --> B[Download pages<br/>and skip unchanged ones]
+    B --> C[Gemini vision<br/>extracts product rows]
+    C --> D[Validate and match products;<br/>verify uncertain pairs]
+    D --> E[Publish one snapshot<br/>to RumaQ]
+```
+
+Unchanged pages are skipped by content fingerprint. Fresh pages are read by
+Gemini vision, which returns structured product rows. The rows are validated,
+matched against a persistent catalogue of products so the same item links
+across stores, and published.
+Catalogue stores skip the brochure download, OCR and brochure-image steps —
+their prices arrive as structured product data — but validation, matching and
+publishing are shared.
+
+### What data is processed
+
+- **Input:** brochure page images, pages rendered from brochure PDFs, or
+  structured product cards and category pages, plus the store, campaign and
+  observation date.
+- **Extracted:** product name, brand, size/unit, selling price, original price
+  when shown, promo text and promo period.
+- **Derived:** one shared product identity across stores, unit and effective
+  unit price, promo type, optional category, and the source page or brochure
+  page image as evidence.
+
+### Which models are used, and why
+
+All price extraction and matching intelligence is Gemini; Jev is only an
+optional category classifier.
+
+- **Gemini 3.8 Flash (vision)** extracts product rows from brochure pages. It
+  is the primary model in a fallback chain (3.8 → 3.7 → 3.6 → 3.5 Flash →
+  3.5 Flash-Lite), so a quota, capacity or model-retirement problem moves to
+  the next model instead of losing the night's run.
+- **Gemini Embedding 001** compares product names by meaning, so the same
+  item is recognised across stores even when the wording differs.
+- **Gemini 3.8 Flash (verifier)** answers YES/NO on pairs that are too close
+  to match automatically but not confident enough to accept, preventing a wrong
+  cross-store link. If the verifier is unavailable, the pair goes to review
+  instead of being guessed.
+- **Jev (optional)** assigns product categories when category labelling is
+  enabled. If it is unavailable, the pipeline falls back to fixed rules;
+  low-confidence answers and disagreements are flagged for review.
+  Category labelling never blocks publishing.
+
+### How accuracy is protected
+
+- The extraction prompt fixes the output shape and price rules: the
+  discounted price wins when two prices are shown, prices are integer rupiah,
+  and no discount math is applied.
+- Rows with a missing or invalid name or price are rejected and counted,
+  never silently dropped. Units are cleaned, and impossible promo dates are
+  dropped rather than published.
+- Unchanged pages are skipped by content fingerprint, and matching is layered:
+  exact name/brand/unit, then name similarity, then unit and price
+  plausibility. Only confident candidates match automatically.
+- Uncertain pairs get a verifier YES/NO; low-confidence answers, disagreements
+  and failed verifications go to a human review queue. An unmatched item
+  starts a new product entry instead of being forced onto an existing one.
+- The final snapshot is validated before sending, and a retried publish cannot
+  create a duplicate observation.
+- An optional audit re-reads a sample of fresh pages with a second model and
+  reports how often the two extractions agree.
+
+### Supermarkets scraped
+
+- **Brochure/vision:** Superindo, Lotte Mart, Hypermart, Indomaret, Yogya
+- **Structured catalogue (no OCR):** Alfamart, Astro, Tip Top
+- **Hybrid:** Hari-Hari (text posts + catalogue page scans)
+
 ## Layout
 
 ```
@@ -14,9 +95,9 @@ contract/           @rumaq/contract — vendored synced copy of the publish
 groceries/scraper/  rumaq-scraper — the grocery price pipeline (moved
                     verbatim from RumaQ scraper/; Effect-TS, Bun, per-store
                     plugins: superindo, lotte-mart, hypermart, indomaret,
-                    alfamart, astro)
+                    alfamart, astro, tip-top, hari-hari, yogya)
 scripts/            shared deploy/test/style/CI entrypoints
-docs/               ARCHITECTURE.md (scraper sections), DEPLOY.md (runbook),
+docs/               ARCHITECTURE.md (system architecture), DEPLOY.md (runbook),
                     plan/ (moved plans)
 ```
 
