@@ -1,8 +1,11 @@
 # Product Metadata — Audit and Target Model
 
 > Status: **audit/design; no production data changes.** Snapshot: production catalog
-> 2026-11-04 (2,056 entries). Related: `ahaqqu/RumaQ-pipeline#21` (identity/naming),
-> `ahaqqu/RumaQ#423` (admin rename), `ahaqqu/RumaQ-pipeline#22` (Jev benchmark).
+> 2026-11-04 (2,056 entries). The contract decisions are recorded in
+> [ahaqqu/RumaQ#424](https://github.com/ahaqqu/RumaQ/pull/424); existing data is test
+> data and will be reset, not migrated. Related: `ahaqqu/RumaQ-pipeline#21`
+> (identity/naming), `ahaqqu/RumaQ#423` (admin rename), `ahaqqu/RumaQ-pipeline#22`
+> (Jev benchmark).
 
 ## 1. Purpose
 
@@ -366,50 +369,48 @@ look like confirmed price comparisons.
 | Price/promo  | catalog last price; observation fields                                            | observation-level only                                    |
 | Version      | absent                                                                            | `metadataVersion` + naming/taxonomy version               |
 
-## 7. Migration plan
+## 7. Rollout plan (clean reset, no data migration)
 
-### Phase 0 — Audit and freeze
+Existing price data is test data: it is discarded, not migrated. The 453-variant
+classification remains audit evidence, not a migration prerequisite. The target model is
+introduced for new data.
 
-- Classify the 453 multi-variant entries: true alias vs size variant vs different product
-  vs bundle vs unknown.
-- Freeze `nameVariants` as aliases; only audited entries become `approved`.
-- Produce the over-merge split list and the per-store metadata report.
-- Do not write production data.
+### Phase 0 — Contract and backend registry (RumaQ)
 
-### Phase 1 — Identity and schema
+- Define contract v2: raw observation fields, canonical index, receipt, shared fixtures.
+- Add backend canonical fields, aliases, status, metadata version, and the index endpoint.
+- Add admin alias approval (rename UI is `ahaqqu/RumaQ#423`).
+- Deploy Worker-first; no pipeline v2 traffic yet.
 
-- Add stable `id`, `canonicalName`, `productType`, `variant`, `size`, `description`,
-  `category`/version, `aliases`, `status`, and `metadataVersion` as nullable fields.
-- Add raw observation metadata (`rawName`, `rawBrand`, `rawUnit`, `page`, `ocrModel`).
-- Contract change in RumaQ first; pipeline and public schema follow.
-- Freeze `productKey`; map existing keys to IDs. No matching behavior change.
+### Phase 1 — Pipeline v2
 
-### Phase 2 — Derive deterministic metadata
+- Sync the contract v2 SHA and fixtures.
+- Replace v1 `name`/`brand`/`unit` with `rawName`/`rawBrand`/`rawUnit`.
+- Fetch/validate/cache the canonical index before matching; fail closed after 48 hours.
+- Validate the ingest receipt and cache `productKey` → `productId`.
+- Match on canonical names + approved aliases; include provisional products with a flag;
+  do not use candidate aliases for matching.
+- Send category as the existing taxonomy proposal; no canonical writes.
 
-- Parse product type/variant from names and units; parse size to base units.
-- Generate descriptions from complete canonical fields.
-- Measure coverage by store; mark incomplete products `provisional`.
-- No AI rewriting in this phase.
+### Phase 2 — Clean reset and first run
 
-### Phase 3 — AI-assisted proposals and backfill
+- Reset the price domain only: products, observations, aliases, reviews, backfill, and
+  run history; keep sources, users, and app tables.
+- Reset the pipeline catalog and outbox.
+- Run the first v2 scrape; verify receipt IDs, index version, and alias approval.
+- No backfill, no dual-write, no v1 compatibility.
 
-- AI proposes names/types/variants/size only for the ambiguous remainder, with confidence,
-  rationale, and evidence.
-- Human approves in batches; old names become aliases; dry-run first; rollback tested.
-- Do not auto-apply.
+### Phase 3 — Normalization for new data
 
-### Phase 4 — Admin operations
+- Derive product type/variant/size from new observations; generate descriptions.
+- Use AI only for ambiguous new products; human approves; no historical backfill.
+- Measure coverage and accuracy on the new data.
 
-- Rename, merge, and split from the admin UI with stable IDs, aliases, audit, and revert.
-- Apply review verdicts instead of leaving them record-only.
-- Decide the canonical-name source of truth (public backend vs pipeline catalog) and sync.
+### Phase 4 — Admin and verifier
 
-### Phase 5 — Matching and verifier
-
-- Match on `canonicalName` + approved aliases; harden gates for missing brand/unit.
-- Keep the verifier as the ambiguity safety net; benchmark Jev before switching; cache
-  verdicts.
-- Measure over-merge, duplicate, wrong-link, and review rates before/after.
+- Rename/merge/split with stable IDs; apply review verdicts; audit and revert.
+- Keep the verifier as the ambiguity safety net; benchmark Jev; cache verdicts.
+- Harden gates for missing brand/unit; measure over-merge/duplicate/wrong-link rates.
 
 ## 8. Verification
 
@@ -421,16 +422,24 @@ look like confirmed price comparisons.
 | Accuracy          | over-merge rate, duplicate rate, wrong-link rate, review rate           |
 | Truthfulness      | `status` distribution; field provenance coverage; raw evidence retained |
 | Consistency       | canonical name uniqueness; key stability; metadata version coverage     |
-| Migration         | dry-run diff, rollback test, zero history loss                          |
+| Reset             | clean price domain, first-run receipt/index, no v1 data                 |
+| Contract          | fixtures pass in both repos; drift check green; no duplicated types     |
+| Index freshness   | `indexVersion` monotonic; cache ≤ 48 h; fail closed on stale/missing    |
 
-## 9. Open decisions
+## 9. Contract decisions (resolved)
 
-- Does the public backend own canonical names/aliases with the pipeline pulling a
-  canonical index before matching, or does the pipeline own them with the UI queueing
-  rename commands?
-- Is `productKey` frozen for legacy URLs, or do public URLs move to the UUID?
-- Is `productType` a separate controlled vocabulary from the 48-bucket `category`? (Yes in
-  this model; ownership still needs a decision.)
-- Are ranges (`450-550 g`) a first-class size range or always `needs_review`?
-- How many aliases do we retain for display vs matching? Storage should not drop evidence;
-  display can cap.
+Recorded in [ahaqqu/RumaQ#424](https://github.com/ahaqqu/RumaQ/pull/424):
+
+- RumaQ backend owns canonical IDs, names, brands, types, variants, sizes, descriptions,
+  status, and approved aliases.
+- The pipeline only writes raw observations, category proposals, and candidate aliases;
+  it pulls a read-only canonical index and receives an ingest receipt.
+- `productKey` is frozen; `id` is the identity. `metadataVersion` tracks canonical edits.
+- `productType` is separate from the existing 48-bucket `category`; category remains a
+  pipeline proposal with backend null-fill.
+- Aliases are admin-only; only approved aliases enter the index and matching.
+- Provisional products are in the index and matchable with a visible flag; `needs_review`
+  products are not matchable until resolved.
+- Ranges use `quantityMin`/`quantityMax`; no guessed midpoint.
+- Contract v2 is a clean break; no v1 compatibility; the existing data is reset, not
+  migrated.
