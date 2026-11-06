@@ -237,6 +237,25 @@ describe('loadCanonicalIndex — §6.3 freshness fallback', () => {
     expect(snapshot.source).toBe('cache')
   })
 
+  it('treats a future-dated snapshot as not fresh (clock jump, not youth)', () => {
+    const ahead = (ms: number) => new Date(NOW_MS + ms).toISOString()
+    // The other side of the window: an age far in the future would otherwise
+    // read as "young" forever and defeat the 48 h rule.
+    expect(
+      isCanonicalIndexCacheFresh(
+        { fetchedAt: ahead(10 * 24 * HOUR), generatedAt: ahead(10 * 24 * HOUR) },
+        NOW_MS
+      )
+    ).toBe(false)
+    // Worker/VPS skew of a minute stays fresh.
+    expect(
+      isCanonicalIndexCacheFresh(
+        { fetchedAt: ahead(HOUR / 60), generatedAt: ahead(HOUR / 60) },
+        NOW_MS
+      )
+    ).toBe(true)
+  })
+
   it('exports the 48 h boundary it enforces', () => {
     const generatedAt = new Date(NOW_MS - CANONICAL_INDEX_MAX_AGE_MS).toISOString()
     expect(isCanonicalIndexCacheFresh({ fetchedAt: generatedAt, generatedAt }, NOW_MS)).toBe(true)

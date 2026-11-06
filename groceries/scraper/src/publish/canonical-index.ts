@@ -31,6 +31,14 @@ import type { FetchLike } from './client.js'
 /** §6.3: the cache is usable only while both timestamps are within 48 h. */
 export const CANONICAL_INDEX_MAX_AGE_MS = 48 * 60 * 60 * 1000
 
+/**
+ * Tolerance for a snapshot timestamped slightly in the future (Worker vs VPS
+ * clock skew). Anything further ahead is not "fresh" — a backward clock jump
+ * would otherwise make a stale cache look young for as long as the skew
+ * lasts, defeating the 48 h rule.
+ */
+export const CANONICAL_INDEX_FUTURE_SKEW_MS = 5 * 60 * 1000
+
 /** The cache file inside the state dir (metadata + snapshot, one atomic unit). */
 export const CANONICAL_INDEX_FILE = 'canonical-index.json'
 
@@ -159,7 +167,11 @@ export function isCanonicalIndexCacheFresh(
   if (!Number.isFinite(fetchedAtMs) || !Number.isFinite(generatedAtMs)) return false
   return (
     nowMs - fetchedAtMs <= CANONICAL_INDEX_MAX_AGE_MS &&
-    nowMs - generatedAtMs <= CANONICAL_INDEX_MAX_AGE_MS
+    nowMs - generatedAtMs <= CANONICAL_INDEX_MAX_AGE_MS &&
+    // The other side of the window: an age far in the future is a clock
+    // problem, not freshness.
+    fetchedAtMs - nowMs <= CANONICAL_INDEX_FUTURE_SKEW_MS &&
+    generatedAtMs - nowMs <= CANONICAL_INDEX_FUTURE_SKEW_MS
   )
 }
 
