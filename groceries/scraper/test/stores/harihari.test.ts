@@ -30,6 +30,7 @@ import {
   type TweetResult,
 } from '../../src/stores/harihari.js'
 import { loadConfig, storeBySlug } from '../../src/config.js'
+import type { CardCapture } from '../../src/fetch/browser.js'
 import { fullFetchContext } from '../helpers.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
@@ -219,9 +220,20 @@ describe('hari-hari plugin', () => {
   function contextWith(overrides: {
     fetchRendered?: (url: string) => string
     fetchHtml?: (url: string) => string
+    captureCards?: (url: string) => CardCapture[]
   }) {
     return fullFetchContext({
       runStartedAt: '2026-11-03T00:00:00Z',
+      ...(overrides.captureCards
+        ? {
+            captureCards: (url: string) =>
+              Effect.succeed({
+                html: loadFixture('profile.html'),
+                cards: overrides.captureCards!(url),
+                captureAttempted: true,
+              }),
+          }
+        : {}),
       fetchRendered: (url) =>
         overrides.fetchRendered
           ? Effect.sync(() => overrides.fetchRendered!(url))
@@ -369,5 +381,51 @@ describe('hari-hari plugin', () => {
     // The deleted tweet's price item is gone; the other two publish.
     expect(result.items).toHaveLength(2)
     expect(context.warnings[0]).toContain('2116385554065702969')
+  })
+
+  it('attaches each price tweet its own card crop, keyed by the status anchor (issue #29)', async () => {
+    const plugin = createHariHariPlugin(storeBySlug(loadConfig(), 'hari-hari')!)
+    const ids = parseStatusIds(loadFixture('profile.html'))
+    const cropFor = (id: string) => new Uint8Array([0xff, 0xd8, Number(id.at(-1) ?? 1)])
+    const context = contextWith({
+      // The guest profile's card links are root-relative hrefs; the plugin
+      // maps them back to the tweet by the status id inside the path.
+      captureCards: () =>
+        ids.map((id) => ({
+          key: `/hariharips/status/${id}`,
+          bytes: cropFor(id),
+          contentType: 'image/jpeg',
+        })),
+    })
+    const result = await Effect.runPromise(plugin.listHybrid(context))
+    // All 3 price tweets carry the crop of THEIR card, not a neighbour's.
+    expect(result.items).toHaveLength(3)
+    for (const item of result.items) {
+      const id = /\/status\/(\d+)/.exec(item.pageUrl ?? '')![1]!
+      expect(item.evidence).toEqual({ bytes: cropFor(id), contentType: 'image/jpeg' })
+    }
+    // The 2 catalog-page tweets are OCR material — no item evidence involved.
+    expect(result.pages).toHaveLength(6)
+    expect(context.warnings.some((warning) => warning.includes('card crops'))).toBe(false)
+  })
+
+  it('warns once when a price tweet has no card crop and keeps the item (issue #29)', async () => {
+    const plugin = createHariHariPlugin(storeBySlug(loadConfig(), 'hari-hari')!)
+    // Which tweets are price tweets is the plugin's own answer: a bare run
+    // (no capture capability) names them, then exactly ONE of their cards is
+    // cropped below — the other two are the shortfall.
+    const bare = await Effect.runPromise(plugin.listHybrid(contextWith({})))
+    const priceId = /\/status\/(\d+)/.exec(bare.items[0]!.pageUrl!)![1]!
+    const context = contextWith({
+      captureCards: () => [
+        { key: `/hariharips/status/${priceId}`, bytes: new Uint8Array([1, 2, 3]) },
+      ],
+    })
+    const result = await Effect.runPromise(plugin.listHybrid(context))
+    expect(result.items).toHaveLength(3)
+    expect(result.items.filter((item) => item.evidence)).toHaveLength(1)
+    expect(
+      context.warnings.some((warning) => warning.includes('captured 1/3 price-tweet card crops'))
+    ).toBe(true)
   })
 })

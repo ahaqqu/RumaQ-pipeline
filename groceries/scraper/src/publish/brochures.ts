@@ -7,6 +7,8 @@
 // the Worker must deploy before the scraper, else the nightly goes red on
 // purpose).
 
+import { createHash } from 'node:crypto'
+
 import { Effect } from 'effect'
 
 // The upload cap's one definition (util/pdf.ts) mirrors RumaQ's
@@ -62,6 +64,19 @@ export function deriveBrochuresBase(ingestUrl: string): string {
 /** The stored, relative same-origin URL observations point at. */
 export function brochureObjectUrl(target: BrochureUploadTarget): string {
   return `/api/brochures/${target.storeSlug}/${target.date}/${target.filename}`
+}
+
+/**
+ * The object name of one catalogue item's cropped card screenshot (issue
+ * #29). Keyed on the page URL plus the product name, so the SAME item on a
+ * re-run/replay resolves to the SAME object — the PUT is idempotent by
+ * construction, and a replay never re-uploads. The generated charset
+ * (`item-` + 16 lowercase hex + `.jpg`) is inside the backend's filename
+ * pattern (`[A-Za-z0-9._()-]{1,200}`), so the key always parses.
+ */
+export function itemEvidenceFilename(pageUrl: string, productName: string): string {
+  const digest = createHash('sha1').update(`${pageUrl}\n${productName}`).digest('hex')
+  return `item-${digest.slice(0, 16)}.jpg`
 }
 
 /**

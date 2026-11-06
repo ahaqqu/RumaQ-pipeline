@@ -7,7 +7,7 @@
 // errors (FetchError from the strategy ladder) instead of exceptions.
 
 import type { StoreConfig } from '../config.js'
-import type { RenderedFetchOptions } from '../fetch/browser.js'
+import type { CardCaptureOptions, RenderedCards, RenderedFetchOptions } from '../fetch/browser.js'
 import type { FetchError, PdfRenderError } from '../fetch/errors.js'
 import type { DownloadedImage } from '../fetch/strategy.js'
 import type { RenderedPage } from '../util/pdf.js'
@@ -46,6 +46,17 @@ export interface FetchContext {
    * (teaser campaigns never render the anchor).
    */
   fetchRendered(url: string, opts?: RenderedFetchOptions): Effect.Effect<string, FetchError>
+  /**
+   * Rendered fetch that ALSO crops each item card while the card is in the
+   * live DOM (issue #29) — one navigation, HTML and crops together. Optional
+   * because only the browser tier can screenshot: a plain-tier catalogue
+   * store (Astro, Tip Top) gets no such capability and simply returns items
+   * without evidence, which is today's behaviour.
+   */
+  captureCards?(
+    url: string,
+    opts?: RenderedFetchOptions & { capture: CardCaptureOptions }
+  ): Effect.Effect<RenderedCards, FetchError>
   /**
    * Raw-byte fetch with no image content gate (issue #322): a document
    * fetch (Indomaret's brochure PDFs) is honest about being non-image.
@@ -113,6 +124,19 @@ export interface HybridStorePlugin {
   listHybrid(ctx: FetchContext): Effect.Effect<HybridFetch, FetchError>
 }
 
+/**
+ * One item's visual evidence captured at scrape time (issue #29): a cropped
+ * JPEG of the product card, taken while the card was in the live DOM. The
+ * pipeline uploads it once through the private brochures endpoint and points
+ * the item's `brochureUrl` at the stored object, so the review card shows
+ * what the source showed even after the campaign page is gone.
+ */
+export interface ItemEvidence {
+  bytes: Uint8Array
+  /** MIME type of the bytes — the upload's Content-Type (`image/jpeg` today). */
+  contentType: string
+}
+
 /** Structured item from a catalog-style source — already OCR-free. */
 export interface CatalogItem {
   name: string
@@ -138,6 +162,13 @@ export interface CatalogItem {
    */
   period?: string | null
   pageUrl?: string | null
+  /**
+   * Cropped card screenshot for review evidence (issue #29). Optional and
+   * best-effort: a plugin that cannot capture (no browser tier) or whose
+   * capture failed leaves it unset/null, and the item keeps the page URL as
+   * its `brochureUrl` — exactly today's behaviour.
+   */
+  evidence?: ItemEvidence | null
 }
 
 export type StorePlugin = BrochureStorePlugin | CatalogStorePlugin | HybridStorePlugin

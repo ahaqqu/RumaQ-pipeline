@@ -87,8 +87,10 @@ import { loadOutbox, retireOutbox, type OutboxIo } from './publish/outbox.js'
 import { postRunReport } from './publish/runs.js'
 import {
   brochureObjectUrl,
+  itemEvidenceFilename,
   uploadBrochure,
   type BrochureUploadOptions,
+  type BrochureUploadTarget,
 } from './publish/brochures.js'
 import {
   REJECTED_ITEM_LIMITS,
@@ -112,6 +114,7 @@ import {
   type BrochureStorePlugin,
   type CatalogItem,
   type CatalogStorePlugin,
+  type FetchContext,
   type HybridFetch,
   type HybridStorePlugin,
   type StorePlugin,
@@ -277,8 +280,9 @@ export interface PipelineStatus {
        */
       provisionalMatches?: number
       /**
-       * Brochure images uploaded to R2 this run (issue #293). status.json
-       * only — reportRun strips it before posting.
+       * Images uploaded to R2 this run (issue #293): brochure pages plus, for
+       * catalogue stores, each item's cropped card screenshot (issue #29).
+       * status.json only — reportRun strips it before posting.
        */
       brochuresUploaded?: number
       /**
@@ -557,7 +561,7 @@ function runBrochureFlow(input: BrochureFlowInput): Effect.Effect<ImageProducts[
         contentType: image.contentType,
       }
       const objectUrl = brochureObjectUrl(uploadTarget)
-      const products = yield* appendValidatedBatch(
+      const { products } = yield* appendValidatedBatch(
         options,
         store.slug,
         runItemsFile,
@@ -683,6 +687,11 @@ function catalogItemToRaw(item: CatalogItem): RawOcrItem {
     // Issue #375 (Tip Top): the source's own period text rides the payload's
     // parsePeriod — the same flow an OCR item's period takes.
     period: item.period ?? null,
+    // Issue #29: the cropped card screenshot (when the plugin captured one)
+    // rides the raw item to the catalogue flow's upload step. Validation
+    // never reads it; the upload happens per page batch before the batch is
+    // staged, so the outbox line only ever references an uploaded object.
+    evidence: item.evidence ?? null,
   }
 }
 
@@ -691,7 +700,8 @@ function catalogItemToRaw(item: CatalogItem): RawOcrItem {
  * counters, and append the batch to the run's outbox file — the at-least-once
  * mechanics shared by the brochure and catalog store paths, so the outbox
  * line shape and the reject logging have exactly one definition. Returns the
- * validated products.
+ * validated products (plus their per-item evidence URLs, when the batch
+ * carried any — issue #29).
  */
 function appendValidatedBatch(
   options: PipelineOptions,
@@ -706,16 +716,32 @@ function appendValidatedBatch(
     /** Contract v2 provenance: source page position / OCR model actually used. */
     page?: number | null
     ocrModel?: string | null
+    /**
+     * Issue #29: per-raw-item evidence URLs, index-aligned with rawItems —
+     * filtered here alongside the products so the retained list still maps
+     * 1:1 onto the validated products the outbox line carries.
+     */
+    itemBrochureUrls?: (string | null)[]
     rawItems: RawOcrItem[]
   },
   scrapedAt: string
-): Effect.Effect<ValidatedProduct[], StoreRunError> {
+): Effect.Effect<ValidatedBatch, StoreRunError> {
   return Effect.gen(function* () {
     const products: ValidatedProduct[] = []
-    for (const raw of batch.rawItems) {
+    // Kept URLs are pushed only for VALIDATED items, in the same order, so
+    // the pair (products[i], itemBrochureUrls[i]) is the item↔crop mapping
+    // every downstream consumer (payload, match pairs, replay) relies on.
+    const keptUrls: (string | null)[] = []
+    let sawUrl = false
+    for (const [index, raw] of batch.rawItems.entries()) {
       const [product, rejectReason] = validateProduct(raw, batch.imageFilename)
       if (product) {
         products.push(product)
+        if (batch.itemBrochureUrls) {
+          const url = batch.itemBrochureUrls[index] ?? null
+          if (url !== null) sawUrl = true
+          keptUrls.push(url)
+        }
       } else {
         entry.itemsRejected++
         const name = raw.name ? String(raw.name) : undefined
@@ -745,10 +771,13 @@ function appendValidatedBatch(
       }
     }
     entry.itemsExtracted += products.length
+    const itemBrochureUrls = sawUrl ? keptUrls : undefined
     // The line carries this run's scrapedAt so a later replay keeps the
     // original observed date, and sourceUrl (#380) so the replayed batch
     // keeps the retailer campaign/listing page evidence. Legacy lines
-    // predate the field and replay without it — no backfill.
+    // predate the field and replay without it — no backfill. itemBrochureUrls
+    // (issue #29) rides it too, written only when at least one item has a
+    // crop — a batch with no evidence keeps the legacy line shape exactly.
     yield* ioTry('append', runItemsFile, () =>
       appendFile(
         runItemsFile,
@@ -760,14 +789,26 @@ function appendValidatedBatch(
           // page position and OCR model; catalog/legacy batches carry null.
           page: batch.page ?? null,
           ocrModel: batch.ocrModel ?? null,
+          ...(itemBrochureUrls ? { itemBrochureUrls } : {}),
           products,
           scrapedAt,
         }) + '\n',
         'utf8'
       )
     )
-    return products
+    return { products, itemBrochureUrls }
   })
+}
+
+/** The validated half of one staged batch (issue #29 added the URL list). */
+interface ValidatedBatch {
+  products: ValidatedProduct[]
+  /**
+   * Per-item evidence URLs aligned with `products` — `null` for an item with
+   * no crop, and absent when NO item in the batch has one (a legacy-shaped
+   * batch).
+   */
+  itemBrochureUrls?: (string | null)[]
 }
 
 /**
@@ -852,21 +893,154 @@ function processCatalogStore(
     launcher: options.launcher,
   })
 
+  // One warning channel for the whole store (the plugin's captures AND the
+  // pipeline's item-evidence uploads write to it, issue #29).
+  const warnChannel = warningChannel(store.slug, entry, log)
+  // The browser tier's per-card capture (issue #29) — absent on the plain
+  // tier, where the plugin keeps today's page-URL evidence.
+  const captureCards: FetchContext['captureCards'] = fetcher.fetchRenderedCards
+    ? (url, opts) => fetcher.fetchRenderedCards!(url, opts)
+    : undefined
+
   return Effect.gen(function* () {
     clock.start('fetch')
     const items = yield* plugin.listItems({
       fetchHtml: (url) => fetcher.fetchHtml(url),
       fetchRendered: (url, opts) => fetcher.fetchRendered(url, opts),
+      captureCards,
       fetchDocument: (url) => fetcher.fetchDocument(url),
       renderPdf: options.renderPdf ?? renderPdfPages,
-      warn: warningChannel(store.slug, entry, log).warn,
+      warn: warnChannel.warn,
       runStartedAt: scrapedAt,
     })
     clock.stop('fetch')
-    // The catalog flow is local validation + outbox appends — no fetch, no
-    // OCR, no uploads, so no further spans (issue #409 mapping).
-    return yield* runCatalogFlow({ store, items, options, scrapedAt, entry, log })
+    // The catalog flow is local validation + outbox appends, plus the
+    // item-evidence uploads (issue #29) that ride the upload span.
+    return yield* runCatalogFlow({
+      store,
+      items,
+      options,
+      scrapedAt,
+      entry,
+      log,
+      warn: warnChannel.warn,
+      clock,
+    })
   }).pipe(Effect.onExit(() => Effect.promise(() => fetcher.close())))
+}
+
+/**
+ * Issue #29: upload every captured card crop for one page batch and return
+ * the per-raw-item object URLs (aligned with rawItems; null where the item
+ * has no evidence or its upload failed, so the caller falls back to the page
+ * URL). The upload rides publish/brochures.ts — the same endpoint, bearer
+ * channel, retry engine and idempotent PUT as page images — so evidence
+ * needs no new transport and no backend surface.
+ */
+/**
+ * Consecutive failed evidence uploads after which a run stops attempting
+ * them. A systematic failure (wrong URL, dead credentials, a deploy-order
+ * 404) would otherwise pay a retry ladder per item — ~1,000 PUTs on an
+ * alfamart night. Three is already ~12 failed requests with the upload's own
+ * retries; past that the store keeps today's page-URL evidence and the
+ * warning names the cause.
+ */
+const EVIDENCE_UPLOAD_BREAKER = 3
+
+/** Per-run state of the evidence-upload breaker (one per catalogue run). */
+interface EvidenceUploadCircuit {
+  consecutiveFailures: number
+  disabled: boolean
+}
+
+function uploadItemEvidence(input: {
+  store: StoreConfig
+  pageUrl: string
+  rawItems: readonly RawOcrItem[]
+  options: PipelineOptions
+  compactDate: string
+  entry: PipelineStatus['stores'][string]
+  log: LogFn
+  warn: (message: string) => void
+  clock: StageClock
+  circuit: EvidenceUploadCircuit
+}): Effect.Effect<(string | null)[]> {
+  const { store, pageUrl, rawItems, options, compactDate, entry, log, warn, clock, circuit } = input
+  const uploadOptions: BrochureUploadOptions = {
+    ingestUrl: options.ingestUrl,
+    ingestSecret: options.ingestSecret,
+    dryRun: options.dryRun,
+    fetch: options.publishFetch,
+    sleep: options.sleep,
+    log,
+  }
+  return Effect.gen(function* () {
+    const urls: (string | null)[] = []
+    let attempted = 0
+    let failures = 0
+    let firstFailure: string | null = null
+    for (const raw of rawItems) {
+      const evidence = raw.evidence
+      if (!evidence || evidence.bytes.byteLength === 0) {
+        urls.push(null)
+        continue
+      }
+      // The breaker (see EVIDENCE_UPLOAD_BREAKER): once the run has proven
+      // uploads cannot succeed, stop attempting — every remaining item keeps
+      // the page URL, which is exactly the pre-#29 evidence.
+      if (circuit.disabled) {
+        urls.push(null)
+        continue
+      }
+      attempted++
+      const target: BrochureUploadTarget = {
+        storeSlug: store.slug,
+        date: compactDate,
+        // Deterministic per-item key: the same page + name always resolves to
+        // the same object, so a re-run (or a duplicate promo on a second
+        // campaign page) re-PUTs rather than accumulating objects.
+        filename: itemEvidenceFilename(pageUrl, String(raw.name ?? '')),
+        contentType: evidence.contentType,
+      }
+      // The upload span (issue #409): item crops are R2 PUTs like any page
+      // image, so their time is uploadMs — dry-run still measures the call
+      // (it makes none) but never counts an upload.
+      clock.start('upload')
+      const outcome = yield* uploadBrochure(evidence.bytes, target, uploadOptions).pipe(
+        Effect.result
+      )
+      clock.stop('upload')
+      if (outcome._tag === 'Failure') {
+        failures++
+        firstFailure ??= String(outcome.failure)
+        circuit.consecutiveFailures++
+        if (!circuit.disabled && circuit.consecutiveFailures >= EVIDENCE_UPLOAD_BREAKER) {
+          circuit.disabled = true
+          warn(
+            `item evidence: disabling card-crop uploads for the rest of this run after ` +
+              `${circuit.consecutiveFailures} consecutive failures — the remaining items keep ` +
+              `the page URL (last failure: ${firstFailure})`
+          )
+        }
+        urls.push(null)
+        continue
+      }
+      circuit.consecutiveFailures = 0
+      if (!options.dryRun) entry.brochuresUploaded = (entry.brochuresUploaded ?? 0) + 1
+      urls.push(brochureObjectUrl(target))
+    }
+    if (failures > 0) {
+      // One warning per page, never per item: a systematic failure (wrong
+      // URL, credentials) is one operator-visible line, and every affected
+      // item keeps the page URL — the price data still publishes.
+      warn(
+        `item evidence: ${failures}/${attempted} card crop upload(s) failed on ` +
+          `${pageUrl.length > 0 ? pageUrl : '(items without a page)'} — those items keep ` +
+          `the page URL (first failure: ${firstFailure})`
+      )
+    }
+    return urls
+  })
 }
 
 /**
@@ -882,8 +1056,14 @@ function runCatalogFlow(input: {
   scrapedAt: string
   entry: PipelineStatus['stores'][string]
   log: LogFn
+  /** The store's warning channel (status.json + run report). */
+  warn: (message: string) => void
+  clock: StageClock
 }): Effect.Effect<ImageProducts[], StoreRunError> {
-  const { store, items, options, scrapedAt, entry, log } = input
+  const { store, items, options, scrapedAt, entry, log, warn, clock } = input
+  // Compact scrape date — the R2 key's age segment for item evidence, the
+  // same segment the brochure flow uses (issue #29).
+  const compactDate = scrapedAt.slice(0, 10).replace(/-/g, '')
   return Effect.gen(function* () {
     // Pages that yielded at least one item; a page URL is optional on
     // CatalogItem, and an item without one has no page to count. (The
@@ -912,13 +1092,36 @@ function runCatalogFlow(input: {
     )
 
     const imageProducts: ImageProducts[] = []
+    // One breaker for the whole store run (issue #29): a systematic upload
+    // failure must not cost a retry ladder per item on every page.
+    const evidenceUploads: EvidenceUploadCircuit = { consecutiveFailures: 0, disabled: false }
     for (const [pageUrl, pageItems] of byPage) {
       // A catalog item without a source page carries no deep-link rather
-      // than an empty URL — the same value is the observation's brochureUrl
-      // AND the review pair's sourceUrl (#380): for catalog stores the
-      // listing page is the only source evidence there is.
+      // than an empty URL — the same value is the page's sourceUrl (#380).
+      // It is also the FALLBACK brochureUrl for items whose evidence could
+      // not be captured/uploaded (issue #29), which is today's behaviour for
+      // every item.
       const sourceUrl = pageUrl.length > 0 ? pageUrl : null
-      const products = yield* appendValidatedBatch(
+      const rawItems = pageItems.map(catalogItemToRaw)
+      // Issue #29: upload each item's cropped card ONCE, BEFORE the batch is
+      // staged, so the outbox line (and therefore a replay) only ever
+      // references an object that was actually PUT. The object name is
+      // deterministic (page + name), so a re-run re-PUTs the same object;
+      // a failure is a warning and that item keeps the page URL — evidence
+      // must never cost the price data.
+      const itemBrochureUrls = yield* uploadItemEvidence({
+        store,
+        pageUrl,
+        rawItems,
+        options,
+        compactDate,
+        entry,
+        log,
+        warn,
+        clock,
+        circuit: evidenceUploads,
+      })
+      const { products, itemBrochureUrls: keptUrls } = yield* appendValidatedBatch(
         options,
         store.slug,
         runItemsFile,
@@ -931,7 +1134,8 @@ function runCatalogFlow(input: {
           // no model — the v2 provenance fields are explicitly null.
           page: null,
           ocrModel: null,
-          rawItems: pageItems.map(catalogItemToRaw),
+          itemBrochureUrls,
+          rawItems,
         },
         scrapedAt
       )
@@ -939,6 +1143,9 @@ function runCatalogFlow(input: {
         storeSlug: store.slug,
         brochureUrl: sourceUrl,
         sourceUrl,
+        // Present only when at least one item carries a crop, so an
+        // evidence-less batch keeps the legacy shape end to end.
+        ...(keptUrls ? { itemBrochureUrls: keptUrls } : {}),
         products,
         scrapedAt,
       })
@@ -1031,6 +1238,10 @@ function processHybridStore(
       .listHybrid({
         fetchHtml: (url) => fetcher.fetchHtml(url),
         fetchRendered: (url, opts) => fetcher.fetchRendered(url, opts),
+        // Issue #29: the same one-profile page also crops each tweet card.
+        captureCards: fetcher.fetchRenderedCards
+          ? (url, opts) => fetcher.fetchRenderedCards!(url, opts)
+          : undefined,
         fetchDocument: (url) => fetcher.fetchDocument(url),
         renderPdf: options.renderPdf ?? renderPdfPages,
         warn: warnChannel.warn,
@@ -1122,6 +1333,8 @@ function processHybridStore(
       scrapedAt,
       entry,
       log,
+      warn: warnChannel.warn,
+      clock,
     })
     const brochureBatches = yield* runBrochureFlow({
       store,
@@ -1385,7 +1598,7 @@ export function runPipeline(
       const embeddingsFile = path.join(options.stateDir, 'embeddings.json')
       const matchInput: MatchInputItem[] = []
       for (const batch of allImageProducts) {
-        for (const product of batch.products) {
+        for (const [index, product] of batch.products.entries()) {
           matchInput.push({
             storeSlug: batch.storeSlug,
             product,
@@ -1393,11 +1606,17 @@ export function runPipeline(
             // pair the matcher emits for this item. The page image is the
             // exact URL the observation's brochure_url will store (the R2
             // object URL for brochure stores — current-run batches carry it
-            // in brochureObjectUrl, replayed ones already in brochureUrl);
-            // the source page rides sourceUrl. Catalog batches carry their
-            // listing page in both — the card's servable-shape check sorts
-            // image vs page out.
-            itemBrochureUrl: batch.brochureObjectUrl ?? batch.brochureUrl ?? null,
+            // in brochureObjectUrl, replayed ones already in brochureUrl).
+            // Issue #29: a catalogue item's OWN cropped card is its evidence,
+            // so the per-item list wins when present; an item without a crop
+            // (or a legacy batch without the list) falls back to the batch
+            // URL — the listing page — exactly as before. The source page
+            // always rides sourceUrl.
+            itemBrochureUrl:
+              batch.itemBrochureUrls?.[index] ??
+              batch.brochureObjectUrl ??
+              batch.brochureUrl ??
+              null,
             itemSourceUrl: batch.sourceUrl ?? null,
           })
         }
@@ -1523,12 +1742,18 @@ export function runPipeline(
         runClock.start('taxonomy')
         const classifyInput: ClassifyItem[] = []
         for (const batch of allImageProducts) {
-          for (const product of batch.products) {
+          for (const [index, product] of batch.products.entries()) {
             const outcome = outcomeByProduct.get(product)
             classifyInput.push({
               product,
               storeSlug: batch.storeSlug,
-              itemBrochureUrl: batch.brochureObjectUrl ?? batch.brochureUrl ?? null,
+              // Issue #29: the item's own cropped card, same fallback rule as
+              // the match pair above (classification review rows use it).
+              itemBrochureUrl:
+                batch.itemBrochureUrls?.[index] ??
+                batch.brochureObjectUrl ??
+                batch.brochureUrl ??
+                null,
               itemSourceUrl: batch.sourceUrl ?? null,
               productKey:
                 outcome?.productKey ?? makeProductKey(product.name, product.brand, product.unit),

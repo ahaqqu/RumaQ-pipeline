@@ -2,7 +2,12 @@
 
 import { Cause, Effect, Exit } from 'effect'
 
-import type { BrowserLauncher, BrowserPage } from '../src/fetch/browser.js'
+import type {
+  BrowserLauncher,
+  BrowserPage,
+  CardCapture,
+  CardCaptureOptions,
+} from '../src/fetch/browser.js'
 import type { FetchContext } from '../src/stores/types.js'
 
 /** Extract the failed error value from a runPromiseExit result (null on success). */
@@ -25,7 +30,10 @@ export function exitError<E>(exit: Exit.Exit<unknown, E>): E | null {
 export function fullFetchContext(
   base: Pick<FetchContext, 'runStartedAt'> &
     Partial<
-      Pick<FetchContext, 'fetchHtml' | 'fetchRendered' | 'fetchDocument' | 'renderPdf' | 'warn'>
+      Pick<
+        FetchContext,
+        'fetchHtml' | 'fetchRendered' | 'captureCards' | 'fetchDocument' | 'renderPdf' | 'warn'
+      >
     >
 ): FetchContext & { warnings: string[] } {
   const warnings: string[] = []
@@ -37,6 +45,10 @@ export function fullFetchContext(
     fetchRendered:
       base.fetchRendered ??
       ((url) => Effect.die(new Error(`unexpected fetchRendered(${url}) in this store test`))),
+    // Issue #29: a test that does not fake capture gets today's behaviour
+    // (no capability → the plugin keeps the page URL); a test that fakes it
+    // owns the bytes and the capture options it asserts on.
+    ...(base.captureCards ? { captureCards: base.captureCards } : {}),
     fetchDocument:
       base.fetchDocument ??
       ((url) => Effect.die(new Error(`unexpected fetchDocument(${url}) in this store test`))),
@@ -52,13 +64,34 @@ export function fullFetchContext(
  * record, to the entry whose key the URL includes (issue #322: the Alfamart
  * pipeline test serves the /promo listing vs /promo/{slug} detail pages).
  * `state` is live — pages counts tabs, closed flips on session close, waits
- * counts waitForSelector calls, and navigations records every goto URL.
+ * counts waitForSelector calls, navigations records every goto URL, and
+ * captures records the card-capture options each page was asked for.
+ *
+ * Card capture (issue #29) is opt-in: `options.cards` supplies the crops a
+ * page returns (a list, or a function of the navigated URL). Omitting it
+ * leaves the page WITHOUT the capture capability — the shipped behaviour of
+ * a tier that cannot screenshot.
  */
-export function fakeBrowserLauncher(html: string | Record<string, string>): {
+export function fakeBrowserLauncher(
+  html: string | Record<string, string>,
+  options: { cards?: CardCapture[] | ((url: string) => CardCapture[]) } = {}
+): {
   launcher: BrowserLauncher
-  state: { pages: number; closed: boolean; waits: number; navigations: string[] }
+  state: {
+    pages: number
+    closed: boolean
+    waits: number
+    navigations: string[]
+    captures: CardCaptureOptions[]
+  }
 } {
-  const state = { pages: 0, closed: false, waits: 0, navigations: [] as string[] }
+  const state = {
+    pages: 0,
+    closed: false,
+    waits: 0,
+    navigations: [] as string[],
+    captures: [] as CardCaptureOptions[],
+  }
   // The fake page remembers the last navigated URL: content() has no URL
   // context, so the per-URL mapping rides goto.
   let lastUrl = ''
@@ -69,6 +102,10 @@ export function fakeBrowserLauncher(html: string | Record<string, string>): {
     }
     return '<html><body></body></html>'
   }
+  const cardsFor = (url: string): CardCapture[] => {
+    if (!options.cards) return []
+    return typeof options.cards === 'function' ? options.cards(url) : options.cards
+  }
   return {
     state,
     launcher: {
@@ -76,8 +113,10 @@ export function fakeBrowserLauncher(html: string | Record<string, string>): {
         return {
           async newPage(): Promise<BrowserPage> {
             state.pages++
-            return {
+            let pageUrl = ''
+            const page: BrowserPage = {
               async goto(url: string) {
+                pageUrl = url
                 lastUrl = url
                 state.navigations.push(url)
               },
@@ -90,6 +129,13 @@ export function fakeBrowserLauncher(html: string | Record<string, string>): {
               },
               async close() {},
             }
+            if (options.cards) {
+              page.captureCards = async (captureOptions: CardCaptureOptions) => {
+                state.captures.push(captureOptions)
+                return cardsFor(pageUrl)
+              }
+            }
+            return page
           },
           async close() {
             state.closed = true

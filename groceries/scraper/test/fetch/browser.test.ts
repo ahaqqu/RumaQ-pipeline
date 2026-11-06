@@ -8,10 +8,14 @@ import { describe, expect, it, vi } from 'vite-plus/test'
 import { Effect } from 'effect'
 
 import {
+  captureCardShots,
+  CAPTURE_CONTENT_TYPE,
   createBrowserFetcher,
+  DEFAULT_CAPTURE_MAX_CARDS,
   type BrowserLauncher,
   type BrowserPage,
   type BrowserSession,
+  type CardCaptureTarget,
 } from '../../src/fetch/browser.js'
 import { FetchTransport } from '../../src/fetch/errors.js'
 import { exitError } from '../helpers.js'
@@ -485,5 +489,103 @@ describe('createBrowserFetcher', () => {
     expect(failure._tag).toBe('Failure')
     expect(exitError(failure)).toMatchObject({ _tag: 'BrowserTierRequired' })
     await fetcher.close()
+  })
+})
+
+// Issue #29: the bounded per-card crop loop. A fake target stands in for the
+// Playwright locator, so the bounds, the scroll-before-crop order and the
+// never-fail posture are asserted without a browser.
+describe('captureCardShots (issue #29)', () => {
+  const BOUNDS = { maxCards: 3, maxBytes: 8 }
+
+  function fakeTarget(cards: {
+    count?: () => Promise<number>
+    bytes?: (index: number) => Promise<Uint8Array>
+    key?: (index: number) => Promise<string | null>
+  }): CardCaptureTarget & { scrolled: number[] } {
+    const scrolled: number[] = []
+    return {
+      scrolled,
+      count: cards.count ?? (async () => 3),
+      async scrollIntoView(index: number) {
+        scrolled.push(index)
+      },
+      screenshot: cards.bytes ?? (async (index: number) => new Uint8Array([index, 1, 2])),
+      key: cards.key ?? (async (index: number) => `/p/card-${index}`),
+    }
+  }
+
+  it('crops every card within the bounds, scrolling each into view first', async () => {
+    const target = fakeTarget({})
+    const cards = await captureCardShots(target, BOUNDS)
+    expect(cards).toHaveLength(3)
+    expect(target.scrolled).toEqual([0, 1, 2])
+    expect(cards[0]).toEqual({
+      key: '/p/card-0',
+      bytes: new Uint8Array([0, 1, 2]),
+      contentType: CAPTURE_CONTENT_TYPE,
+    })
+  })
+
+  it('skips a crop past the byte cap (oversize) — never truncates it', async () => {
+    const target = fakeTarget({
+      bytes: async (index) =>
+        index === 1 ? new Uint8Array(BOUNDS.maxBytes + 1).fill(7) : new Uint8Array([index]),
+    })
+    const cards = await captureCardShots(target, BOUNDS)
+    expect(cards[1]).toEqual({ key: '/p/card-1', skipped: 'oversize' })
+    expect(cards[1]!.bytes).toBeUndefined()
+    // The cap is inclusive: exactly maxBytes still uploads.
+    const atCap = await captureCardShots(
+      fakeTarget({ bytes: async () => new Uint8Array(BOUNDS.maxBytes).fill(1) }),
+      BOUNDS
+    )
+    expect(atCap.every((card) => card.bytes !== undefined)).toBe(true)
+  })
+
+  it('never crops past maxCards — the per-page cost bound', async () => {
+    const target = fakeTarget({ count: async () => 300 })
+    const cards = await captureCardShots(target, {
+      maxCards: DEFAULT_CAPTURE_MAX_CARDS,
+      maxBytes: 8,
+    })
+    expect(cards).toHaveLength(DEFAULT_CAPTURE_MAX_CARDS)
+    expect(target.scrolled.at(-1)).toBe(DEFAULT_CAPTURE_MAX_CARDS - 1)
+  })
+
+  it('degrades one failed card to a skip — the rest still crop', async () => {
+    const target = fakeTarget({
+      bytes: async (index) => {
+        if (index === 1) throw new Error('element detached')
+        return new Uint8Array([index])
+      },
+    })
+    const cards = await captureCardShots(target, BOUNDS)
+    expect(cards.map((card) => card.skipped)).toEqual([undefined, 'screenshot-error', undefined])
+    expect(cards[1]!.key).toBe('/p/card-1')
+  })
+
+  it('a keyless card still crops (the caller cannot map it) and an unreadable count yields none', async () => {
+    const keyless = await captureCardShots(
+      fakeTarget({
+        key: async (index) => {
+          if (index === 0) throw new Error('no attribute')
+          return `/p/card-${index}`
+        },
+      }),
+      BOUNDS
+    )
+    expect(keyless[0]!.key).toBeNull()
+    expect(keyless[0]!.bytes).toBeDefined()
+
+    const none = await captureCardShots(
+      fakeTarget({
+        count: async () => {
+          throw new Error('locator detached')
+        },
+      }),
+      BOUNDS
+    )
+    expect(none).toEqual([])
   })
 })

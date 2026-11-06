@@ -214,6 +214,9 @@ brochure URL (`brochure_url`). Keeps the scraper credential-free.
       "validUntil": "2026-10-28",
       "matchMethod": "exact",
       "matchConfidence": 1.0,
+      // The evidence URL: the page image, or the item's cropped card
+      // screenshot for sources that have no page image. sourceUrl (added
+      // after this plan) always stays the retailer's campaign/listing page.
       "brochureUrl": "https://www.lottemart.co.id/...",
     },
   ],

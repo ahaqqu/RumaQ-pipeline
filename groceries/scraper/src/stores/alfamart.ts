@@ -41,7 +41,15 @@ import * as cheerio from 'cheerio'
 import { Effect } from 'effect'
 
 import type { StoreConfig } from '../config.js'
+import type { CardCapture, RenderedCards } from '../fetch/browser.js'
 import { ScrapeStructureError, type FetchError } from '../fetch/errors.js'
+import {
+  captureKeyPath,
+  captureNoteWarning,
+  captureShortfallWarning,
+  evidenceForCapture,
+  itemCardCapture,
+} from './evidence.js'
 import type { CatalogItem, CatalogStorePlugin, FetchContext } from './types.js'
 
 export const PROMO_LISTING_URL = 'https://alfagift.id/promo'
@@ -254,13 +262,29 @@ export function createAlfamartPlugin(config: StoreConfig): CatalogStorePlugin {
         const items: CatalogItem[] = []
         const seenHrefs = new Set<string>()
         const visited = campaigns.slice(0, config.maxPages)
+        // Issue #29: a tier that cannot screenshot (the plain tier) keeps
+        // today's page-URL evidence and gets no capture warnings.
+        const canCapture = typeof ctx.captureCards === 'function'
         const emptyCampaignUrls: string[] = []
         for (const campaignUrl of visited) {
-          const detail = yield* ctx.fetchRendered(campaignUrl, {
-            waitForSelector: PRODUCT_ANCHOR_SELECTOR,
-            waitForSelectorOptional: true,
-          })
-          const cards = parseProductCards(detail)
+          // One navigation per campaign, exactly as before: when the tier can
+          // screenshot, the visit ALSO crops each /p/ card while the page is
+          // live (issue #29) — the card is the review evidence; the plugin
+          // never re-visits a page for it.
+          const visit: RenderedCards = canCapture
+            ? yield* ctx.captureCards!(campaignUrl, {
+                waitForSelector: PRODUCT_ANCHOR_SELECTOR,
+                waitForSelectorOptional: true,
+                capture: itemCardCapture(PRODUCT_ANCHOR_SELECTOR),
+              })
+            : {
+                html: yield* ctx.fetchRendered(campaignUrl, {
+                  waitForSelector: PRODUCT_ANCHOR_SELECTOR,
+                  waitForSelectorOptional: true,
+                }),
+                cards: [] as CardCapture[],
+              }
+          const cards = parseProductCards(visit.html)
           if (cards.length === 0) {
             // Not a churn verdict on its own — and genuinely reachable since
             // issue #360: teaser/event campaigns (e.g. /promo/UCOllect, whose
@@ -283,7 +307,31 @@ export function createAlfamartPlugin(config: StoreConfig): CatalogStorePlugin {
             // has no DOM equivalent; campaigns overlap on shared promos).
             if (seenHrefs.has(card.productHref)) continue
             seenHrefs.add(card.productHref)
-            items.push(toCatalogItem(card, campaignUrl))
+            const item = toCatalogItem(card, campaignUrl)
+            // The card's crop, keyed by the same /p/ pathname the parse
+            // resolved — a skipped or oversize crop leaves no evidence, and
+            // the item keeps today's campaign-URL evidence.
+            const evidence = evidenceForCapture(
+              visit.cards,
+              (key) => captureKeyPath(key, campaignUrl) === card.productHref
+            )
+            items.push(evidence ? { ...item, evidence } : item)
+          }
+          // A shortfall is a warning, never a failure (issue #29): the run
+          // keeps publishing, and the affected items fall back to the page
+          // URL. One line per page, with the reasons tallied. Gated on the
+          // capture having RUN — a tier/page that cannot screenshot has no
+          // crops to lose.
+          if (visit.captureAttempted) {
+            const shortfall = captureShortfallWarning(
+              'Alfamart',
+              campaignUrl,
+              visit.cards,
+              cards.length
+            )
+            if (shortfall) ctx.warn(shortfall)
+            const captureNote = captureNoteWarning('Alfamart', campaignUrl, visit.captureNote)
+            if (captureNote) ctx.warn(captureNote)
           }
         }
         // The churn signature: at least half of the visited campaigns in the

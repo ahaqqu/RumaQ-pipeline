@@ -119,6 +119,15 @@ export interface ImageProducts {
    */
   page?: number | null
   ocrModel?: string | null
+  /**
+   * Per-item evidence URLs (issue #29), aligned index-for-index with
+   * `products`: the `/api/brochures/…` object URL of that item's cropped card
+   * screenshot, or null when the capture was skipped/failed (the batch URL
+   * below is then the fallback). Only catalogue batches set it — brochure
+   * batches share one page image and leave it unset. It rides the outbox line
+   * so a replay re-emits the SAME URL without re-uploading.
+   */
+  itemBrochureUrls?: (string | null)[]
   products: ValidatedProduct[]
   /**
    * ISO scrapedAt of the run that extracted these items. Outbox lines carry
@@ -169,7 +178,7 @@ export function buildPayload(input: {
     // that OCR'd them (the upsert conflict key includes observed_date), so
     // a cross-day replay hits the same row instead of inserting duplicates.
     const observedDate = (image.scrapedAt ?? input.scrapedAt).slice(0, 10)
-    for (const product of image.products) {
+    for (const [index, product] of image.products.entries()) {
       const [validFrom, validUntil] = parsePeriod(product.period)
       const promo = parsePromo(product.promo, product.price)
       const outcome = input.outcomes?.get(product)
@@ -210,8 +219,12 @@ export function buildPayload(input: {
         matchMethod: outcome?.matchMethod ?? 'solo',
         matchConfidence: outcome?.matchConfidence ?? 1.0,
         // Issue #293 repoint: brochure-store items reference the R2-backed
-        // same-origin object URL; catalog stores keep the page URL.
-        brochureUrl: image.brochureObjectUrl ?? image.brochureUrl,
+        // same-origin object URL. Issue #29: a catalogue item that captured a
+        // card crop references ITS crop; an item without evidence (or a
+        // legacy batch without the per-item list) keeps the page URL exactly
+        // as before.
+        brochureUrl:
+          image.itemBrochureUrls?.[index] ?? image.brochureObjectUrl ?? image.brochureUrl,
         // Issue #380: the retailer campaign/listing page, distinct from the
         // R2 object URL above so the review card can offer both the page
         // image and the retailer page. Null (not undefined) per the payload

@@ -44,7 +44,9 @@ import { Effect } from 'effect'
 
 import { parseIdrValue } from '../ocr/parse.js'
 import type { StoreConfig } from '../config.js'
+import type { CardCapture, RenderedCards } from '../fetch/browser.js'
 import type { FetchError } from '../fetch/errors.js'
+import { captureNoteWarning, evidenceForCapture, itemCardCapture } from './evidence.js'
 import type {
   BrochurePage,
   CatalogItem,
@@ -55,6 +57,20 @@ import type {
 
 export const PROFILE_URL = 'https://x.com/hariharips'
 export const PROFILE_HANDLE = 'hariharips'
+
+/**
+ * The guest profile's per-tweet card (issue #29): X renders each tweet as an
+ * <article> carrying its own /status/ link. The card is the screenshot
+ * subject; the status link inside it is the key that maps the crop back to the
+ * price tweet it belongs to.
+ */
+export const TWEET_CARD_SELECTOR = 'article'
+export const TWEET_CARD_KEY_SELECTOR = 'a[href*="/status/"]'
+
+/** The status id inside a card href or a tweet URL, or null when absent. */
+export function statusIdFromHref(href: string): string | null {
+  return /\/status\/(\d{10,20})(?:[/?#"'&]|$)/.exec(href)?.[1] ?? null
+}
 
 /** The syndication CDN's per-tweet JSON endpoint (no auth; token formula below). */
 export const TWEET_RESULT_URL = 'https://cdn.syndication.twimg.com/tweet-result'
@@ -252,8 +268,19 @@ export function createHariHariPlugin(config: StoreConfig): HybridStorePlugin {
         // interstitial, or a redesign — a blocked day either way: the
         // pipeline consumes the day's spend and the window stays null, so
         // the next successful fetch's gap check catches whatever was missed.
-        const profileHtml = yield* ctx.fetchRendered(PROFILE_URL)
-        const ids = parseStatusIds(profileHtml)
+        // When the tier can screenshot, the SAME live page crops each tweet
+        // card (issue #29) — the price tweets' visual evidence. A capture
+        // failure is a warning, never a blocked day.
+        const profile: RenderedCards = ctx.captureCards
+          ? yield* ctx.captureCards(PROFILE_URL, {
+              capture: itemCardCapture(TWEET_CARD_SELECTOR, TWEET_CARD_KEY_SELECTOR),
+            })
+          : { html: yield* ctx.fetchRendered(PROFILE_URL), cards: [] as CardCapture[] }
+        if (profile.captureAttempted) {
+          const captureNote = captureNoteWarning('Hari-Hari', PROFILE_URL, profile.captureNote)
+          if (captureNote) ctx.warn(captureNote)
+        }
+        const ids = parseStatusIds(profile.html)
         if (ids.length === 0) {
           ctx.warn(
             `X profile rendered 0 status ids — treated as a blocked day (login wall or ` +
@@ -323,7 +350,16 @@ export function createHariHariPlugin(config: StoreConfig): HybridStorePlugin {
           if (priceTweet) {
             // The plain-text price path; the product photo is redundant
             // Gemini spend and is deliberately not queued.
-            items.push(priceTweetToCatalogItem(priceTweet, id))
+            const item = priceTweetToCatalogItem(priceTweet, id)
+            // The tweet's own card crop (issue #29), keyed by the status id
+            // the card's link carries. The guest page ships each tweet a few
+            // times in its DOM copies — evidenceForCapture takes the first,
+            // so the duplicates are harmless.
+            const evidence = evidenceForCapture(
+              profile.cards,
+              (key) => statusIdFromHref(key) === id
+            )
+            items.push(evidence ? { ...item, evidence } : item)
             continue
           }
           // Unparseable caption WITH photos → OCR recovery (the photo may be
@@ -335,6 +371,18 @@ export function createHariHariPlugin(config: StoreConfig): HybridStorePlugin {
             ctx.warn(
               `Hari-Hari status ${id} carried no price pattern and no photo — skipped ` +
                 `(text: ${tweet.text.slice(0, 80)})`
+            )
+          }
+        }
+        // Issue #29: one line naming the tweets whose card crop is missing —
+        // a warning only when the capture actually RAN (a page without
+        // capture support has no screenshots to lose), never a store failure.
+        if (profile.captureAttempted && items.length > 0) {
+          const captured = items.filter((item) => item.evidence).length
+          if (captured < items.length) {
+            ctx.warn(
+              `Hari-Hari: captured ${captured}/${items.length} price-tweet card crops from ` +
+                'the profile page — the rest fall back to the tweet link'
             )
           }
         }

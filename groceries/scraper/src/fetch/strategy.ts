@@ -17,7 +17,13 @@ import { Effect } from 'effect'
 import type { StoreConfig } from '../config.js'
 import { storeProxyUrl } from '../config.js'
 import { isPermanentClientStatus, withRetries } from '../util/retry.js'
-import { createBrowserFetcher, type BrowserLauncher, type RenderedFetchOptions } from './browser.js'
+import {
+  createBrowserFetcher,
+  type BrowserLauncher,
+  type CardCaptureOptions,
+  type RenderedCards,
+  type RenderedFetchOptions,
+} from './browser.js'
 import {
   AntiBotChallenge,
   type FetchError,
@@ -54,6 +60,16 @@ export interface StoreFetcher {
    * as-is (teaser campaigns never render the anchor).
    */
   fetchRendered(url: string, opts?: RenderedFetchOptions): Effect.Effect<string, FetchError>
+  /**
+   * Rendered fetch PLUS per-card crops from the same live page (issue #29).
+   * Browser tier only: the plain tier cannot screenshot, so it omits the
+   * capability entirely — the pipeline then hands plugins no `captureCards`,
+   * and catalogue stores without a browser keep today's page-URL evidence.
+   */
+  fetchRenderedCards?(
+    url: string,
+    opts?: RenderedFetchOptions & { capture: CardCaptureOptions }
+  ): Effect.Effect<RenderedCards, FetchError>
   fetchBytes(url: string): Effect.Effect<DownloadedImage, FetchError>
   /**
    * Raw-byte fetch with NO NonImageContent gate (issue #322, design-arch
@@ -353,6 +369,7 @@ export function createStoreFetcher(
     return {
       fetchHtml: (url) => browser.fetchHtml(url),
       fetchRendered: (url, opts) => browser.fetchRendered(url, opts),
+      fetchRenderedCards: (url, opts) => browser.fetchRenderedCards(url, opts),
       fetchBytes: (url) => plain.fetchBytes(url),
       // Document fetches ride the plain tier too (no browser store calls it
       // today; the gate-free bytes path is a plain-tier capability).
