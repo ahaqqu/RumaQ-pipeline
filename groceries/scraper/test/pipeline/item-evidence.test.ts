@@ -1,0 +1,566 @@
+// Issue #29: cropped item-card screenshots as review evidence for catalogue
+// stores. These stories drive the whole pipeline over the Alfamart fixtures
+// with a fake browser page that yields crops, and pin the three guarantees
+// the design promises:
+//   - each item's crop is uploaded ONCE through the private brochures
+//     endpoint, under a deterministic per-item key;
+//   - the payload's brochureUrl is that object for the item that captured it,
+//     and the campaign URL (today's behaviour) for one that did not, while
+//     sourceUrl stays the campaign link for both;
+//   - a replayed outbox line reuses its stored per-item URLs with NO second
+//     upload, and a legacy line without them replays exactly as before.
+
+import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+import { describe, expect, it } from 'vite-plus/test'
+import { Effect, Exit } from 'effect'
+
+import type { IngestPayloadV2 } from '@rumaq/contract'
+
+import { runPipeline } from '../../src/pipeline.js'
+import type { GeminiClient } from '../../src/ocr/gemini.js'
+import type { CardCapture } from '../../src/fetch/browser.js'
+import { itemEvidenceFilename } from '../../src/publish/brochures.js'
+import { parsePromoCampaigns } from '../../src/stores/alfamart.js'
+import { fakeBrowserLauncher, exitError } from '../helpers.js'
+import {
+  canonicalIndexFixture,
+  noSleep,
+  receiptForPayload,
+  silentIndomaretRender,
+  stubEmbedClient,
+  stubVerifyClient,
+} from './stubs.js'
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url))
+
+const FILMA = 'FILMA Minyak Goreng Pouch 2 L'
+const TROPICAL = 'Tropical Minyak Goreng Kelapa Sawit Botol 2 L'
+const OATSIDE = 'OATSIDE Susu Oat Cair Barista Blend Kotak 1 L'
+const FILMA_HREF = '/p/filma-minyak-goreng-pouch-2-l-15798'
+const TROPICAL_HREF = '/p/tropical-minyak-goreng-kelapa-sawit-botol-2-l-712925'
+const OATSIDE_HREF = '/p/oatside-susu-oat-cair-barista-blend-kotak-1-l-773793'
+
+/** The crops the fake page yields: two cards, the third one oversize. */
+const FILMA_JPEG = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x01, 0x02])
+const TROPICAL_JPEG = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x03, 0x04])
+const CARD_CROPS: CardCapture[] = [
+  { key: FILMA_HREF, bytes: FILMA_JPEG, contentType: 'image/jpeg' },
+  { key: TROPICAL_HREF, bytes: TROPICAL_JPEG, contentType: 'image/jpeg' },
+  { key: OATSIDE_HREF, skipped: 'oversize' },
+]
+
+const noOcr: GeminiClient = {
+  models: {
+    generateContent: async () => {
+      throw new Error('OCR must not run for catalog stores')
+    },
+  },
+}
+
+function fixtures() {
+  return Promise.all([
+    readFile(path.join(__dirname, '../fixtures/alfamart/promo.html'), 'utf8'),
+    readFile(path.join(__dirname, '../fixtures/alfamart/promo-detail.html'), 'utf8'),
+  ]).then(([listing, detail]) => ({ listing, detail }))
+}
+
+/** A run capture: brochure PUTs, published payloads, and an ingest-failure switch. */
+function makeCapture() {
+  const puts: Array<{ url: string; contentType: string | null; bytes: Uint8Array }> = []
+  const posted: IngestPayloadV2[] = []
+  let failIngest = false
+  const publishFetch = async (url: string, init?: RequestInit) => {
+    if (url.endsWith('/api/internal/canonical-index')) {
+      return new Response(JSON.stringify(canonicalIndexFixture()), { status: 200 })
+    }
+    if (url.includes('/api/internal/brochures/')) {
+      puts.push({
+        url,
+        contentType: new Headers(init?.headers).get('Content-Type'),
+        bytes: new Uint8Array(await (init!.body as ArrayBuffer)),
+      })
+      return new Response(JSON.stringify({ ok: true }), { status: 200 })
+    }
+    if (url.endsWith('/api/internal/ingest/runs')) {
+      return new Response(JSON.stringify({ ok: true }), { status: 200 })
+    }
+    if (failIngest) return new Response('ingest down', { status: 500 })
+    const payload = JSON.parse(init!.body as string) as IngestPayloadV2
+    posted.push(payload)
+    return new Response(JSON.stringify(receiptForPayload(payload)), { status: 200 })
+  }
+  return {
+    puts,
+    posted,
+    publishFetch,
+    failIngest: (value: boolean) => {
+      failIngest = value
+    },
+  }
+}
+
+/** One alfamart-only live run over the fixtures with card crops available. */
+async function runAlfamart(
+  stateDir: string,
+  scrapeDate: string,
+  publishFetch: (url: string, init?: RequestInit) => Promise<Response>
+) {
+  const { listing, detail } = await fixtures()
+  const browser = fakeBrowserLauncher(
+    { '/promo/': detail, 'alfagift.id/promo': listing },
+    { cards: (url) => (url === 'https://alfagift.id/promo' ? [] : CARD_CROPS) }
+  )
+  const exit = await Effect.runPromiseExit(
+    runPipeline({
+      launcher: browser.launcher,
+      embedClient: stubEmbedClient,
+      verifyClient: stubVerifyClient,
+      stateDir,
+      stores: ['alfamart'],
+      dryRun: false,
+      fetch: async () => new Response('<html><body></body></html>', { status: 200 }),
+      renderPdf: silentIndomaretRender,
+      ocrClient: noOcr,
+      publishFetch,
+      ingestUrl: 'https://api.example.com/api/internal/ingest/prices',
+      ingestSecret: 's3cret',
+      sleep: noSleep,
+      now: () => new Date(scrapeDate),
+      log: () => {},
+    })
+  )
+  return {
+    exit,
+    browser,
+    status: Exit.match(exit, { onSuccess: (value) => value, onFailure: () => null }),
+  }
+}
+
+function outboxLines(stateDir: string, stamp: string) {
+  return readFile(
+    path.join(stateDir, 'alfamart', `run-${stamp.replace(/[:.]/g, '-')}.jsonl`),
+    'utf8'
+  ).then((raw) =>
+    raw
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line))
+  )
+}
+
+describe('item-card evidence (issue #29)', () => {
+  it('uploads each crop once and points the payload at its object URL, campaign link intact', async () => {
+    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const { listing } = await fixtures()
+    const campaign = parsePromoCampaigns(listing)[0]!
+    const { puts, posted, publishFetch } = makeCapture()
+    const { exit, status } = await runAlfamart(stateDir, '2026-11-01T23:00:05Z', publishFetch)
+    expect(exit._tag).toBe('Success')
+    expect(status!.stores['alfamart']!.brochuresUploaded).toBe(2)
+
+    // Two PUTs — the third card's crop was skipped, so nothing was uploaded
+    // for it. The per-item key is page+name hashed, under the compact scrape
+    // date, JPEG (screenshots are encoded as jpeg/q80).
+    const filmaFile = itemEvidenceFilename(campaign, FILMA_HREF)
+    const tropicalFile = itemEvidenceFilename(campaign, TROPICAL_HREF)
+    expect(puts).toHaveLength(2)
+    expect(puts.map((put) => put.url.split('/').at(-1)).sort()).toEqual(
+      [filmaFile, tropicalFile].sort()
+    )
+    for (const put of puts) {
+      expect(put.url).toMatch(
+        /^https:\/\/api\.example\.com\/api\/internal\/brochures\/alfamart\/20261101\/item-[0-9a-f]{16}\.jpg$/
+      )
+      expect(put.contentType).toBe('image/jpeg')
+      // The backend's filename charset (parseBrochureKey) must accept it.
+      expect(decodeURIComponent(put.url.split('/').at(-1)!)).toMatch(/^[A-Za-z0-9._()-]{1,200}$/)
+    }
+    expect(puts.find((put) => put.url.endsWith(filmaFile))!.bytes).toEqual(FILMA_JPEG)
+    expect(puts.find((put) => put.url.endsWith(tropicalFile))!.bytes).toEqual(TROPICAL_JPEG)
+
+    // Payload: brochureUrl is the item's own crop, sourceUrl the campaign
+    // page (unchanged); the skipped item keeps the campaign URL as evidence —
+    // exactly today's behaviour.
+    const items = posted[0]!.items.filter((item) => item.storeSlug === 'alfamart')
+    expect(items).toHaveLength(3)
+    const filma = items.find((item) => item.rawName === FILMA)!
+    expect(filma.brochureUrl).toBe(`/api/brochures/alfamart/20261101/${filmaFile}`)
+    expect(filma.sourceUrl).toBe(campaign)
+    const oatside = items.find((item) => item.rawName === OATSIDE)!
+    expect(oatside.brochureUrl).toBe(campaign)
+    expect(oatside.sourceUrl).toBe(campaign)
+  })
+
+  it('keys each crop on its own card, not on the product name (thermos A1)', async () => {
+    // Two DISTINCT products (different /p/ hrefs, different prices) that
+    // render the same display name on one campaign page — a name-keyed object
+    // made the second card's crop overwrite the first, so both observations
+    // pointed at the survivor. The capture key is the identity.
+    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const campaign = 'https://alfagift.id/promo/Same-Name-Campaign'
+    const listing = `<html><body><a href="${campaign}">campaign</a></body></html>`
+    const detail =
+      '<html><body>' +
+      '<a href="/p/indomie-goreng-85g-111"><p>Indomie Mi Goreng</p><p>Rp 3.500</p></a>' +
+      '<a href="/p/indomie-goreng-129g-222"><p>Indomie Mi Goreng</p><p>Rp 4.900</p></a>' +
+      '</body></html>'
+    const crops: CardCapture[] = [
+      { key: '/p/indomie-goreng-85g-111', bytes: new Uint8Array([1, 1, 1]) },
+      { key: '/p/indomie-goreng-129g-222', bytes: new Uint8Array([2, 2, 2]) },
+    ]
+    const { puts, posted, publishFetch } = makeCapture()
+    const browser = fakeBrowserLauncher(
+      { '/promo/': detail, 'alfagift.id/promo': listing },
+      { cards: (url) => (url === campaign ? crops : []) }
+    )
+    await Effect.runPromise(
+      runPipeline({
+        launcher: browser.launcher,
+        embedClient: stubEmbedClient,
+        verifyClient: stubVerifyClient,
+        stateDir,
+        stores: ['alfamart'],
+        dryRun: false,
+        fetch: async () => new Response('<html><body></body></html>', { status: 200 }),
+        renderPdf: silentIndomaretRender,
+        ocrClient: noOcr,
+        publishFetch,
+        ingestUrl: 'https://api.example.com/api/internal/ingest/prices',
+        ingestSecret: 's3cret',
+        sleep: noSleep,
+        now: () => new Date('2026-11-01T23:00:05Z'),
+        log: () => {},
+      })
+    )
+
+    const items = posted[0]!.items.filter((item) => item.storeSlug === 'alfamart')
+    expect(items).toHaveLength(2)
+    expect(items.every((item) => item.rawName === 'Indomie Mi Goreng')).toBe(true)
+    // Two objects, two PUTs, and each item points at its OWN crop.
+    expect(puts).toHaveLength(2)
+    expect(new Set(items.map((item) => item.brochureUrl)).size).toBe(2)
+    const byPrice = (price: number) => items.find((item) => item.price === price)!
+    expect(byPrice(3500).brochureUrl).toBe(
+      `/api/brochures/alfamart/20261101/${itemEvidenceFilename(campaign, '/p/indomie-goreng-85g-111')}`
+    )
+    expect(byPrice(4900).brochureUrl).toBe(
+      `/api/brochures/alfamart/20261101/${itemEvidenceFilename(campaign, '/p/indomie-goreng-129g-222')}`
+    )
+    // The two objects carry their own card's bytes.
+    const bytesFor = (url: string) => puts.find((put) => put.url.endsWith(url.split('/').at(-1)!))!
+    expect([...bytesFor(byPrice(3500).brochureUrl!).bytes]).toEqual([1, 1, 1])
+    expect([...bytesFor(byPrice(4900).brochureUrl!).bytes]).toEqual([2, 2, 2])
+  })
+
+  it('keeps per-item URLs aligned when a captured item is rejected (thermos C1)', async () => {
+    // The index alignment is the PR's highest-risk invariant: a raw item that
+    // carries evidence but fails validation must DROP its URL too, or every
+    // later item in the batch inherits its neighbour's crop.
+    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const campaign = 'https://alfagift.id/promo/Alignment-Campaign'
+    const listing = `<html><body><a href="${campaign}">campaign</a></body></html>`
+    const detail =
+      '<html><body>' +
+      '<a href="/p/align-a-111"><p>Align Product A</p><p>Rp 10.000</p></a>' +
+      // Rp 5 is below MIN_PRICE: rejected as price_invalid, never published.
+      '<a href="/p/align-b-222"><p>Align Product B</p><p>Rp 5</p></a>' +
+      '<a href="/p/align-c-333"><p>Align Product C</p><p>Rp 20.000</p></a>' +
+      '</body></html>'
+    const crops: CardCapture[] = [
+      { key: '/p/align-a-111', bytes: new Uint8Array([0xa1]) },
+      { key: '/p/align-b-222', bytes: new Uint8Array([0xb2]) },
+      { key: '/p/align-c-333', bytes: new Uint8Array([0xc3]) },
+    ]
+    const { puts, posted, publishFetch } = makeCapture()
+    const browser = fakeBrowserLauncher(
+      { '/promo/': detail, 'alfagift.id/promo': listing },
+      { cards: (url) => (url === campaign ? crops : []) }
+    )
+    const status = await Effect.runPromise(
+      runPipeline({
+        launcher: browser.launcher,
+        embedClient: stubEmbedClient,
+        verifyClient: stubVerifyClient,
+        stateDir,
+        stores: ['alfamart'],
+        dryRun: false,
+        fetch: async () => new Response('<html><body></body></html>', { status: 200 }),
+        renderPdf: silentIndomaretRender,
+        ocrClient: noOcr,
+        publishFetch,
+        ingestUrl: 'https://api.example.com/api/internal/ingest/prices',
+        ingestSecret: 's3cret',
+        sleep: noSleep,
+        now: () => new Date('2026-11-01T23:00:05Z'),
+        log: () => {},
+      })
+    )
+    expect(status.stores['alfamart']!.itemsRejected).toBe(1)
+    // Three PUTs: the rejected item's crop was uploaded before validation
+    // filtered it out — the object exists, it is simply not referenced.
+    expect(puts).toHaveLength(3)
+
+    const items = posted[0]!.items.filter((item) => item.storeSlug === 'alfamart')
+    expect(items.map((item) => item.rawName)).toEqual(['Align Product A', 'Align Product C'])
+    // The surviving C item points at ITS crop, not at the rejected B's.
+    const c = items.find((item) => item.rawName === 'Align Product C')!
+    expect(c.brochureUrl).toBe(
+      `/api/brochures/alfamart/20261101/${itemEvidenceFilename(campaign, '/p/align-c-333')}`
+    )
+    // And A keeps its own, so the pair is (A→A, C→C), not shifted by B.
+    const a = items.find((item) => item.rawName === 'Align Product A')!
+    expect(a.brochureUrl).toBe(
+      `/api/brochures/alfamart/20261101/${itemEvidenceFilename(campaign, '/p/align-a-111')}`
+    )
+  })
+
+  it('replays the stored evidence URLs without a second upload (crash before publish)', async () => {
+    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const { listing } = await fixtures()
+    const campaign = parsePromoCampaigns(listing)[0]!
+    const filmaFile = itemEvidenceFilename(campaign, FILMA_HREF)
+    const tropicalFile = itemEvidenceFilename(campaign, TROPICAL_HREF)
+
+    // Run 1: the scrape (and its evidence uploads) succeeds, the ingest POST
+    // fails — the outbox line is retained for replay.
+    const first = makeCapture()
+    first.failIngest(true)
+    const firstRun = await runAlfamart(stateDir, '2026-11-01T23:00:05Z', first.publishFetch)
+    expect(firstRun.exit._tag).toBe('Failure')
+    expect(exitError(firstRun.exit)).toMatchObject({ _tag: 'PipelineFailure' })
+    expect(first.puts).toHaveLength(2)
+    expect(first.posted).toHaveLength(0)
+
+    // The retained outbox line carries the per-item URLs, aligned with the
+    // products — the replay needs no bytes and no second upload.
+    const lines = await outboxLines(stateDir, '2026-11-01T23:00:05.000Z')
+    expect(lines).toHaveLength(1)
+    expect(lines[0]!.brochureUrl).toBe(campaign)
+    expect(lines[0]!.sourceUrl).toBe(campaign)
+    expect(lines[0]!.products.map((product: { name: string }) => product.name)).toEqual([
+      FILMA,
+      TROPICAL,
+      OATSIDE,
+    ])
+    expect(lines[0]!.itemBrochureUrls).toEqual([
+      `/api/brochures/alfamart/20261101/${filmaFile}`,
+      `/api/brochures/alfamart/20261101/${tropicalFile}`,
+      null,
+    ])
+
+    // Run 2 (next day): fresh items upload under the NEW date, and the
+    // replayed batch emits its stored 2026-11-01 URLs — 2 PUTs total, never
+    // 4.
+    const second = makeCapture()
+    const secondRun = await runAlfamart(stateDir, '2026-11-02T23:00:05Z', second.publishFetch)
+    expect(secondRun.exit._tag).toBe('Success')
+    expect(second.puts).toHaveLength(2)
+    expect(second.puts.every((put) => put.url.includes('/alfamart/20261102/'))).toBe(true)
+
+    const payload = second.posted[0]!
+    // The replayed observation keeps the original date (the outbox's
+    // scrapedAt) and the URL recorded by run 1 — no re-upload.
+    const replayed = payload.items.filter((item) => item.observedDate === '2026-11-01')
+    expect(replayed).toHaveLength(3)
+    expect(replayed.find((item) => item.rawName === FILMA)!.brochureUrl).toBe(
+      `/api/brochures/alfamart/20261101/${filmaFile}`
+    )
+    expect(replayed.find((item) => item.rawName === OATSIDE)!.brochureUrl).toBe(campaign)
+    expect(replayed.every((item) => item.sourceUrl === campaign)).toBe(true)
+    // The current observation carries the fresh upload's URL.
+    const current = payload.items.filter((item) => item.observedDate === '2026-11-02')
+    expect(current).toHaveLength(3)
+    expect(current.find((item) => item.rawName === FILMA)!.brochureUrl).toBe(
+      `/api/brochures/alfamart/20261102/${filmaFile}`
+    )
+    expect(current.find((item) => item.rawName === TROPICAL)!.brochureUrl).toBe(
+      `/api/brochures/alfamart/20261102/${tropicalFile}`
+    )
+  })
+
+  it('stops uploading after repeated failures, keeps every item on the page URL, and bounds the cost', async () => {
+    // A systematic upload failure (401: wrong/expired credentials) must not
+    // cost a request per item on every page — the breaker stops the run's
+    // evidence uploads after EVIDENCE_UPLOAD_BREAKER consecutive failures.
+    // Five cards on one campaign page make the bound observable.
+    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const campaign = 'https://alfagift.id/promo/Breaker-Test-Campaign'
+    const listing = `<html><body><a href="${campaign}">campaign</a></body></html>`
+    const anchors = [1, 2, 3, 4, 5]
+      .map(
+        (n) =>
+          `<a href="/p/breaker-product-${n}-100${n}"><p>Breaker Product ${n}</p>` +
+          `<p>Rp 10.000</p></a>`
+      )
+      .join('')
+    const detail = `<html><body>${anchors}</body></html>`
+    const crops: CardCapture[] = [1, 2, 3, 4, 5].map((n) => ({
+      key: `/p/breaker-product-${n}-100${n}`,
+      bytes: new Uint8Array([0xff, 0xd8, n]),
+      contentType: 'image/jpeg',
+    }))
+    const putAttempts: string[] = []
+    const posted: IngestPayloadV2[] = []
+    const publishFetch = async (url: string, init?: RequestInit) => {
+      if (url.endsWith('/api/internal/canonical-index')) {
+        return new Response(JSON.stringify(canonicalIndexFixture()), { status: 200 })
+      }
+      if (url.includes('/api/internal/brochures/')) {
+        putAttempts.push(url)
+        return new Response('unauthorized', { status: 401 })
+      }
+      if (url.endsWith('/api/internal/ingest/runs')) {
+        return new Response(JSON.stringify({ ok: true }), { status: 200 })
+      }
+      const payload = JSON.parse(init!.body as string) as IngestPayloadV2
+      posted.push(payload)
+      return new Response(JSON.stringify(receiptForPayload(payload)), { status: 200 })
+    }
+    const browser = fakeBrowserLauncher(
+      { '/promo/': detail, 'alfagift.id/promo': listing },
+      { cards: (url) => (url === campaign ? crops : []) }
+    )
+    const status = await Effect.runPromise(
+      runPipeline({
+        launcher: browser.launcher,
+        embedClient: stubEmbedClient,
+        verifyClient: stubVerifyClient,
+        stateDir,
+        stores: ['alfamart'],
+        dryRun: false,
+        fetch: async () => new Response('<html><body></body></html>', { status: 200 }),
+        renderPdf: silentIndomaretRender,
+        ocrClient: noOcr,
+        publishFetch,
+        ingestUrl: 'https://api.example.com/api/internal/ingest/prices',
+        ingestSecret: 's3cret',
+        sleep: noSleep,
+        now: () => new Date('2026-11-01T23:00:05Z'),
+        log: () => {},
+      })
+    )
+    expect(status.stage).toBe('done')
+    // 401 is fatal (no retries), so three attempts = three requests; the
+    // remaining two cards were never attempted.
+    expect(putAttempts).toHaveLength(3)
+    const warnings = status.stores['alfamart']!.warnings ?? []
+    expect(
+      warnings.some((warning) =>
+        warning.includes('disabling card-crop uploads for the rest of this run')
+      )
+    ).toBe(true)
+    // Every item still publishes with the campaign page as its evidence.
+    const items = posted[0]!.items.filter((item) => item.storeSlug === 'alfamart')
+    expect(items).toHaveLength(5)
+    expect(items.every((item) => item.brochureUrl === campaign)).toBe(true)
+    expect(items.every((item) => item.sourceUrl === campaign)).toBe(true)
+  })
+
+  it('never stages an object URL a dry run did not upload (thermos A3)', async () => {
+    // A dry run makes no PUT, and its outbox lines are never retired — so a
+    // staged /api/brochures/ URL would ride the next LIVE run's replay and
+    // publish evidence that 404s. The item keeps the campaign URL instead.
+    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const { listing, detail } = await fixtures()
+    const campaign = parsePromoCampaigns(listing)[0]!
+    const { puts, posted, publishFetch } = makeCapture()
+    const exit = await Effect.runPromiseExit(
+      runPipeline({
+        launcher: fakeBrowserLauncher(
+          { '/promo/': detail, 'alfagift.id/promo': listing },
+          { cards: (url) => (url === 'https://alfagift.id/promo' ? [] : CARD_CROPS) }
+        ).launcher,
+        embedClient: stubEmbedClient,
+        verifyClient: stubVerifyClient,
+        stateDir,
+        stores: ['alfamart'],
+        dryRun: true,
+        fetch: async () => new Response('<html><body></body></html>', { status: 200 }),
+        renderPdf: silentIndomaretRender,
+        ocrClient: noOcr,
+        publishFetch,
+        ingestUrl: 'https://api.example.com/api/internal/ingest/prices',
+        ingestSecret: 's3cret',
+        sleep: noSleep,
+        now: () => new Date('2026-11-01T23:00:05Z'),
+        log: () => {},
+      })
+    )
+    expect(exit._tag).toBe('Success')
+    // Nothing was uploaded and nothing was posted…
+    expect(puts).toHaveLength(0)
+    expect(posted).toHaveLength(0)
+    // …and the staged line carries no object URL at all, so a replay has
+    // nothing to point at and falls back to the campaign page.
+    const lines = await outboxLines(stateDir, '2026-11-01T23:00:05.000Z')
+    expect(lines).toHaveLength(1)
+    expect(lines[0]!.itemBrochureUrls).toBeUndefined()
+    expect(lines[0]!.brochureUrl).toBe(campaign)
+  })
+
+  it('replays a legacy outbox line without per-item evidence exactly as before', async () => {
+    // A line written before issue #29: no itemBrochureUrls key at all.
+    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const storeDir = path.join(stateDir, 'alfamart')
+    const stamp = '2026-10-31T23:00:05.000Z'
+    await mkdir(storeDir, { recursive: true })
+    await writeFile(
+      path.join(storeDir, `run-${stamp.replace(/[:.]/g, '-')}.jsonl`),
+      JSON.stringify({
+        storeSlug: 'alfamart',
+        brochureUrl: 'https://alfagift.id/promo/Legacy-Campaign',
+        sourceUrl: 'https://alfagift.id/promo/Legacy-Campaign',
+        page: null,
+        ocrModel: null,
+        products: [
+          {
+            name: 'Legacy Product',
+            brand: null,
+            unit: null,
+            price: 12000,
+            originalPrice: null,
+            promo: null,
+            period: null,
+            ocrRawPrice: '12000',
+            imageSource: 'https://alfagift.id/promo/Legacy-Campaign',
+          },
+        ],
+        scrapedAt: stamp,
+      }) + '\n',
+      'utf8'
+    )
+
+    // The scrape itself finds nothing (an empty listing is the store's churn
+    // sentinel), so only the replayed line can reach the payload.
+    const { publishFetch, posted } = makeCapture()
+    const browser = fakeBrowserLauncher('<html><body></body></html>')
+    const exit = await Effect.runPromiseExit(
+      runPipeline({
+        launcher: browser.launcher,
+        embedClient: stubEmbedClient,
+        verifyClient: stubVerifyClient,
+        stateDir,
+        stores: ['alfamart'],
+        dryRun: false,
+        fetch: async () => new Response('<html><body></body></html>', { status: 200 }),
+        renderPdf: silentIndomaretRender,
+        ocrClient: noOcr,
+        publishFetch,
+        ingestUrl: 'https://api.example.com/api/internal/ingest/prices',
+        ingestSecret: 's3cret',
+        sleep: noSleep,
+        now: () => new Date('2026-11-02T23:00:05Z'),
+        log: () => {},
+      })
+    )
+    expect(exit._tag).toBe('Failure')
+    const replayed = posted[0]!.items.find((item) => item.rawName === 'Legacy Product')!
+    expect(replayed.brochureUrl).toBe('https://alfagift.id/promo/Legacy-Campaign')
+    expect(replayed.sourceUrl).toBe('https://alfagift.id/promo/Legacy-Campaign')
+    expect(replayed.observedDate).toBe('2026-10-31')
+  })
+})

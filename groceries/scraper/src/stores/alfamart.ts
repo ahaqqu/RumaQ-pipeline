@@ -41,7 +41,9 @@ import * as cheerio from 'cheerio'
 import { Effect } from 'effect'
 
 import type { StoreConfig } from '../config.js'
+import type { CardCapture, RenderedCards } from '../fetch/browser.js'
 import { ScrapeStructureError, type FetchError } from '../fetch/errors.js'
+import { captureKeyPath, indexCaptures, itemCardCapture, warnCaptureGap } from './evidence.js'
 import type { CatalogItem, CatalogStorePlugin, FetchContext } from './types.js'
 
 export const PROMO_LISTING_URL = 'https://alfagift.id/promo'
@@ -254,14 +256,30 @@ export function createAlfamartPlugin(config: StoreConfig): CatalogStorePlugin {
         const items: CatalogItem[] = []
         const seenHrefs = new Set<string>()
         const visited = campaigns.slice(0, config.maxPages)
+        // Issue #29: a tier that cannot screenshot (the plain tier) keeps
+        // today's page-URL evidence and gets no capture warnings.
+        const canCapture = typeof ctx.captureCards === 'function'
         const emptyCampaignUrls: string[] = []
         for (const campaignUrl of visited) {
-          const detail = yield* ctx.fetchRendered(campaignUrl, {
-            waitForSelector: PRODUCT_ANCHOR_SELECTOR,
-            waitForSelectorOptional: true,
-          })
-          const cards = parseProductCards(detail)
-          if (cards.length === 0) {
+          // One navigation per campaign, exactly as before: when the tier can
+          // screenshot, the visit ALSO crops each /p/ card while the page is
+          // live (issue #29) — the card is the review evidence; the plugin
+          // never re-visits a page for it.
+          const visit: RenderedCards = canCapture
+            ? yield* ctx.captureCards!(campaignUrl, {
+                waitForSelector: PRODUCT_ANCHOR_SELECTOR,
+                waitForSelectorOptional: true,
+                capture: itemCardCapture(PRODUCT_ANCHOR_SELECTOR),
+              })
+            : {
+                html: yield* ctx.fetchRendered(campaignUrl, {
+                  waitForSelector: PRODUCT_ANCHOR_SELECTOR,
+                  waitForSelectorOptional: true,
+                }),
+                cards: [] as CardCapture[],
+              }
+          const parsed = parseProductCards(visit.html)
+          if (parsed.length === 0) {
             // Not a churn verdict on its own — and genuinely reachable since
             // issue #360: teaser/event campaigns (e.g. /promo/UCOllect, whose
             // gateway call is literally `v2/products/promotions/undefined`)
@@ -278,13 +296,43 @@ export function createAlfamartPlugin(config: StoreConfig): CatalogStorePlugin {
             )
             continue
           }
-          for (const card of cards) {
+          // One index for the page (thermos B1, PR #30): resolving a card key
+          // to its crop is a map lookup, not a fresh URL parse per item.
+          const evidenceByPath = indexCaptures(visit.cards, (key) =>
+            captureKeyPath(key, campaignUrl)
+          )
+          // This page's items, kept so the shortfall is measured against the
+          // items the page contributed (a product already claimed by an
+          // earlier campaign is skipped by the dedupe and is not this page's
+          // shortfall).
+          const pageItems: CatalogItem[] = []
+          for (const card of parsed) {
             // Within-run dedupe key: the product href (astro's product_id
             // has no DOM equivalent; campaigns overlap on shared promos).
             if (seenHrefs.has(card.productHref)) continue
             seenHrefs.add(card.productHref)
-            items.push(toCatalogItem(card, campaignUrl))
+            const item = toCatalogItem(card, campaignUrl)
+            // The card's crop, keyed by the same /p/ pathname the parse
+            // resolved — a skipped or oversize crop leaves no evidence, and
+            // the item keeps today's campaign-URL evidence.
+            const evidence = evidenceByPath.get(card.productHref) ?? null
+            const withEvidence = evidence ? { ...item, evidence } : item
+            pageItems.push(withEvidence)
+            items.push(withEvidence)
           }
+          // A shortfall is a warning, never a failure (issue #29): the run
+          // keeps publishing, and the affected items fall back to the page
+          // URL. One line per page, with the reasons tallied. Gated on the
+          // capture having RUN — a tier/page that cannot screenshot has no
+          // crops to lose.
+          warnCaptureGap(ctx.warn, {
+            storeName: 'Alfamart',
+            pageUrl: campaignUrl,
+            items: pageItems,
+            captures: visit.cards,
+            captureAttempted: visit.captureAttempted,
+            captureNote: visit.captureNote,
+          })
         }
         // The churn signature: at least half of the visited campaigns in the
         // cycle yielded nothing (e.g. a gateway 401 leaves no cards on any

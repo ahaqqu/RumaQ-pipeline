@@ -44,7 +44,9 @@ import { Effect } from 'effect'
 
 import { parseIdrValue } from '../ocr/parse.js'
 import type { StoreConfig } from '../config.js'
+import type { CardCapture, RenderedCards } from '../fetch/browser.js'
 import type { FetchError } from '../fetch/errors.js'
+import { indexCaptures, itemCardCapture, warnCaptureGap } from './evidence.js'
 import type {
   BrochurePage,
   CatalogItem,
@@ -55,6 +57,20 @@ import type {
 
 export const PROFILE_URL = 'https://x.com/hariharips'
 export const PROFILE_HANDLE = 'hariharips'
+
+/**
+ * The guest profile's per-tweet card (issue #29): X renders each tweet as an
+ * <article> carrying its own /status/ link. The card is the screenshot
+ * subject; the status link inside it is the key that maps the crop back to the
+ * price tweet it belongs to.
+ */
+export const TWEET_CARD_SELECTOR = 'article'
+export const TWEET_CARD_KEY_SELECTOR = 'a[href*="/status/"]'
+
+/** The status id inside a card href or a tweet URL, or null when absent. */
+export function statusIdFromHref(href: string): string | null {
+  return /\/status\/(\d{10,20})(?:[/?#"'&]|$)/.exec(href)?.[1] ?? null
+}
 
 /** The syndication CDN's per-tweet JSON endpoint (no auth; token formula below). */
 export const TWEET_RESULT_URL = 'https://cdn.syndication.twimg.com/tweet-result'
@@ -252,8 +268,18 @@ export function createHariHariPlugin(config: StoreConfig): HybridStorePlugin {
         // interstitial, or a redesign — a blocked day either way: the
         // pipeline consumes the day's spend and the window stays null, so
         // the next successful fetch's gap check catches whatever was missed.
-        const profileHtml = yield* ctx.fetchRendered(PROFILE_URL)
-        const ids = parseStatusIds(profileHtml)
+        // When the tier can screenshot, the SAME live page crops each tweet
+        // card (issue #29) — the price tweets' visual evidence. A capture
+        // failure is a warning, never a blocked day.
+        const profile: RenderedCards = ctx.captureCards
+          ? yield* ctx.captureCards(PROFILE_URL, {
+              capture: itemCardCapture(TWEET_CARD_SELECTOR, TWEET_CARD_KEY_SELECTOR),
+            })
+          : { html: yield* ctx.fetchRendered(PROFILE_URL), cards: [] as CardCapture[] }
+        // One index for the profile page (thermos B1, PR #30): a price tweet's
+        // crop is a status-id lookup, not a scan of every card per tweet.
+        const evidenceByStatus = indexCaptures(profile.cards, statusIdFromHref)
+        const ids = parseStatusIds(profile.html)
         if (ids.length === 0) {
           ctx.warn(
             `X profile rendered 0 status ids — treated as a blocked day (login wall or ` +
@@ -323,7 +349,13 @@ export function createHariHariPlugin(config: StoreConfig): HybridStorePlugin {
           if (priceTweet) {
             // The plain-text price path; the product photo is redundant
             // Gemini spend and is deliberately not queued.
-            items.push(priceTweetToCatalogItem(priceTweet, id))
+            const item = priceTweetToCatalogItem(priceTweet, id)
+            // The tweet's own card crop (issue #29), keyed by the status id
+            // the card's link carries. The guest page ships each tweet a few
+            // times in its DOM copies — evidenceForCapture takes the first,
+            // so the duplicates are harmless.
+            const evidence = evidenceByStatus.get(id) ?? null
+            items.push(evidence ? { ...item, evidence } : item)
             continue
           }
           // Unparseable caption WITH photos → OCR recovery (the photo may be
@@ -338,6 +370,19 @@ export function createHariHariPlugin(config: StoreConfig): HybridStorePlugin {
             )
           }
         }
+        // Issue #29: one line naming the tweets whose card crop is missing —
+        // the shared shortfall definition (thermos A2/B2, PR #30), so both
+        // catalogue plugins mean the same thing by "captured". A warning only
+        // when the capture actually RAN (a page without capture support has no
+        // screenshots to lose), never a store failure.
+        warnCaptureGap(ctx.warn, {
+          storeName: 'Hari-Hari',
+          pageUrl: PROFILE_URL,
+          items,
+          captures: profile.cards,
+          captureAttempted: profile.captureAttempted,
+          captureNote: profile.captureNote,
+        })
         // Review A4: the OCR-page budget is an enforced invariant, like
         // every other store's cap — the newest tweets queue first (window
         // order), the overflow rides a later run's novelty pass.

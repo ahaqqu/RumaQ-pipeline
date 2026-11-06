@@ -26,9 +26,11 @@ Unchanged pages are skipped by content fingerprint. Fresh pages are read by
 Gemini vision, which returns structured product rows. The rows are validated,
 matched against a persistent catalogue of products so the same item links
 across stores, and published.
-Catalogue stores skip the brochure download, OCR and brochure-image steps —
-their prices arrive as structured product data — but validation, matching and
-publishing are shared.
+Catalogue stores skip the brochure download and OCR steps — their prices
+arrive as structured product data — but validation, matching and publishing
+are shared. A catalogue store that renders product cards in a browser page
+also captures each card as a small cropped screenshot, so the review evidence
+shows the item even after the campaign page changes.
 
 ### What data is processed
 
@@ -38,8 +40,8 @@ publishing are shared.
 - **Extracted:** product name, brand, size/unit, selling price, original price
   when shown, promo text and promo period.
 - **Derived:** one shared product identity across stores, unit and effective
-  unit price, promo type, optional category, and the source page or brochure
-  page image as evidence.
+  unit price, promo type, optional category, and the source page, brochure page
+  image or item-card crop as evidence.
 
 ### Which models are used, and why
 

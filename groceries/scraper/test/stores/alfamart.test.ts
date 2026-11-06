@@ -25,7 +25,12 @@ import {
   toCatalogItem,
 } from '../../src/stores/alfamart.js'
 import { ScrapeStructureError, type FetchError } from '../../src/fetch/errors.js'
-import type { RenderedFetchOptions } from '../../src/fetch/browser.js'
+import type {
+  CardCapture,
+  CardCaptureOptions,
+  RenderedFetchOptions,
+} from '../../src/fetch/browser.js'
+import { ITEM_EVIDENCE_MAX_BYTES, ITEM_EVIDENCE_MAX_CARDS } from '../../src/stores/evidence.js'
 import { exitError, fullFetchContext } from '../helpers.js'
 import { loadConfig, storeBySlug } from '../../src/config.js'
 
@@ -349,6 +354,163 @@ describe('alfamart plugin — real listing and campaign fixtures', () => {
     expect(items).toHaveLength(3) // deduped cards from the 3 healthy campaigns
     expect(warnings).toHaveLength(1)
     expect(warnings[0]).toContain(empty)
+  })
+})
+
+describe('alfamart plugin — item-card evidence (issue #29)', () => {
+  const listing = loadFixture('promo.html')
+  const detail = loadFixture('promo-detail.html')
+  const serveAlfamart = (url: string): string => (url === PROMO_LISTING_URL ? listing : detail)
+  const FILMA_HREF = '/p/filma-minyak-goreng-pouch-2-l-15798'
+  const TROPICAL_HREF = '/p/tropical-minyak-goreng-kelapa-sawit-botol-2-l-712925'
+  const OATSIDE_HREF = '/p/oatside-susu-oat-cair-barista-blend-kotak-1-l-773793'
+  // Distinct byte patterns stand in for the JPEG crops, so every assertion
+  // can tell WHICH card's evidence reached which item.
+  const filmaJpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x01])
+  const tropicalJpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x02])
+
+  function captureContext(cardsFor: (url: string) => CardCapture[]): {
+    ctx: ReturnType<typeof fullFetchContext>
+    captureOptions: CardCaptureOptions[]
+  } {
+    const captureOptions: CardCaptureOptions[] = []
+    const ctx = fullFetchContext({
+      runStartedAt: '2026-10-31T00:00:00Z',
+      fetchRendered: (url) => Effect.succeed(serveAlfamart(url)),
+      captureCards: (url, opts) => {
+        captureOptions.push(opts!.capture)
+        return Effect.succeed({
+          html: serveAlfamart(url),
+          // The listing is fetched through fetchRendered — never captured.
+          cards: url === PROMO_LISTING_URL ? [] : cardsFor(url),
+          captureAttempted: url !== PROMO_LISTING_URL,
+        })
+      },
+    })
+    return { ctx, captureOptions }
+  }
+
+  it('attaches each card crop to its item and asks for the bounded capture', async () => {
+    const { ctx, captureOptions } = captureContext(() => [
+      { key: FILMA_HREF, bytes: filmaJpeg, contentType: 'image/jpeg' },
+      { key: TROPICAL_HREF, bytes: tropicalJpeg, contentType: 'image/jpeg' },
+      // The third card's crop failed inside the page (oversize is the only
+      // reason the CAPTURE loop itself reports).
+      { key: OATSIDE_HREF, skipped: 'oversize' },
+    ])
+    const plugin = createAlfamartPlugin(storeBySlug(loadConfig(), 'alfamart')!)
+    const items = await Effect.runPromise(plugin.listItems(ctx))
+
+    const byName = (name: string) => items.find((item) => item.name === name)!
+    expect(byName('FILMA Minyak Goreng Pouch 2 L').evidence).toEqual({
+      bytes: filmaJpeg,
+      contentType: 'image/jpeg',
+      // The capture key rides the evidence (thermos A1, PR #30): it is what
+      // the upload's object name is derived from, never the display name.
+      key: FILMA_HREF,
+    })
+    expect(byName('Tropical Minyak Goreng Kelapa Sawit Botol 2 L').evidence?.bytes).toEqual(
+      tropicalJpeg
+    )
+    // No crop → no evidence: the item keeps today's campaign-URL evidence.
+    expect(byName('OATSIDE Susu Oat Cair Barista Blend Kotak 1 L').evidence).toBeUndefined()
+
+    // The capture is bounded and keyed by the card's own href, on the SAME
+    // navigation as the DOM read (one capture call per campaign page).
+    expect(captureOptions).toHaveLength(40)
+    expect(captureOptions[0]).toMatchObject({
+      selector: PRODUCT_ANCHOR_SELECTOR,
+      keyAttribute: 'href',
+      maxCards: ITEM_EVIDENCE_MAX_CARDS,
+      maxBytes: ITEM_EVIDENCE_MAX_BYTES,
+    })
+  })
+
+  it('warns one shortfall line per page and never fails the run (issue #29)', async () => {
+    const { ctx } = captureContext(() => [
+      { key: FILMA_HREF, bytes: filmaJpeg, contentType: 'image/jpeg' },
+      { key: TROPICAL_HREF, skipped: 'screenshot-error' },
+    ])
+    const plugin = createAlfamartPlugin(storeBySlug(loadConfig(), 'alfamart')!)
+    const items = await Effect.runPromise(plugin.listItems(ctx))
+    expect(items).toHaveLength(3)
+    expect(ctx.warnings[0]).toContain('captured 1/3 item-card crops')
+    expect(ctx.warnings[0]).toContain('1 screenshot error(s)')
+    expect(ctx.warnings[0]).toContain(`on ${parsePromoCampaigns(listing)[0]}`)
+  })
+
+  it('drops an oversize crop at the plugin boundary too (defense in depth)', async () => {
+    const oversized = new Uint8Array(ITEM_EVIDENCE_MAX_BYTES + 1).fill(9)
+    const { ctx } = captureContext(() => [
+      { key: FILMA_HREF, bytes: oversized, contentType: 'image/jpeg' },
+    ])
+    const plugin = createAlfamartPlugin(storeBySlug(loadConfig(), 'alfamart')!)
+    const items = await Effect.runPromise(plugin.listItems(ctx))
+    expect(items.every((item) => item.evidence === undefined)).toBe(true)
+  })
+
+  it('counts items, not raw captures, so an unparsed card cannot mask a shortfall (thermos A2)', async () => {
+    // The capture selector `a[href^="/p/"]` is deliberately broader than the
+    // parse grammar `^/p/[a-z0-9-]+-\d+$`, so a captured-but-unparsed card is
+    // routine. Counting raw capture bytes let it stand in for a real item's
+    // missing crop and silenced the warning entirely.
+    const detail =
+      '<html><body>' +
+      '<a href="/p/mask-a-111"><p>Mask Product A</p><p>Rp 1.000</p></a>' +
+      '<a href="/p/mask-b"><p>Mask Product B</p></a>' +
+      '</body></html>'
+    const ctx = fullFetchContext({
+      runStartedAt: '2026-10-31T00:00:00Z',
+      fetchRendered: (url) => Effect.succeed(url === PROMO_LISTING_URL ? listing : detail),
+      captureCards: (url) =>
+        Effect.succeed({
+          html: url === PROMO_LISTING_URL ? listing : detail,
+          captureAttempted: url !== PROMO_LISTING_URL,
+          cards:
+            url === PROMO_LISTING_URL
+              ? []
+              : [
+                  // The only parsed item's own crop failed.
+                  { key: '/p/mask-a-111', skipped: 'screenshot-error' },
+                  // Captured, but parses to no item (no numeric id segment).
+                  { key: '/p/mask-b', bytes: new Uint8Array([1, 2, 3]) },
+                ],
+        }),
+    })
+    const plugin = createAlfamartPlugin(storeBySlug(loadConfig(), 'alfamart')!)
+    const items = await Effect.runPromise(plugin.listItems(ctx))
+    expect(items).toHaveLength(1)
+    expect(items[0]!.evidence).toBeUndefined()
+    // The shortfall must still be reported: 0 of 1 item got its crop.
+    expect(ctx.warnings[0]).toContain('captured 0/1 item-card crops')
+  })
+
+  it('surfaces a page-level capture failure as a warning, items unchanged', async () => {
+    const ctx = fullFetchContext({
+      runStartedAt: '2026-10-31T00:00:00Z',
+      fetchRendered: (url) => Effect.succeed(serveAlfamart(url)),
+      captureCards: (url) =>
+        Effect.succeed({
+          html: serveAlfamart(url),
+          cards: [],
+          captureAttempted: true,
+          // The note carries the CAUSE, not a label (thermos A5, PR #30).
+          captureNote: 'TimeoutError: locator.screenshot: Timeout 10000ms exceeded',
+        }),
+    })
+    const plugin = createAlfamartPlugin(storeBySlug(loadConfig(), 'alfamart')!)
+    const items = await Effect.runPromise(plugin.listItems(ctx))
+    expect(items).toHaveLength(3)
+    expect(items.every((item) => item.evidence === undefined)).toBe(true)
+    // ONE warning per page, naming the cause: the shortfall line would have to
+    // guess at it ("per-page cap or unreadable card" for a page whose capture
+    // threw), so it must not also fire.
+    expect(ctx.warnings.length).toBeGreaterThan(0)
+    expect(ctx.warnings.every((warning) => warning.includes('card capture failed'))).toBe(true)
+    expect(
+      ctx.warnings.every((warning) => warning.includes('TimeoutError: locator.screenshot'))
+    ).toBe(true)
+    expect(ctx.warnings.some((warning) => warning.includes('item-card crops'))).toBe(false)
   })
 })
 

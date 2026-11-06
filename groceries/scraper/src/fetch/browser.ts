@@ -17,6 +17,162 @@ import {
   type ChallengeKind as SharedChallengeKind,
 } from './challenge.js'
 
+// ---------------------------------------------------------------------------
+// Card capture (issue #29) — cropped item-card screenshots for catalogue
+// stores, taken while the card is in the live DOM. Bounds are constants, not
+// knobs: a crop is a thumbnail (~30 KB at q80), the per-page cap keeps one
+// campaign page bounded, and a crop past the byte cap is skipped — evidence
+// never fails a run.
+// ---------------------------------------------------------------------------
+
+/** The MIME type every card crop is encoded as (Playwright's jpeg screenshot). */
+export const CAPTURE_CONTENT_TYPE = 'image/jpeg'
+
+/** Per-crop byte cap (256 KB): a thumbnail, never a page image. */
+export const DEFAULT_CAPTURE_MAX_BYTES = 256 * 1024
+/** Per-page card cap (250): bounds one campaign page's capture cost. */
+export const DEFAULT_CAPTURE_MAX_CARDS = 250
+/** JPEG quality for a crop — readable card text at thumbnail size. */
+export const DEFAULT_CAPTURE_QUALITY = 80
+/**
+ * Wall-clock budget for ONE page's whole capture leg (thermos A4, PR #30):
+ * the per-card limits alone bounded nothing — 250 cards × the 15 s of
+ * scroll+screenshot below is 62 minutes for a single page, and a store visits
+ * up to `maxPages` of them. A page that runs out of budget stops cropping and
+ * its unreached items fall back to the page URL (the plugin's shortfall
+ * warning names it), which is today's evidence — never a failed run.
+ */
+export const DEFAULT_CAPTURE_BUDGET_MS = 120_000
+
+/** Per-card timeouts: a stuck card must not hold the page open. */
+const CAPTURE_SCROLL_TIMEOUT_MS = 5_000
+const CAPTURE_SCREENSHOT_TIMEOUT_MS = 10_000
+
+/**
+ * One card crop from the live DOM (issue #29). `key` is the caller-owned
+ * identifier the plugin maps back to its parsed item (a product href, a
+ * status id) — null when it could not be read. `skipped` names why a card
+ * yielded no bytes; the plugin surfaces the tally as a warning, never a
+ * failure, so that item falls back to the page URL.
+ */
+export interface CardCapture {
+  key: string | null
+  bytes?: Uint8Array
+  contentType?: string
+  skipped?: 'oversize' | 'screenshot-error'
+}
+
+/** What to crop and how tightly to bound it (issue #29). */
+export interface CardCaptureOptions {
+  /** CSS selector matching one card element each (a Playwright locator). */
+  selector: string
+  /**
+   * Descendant selector carrying the card key; default: the card element
+   * itself (Alfamart's card IS its product anchor).
+   */
+  keySelector?: string
+  /** Attribute the key is read from (default `href`). */
+  keyAttribute?: string
+  /** Hard cap on cards cropped from one page (default 250). */
+  maxCards?: number
+  /** Crops past this many bytes are skipped, never uploaded (default 256 KB). */
+  maxBytes?: number
+  /** JPEG quality 1-100 (default 80). */
+  quality?: number
+  /** Wall-clock budget for this page's whole capture leg (default 120 s). */
+  budgetMs?: number
+}
+
+/** The rendered DOM plus its card crops — one navigation, one live read. */
+export interface RenderedCards {
+  html: string
+  cards: CardCapture[]
+  /**
+   * True when the page SUPPORTED capture and the capture leg ran (whether or
+   * not it found cards). Plugins gate their shortfall warnings on this: a
+   * page with no capture support (a test fake, a non-browser path) has no
+   * crops to lose, and warning there would be noise, not an anomaly.
+   */
+  captureAttempted?: boolean
+  /**
+   * Why the capture leg produced nothing when the page could not be
+   * captured at all (the DOM read still stands — the cards were read, only
+   * the crops failed). Absent when capture was not requested, unsupported,
+   * or simply found no cards.
+   */
+  captureNote?: string
+}
+
+/**
+ * The card-capture loop's seam: the real launcher wraps Playwright locators,
+ * tests wrap a fake. `screenshot` already knows the encoding (JPEG at the
+ * configured quality) and returns the bytes; the loop owns the bounds and
+ * the per-card failure posture.
+ */
+export interface CardCaptureTarget {
+  count(): Promise<number>
+  /** Scroll card `index` into view before it is cropped (lazy images). */
+  scrollIntoView(index: number): Promise<void>
+  screenshot(index: number): Promise<Uint8Array>
+  key(index: number): Promise<string | null>
+}
+
+/**
+ * Crop each card, bounded (issue #29): at most `maxCards` cards per page, at
+ * most `maxBytes` per crop (`oversize` skip), and every per-card failure
+ * degrades that ONE card to a `screenshot-error` skip — capture must never
+ * fail the run, and the caller turns the tally into a warning. Read-only in
+ * effect: the page is scrolled, the DOM is untouched.
+ */
+export async function captureCardShots(
+  target: CardCaptureTarget,
+  options: {
+    maxCards: number
+    maxBytes: number
+    /** Wall-clock budget for the whole loop; unset = no time bound. */
+    budgetMs?: number
+    /** Clock seam so the budget is testable without waiting it out. */
+    now?: () => number
+  }
+): Promise<CardCapture[]> {
+  const cards: CardCapture[] = []
+  let count = 0
+  try {
+    count = await target.count()
+  } catch {
+    // An unreadable card count yields no crops at all — the plugin's
+    // shortfall warning reports the page, exactly like a per-card skip.
+    return cards
+  }
+  const bounded = Math.min(Math.max(0, count), options.maxCards)
+  const now = options.now ?? Date.now
+  const deadline = options.budgetMs === undefined ? Infinity : now() + options.budgetMs
+  for (let index = 0; index < bounded; index++) {
+    // Out of budget: stop reaching for cards instead of paying a per-card
+    // timeout for each one. The unreached cards are simply absent, so the
+    // plugin sees fewer crops than items and warns.
+    if (now() >= deadline) break
+    let key: string | null = null
+    try {
+      key = await target.key(index)
+    } catch {
+      key = null
+    }
+    try {
+      await target.scrollIntoView(index)
+      const bytes = await target.screenshot(index)
+      if (bytes.byteLength > options.maxBytes) {
+        cards.push({ key, skipped: 'oversize' })
+        continue
+      }
+      cards.push({ key, bytes, contentType: CAPTURE_CONTENT_TYPE })
+    } catch {
+      cards.push({ key, skipped: 'screenshot-error' })
+    }
+  }
+  return cards
+}
+
 /** One browser tab: navigate, wait for rendered anchors, read content. */
 export interface BrowserPage {
   goto(url: string, timeoutMs: number): Promise<void>
@@ -28,6 +184,13 @@ export interface BrowserPage {
    */
   waitFor(selector: string, timeoutMs: number): Promise<void>
   content(): Promise<string>
+  /**
+   * Crop this page's item cards (issue #29, OPTIONAL): a page implementation
+   * that cannot screenshot omits it, and the fetcher reports no crops — the
+   * plugin then keeps today's page-URL evidence. Rejections are recorded as
+   * a note by createBrowserFetcher, never as a failed fetch.
+   */
+  captureCards?(options: CardCaptureOptions): Promise<CardCapture[]>
   close(): Promise<void>
 }
 
@@ -160,6 +323,46 @@ export function playwrightLauncher(
             async content(): Promise<string> {
               return page.content()
             },
+            /**
+             * Cropped per-card screenshots (issue #29): Playwright's locator
+             * screenshot is the crop — scrollIntoViewIfNeeded first so lazy
+             * card images have painted, then JPEG bytes bounded by
+             * captureCardShots (the loop owns the caps and skips).
+             */
+            async captureCards(options: CardCaptureOptions): Promise<CardCapture[]> {
+              const subject = page.locator(options.selector)
+              const keyAttribute = options.keyAttribute ?? 'href'
+              const quality = options.quality ?? DEFAULT_CAPTURE_QUALITY
+              return captureCardShots(
+                {
+                  count: () => subject.count(),
+                  async scrollIntoView(index: number): Promise<void> {
+                    await subject
+                      .nth(index)
+                      .scrollIntoViewIfNeeded({ timeout: CAPTURE_SCROLL_TIMEOUT_MS })
+                  },
+                  async screenshot(index: number): Promise<Uint8Array> {
+                    const buffer = await subject.nth(index).screenshot({
+                      type: 'jpeg',
+                      quality,
+                      timeout: CAPTURE_SCREENSHOT_TIMEOUT_MS,
+                    })
+                    return new Uint8Array(buffer)
+                  },
+                  async key(index: number): Promise<string | null> {
+                    const carrier = options.keySelector
+                      ? subject.nth(index).locator(options.keySelector).first()
+                      : subject.nth(index)
+                    return carrier.getAttribute(keyAttribute)
+                  },
+                },
+                {
+                  maxCards: options.maxCards ?? DEFAULT_CAPTURE_MAX_CARDS,
+                  maxBytes: options.maxBytes ?? DEFAULT_CAPTURE_MAX_BYTES,
+                  budgetMs: options.budgetMs ?? DEFAULT_CAPTURE_BUDGET_MS,
+                }
+              )
+            },
             async close(): Promise<void> {
               await page.close()
             },
@@ -208,6 +411,19 @@ export interface BrowserFetcher {
    * existing wait stays strict.
    */
   fetchRendered(url: string, opts?: RenderedFetchOptions): Effect.Effect<string, FetchError>
+  /**
+   * Rendered-DOM fetch PLUS per-card crops taken from the same live page
+   * (issue #29): one navigation, so a catalogue page is visited exactly as
+   * often as before. The navigation, anchor waits and challenge verdicts are
+   * `fetchRendered`'s — only the capture leg is new, and it is best-effort:
+   * a page without capture support (test fakes, plain tiers) returns no
+   * cards, and a capture failure returns a `captureNote` instead of failing
+   * the fetch.
+   */
+  fetchRenderedCards(
+    url: string,
+    opts?: RenderedFetchOptions & { capture: CardCaptureOptions }
+  ): Effect.Effect<RenderedCards, FetchError>
   /** Closes the browser session if one was launched; never throws. */
   close(): Promise<void>
 }
@@ -239,11 +455,16 @@ export function createBrowserFetcher(
     return session
   }
 
-  const readRendered = (
+  const readPage = (
     url: string,
-    opts?: RenderedFetchOptions
-  ): Effect.Effect<string, FetchError> =>
-    Effect.gen(function* () {
+    opts?: RenderedFetchOptions & { capture?: CardCaptureOptions }
+  ): Effect.Effect<RenderedCards, FetchError> => {
+    // The tab created for THIS request: closed on every exit (success,
+    // retries exhausted, or the fatal challenge verdict) and only AFTER the
+    // capture leg below has used the live DOM. The session close at store end
+    // stays as the backstop.
+    let page: BrowserPage | undefined
+    return Effect.gen(function* () {
       const active = yield* Effect.tryPromise({
         try: () => ensureSession(),
         catch: (cause: unknown) =>
@@ -253,7 +474,7 @@ export function createBrowserFetcher(
             message: `Browser launch failed for ${store.slug}: ${String(cause)}`,
           }),
       })
-      const page = yield* Effect.tryPromise({
+      page = yield* Effect.tryPromise({
         try: () => active.newPage(),
         catch: (cause: unknown) =>
           new FetchTransport({
@@ -264,7 +485,7 @@ export function createBrowserFetcher(
       })
       const readContent = (): Effect.Effect<string, FetchTransport> =>
         Effect.tryPromise({
-          try: () => page.content(),
+          try: () => page!.content(),
           catch: (cause: unknown) =>
             new FetchTransport({
               url,
@@ -291,7 +512,7 @@ export function createBrowserFetcher(
       const html = yield* withRetries(
         Effect.gen(function* () {
           yield* Effect.tryPromise({
-            try: () => page.goto(url, timeoutMs),
+            try: () => page!.goto(url, timeoutMs),
             catch: (cause: unknown) =>
               new FetchTransport({
                 url,
@@ -302,7 +523,7 @@ export function createBrowserFetcher(
           const waitForSelector = opts?.waitForSelector
           if (waitForSelector) {
             const anchoredWait = Effect.tryPromise({
-              try: () => page.waitFor(waitForSelector, timeoutMs),
+              try: () => page!.waitFor(waitForSelector, timeoutMs),
               catch: (cause: unknown) =>
                 new FetchTransport({
                   url,
@@ -381,18 +602,70 @@ export function createBrowserFetcher(
             error instanceof BrowserTierRequired ||
             (error instanceof FetchHttpStatus && isPermanentClientStatus(error.status)),
         }
-      ).pipe(
-        // The tab's lifecycle is local to this request: close it whatever
-        // the outcome (success, retries exhausted, or the fatal challenge
-        // verdict) — the session close at store end stays as the backstop.
-        Effect.onExit(() => Effect.promise(() => page.close().catch(() => undefined)))
       )
-      return html
-    })
+      // Card capture (issue #29) is BEST-EFFORT and runs after the retried
+      // navigation+wait+challenge block, on this request's still-live page: the
+      // crops are evidence, so a capture failure must never fail an otherwise
+      // healthy fetch — it becomes a note and the plugin keeps today's page-URL
+      // evidence for that page. A page implementation without capture support
+      // (test fakes, a plain path) simply reports no cards.
+      const capture = opts?.capture
+      const captureFn = capture ? page.captureCards?.bind(page) : undefined
+      if (!capture || !captureFn) return { html, cards: [] as CardCapture[] }
+      const captured: {
+        cards: CardCapture[]
+        captureAttempted: boolean
+        captureNote?: string
+      } = yield* Effect.tryPromise({
+        try: async () => ({ cards: await captureFn(capture), captureAttempted: true }),
+        // The typed error carries the CAUSE, not a label (thermos A5, PR
+        // #30): captureNote is what the operator reads, and "card capture
+        // failed (card capture failed)" names nothing.
+        catch: (cause: unknown) =>
+          new FetchTransport({
+            url,
+            cause,
+            message: cause instanceof Error ? cause.message : String(cause),
+          }),
+      }).pipe(
+        Effect.catch((error) =>
+          Effect.sync(() => {
+            log(
+              `[browser ${url}] card capture failed — this page's items fall back to the ` +
+                `page URL: ${error.message}`
+            )
+            return {
+              cards: [] as CardCapture[],
+              captureAttempted: true,
+              captureNote: error.message,
+            }
+          })
+        )
+      )
+      return {
+        html,
+        cards: captured.cards,
+        captureAttempted: captured.captureAttempted,
+        ...(captured.captureNote === undefined ? {} : { captureNote: captured.captureNote }),
+      }
+    }).pipe(
+      Effect.onExit(() =>
+        Effect.promise(async () => {
+          await page?.close().catch(() => undefined)
+        })
+      )
+    )
+  }
+
+  const readRendered = (
+    url: string,
+    opts?: RenderedFetchOptions
+  ): Effect.Effect<string, FetchError> => readPage(url, opts).pipe(Effect.map((read) => read.html))
 
   return {
     fetchHtml: (url) => readRendered(url),
     fetchRendered: (url, opts) => readRendered(url, opts),
+    fetchRenderedCards: (url, opts) => readPage(url, opts),
     async close(): Promise<void> {
       try {
         await session?.close()
