@@ -20,9 +20,10 @@ import type { GeminiClient } from '../src/ocr/gemini.js'
 import type { EmbeddingClient } from '../src/match/embedding.js'
 import { md5Hash } from '../src/fetch/state.js'
 import { BROCHURE_UPLOAD_MAX_BYTES } from '../src/util/pdf.js'
-import type { IngestPayload, RunReport } from '@rumaq/contract'
+import type { IngestPayloadV2, RunReport } from '@rumaq/contract'
 import {
   emptyLotte,
+  fakeIngestReceipt,
   makeReportCapture,
   noSleep,
   ocrItems,
@@ -218,9 +219,15 @@ describe('runPipeline', () => {
     // Dry-run payload written, valid, and dated by scrapedAt.
     const payloadFile = path.join(stateDir, 'payload-2026-10-24T23-00-05-000Z.json')
     const payload = JSON.parse(await readFile(payloadFile, 'utf8'))
-    expect(payload.schemaVersion).toBe(1)
+    expect(payload.schemaVersion).toBe(2)
     expect(payload.items.length).toBe(entry.itemsExtracted)
     expect(payload.items[0]!.productKey).toBe('gula-pasir----1-kg')
+    // v2 raw fields + provenance (contract §4.2): source strings, page
+    // position, and the OCR model that actually read the page.
+    expect(payload.items[0]!.rawName).toBe('Gula Pasir')
+    expect(payload.items[0]!.rawUnit).toBe('1 kg')
+    expect(payload.items[0]!.page).toBe(1)
+    expect(payload.items[0]!.ocrModel).toBe('gemini-3.8-flash')
     expect(payload.items[0]!.validFrom).toBe('2026-10-22')
     // Issue #380: items carry the retailer campaign page alongside the R2
     // object URL in brochureUrl.
@@ -255,7 +262,7 @@ describe('runPipeline', () => {
 
     // …but the dry-run never consumed the outbox, so run 2's payload still
     // replays run 1's extracted items (nothing stranded, nothing re-OCR'd).
-    const payload2: IngestPayload = JSON.parse(
+    const payload2: IngestPayloadV2 = JSON.parse(
       await readFile(path.join(stateDir, 'payload-2026-11-05T23-00-05-000Z.json'), 'utf8')
     )
     expect(payload2.items.map((item) => item.productKey)).toContain('gula-pasir----1-kg')
@@ -352,12 +359,14 @@ describe('runPipeline', () => {
     // Run 2: pages unchanged (zero new OCR), ingest succeeds — the POST body
     // replays run 1's stranded items, then the outbox is retired. The fake
     // also serves the run-report endpoint the live pipeline now posts to.
-    const posted: IngestPayload[] = []
+    const posted: IngestPayloadV2[] = []
     const okPublish = async (url: string, init?: RequestInit) => {
       if (url.endsWith('/api/internal/ingest/prices')) {
         posted.push(JSON.parse(init!.body as string))
         return new Response(
-          JSON.stringify({ accepted: 1, productsCreated: 1, observationsUpserted: 1, skipped: 0 }),
+          JSON.stringify(
+            fakeIngestReceipt({ accepted: 1, productsCreated: 1, observationsUpserted: 1 })
+          ),
           { status: 200 }
         )
       }
@@ -566,7 +575,7 @@ describe('runPipeline', () => {
       },
     }
 
-    const posted: IngestPayload[] = []
+    const posted: IngestPayloadV2[] = []
     // The live pipeline also POSTs a run report through the same injectable
     // fetch — capture only price publishes so the outbox assertions below
     // count what they mean to count.
@@ -574,10 +583,7 @@ describe('runPipeline', () => {
       if (url.endsWith('/api/internal/ingest/prices')) {
         posted.push(JSON.parse(init!.body as string))
       }
-      return new Response(
-        JSON.stringify({ accepted: 0, productsCreated: 0, observationsUpserted: 0, skipped: 0 }),
-        { status: 200 }
-      )
+      return new Response(JSON.stringify(fakeIngestReceipt()), { status: 200 })
     }
 
     const failure = await Effect.runPromiseExit(
@@ -1019,7 +1025,7 @@ describe('runPipeline', () => {
       expect(lotte.error).toContain('LOTTE_PROXY_URL')
 
       // Superindo's snapshot still published (dry-run payload with its items).
-      const payload: IngestPayload = JSON.parse(
+      const payload: IngestPayloadV2 = JSON.parse(
         await readFile(path.join(stateDir, 'payload-2026-10-24T23-00-05-000Z.json'), 'utf8')
       )
       expect(payload.items.map((item) => item.productKey)).toContain('gula-pasir----1-kg')
@@ -1046,7 +1052,7 @@ describe('runPipeline', () => {
 
       // Superindo's snapshot still published (dry-run payload written with its
       // items) even though lotte's store run died…
-      const payload: IngestPayload = JSON.parse(
+      const payload: IngestPayloadV2 = JSON.parse(
         await readFile(path.join(stateDir, 'payload-2026-10-24T23-00-05-000Z.json'), 'utf8')
       )
       expect(payload.items.map((item) => item.productKey)).toContain('gula-pasir----1-kg')
@@ -1197,7 +1203,7 @@ describe('runPipeline', () => {
       expect(status.stage).toBe('done')
       expect(status.stores['superindo']!.modelsUsed).toEqual(['gemini-3.7-flash'])
       expect(status.stores['hypermart']!.modelsUsed).toEqual(['gemini-3.7-flash'])
-      const payload: IngestPayload = JSON.parse(
+      const payload: IngestPayloadV2 = JSON.parse(
         await readFile(path.join(stateDir, 'payload-2026-10-24T23-00-05-000Z.json'), 'utf8')
       )
       expect(payload.items.map((item) => item.storeSlug)).toContain('superindo')
@@ -1262,7 +1268,7 @@ describe('runPipeline', () => {
       // The headline #347 behavior: a daily-quota 429 no longer aborts —
       // the run exits 0 and the payload publishes.
       expect(status.stage).toBe('done')
-      const payload: IngestPayload = JSON.parse(
+      const payload: IngestPayloadV2 = JSON.parse(
         await readFile(path.join(stateDir, 'payload-2026-10-24T23-00-05-000Z.json'), 'utf8')
       )
       expect(payload.items.length).toBeGreaterThan(0)
@@ -1609,7 +1615,7 @@ describe('runPipeline', () => {
     expect(entry.itemsRejected).toBe(0)
     expect(entry.rejectedItems).toBeUndefined()
     // The publishable payload carries every item at its full DOM price.
-    const payload: IngestPayload = JSON.parse(
+    const payload: IngestPayloadV2 = JSON.parse(
       await readFile(path.join(stateDir, 'payload-2026-10-24T23-00-05-000Z.json'), 'utf8')
     )
     const astroItems = payload.items.filter((item) => item.storeSlug === 'astro')
@@ -1643,7 +1649,7 @@ describe('runPipeline', () => {
     const entry = status.stores['tip-top']!
     expect(entry.itemsExtracted).toBe(4)
     expect(entry.warnings).toBeUndefined()
-    const payload: IngestPayload = JSON.parse(
+    const payload: IngestPayloadV2 = JSON.parse(
       await readFile(path.join(stateDir, 'payload-2026-10-24T23-00-05-000Z.json'), 'utf8')
     )
     const tipTopItems = payload.items.filter((item) => item.storeSlug === 'tip-top')
@@ -1900,10 +1906,10 @@ it('runs the lotte flow through the Tier-2 browser ladder and cross-matches with
   expect(gula!.appearanceCount).toBe(2)
   expect(status.match).toMatchObject({ exact: 1, solo: 1 })
 
-  const payload: IngestPayload = JSON.parse(
+  const payload: IngestPayloadV2 = JSON.parse(
     await readFile(path.join(stateDir, 'payload-2026-10-24T23-00-05-000Z.json'), 'utf8')
   )
-  const gulaItems = payload.items.filter((item) => item.name === 'Gula Pasir')
+  const gulaItems = payload.items.filter((item) => item.rawName === 'Gula Pasir')
   expect(gulaItems).toHaveLength(2)
   expect(new Set(gulaItems.map((item) => item.productKey)).size).toBe(1)
   expect(gulaItems.map((item) => item.matchMethod).sort()).toEqual(['exact', 'solo'])
@@ -1946,7 +1952,7 @@ it('runs the astro catalog store end to end — no OCR, outbox like the brochure
   expect(astro.itemsExtracted).toBe(3) // duplicate + truncated object excluded
   expect(astro.itemsRejected).toBe(0)
 
-  const payload: IngestPayload = JSON.parse(
+  const payload: IngestPayloadV2 = JSON.parse(
     await readFile(path.join(stateDir, 'payload-2026-10-24T23-00-05-000Z.json'), 'utf8')
   )
   const astroItems = payload.items.filter((item) => item.storeSlug === 'astro')
@@ -1954,7 +1960,7 @@ it('runs the astro catalog store end to end — no OCR, outbox like the brochure
 
   // Post-discount price + parsed promo ("Diskon 8%" → discount_pct with the
   // effective unit price equal to the discounted listing price).
-  const beras = astroItems.find((item) => item.name === 'Beras Setra Ramos Astro Goods')!
+  const beras = astroItems.find((item) => item.rawName === 'Beras Setra Ramos Astro Goods')!
   expect(beras.productKey).toBe('beras-setra-ramos-astro-goods----5kg')
   expect(beras.price).toBe(70840)
   expect(beras.promoType).toBe('discount_pct')
@@ -1968,7 +1974,7 @@ it('runs the astro catalog store end to end — no OCR, outbox like the brochure
 
   // A tier promo stays label-only: conditional on buying N units, so it must
   // not claim an effective unit price.
-  const ayam = astroItems.find((item) => item.name === 'Dada Ayam Boneless Astro Farm')!
+  const ayam = astroItems.find((item) => item.rawName === 'Dada Ayam Boneless Astro Farm')!
   expect(ayam.price).toBe(30800)
   expect(ayam.promoType).toBeNull()
   expect(ayam.effectiveUnitPrice).toBeNull()
@@ -2078,7 +2084,7 @@ describe('brochure uploads (issue #293)', () => {
   /** Live-publish fetch capturing brochure PUTs, price payloads, and reports. */
   function makeUploadCapture() {
     const puts: Array<{ url: string; contentType: string | null; bytes: Uint8Array }> = []
-    const posted: IngestPayload[] = []
+    const posted: IngestPayloadV2[] = []
     const publishFetch = async (url: string, init?: RequestInit) => {
       if (url.includes('/api/internal/brochures/')) {
         puts.push({
@@ -2092,7 +2098,7 @@ describe('brochure uploads (issue #293)', () => {
         return new Response(JSON.stringify({ ok: true }), { status: 200 })
       }
       posted.push(JSON.parse(init!.body as string))
-      return new Response(JSON.stringify({ accepted: 1, skipped: 0 }), { status: 200 })
+      return new Response(JSON.stringify(fakeIngestReceipt({ accepted: 1 })), { status: 200 })
     }
     return { puts, posted, publishFetch }
   }
@@ -2176,7 +2182,7 @@ describe('brochure uploads (issue #293)', () => {
     expect(status.stores['superindo']!.brochuresUploaded).toBeUndefined()
     // The dry-run payload still carries the object URLs — construction is
     // independent of the transport.
-    const payload: IngestPayload = JSON.parse(
+    const payload: IngestPayloadV2 = JSON.parse(
       await readFile(path.join(stateDir, 'payload-2026-10-24T23-00-05-000Z.json'), 'utf8')
     )
     expect(payload.items[0]!.brochureUrl).toMatch(/^\/api\/brochures\/superindo\/20261024\//)
@@ -2428,7 +2434,7 @@ describe('shadow-OCR audit (issue #367)', () => {
       expect(reported[0]!.perStore['superindo']!.audit).toEqual(audit)
       // The payload carries the PRIMARY extraction only — the sanitized
       // originalPrice rides, the shadow's misread price never does.
-      const item = posted[0]!.items.find((entry) => entry.name === 'Gula Pasir')!
+      const item = posted[0]!.items.find((entry) => entry.rawName === 'Gula Pasir')!
       expect(item.price).toBe(17000)
       expect(item.originalPrice).toBe(25000)
     } finally {

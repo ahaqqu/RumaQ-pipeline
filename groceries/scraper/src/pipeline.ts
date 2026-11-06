@@ -84,6 +84,7 @@ import {
 } from './publish/brochures.js'
 import {
   REJECTED_ITEM_LIMITS,
+  type IngestReceiptProduct,
   type RejectedItem,
   type RunAudit,
   type RunReport,
@@ -158,6 +159,16 @@ export interface PipelineStatus {
     mode: 'dry-run' | 'published'
     accepted?: number
     skipped?: number
+    /**
+     * Contract v2 §5: the merged receipt's product map (`productKey` →
+     * backend `productId`) and the backend's canonical-index version after
+     * the write. Status.json only — the strict run-report schema's publish
+     * block carries no such fields (adding them needs a RumaQ-first contract
+     * change), so the admin report cannot show them yet; the local run state
+     * keeps them so an operator/script can.
+     */
+    products?: IngestReceiptProduct[]
+    indexVersion?: number
   }
   /**
    * Issue #409: per-stage wall-clock timing, so one status.json answers
@@ -428,6 +439,13 @@ function runBrochureFlow(input: BrochureFlowInput): Effect.Effect<ImageProducts[
   const { store, config, ocrChain, pages, options, scrapedAt, entry, audit, log, fetcher, clock } =
     input
   const { imagesDir, stateFile, compactDate } = input
+  // Contract v2 provenance (§4.2): the page's 1-based position in the
+  // store's discovered page list. Catalog sources have no page/OCR model and
+  // leave both null; a legacy outbox line replays as null (no backfill).
+  const pageByImageUrl = new Map<string, number>()
+  pages.forEach((page, index) => {
+    if (!pageByImageUrl.has(page.imageUrl)) pageByImageUrl.set(page.imageUrl, index + 1)
+  })
   const ocr: Ocr = createOcr({
     // The shared per-run chain state: rung advances made by this store are
     // visible to the next image and the next store automatically (quota is
@@ -525,6 +543,10 @@ function runBrochureFlow(input: BrochureFlowInput): Effect.Effect<ImageProducts[
           brochureUrl: objectUrl,
           sourceUrl: image.brochureUrl,
           imageFilename: image.filename,
+          page: pageByImageUrl.get(image.imageUrl) ?? null,
+          // The rung that just succeeded — the model that actually read this
+          // page (issue #347), not the configured chain head.
+          ocrModel: usedModel,
           rawItems,
         },
         scrapedAt
@@ -560,6 +582,8 @@ function runBrochureFlow(input: BrochureFlowInput): Effect.Effect<ImageProducts[
         // "open source page" link. Distinct from brochureObjectUrl (the R2
         // page image), which the payload's brochureUrl already carries.
         sourceUrl: image.brochureUrl,
+        page: pageByImageUrl.get(image.imageUrl) ?? null,
+        ocrModel: usedModel,
         products,
       })
 
@@ -652,6 +676,9 @@ function appendValidatedBatch(
     /** Issue #380: the retailer campaign/listing page, riding the outbox line. */
     sourceUrl: string | null
     imageFilename: string
+    /** Contract v2 provenance: source page position / OCR model actually used. */
+    page?: number | null
+    ocrModel?: string | null
     rawItems: RawOcrItem[]
   },
   scrapedAt: string
@@ -702,6 +729,10 @@ function appendValidatedBatch(
           storeSlug,
           brochureUrl: batch.brochureUrl,
           sourceUrl: batch.sourceUrl,
+          // Contract v2 provenance (§4.2) — replayed batches keep the source
+          // page position and OCR model; catalog/legacy batches carry null.
+          page: batch.page ?? null,
+          ocrModel: batch.ocrModel ?? null,
           products,
           scrapedAt,
         }) + '\n',
@@ -869,6 +900,10 @@ function runCatalogFlow(input: {
           brochureUrl: sourceUrl,
           sourceUrl,
           imageFilename: pageUrl,
+          // Catalog data never goes through OCR: no source page number and
+          // no model — the v2 provenance fields are explicitly null.
+          page: null,
+          ocrModel: null,
           rawItems: pageItems.map(catalogItemToRaw),
         },
         scrapedAt
@@ -1517,12 +1552,18 @@ export function runPipeline(
         mode: result.mode,
         accepted: result.response?.accepted,
         skipped: result.response?.skipped,
+        // Run result/state keeps the receipt's identity map and the backend's
+        // canonical-index version (§5). Undefined on a dry-run (no receipt).
+        products: result.response?.products,
+        indexVersion: result.response?.indexVersion,
       }
       runClock.stop('publish')
       log(
         result.mode === 'dry-run'
           ? `[publish] Dry-run — payload written to ${result.payloadFile}`
-          : `[publish] Accepted ${result.response?.accepted ?? 0} items`
+          : `[publish] Accepted ${result.response?.accepted ?? 0} items in ` +
+              `${result.chunks ?? 0} chunk(s); ${result.response?.products.length ?? 0} ` +
+              `product(s), index v${result.response?.indexVersion ?? '?'}`
       )
       // The outbox is consumed only by a real publish; a dry-run must leave
       // pending items in place for the next live run. A retire failure never
@@ -1672,7 +1713,17 @@ export function runPipeline(
             reviewItemsTruncated: reviewPairs.length > reviewItemPairs.length,
           }
         : null,
-      publish: status.publish ?? null,
+      // The strict run-report publish block carries only mode/accepted/
+      // skipped/error. The v2 receipt identity map and indexVersion stay in
+      // status.json (adding them to the report needs a RumaQ-first contract
+      // change, same rule as every report shape here).
+      publish: status.publish
+        ? {
+            mode: status.publish.mode,
+            accepted: status.publish.accepted,
+            skipped: status.publish.skipped,
+          }
+        : null,
       timing: status.timing,
       error: error ?? null,
     }

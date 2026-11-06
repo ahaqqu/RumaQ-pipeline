@@ -7,7 +7,12 @@
 import { Effect } from 'effect'
 import { parse } from 'valibot'
 
-import { runReportSchema, type IngestPayload, type RunReport } from '@rumaq/contract'
+import {
+  runReportSchema,
+  type IngestPayloadV2,
+  type IngestReceipt,
+  type RunReport,
+} from '@rumaq/contract'
 
 import type { EmbeddingClient } from '../../src/match/embedding.js'
 import type { GeminiClient } from '../../src/ocr/gemini.js'
@@ -80,10 +85,29 @@ export const ocrItems = [
   { name: 'B', brand: null, unit: null, price: 5000, promo: null, period: null }, // name_too_short
 ]
 
+/**
+ * A schema-valid v2 ingest receipt. Every fake ingest response must be a
+ * real receipt now: the producer validates it (§5) and refuses to trust a
+ * partial one, so a stub returning `{accepted, skipped}` would fail the run.
+ */
+export function fakeIngestReceipt(over: Partial<IngestReceipt> = {}): IngestReceipt {
+  return {
+    schemaVersion: 2,
+    scrapedAt: '2026-10-24T23:00:05Z',
+    indexVersion: 42,
+    accepted: 0,
+    skipped: 0,
+    productsCreated: 0,
+    observationsUpserted: 0,
+    products: [],
+    ...over,
+  }
+}
+
 /** Live-publish fetch capturing run reports and price payloads; all accepted. */
 export function makeReportCapture() {
   const reported: RunReport[] = []
-  const posted: IngestPayload[] = []
+  const posted: IngestPayloadV2[] = []
   return {
     reported,
     posted,
@@ -103,7 +127,7 @@ export function makeReportCapture() {
         return new Response(JSON.stringify({ ok: true }), { status: 200 })
       }
       posted.push(JSON.parse(init!.body as string))
-      return new Response(JSON.stringify({ accepted: 7, skipped: 0 }), { status: 200 })
+      return new Response(JSON.stringify(fakeIngestReceipt({ accepted: 7 })), { status: 200 })
     },
   }
 }

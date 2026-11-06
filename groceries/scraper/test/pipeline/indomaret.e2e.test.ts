@@ -12,11 +12,18 @@ import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vite-plus/test'
 import { Effect } from 'effect'
 
-import type { IngestPayload } from '@rumaq/contract'
+import type { IngestPayloadV2 } from '@rumaq/contract'
 
 import { runPipeline } from '../../src/pipeline.js'
 import type { GeminiClient } from '../../src/ocr/gemini.js'
-import { emptyLotte, noSleep, ocrItems, stubEmbedClient, stubVerifyClient } from './stubs.js'
+import {
+  emptyLotte,
+  fakeIngestReceipt,
+  noSleep,
+  ocrItems,
+  stubEmbedClient,
+  stubVerifyClient,
+} from './stubs.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
@@ -109,7 +116,7 @@ describe('indomaret render path E2E (issue #322)', () => {
     // Live-publish fetch capturing brochure PUTs (content type + object key)
     // and price payloads; run reports accepted silently.
     const puts: Array<{ url: string; contentType: string | null }> = []
-    const posted: IngestPayload[] = []
+    const posted: IngestPayloadV2[] = []
     const publishFetch = async (url: string, init?: RequestInit) => {
       if (url.includes('/api/internal/brochures/')) {
         puts.push({ url, contentType: new Headers(init?.headers).get('Content-Type') })
@@ -119,7 +126,7 @@ describe('indomaret render path E2E (issue #322)', () => {
         return new Response(JSON.stringify({ ok: true }), { status: 200 })
       }
       posted.push(JSON.parse(init!.body as string))
-      return new Response(JSON.stringify({ accepted: 7, skipped: 0 }), { status: 200 })
+      return new Response(JSON.stringify(fakeIngestReceipt({ accepted: 7 })), { status: 200 })
     }
 
     const status = await Effect.runPromise(

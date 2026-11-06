@@ -131,9 +131,13 @@ describe('RUMAQ_CATEGORY gate over the real pipeline (#373)', () => {
     expect(status.stage).toBe('done')
     expect(jev.calls).toEqual([])
 
+    // v2 carries the proposal pair explicitly: null means "no proposal" for
+    // both the off and shadow gates (the contract's nullish fields).
     const payload = capture.posted[0]!
-    expect(JSON.stringify(payload)).not.toContain('taxoVersion')
-    for (const item of payload.items) expect(item.category).toBeNull()
+    for (const item of payload.items) {
+      expect(item.category).toBeNull()
+      expect(item.taxoVersion).toBeNull()
+    }
 
     const report = capture.reported[0]!
     for (const store of Object.values(report.perStore)) {
@@ -149,9 +153,13 @@ describe('RUMAQ_CATEGORY gate over the real pipeline (#373)', () => {
     expect(jev.calls.sort()).toEqual(['Gula Pasir 1kg', 'Zing Zang Anyer'])
 
     // The published payload carries NO category: shadow is measurement only.
+    // v2 carries the proposal pair explicitly: null means "no proposal" for
+    // both the off and shadow gates (the contract's nullish fields).
     const payload = capture.posted[0]!
-    expect(JSON.stringify(payload)).not.toContain('taxoVersion')
-    for (const item of payload.items) expect(item.category).toBeNull()
+    for (const item of payload.items) {
+      expect(item.category).toBeNull()
+      expect(item.taxoVersion).toBeNull()
+    }
 
     // The run report carries the per-store metrics…
     const report = capture.reported[0]!
@@ -179,7 +187,7 @@ describe('RUMAQ_CATEGORY gate over the real pipeline (#373)', () => {
     expect(status.stage).toBe('done')
 
     const payload = capture.posted[0]!
-    const byName = Object.fromEntries(payload.items.map((item) => [item.name, item]))
+    const byName = Object.fromEntries(payload.items.map((item) => [item.rawName, item]))
     expect(byName['Gula Pasir 1kg']).toMatchObject({ category: 'teh-kopi', taxoVersion: 'v0.2' })
     expect(byName['Zing Zang Anyer']).toMatchObject({ category: 'lainnya', taxoVersion: 'v0.2' })
 

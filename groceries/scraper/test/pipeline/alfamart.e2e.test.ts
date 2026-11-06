@@ -13,12 +13,13 @@ import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vite-plus/test'
 import { Effect } from 'effect'
 
-import type { IngestPayload } from '@rumaq/contract'
+import type { IngestPayloadV2 } from '@rumaq/contract'
 
 import { runPipeline } from '../../src/pipeline.js'
 import type { GeminiClient } from '../../src/ocr/gemini.js'
 import { fakeBrowserLauncher, exitError } from '../helpers.js'
 import {
+  fakeIngestReceipt,
   makeReportCapture,
   noSleep,
   serveIndomaret,
@@ -61,13 +62,13 @@ describe('alfamart catalog E2E (issue #322)', () => {
         },
       },
     }
-    const posted: IngestPayload[] = []
+    const posted: IngestPayloadV2[] = []
     const publishFetch = async (url: string, init?: RequestInit) => {
       if (url.endsWith('/api/internal/ingest/runs')) {
         return new Response(JSON.stringify({ ok: true }), { status: 200 })
       }
       posted.push(JSON.parse(init!.body as string))
-      return new Response(JSON.stringify({ accepted: 3, skipped: 0 }), { status: 200 })
+      return new Response(JSON.stringify(fakeIngestReceipt({ accepted: 3 })), { status: 200 })
     }
 
     const status = await Effect.runPromise(
@@ -127,7 +128,7 @@ describe('alfamart catalog E2E (issue #322)', () => {
     // discount label parsed by the shared parsePromo, campaign deep link.
     const items = posted[0]!.items.filter((item) => item.storeSlug === 'alfamart')
     expect(items).toHaveLength(3)
-    const filma = items.find((item) => item.name === 'FILMA Minyak Goreng Pouch 2 L')!
+    const filma = items.find((item) => item.rawName === 'FILMA Minyak Goreng Pouch 2 L')!
     expect(filma.price).toBe(43700)
     expect(filma.promoType).toBe('discount_pct')
     expect(filma.promoLabel).toBe('Diskon 5%')
