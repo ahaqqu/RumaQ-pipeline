@@ -73,7 +73,18 @@ echo "==> Vendoring contract/ from ahaqqu/RumaQ@$SHA"
 # whole extraction succeeded.
 STAGE_DIR="$(mktemp -d "$ROOT_DIR/.sync-contract.XXXXXX")"
 STAGE_CONTRACT="$STAGE_DIR/contract"
-trap 'rm -rf "$STAGE_DIR"' EXIT
+OLD_CONTRACT="$STAGE_DIR/previous-contract"
+# An interrupt landing between the two renames of the swap below leaves
+# contract/ missing while the previous tree still sits in the staging dir:
+# put it back before the staging dir is removed.
+cleanup() {
+  if [ -e "$OLD_CONTRACT" ] && [ ! -e "$CONTRACT_DIR" ]; then
+    mv "$OLD_CONTRACT" "$CONTRACT_DIR" ||
+      printf 'sync-contract: could not restore contract/ from %s\n' "$OLD_CONTRACT" >&2
+  fi
+  rm -rf "$STAGE_DIR"
+}
+trap cleanup EXIT
 
 # Extract the whole contract/ tree with git archive — the same mechanism GitHub
 # uses for the source archive the CI gate compares against, so sync and gate
@@ -98,8 +109,8 @@ EOF
 
 # Swap the complete staged tree in. Moving the old tree aside first keeps the
 # failure window to two renames on the same filesystem; if the second rename
-# fails the old tree is restored instead of leaving contract/ missing.
-OLD_CONTRACT="$STAGE_DIR/previous-contract"
+# fails the old tree is restored (here and by the cleanup trap) instead of
+# leaving contract/ missing.
 if [ -e "$CONTRACT_DIR" ]; then
   mv "$CONTRACT_DIR" "$OLD_CONTRACT" ||
     die "could not move contract/ aside — contract/ untouched"
