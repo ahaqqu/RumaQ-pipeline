@@ -34,6 +34,15 @@ export const DEFAULT_CAPTURE_MAX_BYTES = 256 * 1024
 export const DEFAULT_CAPTURE_MAX_CARDS = 250
 /** JPEG quality for a crop — readable card text at thumbnail size. */
 export const DEFAULT_CAPTURE_QUALITY = 80
+/**
+ * Wall-clock budget for ONE page's whole capture leg (thermos A4, PR #30):
+ * the per-card limits alone bounded nothing — 250 cards × the 15 s of
+ * scroll+screenshot below is 62 minutes for a single page, and a store visits
+ * up to `maxPages` of them. A page that runs out of budget stops cropping and
+ * its unreached items fall back to the page URL (the plugin's shortfall
+ * warning names it), which is today's evidence — never a failed run.
+ */
+export const DEFAULT_CAPTURE_BUDGET_MS = 120_000
 
 /** Per-card timeouts: a stuck card must not hold the page open. */
 const CAPTURE_SCROLL_TIMEOUT_MS = 5_000
@@ -70,6 +79,8 @@ export interface CardCaptureOptions {
   maxBytes?: number
   /** JPEG quality 1-100 (default 80). */
   quality?: number
+  /** Wall-clock budget for this page's whole capture leg (default 120 s). */
+  budgetMs?: number
 }
 
 /** The rendered DOM plus its card crops — one navigation, one live read. */
@@ -115,7 +126,14 @@ export interface CardCaptureTarget {
  */
 export async function captureCardShots(
   target: CardCaptureTarget,
-  options: { maxCards: number; maxBytes: number }
+  options: {
+    maxCards: number
+    maxBytes: number
+    /** Wall-clock budget for the whole loop; unset = no time bound. */
+    budgetMs?: number
+    /** Clock seam so the budget is testable without waiting it out. */
+    now?: () => number
+  }
 ): Promise<CardCapture[]> {
   const cards: CardCapture[] = []
   let count = 0
@@ -127,7 +145,13 @@ export async function captureCardShots(
     return cards
   }
   const bounded = Math.min(Math.max(0, count), options.maxCards)
+  const now = options.now ?? Date.now
+  const deadline = options.budgetMs === undefined ? Infinity : now() + options.budgetMs
   for (let index = 0; index < bounded; index++) {
+    // Out of budget: stop reaching for cards instead of paying a per-card
+    // timeout for each one. The unreached cards are simply absent, so the
+    // plugin sees fewer crops than items and warns.
+    if (now() >= deadline) break
     let key: string | null = null
     try {
       key = await target.key(index)
@@ -335,6 +359,7 @@ export function playwrightLauncher(
                 {
                   maxCards: options.maxCards ?? DEFAULT_CAPTURE_MAX_CARDS,
                   maxBytes: options.maxBytes ?? DEFAULT_CAPTURE_MAX_BYTES,
+                  budgetMs: options.budgetMs ?? DEFAULT_CAPTURE_BUDGET_MS,
                 }
               )
             },

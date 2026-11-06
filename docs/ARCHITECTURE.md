@@ -150,10 +150,16 @@ Catalogue sources that render cards in a browser page (Alfamart, Hari-Hari)
 also capture each card as a bounded JPEG crop while the card is in the live
 DOM, on the same navigation that reads the page. A crop is uploaded once
 through the brochure endpoint under a deterministic per-item key
-(`item-<hash of page and product name>.jpg`) and becomes that item's
-`brochureUrl`; a card that cannot be captured keeps the campaign URL as its
-evidence. Catalogue sources with no page to screenshot keep today's URL-only
-evidence.
+(`item-<hash of page and the item's capture key>.jpg` — the capture key is the
+card's own identity, `/p/{slug}-{id}` or a status id, never the display name,
+which repeats) and becomes that item's `brochureUrl`; a card that cannot be
+captured keeps the campaign URL as its evidence. Catalogue sources with no
+page to screenshot keep today's URL-only evidence.
+
+Capture is bounded three ways: at most 250 crops per page, at most 256 KB per
+crop, and at most 120 s of wall clock per page. A page that hits a bound stops
+cropping and warns once for the page, and its unreached items fall back to the
+campaign URL — capture never fails a run or the page's price data.
 
 ## Fetch and access
 
@@ -230,9 +236,15 @@ evidence.
   the item staged for replay. Catalogue item crops ride the same endpoint and
   idempotent key, are uploaded once per item before the item is staged, and a
   failed crop upload is a warning that falls back to the campaign URL — never
-  a failed run. Because a crop is a current observation's evidence, the
+  a failed run. A dry run uploads nothing, so it stages no object URL either:
+  its items keep the campaign page, and a later live replay has no dangling
+  reference. Because a crop is a current observation's evidence, the
   backend's 365-day unreferenced-object grace keeps it; a review decided more
   than a year after its run may find the object gone.
+- A store's captured crops are held in memory from capture to upload, so the
+  resident set is bounded by the store's whole run (`maxPages × 250 × 256 KB`
+  worst case), not by one page — the per-page bounds above limit the work, not
+  the retained bytes.
 - Page images are pruned after a retention window to bound disk use on the
   VPS.
 

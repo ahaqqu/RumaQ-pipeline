@@ -543,6 +543,35 @@ describe('captureCardShots (issue #29)', () => {
     expect(atCap.every((card) => card.bytes !== undefined)).toBe(true)
   })
 
+  it('stops cropping when the page budget is spent (thermos A4)', async () => {
+    // The per-card timeouts bound one card; without a page budget 250 cards
+    // could burn 62 minutes on a single campaign page.
+    let clock = 0
+    const target = fakeTarget({
+      count: async () => 5,
+      bytes: async () => {
+        clock += 40_000 // each card eats 40 s of the fake clock
+        return new Uint8Array([1])
+      },
+    })
+    const cards = await captureCardShots(target, {
+      maxCards: 5,
+      maxBytes: 8,
+      budgetMs: 120_000,
+      now: () => clock,
+    })
+    // Deadline is checked BEFORE each card: 0 -> shot, 40 -> shot, 80 -> shot,
+    // 120 -> stop.
+    expect(cards).toHaveLength(3)
+    expect(target.scrolled).toEqual([0, 1, 2])
+    // No budget = no time bound (the pre-existing behaviour).
+    const unbounded = await captureCardShots(fakeTarget({ count: async () => 4 }), {
+      maxCards: 4,
+      maxBytes: 8,
+    })
+    expect(unbounded).toHaveLength(4)
+  })
+
   it('never crops past maxCards — the per-page cost bound', async () => {
     const target = fakeTarget({ count: async () => 300 })
     const cards = await captureCardShots(target, {

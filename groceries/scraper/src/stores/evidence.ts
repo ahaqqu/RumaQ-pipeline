@@ -6,6 +6,7 @@
 // policy and stays plugin-agnostic so alfamart and hari-hari behave the same.
 
 import {
+  DEFAULT_CAPTURE_BUDGET_MS,
   DEFAULT_CAPTURE_MAX_BYTES,
   DEFAULT_CAPTURE_MAX_CARDS,
   type CardCapture,
@@ -17,12 +18,15 @@ import type { ItemEvidence } from './types.js'
 export const ITEM_EVIDENCE_MAX_BYTES = DEFAULT_CAPTURE_MAX_BYTES
 /** The per-page card cap a plugin asks the browser tier for. */
 export const ITEM_EVIDENCE_MAX_CARDS = DEFAULT_CAPTURE_MAX_CARDS
+/** The per-page wall-clock budget a plugin asks the browser tier for. */
+export const ITEM_EVIDENCE_BUDGET_MS = DEFAULT_CAPTURE_BUDGET_MS
 
 /**
  * The capture spec a catalogue plugin hands `ctx.captureCards`. The bounds
  * are the plugin's own constants, never caller knobs: a page never crops more
- * than ITEM_EVIDENCE_MAX_CARDS cards and a crop never exceeds
- * ITEM_EVIDENCE_MAX_BYTES. `keySelector` is for cards whose identity lives on
+ * than ITEM_EVIDENCE_MAX_CARDS cards, a crop never exceeds
+ * ITEM_EVIDENCE_MAX_BYTES, and a page's whole capture leg never spends more
+ * than ITEM_EVIDENCE_BUDGET_MS of wall clock. `keySelector` is for cards whose identity lives on
  * a descendant anchor (Hari-Hari's tweet card); Alfamart's card IS the
  * product anchor.
  */
@@ -33,6 +37,7 @@ export function itemCardCapture(selector: string, keySelector?: string): CardCap
     keyAttribute: 'href',
     maxCards: ITEM_EVIDENCE_MAX_CARDS,
     maxBytes: ITEM_EVIDENCE_MAX_BYTES,
+    budgetMs: ITEM_EVIDENCE_BUDGET_MS,
   }
 }
 
@@ -127,7 +132,8 @@ function captureShortfallWarning(
   return (
     `${storeName}: captured ${captured}/${expected} item-card crops on ${pageUrl} — ` +
     `${oversize} oversize, ${failed} screenshot error(s), ${expected - captured} item(s) ` +
-    'without a crop (per-page cap or unreadable card); those items fall back to the page URL'
+    'without a crop (per-page cap, time budget, or unreadable card); those items ' +
+    'fall back to the page URL'
   )
 }
 
