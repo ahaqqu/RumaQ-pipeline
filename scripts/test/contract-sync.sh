@@ -35,15 +35,21 @@ VENDORED="$WORK/vendored"
 GATE="$WORK/gate"
 mkdir -p "$ARCHIVES" "$VENDORED"
 cp -a "$ROOT_DIR/contract/." "$VENDORED/"
+# The fake upstream must be the committed contract, not this checkout's install
+# state: bun's contract/node_modules would otherwise ride into every archive and
+# make the assertions depend on the linker's layout (a symlink today, real files
+# under a different bun version).
+rm -rf "$VENDORED/node_modules"
 rm -f "$VENDORED/CONTRACT_SOURCE_SHA"
 
 # make_archive <archive-name> <top-level-dir> <contract-source-dir>
+# The source dir is packed verbatim, so callers pass a tree that is already what
+# RumaQ would carry (no CONTRACT_SOURCE_SHA, no install artifacts).
 make_archive() {
   local name="$1" root="$2" src="$3" stage
   stage="$(mktemp -d "$WORK/stage.XXXXXX")"
   mkdir -p "$stage/$root/contract"
   cp -a "$src/." "$stage/$root/contract/"
-  rm -f "$stage/$root/contract/CONTRACT_SOURCE_SHA"
   tar -czf "$ARCHIVES/$name" -C "$stage" "$root"
   rm -rf "$stage"
 }
