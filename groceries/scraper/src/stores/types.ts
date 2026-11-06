@@ -135,6 +135,16 @@ export interface ItemEvidence {
   bytes: Uint8Array
   /** MIME type of the bytes — the upload's Content-Type (`image/jpeg` today). */
   contentType: string
+  /**
+   * The plugin's own identity for this card — the capture key the bytes were
+   * taken under (Alfamart's `/p/{slug}-{id}` pathname, Hari-Hari's status id).
+   * It is what the upload's object name is derived from (thermos A1, PR #30):
+   * a product NAME is not unique on a page, so two distinct products sharing a
+   * display name would otherwise overwrite each other's crop. Null when the
+   * capture carried no readable key — the pipeline then falls back to the
+   * product name, which is today's (colliding) behaviour.
+   */
+  key: string | null
 }
 
 /** Structured item from a catalog-style source — already OCR-free. */

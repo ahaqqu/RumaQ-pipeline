@@ -405,6 +405,9 @@ describe('alfamart plugin — item-card evidence (issue #29)', () => {
     expect(byName('FILMA Minyak Goreng Pouch 2 L').evidence).toEqual({
       bytes: filmaJpeg,
       contentType: 'image/jpeg',
+      // The capture key rides the evidence (thermos A1, PR #30): it is what
+      // the upload's object name is derived from, never the display name.
+      key: FILMA_HREF,
     })
     expect(byName('Tropical Minyak Goreng Kelapa Sawit Botol 2 L').evidence?.bytes).toEqual(
       tropicalJpeg

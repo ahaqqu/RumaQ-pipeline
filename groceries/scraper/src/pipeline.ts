@@ -88,6 +88,7 @@ import { postRunReport } from './publish/runs.js'
 import {
   brochureObjectUrl,
   itemEvidenceFilename,
+  itemEvidenceIdentity,
   uploadBrochure,
   type BrochureUploadOptions,
   type BrochureUploadTarget,
@@ -996,10 +997,16 @@ function uploadItemEvidence(input: {
       const target: BrochureUploadTarget = {
         storeSlug: store.slug,
         date: compactDate,
-        // Deterministic per-item key: the same page + name always resolves to
-        // the same object, so a re-run (or a duplicate promo on a second
-        // campaign page) re-PUTs rather than accumulating objects.
-        filename: itemEvidenceFilename(pageUrl, String(raw.name ?? '')),
+        // Deterministic per-item key: the same page + the item's own capture
+        // key always resolves to the same object, so a re-run (or a duplicate
+        // promo on a second campaign page) re-PUTs rather than accumulating
+        // objects. The identity is the card key, never the NAME (thermos A1,
+        // PR #30): names repeat on a page, so a name-keyed object let one
+        // product's crop overwrite another's.
+        filename: itemEvidenceFilename(
+          pageUrl,
+          itemEvidenceIdentity(evidence.key, String(raw.name ?? ''))
+        ),
         contentType: evidence.contentType,
       }
       // The upload span (issue #409): item crops are R2 PUTs like any page

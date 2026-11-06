@@ -402,7 +402,11 @@ describe('hari-hari plugin', () => {
     expect(result.items).toHaveLength(3)
     for (const item of result.items) {
       const id = /\/status\/(\d+)/.exec(item.pageUrl ?? '')![1]!
-      expect(item.evidence).toEqual({ bytes: cropFor(id), contentType: 'image/jpeg' })
+      expect(item.evidence).toEqual({
+        bytes: cropFor(id),
+        contentType: 'image/jpeg',
+        key: `/hariharips/status/${id}`,
+      })
     }
     // The 2 catalog-page tweets are OCR material — no item evidence involved.
     expect(result.pages).toHaveLength(6)

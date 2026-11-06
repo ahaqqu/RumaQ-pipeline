@@ -68,6 +68,10 @@ export function evidenceForCapture(
     return {
       bytes: capture.bytes,
       contentType: capture.contentType ?? 'image/jpeg',
+      // The card's own key travels with its bytes: the upload's object name is
+      // derived from it, so two products that share a display name still get
+      // their own crop (thermos A1, PR #30).
+      key,
     }
   }
   return null

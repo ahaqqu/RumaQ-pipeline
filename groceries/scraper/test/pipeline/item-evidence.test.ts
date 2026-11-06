@@ -165,8 +165,8 @@ describe('item-card evidence (issue #29)', () => {
     // Two PUTs — the third card's crop was skipped, so nothing was uploaded
     // for it. The per-item key is page+name hashed, under the compact scrape
     // date, JPEG (screenshots are encoded as jpeg/q80).
-    const filmaFile = itemEvidenceFilename(campaign, FILMA)
-    const tropicalFile = itemEvidenceFilename(campaign, TROPICAL)
+    const filmaFile = itemEvidenceFilename(campaign, FILMA_HREF)
+    const tropicalFile = itemEvidenceFilename(campaign, TROPICAL_HREF)
     expect(puts).toHaveLength(2)
     expect(puts.map((put) => put.url.split('/').at(-1)).sort()).toEqual(
       [filmaFile, tropicalFile].sort()
@@ -195,12 +195,73 @@ describe('item-card evidence (issue #29)', () => {
     expect(oatside.sourceUrl).toBe(campaign)
   })
 
+  it('keys each crop on its own card, not on the product name (thermos A1)', async () => {
+    // Two DISTINCT products (different /p/ hrefs, different prices) that
+    // render the same display name on one campaign page — a name-keyed object
+    // made the second card's crop overwrite the first, so both observations
+    // pointed at the survivor. The capture key is the identity.
+    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const campaign = 'https://alfagift.id/promo/Same-Name-Campaign'
+    const listing = `<html><body><a href="${campaign}">campaign</a></body></html>`
+    const detail =
+      '<html><body>' +
+      '<a href="/p/indomie-goreng-85g-111"><p>Indomie Mi Goreng</p><p>Rp 3.500</p></a>' +
+      '<a href="/p/indomie-goreng-129g-222"><p>Indomie Mi Goreng</p><p>Rp 4.900</p></a>' +
+      '</body></html>'
+    const crops: CardCapture[] = [
+      { key: '/p/indomie-goreng-85g-111', bytes: new Uint8Array([1, 1, 1]) },
+      { key: '/p/indomie-goreng-129g-222', bytes: new Uint8Array([2, 2, 2]) },
+    ]
+    const { puts, posted, publishFetch } = makeCapture()
+    const browser = fakeBrowserLauncher(
+      { '/promo/': detail, 'alfagift.id/promo': listing },
+      { cards: (url) => (url === campaign ? crops : []) }
+    )
+    await Effect.runPromise(
+      runPipeline({
+        launcher: browser.launcher,
+        embedClient: stubEmbedClient,
+        verifyClient: stubVerifyClient,
+        stateDir,
+        stores: ['alfamart'],
+        dryRun: false,
+        fetch: async () => new Response('<html><body></body></html>', { status: 200 }),
+        renderPdf: silentIndomaretRender,
+        ocrClient: noOcr,
+        publishFetch,
+        ingestUrl: 'https://api.example.com/api/internal/ingest/prices',
+        ingestSecret: 's3cret',
+        sleep: noSleep,
+        now: () => new Date('2026-11-01T23:00:05Z'),
+        log: () => {},
+      })
+    )
+
+    const items = posted[0]!.items.filter((item) => item.storeSlug === 'alfamart')
+    expect(items).toHaveLength(2)
+    expect(items.every((item) => item.rawName === 'Indomie Mi Goreng')).toBe(true)
+    // Two objects, two PUTs, and each item points at its OWN crop.
+    expect(puts).toHaveLength(2)
+    expect(new Set(items.map((item) => item.brochureUrl)).size).toBe(2)
+    const byPrice = (price: number) => items.find((item) => item.price === price)!
+    expect(byPrice(3500).brochureUrl).toBe(
+      `/api/brochures/alfamart/20261101/${itemEvidenceFilename(campaign, '/p/indomie-goreng-85g-111')}`
+    )
+    expect(byPrice(4900).brochureUrl).toBe(
+      `/api/brochures/alfamart/20261101/${itemEvidenceFilename(campaign, '/p/indomie-goreng-129g-222')}`
+    )
+    // The two objects carry their own card's bytes.
+    const bytesFor = (url: string) => puts.find((put) => put.url.endsWith(url.split('/').at(-1)!))!
+    expect([...bytesFor(byPrice(3500).brochureUrl!).bytes]).toEqual([1, 1, 1])
+    expect([...bytesFor(byPrice(4900).brochureUrl!).bytes]).toEqual([2, 2, 2])
+  })
+
   it('replays the stored evidence URLs without a second upload (crash before publish)', async () => {
     const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
     const { listing } = await fixtures()
     const campaign = parsePromoCampaigns(listing)[0]!
-    const filmaFile = itemEvidenceFilename(campaign, FILMA)
-    const tropicalFile = itemEvidenceFilename(campaign, TROPICAL)
+    const filmaFile = itemEvidenceFilename(campaign, FILMA_HREF)
+    const tropicalFile = itemEvidenceFilename(campaign, TROPICAL_HREF)
 
     // Run 1: the scrape (and its evidence uploads) succeeds, the ingest POST
     // fails — the outbox line is retained for replay.

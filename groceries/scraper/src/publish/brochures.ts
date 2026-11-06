@@ -68,15 +68,31 @@ export function brochureObjectUrl(target: BrochureUploadTarget): string {
 
 /**
  * The object name of one catalogue item's cropped card screenshot (issue
- * #29). Keyed on the page URL plus the product name, so the SAME item on a
- * re-run/replay resolves to the SAME object — the PUT is idempotent by
- * construction, and a replay never re-uploads. The generated charset
+ * #29). Keyed on the page URL plus the item's OWN identity — the capture key
+ * the plugin read off the card (Alfamart's `/p/{slug}-{id}`, Hari-Hari's
+ * status id) — so the SAME item on a re-run/replay resolves to the SAME
+ * object (the PUT is idempotent by construction, and a replay never
+ * re-uploads) while two distinct products are never conflated. The product
+ * name is deliberately NOT the identity (thermos A1, PR #30): names repeat on
+ * a page, so a name-keyed object let one product's crop overwrite another's
+ * and both observations pointed at the survivor. `identity` may be the
+ * `name:<raw name>` fallback for a capture that carried no readable key —
+ * namespaced so it can never collide with a real key. The generated charset
  * (`item-` + 16 lowercase hex + `.jpg`) is inside the backend's filename
  * pattern (`[A-Za-z0-9._()-]{1,200}`), so the key always parses.
  */
-export function itemEvidenceFilename(pageUrl: string, productName: string): string {
-  const digest = createHash('sha1').update(`${pageUrl}\n${productName}`).digest('hex')
+export function itemEvidenceFilename(pageUrl: string, identity: string): string {
+  const digest = createHash('sha1').update(`${pageUrl}\n${identity}`).digest('hex')
   return `item-${digest.slice(0, 16)}.jpg`
+}
+
+/**
+ * The identity an item's crop is keyed on (thermos A1, PR #30): the capture
+ * key when the plugin read one, else the raw product name under a `name:`
+ * namespace. Exported so the fallback is defined once, where the key is.
+ */
+export function itemEvidenceIdentity(evidenceKey: string | null, productName: string): string {
+  return evidenceKey !== null && evidenceKey.length > 0 ? evidenceKey : `name:${productName}`
 }
 
 /**
