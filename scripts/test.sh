@@ -20,8 +20,14 @@ case "$SUITE" in
     # box after the upload.
     exec bash "$ROOT_DIR/scripts/test/vps-deploy.sh" "$@"
     ;;
+  contract-sync)
+    # Offline tests for the vendored-contract sync and CI gate: fixtures are
+    # vendored byte-for-byte, deleted fixtures disappear, and both gate modes
+    # catch changed/removed/extra fixtures without touching GitHub.
+    exec bash "$ROOT_DIR/scripts/test/contract-sync.sh" "$@"
+    ;;
   *)
-    echo "Usage: $0 [unit [groceries-scraper]|deploy-artifact]"
+    echo "Usage: $0 [unit [groceries-scraper]|deploy-artifact|contract-sync]"
     exit 1
     ;;
 esac

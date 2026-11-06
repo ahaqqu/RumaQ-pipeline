@@ -90,8 +90,9 @@ optional category classifier.
 
 ```
 contract/           @rumaq/contract — vendored synced copy of the publish
-                    contract (public source in RumaQ, pinned by
-                    CONTRACT_SOURCE_SHA, CI-checked; never edit here)
+                    contract, schemas and shared fixtures (public source in
+                    RumaQ, pinned by CONTRACT_SOURCE_SHA, CI-checked against
+                    the pinned tree byte-for-byte; never edit here)
 groceries/scraper/  rumaq-scraper — the grocery price pipeline (moved
                     verbatim from RumaQ scraper/; Effect-TS, Bun, per-store
                     plugins: superindo, lotte-mart, hypermart, indomaret,
@@ -112,6 +113,7 @@ shared CI, shared scripts and the shared `contract/`.
 bun install
 ./scripts/test.sh unit groceries-scraper   # full pipeline test suite
 ./scripts/test.sh deploy-artifact          # artifact-invariant test
+./scripts/test.sh contract-sync            # vendored-contract sync/gate tests
 ./scripts/style.sh                         # vp check --fix
 ./scripts/style.sh --check                 # CI-style check
 ./scripts/deploy.sh groceries vps --dry-run # build + verify the artifact only
@@ -140,6 +142,9 @@ moves ahead of the vendored copy.
 ## Contract flow
 
 `contract/` is a vendored, pinned copy of RumaQ's public `contract/` workspace
-package. Contract changes are PR'd in RumaQ first, then synced here with
-`./scripts/sync-contract.sh <sha>` — a deliberate PR, never a floating
-upgrade.
+package — the whole tree, including `contract/fixtures/`. Contract changes are
+PR'd in RumaQ first, then synced here with `./scripts/sync-contract.sh <sha>` —
+a deliberate PR, never a floating upgrade. The pinned CI gate downloads the
+source archive at `CONTRACT_SOURCE_SHA` and compares every file (so a fixture
+deleted, added or edited by hand fails); the weekly drift job lists the
+added/removed/changed files against RumaQ main.

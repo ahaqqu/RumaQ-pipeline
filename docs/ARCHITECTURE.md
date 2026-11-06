@@ -208,8 +208,10 @@ vision path.
   repository, not here.
 - CI gates style, tests, artifact invariants, dependency audit and contract
   sync. Main-branch pushes that touch the pipeline's world deploy to the VPS.
-- The publish contract is synced deliberately at a pinned revision; drift from
-  RumaQ is reported rather than silently picked up.
+- The publish contract is synced deliberately at a pinned revision; the gate
+  compares the whole vendored tree (schemas and shared fixtures) with the
+  pinned source, and drift from RumaQ is reported rather than silently picked
+  up.
 
 ## Security and privacy
 
