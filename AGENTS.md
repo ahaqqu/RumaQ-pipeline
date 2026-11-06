@@ -12,4 +12,5 @@
 - Never commit and push directly to main branch, always use PR, except explicitly asked.
 - When creating new shell scripts, add them to `.gitattributes` with `mode=755` — otherwise CI will fail with `Permission denied`.
 - Before creating a PR, follow the `pr-creation` skill in the RumaQ repo (`.agents/skills/`).
+- When a work unit is orchestrated by the manager, follow `/home/ahaqqu/Projects/RumaQ/.agents/skills/manager/SKILL.md` ([ahaqqu/RumaQ manager skill](https://github.com/ahaqqu/RumaQ/blob/main/.agents/skills/manager/SKILL.md)); this file wins on repo-specific rules.
 - Follow `docs/BACKEND_CONVENTIONS.md` in the RumaQ repo for backend coding conventions; this repo has no frontend.
