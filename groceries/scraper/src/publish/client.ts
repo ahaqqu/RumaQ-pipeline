@@ -212,7 +212,7 @@ export function mergeIngestReceipts(
       if (product.status === 'created') existing.status = 'created'
     }
   }
-  return {
+  const merged: IngestReceipt = {
     schemaVersion: 2,
     scrapedAt,
     indexVersion,
@@ -222,6 +222,14 @@ export function mergeIngestReceipts(
     observationsUpserted,
     products: [...products.values()],
   }
+  // The merge is arithmetic over already-validated receipts, but the run
+  // trusts this single object for the report/state: validate it once at the
+  // boundary so a future merge bug is caught here, not by the admin monitor.
+  const checked = safeParse(ingestReceiptSchema, merged)
+  if (!checked.success) {
+    throw new Error(`merged ingest receipt is invalid: ${issueText(checked.issues)}`)
+  }
+  return checked.output
 }
 
 /** Render schema issues from either the contract helper or valibot itself. */
