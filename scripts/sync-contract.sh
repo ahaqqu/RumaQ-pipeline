@@ -74,30 +74,15 @@ echo "==> Vendoring contract/ from ahaqqu/RumaQ@$SHA"
 STAGE_DIR="$(mktemp -d "$ROOT_DIR/.sync-contract.XXXXXX")"
 STAGE_CONTRACT="$STAGE_DIR/contract"
 trap 'rm -rf "$STAGE_DIR"' EXIT
-mkdir -p "$STAGE_CONTRACT"
 
-# Every file at the pinned commit under contract/, NUL-separated so an unusual
-# filename cannot split an entry. -r means files only (a bare tree entry such
-# as contract/fixtures would otherwise be read as a blob).
-PATHS=()
-while IFS= read -r -d '' path; do
-  PATHS+=("$path")
-done < <(git -C "$ROOT_DIR" ls-tree -r --name-only -z "$SHA" -- contract/)
-(( ${#PATHS[@]} > 0 )) ||
+# Extract the whole contract/ tree with git archive — the same mechanism GitHub
+# uses for the source archive the CI gate compares against, so sync and gate
+# derive the tree by one rule. Tree paths are relative to contract/ by
+# construction, so no extraction can land outside the staging dir.
+git -C "$ROOT_DIR" archive --format=tar "$SHA" contract | tar -x -C "$STAGE_DIR" ||
+  die "could not extract contract/ from ahaqqu/RumaQ@$SHA — contract/ untouched"
+[ -d "$STAGE_CONTRACT" ] ||
   die "ahaqqu/RumaQ@$SHA has no contract/ tree — contract/ untouched"
-
-for path in "${PATHS[@]}"; do
-  [[ $path == contract/* ]] || die "unexpected path '$path' under contract/ — contract/ untouched"
-  rel="${path#contract/}"
-  # Defense in depth: git normalises tree paths, so '..' or an absolute path
-  # here would mean the object stream is not what ls-tree reports.
-  case "/$rel/" in
-    */../* | */./*) die "refusing suspicious path '$path' — contract/ untouched" ;;
-  esac
-  mkdir -p "$STAGE_CONTRACT/$(dirname "$rel")"
-  git -C "$ROOT_DIR" cat-file blob "$SHA:$path" > "$STAGE_CONTRACT/$rel" ||
-    die "could not extract $path from ahaqqu/RumaQ@$SHA — contract/ untouched"
-done
 
 for f in "${REQUIRED_FILES[@]}"; do
   [[ -s "$STAGE_CONTRACT/$f" ]] ||
