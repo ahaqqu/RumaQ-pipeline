@@ -47,7 +47,7 @@ import {
   captureKeyPath,
   captureNoteWarning,
   captureShortfallWarning,
-  evidenceForCapture,
+  indexCaptures,
   itemCardCapture,
 } from './evidence.js'
 import type { CatalogItem, CatalogStorePlugin, FetchContext } from './types.js'
@@ -284,8 +284,8 @@ export function createAlfamartPlugin(config: StoreConfig): CatalogStorePlugin {
                 }),
                 cards: [] as CardCapture[],
               }
-          const cards = parseProductCards(visit.html)
-          if (cards.length === 0) {
+          const parsed = parseProductCards(visit.html)
+          if (parsed.length === 0) {
             // Not a churn verdict on its own — and genuinely reachable since
             // issue #360: teaser/event campaigns (e.g. /promo/UCOllect, whose
             // gateway call is literally `v2/products/promotions/undefined`)
@@ -302,7 +302,17 @@ export function createAlfamartPlugin(config: StoreConfig): CatalogStorePlugin {
             )
             continue
           }
-          for (const card of cards) {
+          // One index for the page (thermos B1, PR #30): resolving a card key
+          // to its crop is a map lookup, not a fresh URL parse per item.
+          const evidenceByPath = indexCaptures(visit.cards, (key) =>
+            captureKeyPath(key, campaignUrl)
+          )
+          // This page's items, kept so the shortfall is measured against the
+          // items the page contributed (a product already claimed by an
+          // earlier campaign is skipped by the dedupe and is not this page's
+          // shortfall).
+          const pageItems: CatalogItem[] = []
+          for (const card of parsed) {
             // Within-run dedupe key: the product href (astro's product_id
             // has no DOM equivalent; campaigns overlap on shared promos).
             if (seenHrefs.has(card.productHref)) continue
@@ -311,11 +321,10 @@ export function createAlfamartPlugin(config: StoreConfig): CatalogStorePlugin {
             // The card's crop, keyed by the same /p/ pathname the parse
             // resolved — a skipped or oversize crop leaves no evidence, and
             // the item keeps today's campaign-URL evidence.
-            const evidence = evidenceForCapture(
-              visit.cards,
-              (key) => captureKeyPath(key, campaignUrl) === card.productHref
-            )
-            items.push(evidence ? { ...item, evidence } : item)
+            const evidence = evidenceByPath.get(card.productHref) ?? null
+            const withEvidence = evidence ? { ...item, evidence } : item
+            pageItems.push(withEvidence)
+            items.push(withEvidence)
           }
           // A shortfall is a warning, never a failure (issue #29): the run
           // keeps publishing, and the affected items fall back to the page
@@ -326,8 +335,8 @@ export function createAlfamartPlugin(config: StoreConfig): CatalogStorePlugin {
             const shortfall = captureShortfallWarning(
               'Alfamart',
               campaignUrl,
-              visit.cards,
-              cards.length
+              pageItems,
+              visit.cards
             )
             if (shortfall) ctx.warn(shortfall)
             const captureNote = captureNoteWarning('Alfamart', campaignUrl, visit.captureNote)

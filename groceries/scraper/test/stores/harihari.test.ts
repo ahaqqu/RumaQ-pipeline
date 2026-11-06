@@ -428,8 +428,13 @@ describe('hari-hari plugin', () => {
     const result = await Effect.runPromise(plugin.listHybrid(context))
     expect(result.items).toHaveLength(3)
     expect(result.items.filter((item) => item.evidence)).toHaveLength(1)
+    // The shared shortfall definition (thermos A2/B2, PR #30): the same
+    // sentence and the same "items with evidence" measure as Alfamart.
     expect(
-      context.warnings.some((warning) => warning.includes('captured 1/3 price-tweet card crops'))
+      context.warnings.some((warning) => warning.includes('captured 1/3 item-card crops'))
     ).toBe(true)
+    expect(context.warnings.some((warning) => warning.includes('2 item(s) without a crop'))).toBe(
+      true
+    )
   })
 })

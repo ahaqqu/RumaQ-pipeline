@@ -449,6 +449,42 @@ describe('alfamart plugin — item-card evidence (issue #29)', () => {
     expect(items.every((item) => item.evidence === undefined)).toBe(true)
   })
 
+  it('counts items, not raw captures, so an unparsed card cannot mask a shortfall (thermos A2)', async () => {
+    // The capture selector `a[href^="/p/"]` is deliberately broader than the
+    // parse grammar `^/p/[a-z0-9-]+-\d+$`, so a captured-but-unparsed card is
+    // routine. Counting raw capture bytes let it stand in for a real item's
+    // missing crop and silenced the warning entirely.
+    const detail =
+      '<html><body>' +
+      '<a href="/p/mask-a-111"><p>Mask Product A</p><p>Rp 1.000</p></a>' +
+      '<a href="/p/mask-b"><p>Mask Product B</p></a>' +
+      '</body></html>'
+    const ctx = fullFetchContext({
+      runStartedAt: '2026-10-31T00:00:00Z',
+      fetchRendered: (url) => Effect.succeed(url === PROMO_LISTING_URL ? listing : detail),
+      captureCards: (url) =>
+        Effect.succeed({
+          html: url === PROMO_LISTING_URL ? listing : detail,
+          captureAttempted: url !== PROMO_LISTING_URL,
+          cards:
+            url === PROMO_LISTING_URL
+              ? []
+              : [
+                  // The only parsed item's own crop failed.
+                  { key: '/p/mask-a-111', skipped: 'screenshot-error' },
+                  // Captured, but parses to no item (no numeric id segment).
+                  { key: '/p/mask-b', bytes: new Uint8Array([1, 2, 3]) },
+                ],
+        }),
+    })
+    const plugin = createAlfamartPlugin(storeBySlug(loadConfig(), 'alfamart')!)
+    const items = await Effect.runPromise(plugin.listItems(ctx))
+    expect(items).toHaveLength(1)
+    expect(items[0]!.evidence).toBeUndefined()
+    // The shortfall must still be reported: 0 of 1 item got its crop.
+    expect(ctx.warnings[0]).toContain('captured 0/1 item-card crops')
+  })
+
   it('surfaces a page-level capture failure as a warning, items unchanged', async () => {
     const ctx = fullFetchContext({
       runStartedAt: '2026-10-31T00:00:00Z',

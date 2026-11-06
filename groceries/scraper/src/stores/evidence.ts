@@ -51,60 +51,82 @@ export function captureKeyPath(key: string, base: string): string | null {
 }
 
 /**
- * The evidence for one parsed item, found among its page's captures: the
- * first capture whose key matches and whose bytes are within the byte cap.
- * A skipped, keyless, or oversize capture yields null — the item then falls
- * back to the page URL, never to a partial upload.
+ * One page's captures indexed by the identity each key resolves to — the one
+ * implementation of "which crop belongs to which parsed item". Each caller
+ * supplies the resolver that fits its own key shape (Alfamart resolves the
+ * `/p/` pathname of an href, Hari-Hari the status id inside a tweet link), so
+ * the scan, the byte cap and the first-wins rule exist once instead of per
+ * plugin.
+ *
+ * A capture is indexed only when it carries bytes within the byte cap, a
+ * readable key, and an identity the resolver recognises. Skipped (oversize,
+ * screenshot-error) and keyless captures leave their item unindexed, so the
+ * item falls back to the page URL — never to a partial upload. First capture
+ * for an identity wins (the live page ships some cards more than once).
  */
-export function evidenceForCapture(
+export function indexCaptures<K>(
   captures: readonly CardCapture[] | undefined,
-  matches: (key: string) => boolean
-): ItemEvidence | null {
+  resolve: (key: string) => K | null
+): Map<K, ItemEvidence> {
+  const index = new Map<K, ItemEvidence>()
   for (const capture of captures ?? []) {
     const key = capture.key
     if (key === null || !capture.bytes || capture.bytes.byteLength === 0) continue
-    if (!matches(key)) continue
+    // Defense in depth: the capture loop already skips an oversize crop, and
+    // the upload boundary refuses one — a plugin never hands the pipeline
+    // bytes it would have to refuse.
     if (capture.bytes.byteLength > ITEM_EVIDENCE_MAX_BYTES) continue
-    return {
+    const identity = resolve(key)
+    if (identity === null || index.has(identity)) continue
+    index.set(identity, {
       bytes: capture.bytes,
       contentType: capture.contentType ?? 'image/jpeg',
       // The card's own key travels with its bytes: the upload's object name is
       // derived from it, so two products that share a display name still get
       // their own crop (thermos A1, PR #30).
       key,
-    }
+    })
   }
-  return null
+  return index
+}
+
+/**
+ * How many of a page's parsed items actually carry a crop. This is the honest
+ * "captured" measure (thermos A2, PR #30): counting raw capture bytes let a
+ * card that never mapped to an item mask the shortfall of one that did, and a
+ * capture can map to nothing at all — the capture selector is deliberately
+ * broader than the parse grammar (`a[href^="/p/"]` also matches a `/p/` link
+ * with no numeric id).
+ */
+export function capturedItemCount(items: readonly { evidence?: ItemEvidence | null }[]): number {
+  return items.filter((item) => item.evidence).length
 }
 
 /**
  * The one-line shortfall warning for a page's captures, or null when every
- * expected card produced a crop. `expected` is how many items the parse
- * produced; `pageUrl` names the page an operator must look at. Bounded and
- * deterministic: the reasons are tallied, never listed per card.
+ * parsed item got a crop. `pageUrl` names the page an operator must look at.
+ * Bounded and deterministic: the reasons are tallied from the capture side,
+ * never listed per card, and the item count is the item side's truth — the
+ * two can differ, and the wording says so rather than reconciling them into a
+ * number that means nothing.
  */
 export function captureShortfallWarning(
   storeName: string,
   pageUrl: string,
-  captures: readonly CardCapture[] | undefined,
-  expected: number
+  items: readonly { evidence?: ItemEvidence | null }[],
+  captures: readonly CardCapture[] | undefined
 ): string | null {
-  if (expected <= 0) return null
-  const cards = captures ?? []
-  const captured = cards.filter(
-    (card) => card.bytes !== undefined && card.bytes.byteLength <= ITEM_EVIDENCE_MAX_BYTES
-  ).length
+  const expected = items.length
+  if (expected === 0) return null
+  const captured = capturedItemCount(items)
   if (captured >= expected) return null
+  const cards = captures ?? []
   const oversize = cards.filter((card) => card.skipped === 'oversize').length
   const failed = cards.filter((card) => card.skipped === 'screenshot-error').length
-  // Cards the capture never reached (the per-page cap, a keyless card) show
-  // up only in the difference — name that honestly instead of inventing a
-  // reason.
-  const unreached = Math.max(0, expected - captured - oversize - failed)
   return (
     `${storeName}: captured ${captured}/${expected} item-card crops on ${pageUrl} — ` +
-    `${oversize} oversize, ${failed} screenshot error(s), ${unreached} not captured ` +
-    '(per-page cap or unreadable card); those items fall back to the page URL'
+    `${oversize} oversize, ${failed} screenshot error(s), ${expected - captured} item(s) ` +
+    'without a crop (per-page cap or unreadable card); those items fall back to the page URL'
   )
 }
 

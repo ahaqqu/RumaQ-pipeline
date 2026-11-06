@@ -46,7 +46,12 @@ import { parseIdrValue } from '../ocr/parse.js'
 import type { StoreConfig } from '../config.js'
 import type { CardCapture, RenderedCards } from '../fetch/browser.js'
 import type { FetchError } from '../fetch/errors.js'
-import { captureNoteWarning, evidenceForCapture, itemCardCapture } from './evidence.js'
+import {
+  captureNoteWarning,
+  captureShortfallWarning,
+  indexCaptures,
+  itemCardCapture,
+} from './evidence.js'
 import type {
   BrochurePage,
   CatalogItem,
@@ -280,6 +285,9 @@ export function createHariHariPlugin(config: StoreConfig): HybridStorePlugin {
           const captureNote = captureNoteWarning('Hari-Hari', PROFILE_URL, profile.captureNote)
           if (captureNote) ctx.warn(captureNote)
         }
+        // One index for the profile page (thermos B1, PR #30): a price tweet's
+        // crop is a status-id lookup, not a scan of every card per tweet.
+        const evidenceByStatus = indexCaptures(profile.cards, statusIdFromHref)
         const ids = parseStatusIds(profile.html)
         if (ids.length === 0) {
           ctx.warn(
@@ -355,10 +363,7 @@ export function createHariHariPlugin(config: StoreConfig): HybridStorePlugin {
             // the card's link carries. The guest page ships each tweet a few
             // times in its DOM copies — evidenceForCapture takes the first,
             // so the duplicates are harmless.
-            const evidence = evidenceForCapture(
-              profile.cards,
-              (key) => statusIdFromHref(key) === id
-            )
+            const evidence = evidenceByStatus.get(id) ?? null
             items.push(evidence ? { ...item, evidence } : item)
             continue
           }
@@ -375,16 +380,13 @@ export function createHariHariPlugin(config: StoreConfig): HybridStorePlugin {
           }
         }
         // Issue #29: one line naming the tweets whose card crop is missing —
-        // a warning only when the capture actually RAN (a page without
-        // capture support has no screenshots to lose), never a store failure.
-        if (profile.captureAttempted && items.length > 0) {
-          const captured = items.filter((item) => item.evidence).length
-          if (captured < items.length) {
-            ctx.warn(
-              `Hari-Hari: captured ${captured}/${items.length} price-tweet card crops from ` +
-                'the profile page — the rest fall back to the tweet link'
-            )
-          }
+        // the shared shortfall definition (thermos A2/B2, PR #30), so both
+        // catalogue plugins mean the same thing by "captured". A warning only
+        // when the capture actually RAN (a page without capture support has no
+        // screenshots to lose), never a store failure.
+        if (profile.captureAttempted) {
+          const shortfall = captureShortfallWarning('Hari-Hari', PROFILE_URL, items, profile.cards)
+          if (shortfall) ctx.warn(shortfall)
         }
         // Review A4: the OCR-page budget is an enforced invariant, like
         // every other store's cap — the newest tweets queue first (window
