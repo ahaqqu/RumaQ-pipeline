@@ -9,8 +9,8 @@ import { validateProduct, type RawOcrItem, type ValidatedProduct } from '../../s
 import {
   assertPayloadValid,
   buildPayload,
-  ingestItemSchema,
-  ingestPayloadSchema,
+  ingestItemV2Schema,
+  ingestPayloadV2Schema,
   makeProductKey,
   parsePeriod,
 } from '../../src/publish/payload.js'
@@ -98,10 +98,18 @@ describe('buildPayload', () => {
       ],
       scrapedAt: '2026-10-24T23:00:05Z',
     })
-    expect(() => v.parse(ingestPayloadSchema, payload)).not.toThrow()
+    expect(v.safeParse(ingestPayloadV2Schema, payload).success).toBe(true)
     expect(payload.items).toHaveLength(1)
     const item = payload.items[0]!
     expect(item.productKey).toBe('minyak-goreng-bimoli--bimoli--1-l')
+    // v2 raw fields: the source strings ride verbatim; the v1 name/brand/unit
+    // keys are gone (clean break — strictObject would reject them).
+    expect(item.rawName).toBe('Minyak Goreng Bimoli')
+    expect(item.rawBrand).toBe('Bimoli')
+    expect(item.rawUnit).toBe('1 L')
+    expect(item).not.toHaveProperty('name')
+    expect(item).not.toHaveProperty('brand')
+    expect(item).not.toHaveProperty('unit')
     expect(item.price).toBe(21500)
     expect(item.promoLabel).toBe('Diskon 15%; MAX 2')
     expect(item.validFrom).toBe('2026-10-22')
@@ -157,7 +165,7 @@ describe('buildPayload', () => {
     })
     expect(payload.items).toEqual([])
     expect(payload.stores).toEqual([])
-    expect(() => v.parse(ingestPayloadSchema, payload)).not.toThrow()
+    expect(v.safeParse(ingestPayloadV2Schema, payload).success).toBe(true)
   })
 
   it('assertPayloadValid passes what buildPayload produced', () => {
@@ -177,14 +185,14 @@ describe('buildPayload', () => {
     })
     expect(() =>
       assertPayloadValid({ ...payload, items: [{ ...payload.items[0]!, price: -1 }] })
-    ).toThrow(/failed schema validation/)
+    ).toThrow(/failed validation/)
     // Out-of-range confidence — still a number, so the type system is silent.
     expect(() =>
       assertPayloadValid({
         ...payload,
         items: [{ ...payload.items[0]!, matchConfidence: 1.5 }],
       })
-    ).toThrow(/failed schema validation/)
+    ).toThrow(/failed validation/)
   })
 })
 
@@ -251,19 +259,19 @@ describe('buildPayload — unit normalization (issue #368 phase A)', () => {
     const payload = build([
       { name: 'Beras Pandan Wangi 5kg', brand: null, unit: null, price: 550000 },
     ])
-    expect(() => v.parse(ingestPayloadSchema, payload)).not.toThrow()
+    expect(v.safeParse(ingestPayloadV2Schema, payload).success).toBe(true)
   })
 
-  it('contract stays additive: an old-scraper item without the fields validates', () => {
+  it('v2 optional fields may be absent — the schema is nullish, not required', () => {
     const payload = build([
       { name: 'Minyak Goreng Bimoli', brand: null, unit: '1 L', price: 21500 },
     ])
-    const oldItem = { ...payload.items[0]! }
-    delete (oldItem as Record<string, unknown>).unitQty
-    delete (oldItem as Record<string, unknown>).unitQtyUnit
-    delete (oldItem as Record<string, unknown>).unitPrice
-    expect(v.parse(ingestItemSchema, oldItem)).toMatchObject({
-      productKey: oldItem.productKey,
+    const sparse = { ...payload.items[0]! }
+    delete (sparse as Record<string, unknown>).unitQty
+    delete (sparse as Record<string, unknown>).unitQtyUnit
+    delete (sparse as Record<string, unknown>).unitPrice
+    expect(v.parse(ingestItemV2Schema, sparse)).toMatchObject({
+      productKey: sparse.productKey,
       price: 21500,
     })
   })
@@ -278,7 +286,7 @@ describe('buildPayload — unit normalization (issue #368 phase A)', () => {
       { unitQtyUnit: 'kg' },
       { unitPrice: -1 },
     ]) {
-      expect(v.safeParse(ingestItemSchema, { ...payload.items[0]!, ...override }).success).toBe(
+      expect(v.safeParse(ingestItemV2Schema, { ...payload.items[0]!, ...override }).success).toBe(
         false
       )
     }
@@ -353,14 +361,15 @@ describe('buildPayload — taxonomy (issue #373)', () => {
       categories,
     })
 
-  it('gate off/shadow (no categories map): the payload is byte-identical to the pre-classifier shape', () => {
-    // The golden serialization: no `taxoVersion` KEY at all (omitted, never
-    // null) and category null — the byte-identical pin for RUMAQ_CATEGORY
-    // unset. Any new unconditional field breaks this on purpose: taxonomy
-    // fields may only ride in gate=on.
-    expect(JSON.stringify(build().items[0])).toBe(
-      '{"productKey":"minyak-goreng-bimoli--bimoli--1-l","name":"Minyak Goreng Bimoli","brand":"Bimoli","unit":"1 L","category":null,"storeSlug":"superindo","price":21500,"originalPrice":null,"effectiveUnitPrice":null,"unitQty":1000,"unitQtyUnit":"ml","unitPrice":21500,"promoType":null,"promoLabel":null,"validFrom":null,"validUntil":null,"observedDate":"2026-10-24","matchMethod":"solo","matchConfidence":1,"brochureUrl":"https://x/","sourceUrl":null}'
-    )
+  it('gate off/shadow (no categories map): proposals stay null, never invented', () => {
+    // v2 carries the proposal pair explicitly (nullish in the contract), so
+    // a consumer sees "no proposal" rather than a missing key that could be
+    // confused with an older producer.
+    const item = build().items[0]!
+    expect(item.category).toBeNull()
+    expect(item.taxoVersion).toBeNull()
+    expect(JSON.stringify(item)).toContain('"category":null')
+    expect(JSON.stringify(item)).toContain('"taxoVersion":null')
   })
 
   it('gate on: the classified category + taxoVersion ride the item and still validate', () => {
@@ -371,11 +380,11 @@ describe('buildPayload — taxonomy (issue #373)', () => {
     expect(() => assertPayloadValid(payload)).not.toThrow()
   })
 
-  it('gate on with an unclassified product: category null, no taxoVersion key', () => {
+  it('gate on with an unclassified product: the proposal pair stays null', () => {
     const payload = build(new Map())
     const item = payload.items[0]!
     expect(item.category).toBeNull()
-    expect(JSON.stringify(item)).not.toContain('taxoVersion')
+    expect(item.taxoVersion).toBeNull()
     expect(() => assertPayloadValid(payload)).not.toThrow()
   })
 })

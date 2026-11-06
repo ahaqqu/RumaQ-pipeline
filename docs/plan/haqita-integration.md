@@ -18,6 +18,12 @@
 > without re-exploring the haqita repo. Source references to `/home/ahaqqu/Projects/haqita`
 > are included below; that repo still exists locally at time of writing.
 > When implementing, follow the `guided-implementation` skill.
+>
+> **Superseded (2026-11):** the publish contract is now v2, owned by RumaQ
+> (`docs/plan/pipeline-contract.md` there). This plan stays as the v1
+> implementation record: the `schemaVersion: 1` payload and the v1 local-
+> catalogue matching it describes are historical. Current behaviour is in
+> [ARCHITECTURE](../ARCHITECTURE.md) and [DEPLOY](../DEPLOY.md).
 
 ## 0. Background
 

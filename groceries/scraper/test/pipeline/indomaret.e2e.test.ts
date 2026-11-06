@@ -12,11 +12,19 @@ import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vite-plus/test'
 import { Effect } from 'effect'
 
-import type { IngestPayload } from '@rumaq/contract'
+import type { IngestPayloadV2 } from '@rumaq/contract'
 
 import { runPipeline } from '../../src/pipeline.js'
 import type { GeminiClient } from '../../src/ocr/gemini.js'
-import { emptyLotte, noSleep, ocrItems, stubEmbedClient, stubVerifyClient } from './stubs.js'
+import {
+  canonicalIndexFixture,
+  emptyLotte,
+  noSleep,
+  ocrItems,
+  receiptForPayload,
+  stubEmbedClient,
+  stubVerifyClient,
+} from './stubs.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
@@ -109,8 +117,11 @@ describe('indomaret render path E2E (issue #322)', () => {
     // Live-publish fetch capturing brochure PUTs (content type + object key)
     // and price payloads; run reports accepted silently.
     const puts: Array<{ url: string; contentType: string | null }> = []
-    const posted: IngestPayload[] = []
+    const posted: IngestPayloadV2[] = []
     const publishFetch = async (url: string, init?: RequestInit) => {
+      if (url.endsWith('/api/internal/canonical-index')) {
+        return new Response(JSON.stringify(canonicalIndexFixture()), { status: 200 })
+      }
       if (url.includes('/api/internal/brochures/')) {
         puts.push({ url, contentType: new Headers(init?.headers).get('Content-Type') })
         return new Response(JSON.stringify({ ok: true }), { status: 200 })
@@ -118,8 +129,9 @@ describe('indomaret render path E2E (issue #322)', () => {
       if (url.endsWith('/api/internal/ingest/runs')) {
         return new Response(JSON.stringify({ ok: true }), { status: 200 })
       }
-      posted.push(JSON.parse(init!.body as string))
-      return new Response(JSON.stringify({ accepted: 7, skipped: 0 }), { status: 200 })
+      const payload = JSON.parse(init!.body as string) as IngestPayloadV2
+      posted.push(payload)
+      return new Response(JSON.stringify(receiptForPayload(payload)), { status: 200 })
     }
 
     const status = await Effect.runPromise(

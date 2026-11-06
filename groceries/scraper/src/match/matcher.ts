@@ -35,6 +35,7 @@ import {
   type EmbeddingCache,
   type EmbeddingClient,
 } from './embedding.js'
+import { matchIndexProduct, type IndexLookup } from './index-match.js'
 import {
   gate0UnitType,
   gate1Brand,
@@ -98,14 +99,35 @@ export interface MatchOutcome {
   matchConfidence: number
   /** True when this sighting founded a new catalog entry. */
   isNew: boolean
+  /**
+   * Set when the canonical index resolved the item before the local matcher:
+   * an exact normalized raw-name match ('canonical-name') or an approved
+   * alias ('alias', only with RUMAQ_ALIAS_MATCHING=1).
+   */
+  indexMatch?: 'canonical-name' | 'alias'
+  /**
+   * The resolved product is provisional in the canonical index (§6.2):
+   * matchable, but the result must stay visibly uncanonical in the match
+   * output, the review queue and the run report.
+   */
+  provisional?: boolean
 }
 
 export interface MatchStats {
+  /** Exact tier — INCLUDES index hits (their matchMethod is 'exact'). The
+   * run report carries only this split, so indexMatches is a status.json
+   * figure until a RumaQ-first contract change adds it to runReportSchema. */
   exact: number
   embedding: number
   ai: number
   solo: number
   reviewItems: number
+  /** Items resolved by a normalized-name hit on the canonical index. */
+  indexMatches: number
+  /** Of indexMatches, the subset resolved through an approved alias. */
+  aliasMatches: number
+  /** Items whose resolved product is provisional in the canonical index. */
+  provisionalMatches: number
   verifierPairs: number
   /** Issue #418: generateContent calls the verifier actually made. */
   verifierCalls: number
@@ -151,6 +173,13 @@ export interface ReviewItemRecord {
   matchMethod: 'exact' | 'embedding' | 'ai'
   /** best.score (exact = 1.0). */
   confidence: number
+  /**
+   * The matched product is provisional in the canonical index (§6.2). It
+   * rides status.json's review queue; the strict run-report pair schema has
+   * no such field yet, so reportRun strips it and surfaces the count as a
+   * per-store warning instead.
+   */
+  provisional?: boolean
   // Issue #373: 'taxonomy' rides the same record/queue — a classification
   // flag (low confidence / rules↔Jev disagreement) frozen as a self-pair.
   reason: 'price_ratio' | 'verifier_unresolved' | 'taxonomy'
@@ -174,7 +203,8 @@ function reviewRecord(
   entry: ReviewEntryEvidence,
   matchMethod: ReviewItemRecord['matchMethod'],
   confidence: number,
-  reason: ReviewItemRecord['reason']
+  reason: ReviewItemRecord['reason'],
+  provisional: boolean
 ): ReviewItemRecord {
   const { product } = item
   return {
@@ -197,6 +227,7 @@ function reviewRecord(
     matchMethod,
     confidence: round4(confidence),
     reason,
+    ...(provisional ? { provisional: true } : {}),
   }
 }
 
@@ -213,6 +244,12 @@ export interface MatchDeps {
   verifierBreakerThreshold?: number
   /** slug → display name (for the verifier prompt's store labels). */
   storeNames: Record<string, string>
+  /**
+   * Canonical-index lookup (§6.2), loaded before the sweep. Absent in tests
+   * that exercise the local matcher alone — the sweep then behaves exactly as
+   * before the index existed.
+   */
+  indexLookup?: IndexLookup
   apiKey?: string
   embedClient?: EmbeddingClient
   verifyClient?: GeminiClient
@@ -245,10 +282,14 @@ interface HeldForVerify {
   gate5Flagged: boolean
 }
 
-function foundEntry(item: MatchInputItem, now: string): CatalogEntry {
+function foundEntry(
+  item: MatchInputItem,
+  now: string,
+  productKey = makeProductKey(item.product.name, item.product.brand, item.product.unit)
+): CatalogEntry {
   const { product } = item
   return {
-    productKey: makeProductKey(product.name, product.brand, product.unit),
+    productKey,
     name: product.name,
     brand: product.brand,
     unit: product.unit,
@@ -304,6 +345,9 @@ export function runMatch(
     embedding: 0,
     ai: 0,
     solo: 0,
+    indexMatches: 0,
+    aliasMatches: 0,
+    provisionalMatches: 0,
     verifierPairs: 0,
     verifierCalls: 0,
     verifierSaturationErrors: 0,
@@ -315,13 +359,65 @@ export function runMatch(
   const reviewItems: ReviewItemRecord[] = []
 
   return Effect.gen(function* () {
+    // --- Canonical-index pre-pass ------------------------------------------
+    // §6.2 resolution order: an exact normalized raw-name match on the
+    // canonical registry wins before any local matcher work. Only canonical +
+    // provisional products are in the lookup (needs_review is excluded by
+    // buildIndexLookup). An index hit still feeds the local catalog under the
+    // canonical productKey, so later local-only items in this same run can
+    // cross-match the product through the gates as usual.
+    //
+    // Outcomes are pre-allocated by item index: the caller maps outcome[i]
+    // back to input[i], so the unresolved sweep must not compact the array.
+    const outcomes: MatchOutcome[] = new Array(items.length)
+    const unresolved: { item: MatchInputItem; index: number }[] = []
+    const provisionalKeys = deps.indexLookup?.statusByProductKey
+    const isProvisionalKey = (productKey: string | null | undefined): boolean =>
+      productKey !== null &&
+      productKey !== undefined &&
+      provisionalKeys?.get(productKey) === 'provisional'
+
+    items.forEach((item, index) => {
+      // matchIndexProduct runs the local gates over the hit: the name key
+      // strips size tokens and the item's brand column is independent, so the
+      // key alone could put a different size or brand on the wrong canonical
+      // product at confidence 1.0.
+      const target = deps.indexLookup
+        ? matchIndexProduct(deps.indexLookup, item.product, deps.cfg)
+        : null
+      if (!target) {
+        unresolved.push({ item, index })
+        return
+      }
+      outcomes[index] = {
+        productKey: target.productKey,
+        matchMethod: 'exact',
+        matchConfidence: 1.0,
+        isNew: false,
+        indexMatch: target.matchedBy,
+        ...(target.status === 'provisional' ? { provisional: true } : {}),
+      }
+      counters.exact++
+      counters.indexMatches++
+      if (target.matchedBy === 'alias') counters.aliasMatches++
+      if (target.status === 'provisional') counters.provisionalMatches++
+      const existing = catalog.entries[target.productKey]
+      if (existing) attach(existing, item, now)
+      else catalog.entries[target.productKey] = foundEntry(item, now, target.productKey)
+    })
+
     // --- Embedding pass (gate 4 fuel) --------------------------------------
     // Raw names, like haqita's model.encode(names). Any failure — no key,
     // network, quota — degrades the whole run to exact-only matching.
+    // Index-resolved items need no vector; their canonical entries do (the
+    // unresolved items may cross-match them).
     let vectors: Record<string, number[]> | undefined
-    if (deps.cfg.gates.gate4Embedding && items.length > 0) {
+    if (
+      deps.cfg.gates.gate4Embedding &&
+      unresolved.length + Object.keys(catalog.entries).length > 0
+    ) {
       const names = [
-        ...items.map((i) => i.product.name),
+        ...unresolved.map(({ item }) => item.product.name),
         ...Object.values(catalog.entries).map((e) => e.name),
       ]
       const embedded = yield* embedNames(names, cache, {
@@ -349,7 +445,6 @@ export function runMatch(
     }
 
     // --- Gate sweep ---------------------------------------------------------
-    const outcomes: MatchOutcome[] = []
     const held: HeldForVerify[] = []
 
     // Found a new canonical entry — unless an entry with the same product
@@ -368,7 +463,7 @@ export function runMatch(
       return { productKey: entry.productKey, isNew: true }
     }
 
-    const sweep = (item: MatchInputItem): MatchOutcome => {
+    const sweep = (item: MatchInputItem, outcomeIndex: number): MatchOutcome => {
       const { product } = item
       const itemEffective = parsePromo(product.promo, product.price).effectiveUnitPrice
       let best: Candidate | null = null
@@ -440,7 +535,7 @@ export function runMatch(
         held.push({
           item,
           candidate: { entry: best.entry, method: 'ai', score: best.score },
-          outcomeIndex: outcomes.length,
+          outcomeIndex,
           itemEffective,
           entrySnapshot: {
             productKey: best.entry.productKey,
@@ -463,7 +558,15 @@ export function runMatch(
 
       if (gate5Flagged) {
         reviewItems.push(
-          reviewRecord(item, itemEffective, best.entry, best.method, best.score, 'price_ratio')
+          reviewRecord(
+            item,
+            itemEffective,
+            best.entry,
+            best.method,
+            best.score,
+            'price_ratio',
+            isProvisionalKey(best.entry.productKey)
+          )
         )
       }
 
@@ -477,8 +580,8 @@ export function runMatch(
       }
     }
 
-    for (const item of items) {
-      outcomes.push(sweep(item))
+    for (const { item, index } of unresolved) {
+      outcomes[index] = sweep(item, index)
     }
 
     // --- Gate 6 — AI verifier for held pairs --------------------------------
@@ -554,13 +657,22 @@ export function runMatch(
                 entrySnapshot,
                 'ai',
                 candidate.score,
-                'verifier_unresolved'
+                'verifier_unresolved',
+                isProvisionalKey(entrySnapshot.productKey)
               )
             )
             log(`[match] verifier unresolved: "${item.product.name}" vs "${candidate.entry.name}"`)
           } else if (gate5Flagged) {
             reviewItems.push(
-              reviewRecord(item, itemEffective, entrySnapshot, 'ai', candidate.score, 'price_ratio')
+              reviewRecord(
+                item,
+                itemEffective,
+                entrySnapshot,
+                'ai',
+                candidate.score,
+                'price_ratio',
+                isProvisionalKey(entrySnapshot.productKey)
+              )
             )
           }
           attach(candidate.entry, item, now)
@@ -576,12 +688,30 @@ export function runMatch(
       for (const { item, candidate, itemEffective, entrySnapshot, gate5Flagged } of held) {
         if (gate5Flagged) {
           reviewItems.push(
-            reviewRecord(item, itemEffective, entrySnapshot, 'ai', candidate.score, 'price_ratio')
+            reviewRecord(
+              item,
+              itemEffective,
+              entrySnapshot,
+              'ai',
+              candidate.score,
+              'price_ratio',
+              isProvisionalKey(entrySnapshot.productKey)
+            )
           )
         }
         attach(candidate.entry, item, now)
         counters.ai++
       }
+    }
+
+    // Provisional flag for local matches: a productKey the index knows as
+    // provisional is the same backend product — visible, never silent.
+    // Index-resolved items were already counted in the pre-pass.
+    for (const outcome of outcomes) {
+      if (outcome.indexMatch !== undefined) continue
+      if (!isProvisionalKey(outcome.productKey)) continue
+      outcome.provisional = true
+      counters.provisionalMatches++
     }
 
     return {

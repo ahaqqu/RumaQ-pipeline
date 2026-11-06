@@ -328,6 +328,16 @@ export function loadConfig(): ScraperConfig {
   }
 }
 
+/**
+ * Approved-alias matching gate (contract v2 §6.2). Default OFF: only the
+ * exact value '1' enables it, so unset/typo'd/truthy-looking values never
+ * silently widen matching. The index contains approved aliases only; keeping
+ * this off makes the first v2 rollout resolve canonical names alone.
+ */
+export function aliasMatchingEnabled(env = process.env.RUMAQ_ALIAS_MATCHING): boolean {
+  return env?.trim() === '1'
+}
+
 export function storeBySlug(config: ScraperConfig, slug: string): StoreConfig | undefined {
   return config.stores.find((store) => store.slug === slug)
 }

@@ -13,13 +13,15 @@ import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vite-plus/test'
 import { Effect } from 'effect'
 
-import type { IngestPayload } from '@rumaq/contract'
+import type { IngestPayloadV2 } from '@rumaq/contract'
 
 import { runPipeline } from '../../src/pipeline.js'
 import type { GeminiClient } from '../../src/ocr/gemini.js'
 import { fakeBrowserLauncher, exitError } from '../helpers.js'
 import {
+  canonicalIndexFixture,
   makeReportCapture,
+  receiptForPayload,
   noSleep,
   serveIndomaret,
   silentIndomaretRender,
@@ -61,13 +63,17 @@ describe('alfamart catalog E2E (issue #322)', () => {
         },
       },
     }
-    const posted: IngestPayload[] = []
+    const posted: IngestPayloadV2[] = []
     const publishFetch = async (url: string, init?: RequestInit) => {
+      if (url.endsWith('/api/internal/canonical-index')) {
+        return new Response(JSON.stringify(canonicalIndexFixture()), { status: 200 })
+      }
       if (url.endsWith('/api/internal/ingest/runs')) {
         return new Response(JSON.stringify({ ok: true }), { status: 200 })
       }
-      posted.push(JSON.parse(init!.body as string))
-      return new Response(JSON.stringify({ accepted: 3, skipped: 0 }), { status: 200 })
+      const payload = JSON.parse(init!.body as string) as IngestPayloadV2
+      posted.push(payload)
+      return new Response(JSON.stringify(receiptForPayload(payload)), { status: 200 })
     }
 
     const status = await Effect.runPromise(
@@ -127,7 +133,7 @@ describe('alfamart catalog E2E (issue #322)', () => {
     // discount label parsed by the shared parsePromo, campaign deep link.
     const items = posted[0]!.items.filter((item) => item.storeSlug === 'alfamart')
     expect(items).toHaveLength(3)
-    const filma = items.find((item) => item.name === 'FILMA Minyak Goreng Pouch 2 L')!
+    const filma = items.find((item) => item.rawName === 'FILMA Minyak Goreng Pouch 2 L')!
     expect(filma.price).toBe(43700)
     expect(filma.promoType).toBe('discount_pct')
     expect(filma.promoLabel).toBe('Diskon 5%')

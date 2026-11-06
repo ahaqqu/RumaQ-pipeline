@@ -62,11 +62,14 @@ matching. Host configuration is operator-managed in
   validation, staging and page-image evidence.
 - **Catalogue extraction** — structured product cards or category data; no
   image or OCR step.
-- **Matcher** — resolves items against the persistent canonical product
-  catalogue using deterministic checks, embeddings and an AI verifier for
-  ambiguous pairs.
-- **Publisher** — builds and validates the contract payload, publishes or
-  dry-runs, retires staged data and posts the run report.
+- **Canonical index client** — fetches, validates and caches RumaQ's canonical
+  product snapshot before matching; the only source of canonical identities.
+- **Matcher** — resolves items against the canonical index first, then against
+  the persistent local catalogue using deterministic checks, embeddings and an
+  AI verifier for ambiguous pairs.
+- **Publisher** — builds and validates the contract payload, splits it into
+  bounded chunks, publishes or dry-runs, retires staged data and posts the run
+  report.
 - **Triggers** — the nightly timer and the on-demand agent that pulls commands
   from RumaQ.
 - **State and reporting** — per-store novelty, staged items, catalogue and
@@ -85,22 +88,31 @@ matching. Host configuration is operator-managed in
    return structured rows directly; hybrid sources do both.
 5. **Validate and stage.** Each item is validated, appended to the run's staged
    batch and, for brochures, accompanied by the page image as evidence.
-6. **Match.** All items — fresh and replayed — are resolved against the
-   canonical product catalogue. An optional category pass may follow.
-7. **Publish.** One normalized snapshot is validated and sent to RumaQ. After
-   a successful publish, staged items are retired and old page images pruned.
-8. **Report.** The run's outcome, per-store counters and timing are recorded
+6. **Index.** Before matching, the canonical product index is fetched from
+   RumaQ, validated, and cached. A missing or stale snapshot fails the run; it
+   never falls back to the local catalogue.
+7. **Match.** All items — fresh and replayed — are resolved against the
+   canonical index first (canonical and provisional products only), then
+   against the local catalogue for names the index does not own. An optional
+   category pass may follow.
+8. **Publish.** One normalized snapshot is validated, split into bounded
+   chunks that each declare only the stores they use, and sent to RumaQ. After
+   every chunk succeeds, staged items are retired and old page images pruned.
+9. **Report.** The run's outcome, per-store counters and timing are recorded
    for operators and the admin monitor.
 
 ## Data model
 
-- **Canonical product.** A normalized identity derived from product name,
-  brand and size/unit, with known name variants, the stores that carry it and
-  its last-seen price. The catalogue is persistent and grows as new products
-  are confidently identified.
-- **Observation.** One price sighting: store, selling price, original price
-  when shown, promo text and period, unit and effective unit price, observed
-  date, and the source page or page image.
+- **Canonical product.** RumaQ's identity for a product, with its canonical
+  name, brand, size/unit, status, approved aliases and last-seen dates. The
+  pipeline reads it from the canonical index and never writes it; new products
+  exist first as provisional backend products and become canonical by admin
+  action.
+- **Observation.** One price sighting: the source's raw name/brand/unit (never
+  treated as canonical), store, selling price, original price when shown, promo
+  text and period, unit and effective unit price, observed date, match method
+  and confidence, and provenance (source page, brochure/campaign URL, OCR
+  model). Category and taxonomy revision are proposals, not canonical values.
 - **Brochure page.** A store's page image or rendered PDF page, addressed by
   content rather than by URL so an unchanged page is recognized.
 - **Run state.** Per-store novelty history, staged batches, recent status,
@@ -159,9 +171,15 @@ vision path.
   are cleaned, and impossible promo dates are dropped rather than published.
 - Catalogue sources skip OCR and feed the same validation path from structured
   data.
-- Matching is layered: deterministic brand, unit and name checks first, then
-  name similarity, then unit and price plausibility. Only confident candidates
-  match automatically.
+- Matching is layered: an exact normalized raw-name hit on the canonical index
+  wins first; otherwise deterministic brand, unit and name checks, then name
+  similarity, then unit and price plausibility. Only confident candidates match
+  automatically.
+- `needs_review` index products are visible but not matchable. Provisional
+  products are matchable and their results are flagged visibly in the run
+  state and report until an admin makes them canonical. Approved aliases are
+  used only when the operator enables the alias gate; candidate aliases never
+  reach the pipeline.
 - Ambiguous pairs go to a Gemini verifier. A YES keeps the match; a NO starts a
   new product entry; an unavailable or inconclusive verifier leaves the pair
   flagged for human review rather than silently guessed.
@@ -182,9 +200,17 @@ vision path.
 - Staged items are replayed into the next run after a failure. They carry the
   original observation date, so replay preserves the historical snapshot.
 - The ingest contract is validated on the producer side before any network
-  call.
-- A live publish retires staged items only after success. A dry-run never
-  consumes staged items.
+  call; the receipt is validated before any of it is trusted.
+- The canonical index snapshot is cached atomically and is usable only while
+  both its fetch time and generation time are within 48 hours. A lower backend
+  index version is a failed run, never a downgrade.
+- The backend refuses a payload above its per-invocation 50-query budget
+  (exactly 50 queries at 649 items on a cold reset and at 900 warm). The
+  publisher splits a run into chunks of at most 400 items — 33 queries at the
+  cold worst case — each declaring only the stores it uses, and merges the
+  per-chunk receipts; any chunk failure fails the run.
+- A live publish retires staged items only after every chunk succeeded. A
+  dry-run never consumes staged items.
 - A failed store keeps its staged items for the next run; healthy stores still
   publish their snapshot that same run. The run is marked failed only after
   the healthy stores' data has been published.
@@ -212,6 +238,9 @@ vision path.
   compares the whole vendored tree (schemas and shared fixtures) with the
   pinned source, and drift from RumaQ is reported rather than silently picked
   up.
+- The canonical index is cached in the state directory
+  (`canonical-index.json`). Approved-alias matching is a default-off operator
+  gate (`RUMAQ_ALIAS_MATCHING=1`).
 
 ## Security and privacy
 

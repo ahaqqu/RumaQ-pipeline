@@ -1,24 +1,80 @@
-// The ingest payload builder. The schema itself lives in the @rumaq/contract
-// workspace package (single shared definition — PR1) and is re-exported here
-// as the scraper-side import point (docs/plan/haqita-integration.md §5.2/§6).
+// The ingest payload builder (contract v2). The schema itself lives in the
+// @rumaq/contract workspace package (single shared definition) and is
+// re-exported here as the scraper-side import point (docs/plan/
+// pipeline-contract.md §4, RumaQ docs). v2 is a clean break: raw source
+// strings (`rawName`/`rawBrand`/`rawUnit`) replace v1's canonical-looking
+// `name`/`brand`/`unit`, and provenance (`page`, `ocrModel`) rides each
+// observation. The pipeline never sends canonical fields.
 
 export {
-  ingestPayloadSchema,
+  ingestPayloadV2Schema,
+  ingestItemV2Schema,
   ingestStoreSchema,
-  ingestItemSchema,
-  type IngestPayload,
+  validateIngestV2,
+  PIPELINE_CONTRACT_VERSION,
+  type IngestPayloadV2,
+  type IngestItemV2,
   type IngestStore,
-  type IngestItem,
 } from '@rumaq/contract'
 
-import { safeParse } from 'valibot'
+import { createHash } from 'node:crypto'
 
-import { ingestPayloadSchema, type IngestItem, type IngestPayload } from '@rumaq/contract'
+import { type IngestItemV2, type IngestPayloadV2, validateIngestV2 } from '@rumaq/contract'
 import type { StoreConfig } from '../config.js'
 import type { ValidatedProduct } from '../ocr/parse.js'
 import { parsePeriod, parsePromo } from '../match/promo.js'
 import type { MatchOutcome } from '../match/matcher.js'
 import { computeUnitPrice, parseUnit } from '../units/parse.js'
+
+/**
+ * The contract's per-item string caps (§4.2, `contract/src/index.ts:133-158`).
+ * The producer truncates to exactly what the strict schema enforces — the
+ * `REJECTED_ITEM_LIMITS` precedent. Nothing else protects the run: an
+ * over-cap OCR string would fail `assertPayloadValid` for the WHOLE payload
+ * (every store's night), and the staging line it came from would replay that
+ * failure on every later run, because the outbox is only retired after a
+ * successful publish. The contract does not export these as constants yet —
+ * that is a RumaQ-first change; the clamp test fails if a future sync lowers
+ * one of them.
+ */
+export const INGEST_ITEM_CAPS = {
+  productKey: 300,
+  rawName: 500,
+  rawBrand: 200,
+  rawUnit: 200,
+  promoLabel: 200,
+} as const
+
+/**
+ * Truncate to at most `max` UTF-16 code units — the unit Valibot's
+ * `maxLength` measures, so a clamped value can never fail the schema. The cut
+ * lands on a code-point boundary: splitting a surrogate pair would leave a
+ * lone surrogate in the payload, which JSON accepts but which every UTF-8
+ * encoder (the POST body, the D1 write) replaces with U+FFFD. A 1-unit cap
+ * that would fall inside an astral character keeps the unit rather than
+ * emptying a required field — unreachable with the current caps (≥200).
+ */
+function clampToCodePoint(value: string, max: number): string {
+  const code = value.charCodeAt(max - 1)
+  const endsMidPair = code >= 0xd800 && code <= 0xdbff
+  const cut = endsMidPair && max > 1 ? max - 1 : max
+  return value.slice(0, cut)
+}
+
+function clamp(value: string, max: number): string {
+  return value.length > max ? clampToCodePoint(value, max) : value
+}
+
+/**
+ * A derived key longer than the contract cap is truncated with a stable hash
+ * suffix: the identity stays deterministic across runs (never a random id)
+ * while two distinct long names cannot collapse onto the same key.
+ */
+function clampProductKey(key: string): string {
+  if (key.length <= INGEST_ITEM_CAPS.productKey) return key
+  const suffix = `-${createHash('sha1').update(key).digest('hex').slice(0, 12)}`
+  return clampToCodePoint(key, INGEST_ITEM_CAPS.productKey - suffix.length) + suffix
+}
 
 /** Stable, URL-safe product key — port of haqita make_product_key. */
 export function makeProductKey(name: string, brand: string | null, unit: string | null): string {
@@ -54,6 +110,15 @@ export interface ImageProducts {
    * Legacy outbox lines predate the field and replay as null — no backfill.
    */
   sourceUrl?: string | null
+  /**
+   * Contract v2 provenance (§4.2): the source page's 1-based position in the
+   * store's discovered page list (the OCR batch is one page), and the OCR
+   * model that actually read it. Both ride the outbox line so a replay keeps
+   * them; catalog batches carry no OCR and leave both null/unset, and legacy
+   * outbox lines replay as null (no backfill).
+   */
+  page?: number | null
+  ocrModel?: string | null
   products: ValidatedProduct[]
   /**
    * ISO scrapedAt of the run that extracted these items. Outbox lines carry
@@ -67,18 +132,27 @@ export interface ImageProducts {
 }
 
 /**
- * Build the ingest payload. Promo math (effectiveUnitPrice/promoType) is
+ * Build the v2 ingest payload. Promo math (effectiveUnitPrice/promoType) is
  * the ported promo parser; identity fields come from the matcher's outcome
- * for each product — the canonical catalog key when matched, the item's own
+ * for each product — the resolved product key when matched, the item's own
  * key when it founded an entry (matchMethod 'solo': no cross-store identity
  * claim is being made, so its confidence is trivially 1.0). Unit
  * normalization (unitQty/unitQtyUnit/unitPrice, issue #368 phase A) rides
  * the validated item: derived here from the listed price via the pure unit
  * parser, null when not normalizable — never a validation failure.
+ *
+ * v2 field mapping (§4.2):
+ *   - `rawName`/`rawBrand`/`rawUnit` are the source strings verbatim; the
+ *     backend derives a provisional canonical identity and never trusts them
+ *     as canonical.
+ *   - `observedDate` is the UTC date of the run's single `scrapedAt` unless
+ *     the batch carries its own extraction timestamp (an outbox replay keeps
+ *     the extraction day — the upsert's conflict key includes it).
+ *   - `page`/`ocrModel` are the batch's provenance, null when the source
+ *     cannot supply them (catalog sources have no OCR).
  * Taxonomy (issue #373): with RUMAQ_CATEGORY=on the classified names ride as
- * category + taxoVersion; shadow/off pass no `categories` map and the payload
- * is byte-identical to the pre-classifier shape (category stays null and the
- * taxoVersion key is omitted entirely, not null).
+ * category + taxoVersion proposals; off/shadow pass no `categories` map and
+ * both stay null (a backend null-fill proposal, never a canonical write).
  */
 export function buildPayload(input: {
   stores: StoreConfig[]
@@ -88,8 +162,8 @@ export function buildPayload(input: {
   outcomes?: Map<ValidatedProduct, MatchOutcome>
   /** Classification per product object (identity-keyed, gate=on only). */
   categories?: Map<ValidatedProduct, { category: string; taxoVersion: string }>
-}): IngestPayload {
-  const items: IngestItem[] = []
+}): IngestPayloadV2 {
+  const items: IngestItemV2[] = []
   for (const image of input.images) {
     // Per-batch observed date: replayed batches keep the date of the run
     // that OCR'd them (the upsert conflict key includes observed_date), so
@@ -102,12 +176,20 @@ export function buildPayload(input: {
       const parsedUnit = parseUnit(product.unit, product.name)
       const taxonomy = input.categories?.get(product)
       items.push({
-        productKey:
-          outcome?.productKey ?? makeProductKey(product.name, product.brand, product.unit),
-        name: product.name,
-        brand: product.brand ?? null,
-        unit: product.unit ?? null,
+        // The key is derived from the FULL source strings (identity), then
+        // clamped for the wire — truncating the inputs first would let two
+        // different products share the first N characters of their key.
+        productKey: clampProductKey(
+          outcome?.productKey ?? makeProductKey(product.name, product.brand, product.unit)
+        ),
+        // v2 raw fields — the source's own strings, never canonical values,
+        // clamped to the contract caps so one bad OCR string cannot fail the
+        // whole run (see INGEST_ITEM_CAPS).
+        rawName: clamp(product.name, INGEST_ITEM_CAPS.rawName),
+        rawBrand: product.brand ? clamp(product.brand, INGEST_ITEM_CAPS.rawBrand) : null,
+        rawUnit: product.unit ? clamp(product.unit, INGEST_ITEM_CAPS.rawUnit) : null,
         category: taxonomy?.category ?? null,
+        taxoVersion: taxonomy?.taxoVersion ?? null,
         storeSlug: image.storeSlug,
         price: product.price,
         // Issue #367: the sanitized strikethrough/original price rides the
@@ -119,7 +201,9 @@ export function buildPayload(input: {
         unitQtyUnit: parsedUnit?.unit ?? null,
         unitPrice: parsedUnit ? computeUnitPrice(product.price, parsedUnit) : null,
         promoType: promo.promoType === 'single' ? null : promo.promoType,
-        promoLabel: product.promo ? product.promo.join('; ') : null,
+        promoLabel: product.promo
+          ? clamp(product.promo.join('; '), INGEST_ITEM_CAPS.promoLabel)
+          : null,
         validFrom,
         validUntil,
         observedDate,
@@ -133,17 +217,15 @@ export function buildPayload(input: {
         // image and the retailer page. Null (not undefined) per the payload
         // convention — explicit nulls for absent values.
         sourceUrl: image.sourceUrl ?? null,
-        // Issue #373: rides ONLY in gate=on (conditional spread — the
-        // off/shadow payload must stay byte-identical to the pre-classifier
-        // shape, so the key is omitted, never null).
-        ...(taxonomy ? { taxoVersion: taxonomy.taxoVersion } : {}),
+        page: image.page ?? null,
+        ocrModel: image.ocrModel ?? null,
       })
     }
   }
 
   const storeSlugsInUse = new Set(items.map((item) => item.storeSlug))
   return {
-    schemaVersion: 1,
+    schemaVersion: 2,
     scrapedAt: input.scrapedAt,
     stores: input.stores
       .filter((store) => storeSlugsInUse.has(store.slug))
@@ -158,16 +240,21 @@ export function buildPayload(input: {
 }
 
 /**
- * Validate a built payload against the shared schema before it leaves the
- * producer: a contract violation is a pipeline bug and must fail the run
- * here, not surface as an ingest rejection (or bad D1 data) in the Worker.
+ * Validate a built payload with the vendored contract before any POST: the
+ * strict schema AND the semantic store-declaration rule (`validateIngestV2`,
+ * §4.3 — every item's store must be declared; v2 does not skip items). A
+ * contract violation is a pipeline bug and must fail the run here, not
+ * surface as an ingest rejection (or bad D1 data) in the Worker.
+ *
+ * `unknown` is the parameter type on purpose: the boundary is untrusted
+ * input (including fixtures), and there is no `any` cast anywhere.
  */
-export function assertPayloadValid(payload: IngestPayload): void {
-  const result = safeParse(ingestPayloadSchema, payload)
+export function assertPayloadValid(payload: unknown): asserts payload is IngestPayloadV2 {
+  const result = validateIngestV2(payload)
   if (!result.success) {
     throw new Error(
-      `Ingest payload failed schema validation: ${result.issues
-        .map((issue) => `${issue.path?.map((p) => String(p.key)).join('.')}: ${issue.message}`)
+      `Ingest v2 payload failed validation: ${result.issues
+        .map((issue) => `${issue.path.map((p) => String(p)).join('.')}: ${issue.message}`)
         .join('; ')}`
     )
   }

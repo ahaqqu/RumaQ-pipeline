@@ -12,19 +12,20 @@ import { Effect } from 'effect'
 import { exitError } from '../helpers.js'
 
 import { publishPayload, PublishHttpStatus, PublishRejected } from '../../src/publish/client.js'
-import type { IngestPayload } from '../../src/publish/payload.js'
+import type { IngestPayloadV2 } from '../../src/publish/payload.js'
 
-const payload: IngestPayload = {
-  schemaVersion: 1,
+const payload: IngestPayloadV2 = {
+  schemaVersion: 2,
   scrapedAt: '2026-10-24T23:00:05Z',
   stores: [{ slug: 'superindo', name: 'Superindo', region: 'jakarta', website: null }],
   items: [
     {
       productKey: 'gula-pasir----',
-      name: 'Gula Pasir',
-      brand: null,
-      unit: null,
+      rawName: 'Gula Pasir',
+      rawBrand: null,
+      rawUnit: null,
       category: null,
+      taxoVersion: null,
       storeSlug: 'superindo',
       price: 15000,
       effectiveUnitPrice: null,
@@ -36,8 +37,31 @@ const payload: IngestPayload = {
       matchMethod: 'solo',
       matchConfidence: 1.0,
       brochureUrl: null,
+      sourceUrl: null,
+      page: null,
+      ocrModel: null,
     },
   ],
+}
+
+function receipt(over: Record<string, unknown> = {}) {
+  return {
+    schemaVersion: 2,
+    scrapedAt: '2026-10-24T23:00:05Z',
+    indexVersion: 42,
+    accepted: 1,
+    skipped: 0,
+    productsCreated: 1,
+    observationsUpserted: 1,
+    products: [
+      {
+        productKey: 'gula-pasir----',
+        productId: '0b6f6f0e-6e0e-4f0e-9a0e-000000000001',
+        status: 'created',
+      },
+    ],
+    ...over,
+  }
 }
 
 async function tempStateDir(): Promise<string> {
@@ -59,10 +83,7 @@ describe('publishPayload — POST', () => {
   it('sends the bearer secret and parses the ingest response', async () => {
     const fetchMock = vi.fn(
       async (_url: string, _init?: RequestInit) =>
-        new Response(
-          JSON.stringify({ accepted: 1, productsCreated: 1, observationsUpserted: 1, skipped: 0 }),
-          { status: 200 }
-        )
+        new Response(JSON.stringify(receipt()), { status: 200 })
     )
     const result = await Effect.runPromise(
       publishPayload(payload, {
@@ -88,10 +109,7 @@ describe('publishPayload — POST', () => {
     const fetchMock = vi.fn(async () => {
       calls++
       if (calls < 3) return new Response('boom', { status: 500 })
-      return new Response(
-        JSON.stringify({ accepted: 0, productsCreated: 0, observationsUpserted: 0, skipped: 0 }),
-        { status: 200 }
-      )
+      return new Response(JSON.stringify(receipt({ accepted: 1 })), { status: 200 })
     })
     const sleep = vi.fn(async () => {})
     const result = await Effect.runPromise(
@@ -155,21 +173,57 @@ describe('publishPayload — POST', () => {
     expect(sleep).not.toHaveBeenCalled()
   })
 
+  it('surfaces the backend issues from a fatal 400 (contract §7)', async () => {
+    const body = JSON.stringify({
+      error: 'Validation failed',
+      issues: [{ path: ['items', 3, 'rawName'], message: 'Expected a string' }],
+    })
+    const fetchMock = vi.fn(async () => new Response(body, { status: 400 }))
+    const failure = await Effect.runPromiseExit(
+      publishPayload(payload, {
+        stateDir: await tempStateDir(),
+        dryRun: false,
+        ingestUrl: 'https://api.example.com/api/internal/ingest/prices',
+        ingestSecret: 's3cret',
+        fetch: fetchMock,
+        sleep: async () => {},
+        retries: 3,
+      })
+    )
+    const error = exitError(failure)
+    expect(error).toBeInstanceOf(PublishHttpStatus)
+    // The failing path and schema message are the only actionable part of a
+    // contract rejection; without them the box only says "HTTP 400".
+    expect(error?.message).toContain('HTTP 400')
+    expect(error?.message).toContain('Validation failed')
+    expect(error?.message).toContain('rawName')
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('caps the error excerpt and never lets a huge body flood the journal', async () => {
+    const fetchMock = vi.fn(async () => new Response('x'.repeat(5000), { status: 500 }))
+    const failure = await Effect.runPromiseExit(
+      publishPayload(payload, {
+        stateDir: await tempStateDir(),
+        dryRun: false,
+        ingestUrl: 'https://api.example.com/api/internal/ingest/prices',
+        ingestSecret: 's3cret',
+        fetch: fetchMock,
+        sleep: async () => {},
+        retries: 0,
+      })
+    )
+    const error = exitError(failure)
+    expect(error?.message.length).toBeLessThan(500)
+  })
+
   it('still retries 429 — it is a backoff signal, not a permanent failure', async () => {
     let calls = 0
     const fetchMock = vi.fn(async () => {
       calls++
       return calls < 2
         ? new Response('slow down', { status: 429 })
-        : new Response(
-            JSON.stringify({
-              accepted: 1,
-              productsCreated: 1,
-              observationsUpserted: 1,
-              skipped: 0,
-            }),
-            { status: 200 }
-          )
+        : new Response(JSON.stringify(receipt()), { status: 200 })
     })
     const sleep = vi.fn(async () => {})
     const result = await Effect.runPromise(
@@ -195,15 +249,7 @@ describe('publishPayload — POST', () => {
       calls++
       return calls < 2
         ? new Response('request timeout', { status: 408 })
-        : new Response(
-            JSON.stringify({
-              accepted: 1,
-              productsCreated: 1,
-              observationsUpserted: 1,
-              skipped: 0,
-            }),
-            { status: 200 }
-          )
+        : new Response(JSON.stringify(receipt()), { status: 200 })
     })
     const sleep = vi.fn(async () => {})
     const result = await Effect.runPromise(
@@ -245,7 +291,7 @@ describe('publishPayload — POST', () => {
           backoffMs: 1,
         })
       )
-    ).rejects.toThrow('Ingest POST failed')
+    ).rejects.toThrow('POST failed')
     // Timeout aborts surface as PublishError (not a defect) and retry with a
     // fresh signal per attempt.
     expect(fetchMock).toHaveBeenCalledTimes(3)

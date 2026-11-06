@@ -14,14 +14,16 @@ import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vite-plus/test'
 import { Effect } from 'effect'
 
-import type { IngestPayload } from '@rumaq/contract'
+import type { IngestPayloadV2 } from '@rumaq/contract'
 
 import { runPipeline, type PipelineOptions } from '../../src/pipeline.js'
 import type { BrowserLauncher, BrowserPage } from '../../src/fetch/browser.js'
 import type { GeminiClient } from '../../src/ocr/gemini.js'
 import {
+  canonicalIndexFixture,
   emptyLotte,
   makeReportCapture,
+  receiptForPayload,
   noSleep,
   serveIndomaret,
   silentIndomaretRender,
@@ -116,6 +118,18 @@ function baseOptions(
     sleep: noSleep,
     now: () => new Date('2026-11-01T23:00:05Z'),
     log: () => {},
+    // §6.3 requires a canonical index before matching even in dry-run — the
+    // index GET is a read, not a publish, and the fake serves the fixture.
+    ingestUrl: 'https://api.example.com/api/internal/ingest/prices',
+    ingestSecret: 'test-secret',
+    publishFetch: async (url: string, init?: RequestInit) =>
+      url.endsWith('/api/internal/canonical-index')
+        ? new Response(JSON.stringify(canonicalIndexFixture()), { status: 200 })
+        : url.endsWith('/api/internal/ingest/prices')
+          ? new Response(JSON.stringify(receiptForPayload(JSON.parse(init!.body as string))), {
+              status: 200,
+            })
+          : new Response(JSON.stringify({ ok: true }), { status: 200 }),
     fetch: async (url: string) =>
       serveIndomaret(url, () => {
         if (url.includes('pbs.twimg.com')) {
@@ -130,7 +144,7 @@ function baseOptions(
   }
 }
 
-async function readPayload(stateDir: string): Promise<IngestPayload> {
+async function readPayload(stateDir: string): Promise<IngestPayloadV2> {
   return JSON.parse(
     await readFile(path.join(stateDir, 'payload-2026-11-01T23-00-05-000Z.json'), 'utf8')
   )
@@ -162,12 +176,12 @@ describe('hari-hari hybrid E2E (issue #375)', () => {
     // parsePeriod-derived until date, and the OCR page's items.
     const payload = await readPayload(stateDir)
     const items = payload.items.filter((item) => item.storeSlug === 'hari-hari')
-    const kentang = items.find((item) => item.name === 'Kentang Granola')!
+    const kentang = items.find((item) => item.rawName === 'Kentang Granola')!
     expect(kentang.price).toBe(1999)
-    expect(kentang.unit).toBe('100g')
+    expect(kentang.rawUnit).toBe('100g')
     expect(kentang.validUntil).toBe('2026-11-06')
     expect(kentang.sourceUrl).toBe('https://x.com/hariharips/status/2116385503817920753')
-    expect(items.find((item) => item.name === 'Gula Pasir')).toBeDefined()
+    expect(items.find((item) => item.rawName === 'Gula Pasir')).toBeDefined()
 
     // The watermark landed: newest window id.
     const xState = await readXState(stateDir)
@@ -193,7 +207,15 @@ describe('hari-hari hybrid E2E (issue #375)', () => {
           // A same-day rerun is a manual Scrape Now — still dry-run here, but
           // the report capture proves the skip is visible machinery.
           dryRun: false,
-          publishFetch: async () => new Response(JSON.stringify({ ok: true }), { status: 200 }),
+          publishFetch: async (url: string, init?: RequestInit) =>
+            url.endsWith('/api/internal/canonical-index')
+              ? new Response(JSON.stringify(canonicalIndexFixture()), { status: 200 })
+              : url.endsWith('/api/internal/ingest/prices')
+                ? new Response(
+                    JSON.stringify(receiptForPayload(JSON.parse(init!.body as string))),
+                    { status: 200 }
+                  )
+                : new Response(JSON.stringify({ ok: true }), { status: 200 }),
           ingestUrl: 'https://api.example.com/api/internal/ingest/prices',
           ingestSecret: 's3cret',
         })
