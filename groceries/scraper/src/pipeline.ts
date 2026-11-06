@@ -1033,7 +1033,17 @@ function uploadItemEvidence(input: {
         continue
       }
       circuit.consecutiveFailures = 0
-      if (!options.dryRun) entry.brochuresUploaded = (entry.brochuresUploaded ?? 0) + 1
+      // A dry run makes no PUT (uploadBrochure skips it), so there is no object
+      // to point the observation at (thermos A3, PR #30). Staging the URL
+      // anyway left an outbox line referencing an object that was never
+      // created — and a dry-run line survives to the next LIVE run, which
+      // replays it and publishes a brochureUrl that 404s. Null keeps the item
+      // on the page URL, which is what this run would have published.
+      if (options.dryRun) {
+        urls.push(null)
+        continue
+      }
+      entry.brochuresUploaded = (entry.brochuresUploaded ?? 0) + 1
       urls.push(brochureObjectUrl(target))
     }
     if (failures > 0) {

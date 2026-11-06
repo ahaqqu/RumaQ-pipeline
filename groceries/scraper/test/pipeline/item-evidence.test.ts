@@ -398,6 +398,48 @@ describe('item-card evidence (issue #29)', () => {
     expect(items.every((item) => item.sourceUrl === campaign)).toBe(true)
   })
 
+  it('never stages an object URL a dry run did not upload (thermos A3)', async () => {
+    // A dry run makes no PUT, and its outbox lines are never retired — so a
+    // staged /api/brochures/ URL would ride the next LIVE run's replay and
+    // publish evidence that 404s. The item keeps the campaign URL instead.
+    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const { listing, detail } = await fixtures()
+    const campaign = parsePromoCampaigns(listing)[0]!
+    const { puts, posted, publishFetch } = makeCapture()
+    const exit = await Effect.runPromiseExit(
+      runPipeline({
+        launcher: fakeBrowserLauncher(
+          { '/promo/': detail, 'alfagift.id/promo': listing },
+          { cards: (url) => (url === 'https://alfagift.id/promo' ? [] : CARD_CROPS) }
+        ).launcher,
+        embedClient: stubEmbedClient,
+        verifyClient: stubVerifyClient,
+        stateDir,
+        stores: ['alfamart'],
+        dryRun: true,
+        fetch: async () => new Response('<html><body></body></html>', { status: 200 }),
+        renderPdf: silentIndomaretRender,
+        ocrClient: noOcr,
+        publishFetch,
+        ingestUrl: 'https://api.example.com/api/internal/ingest/prices',
+        ingestSecret: 's3cret',
+        sleep: noSleep,
+        now: () => new Date('2026-11-01T23:00:05Z'),
+        log: () => {},
+      })
+    )
+    expect(exit._tag).toBe('Success')
+    // Nothing was uploaded and nothing was posted…
+    expect(puts).toHaveLength(0)
+    expect(posted).toHaveLength(0)
+    // …and the staged line carries no object URL at all, so a replay has
+    // nothing to point at and falls back to the campaign page.
+    const lines = await outboxLines(stateDir, '2026-11-01T23:00:05.000Z')
+    expect(lines).toHaveLength(1)
+    expect(lines[0]!.itemBrochureUrls).toBeUndefined()
+    expect(lines[0]!.brochureUrl).toBe(campaign)
+  })
+
   it('replays a legacy outbox line without per-item evidence exactly as before', async () => {
     // A line written before issue #29: no itemBrochureUrls key at all.
     const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
