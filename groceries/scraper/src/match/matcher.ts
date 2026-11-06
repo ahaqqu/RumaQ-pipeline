@@ -378,11 +378,12 @@ export function runMatch(
       provisionalKeys?.get(productKey) === 'provisional'
 
     items.forEach((item, index) => {
-      // matchIndexProduct also requires the item's unit to be compatible with
-      // the resolved product's size: the name key strips size tokens, so the
-      // key alone would put a different size on the wrong canonical product.
+      // matchIndexProduct runs the local gates over the hit: the name key
+      // strips size tokens and the item's brand column is independent, so the
+      // key alone could put a different size or brand on the wrong canonical
+      // product at confidence 1.0.
       const target = deps.indexLookup
-        ? matchIndexProduct(deps.indexLookup, item.product.name, item.product.unit)
+        ? matchIndexProduct(deps.indexLookup, item.product, deps.cfg)
         : null
       if (!target) {
         unresolved.push({ item, index })

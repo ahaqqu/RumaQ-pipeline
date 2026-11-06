@@ -12,7 +12,7 @@ import type { CanonicalIndex, CanonicalProduct } from '@rumaq/contract'
 import { aliasMatchingEnabled } from '../../src/config.js'
 import { emptyCache } from '../../src/match/embedding.js'
 import { buildIndexLookup, matchIndexProduct } from '../../src/match/index-match.js'
-import { allGates, type MatchGateConfig } from '../../src/match/gates.js'
+import { allGates, gate1Brand, type MatchGateConfig } from '../../src/match/gates.js'
 import {
   emptyCatalog,
   runMatch,
@@ -122,7 +122,9 @@ describe('buildIndexLookup — approved-alias gate', () => {
       productKey: 'filma-key',
       status: 'canonical',
       matchedBy: 'alias',
-      // The product's size rides the target so the match can be size-checked.
+      // The product's identity rides the target so the hit is gate-checked.
+      canonicalName: 'Filma Minyak Goreng Pouch 2 Liter',
+      brand: 'Filma',
       sizeUnit: '2000 ml',
     })
   })
@@ -405,13 +407,15 @@ describe('matchIndexProduct — the name key strips size, so the size is checked
 
   it('resolves a compatible size and refuses a different one', () => {
     const lookup = buildIndexLookup(berasIndex(), { aliasMatching: false })
-    expect(matchIndexProduct(lookup, 'Beras Ramos 5 kg', '5 kg')).toMatchObject({
+    expect(
+      matchIndexProduct(lookup, { name: 'Beras Ramos 5 kg', unit: '5 kg' }, CFG)
+    ).toMatchObject({
       productKey: 'beras-ramos--ramos--5-kg',
       sizeUnit: '5000 g',
     })
     // normalizeName('Beras Ramos 10 kg') === 'beras ramos' — the key alone
     // cannot tell the sizes apart; the unit check must.
-    expect(matchIndexProduct(lookup, 'Beras Ramos 10 kg', '10 kg')).toBeNull()
+    expect(matchIndexProduct(lookup, { name: 'Beras Ramos 10 kg', unit: '10 kg' }, CFG)).toBeNull()
   })
 
   it('stays lenient with no size evidence on either side', () => {
@@ -421,13 +425,15 @@ describe('matchIndexProduct — the name key strips size, so the size is checked
       indexOf([product({ productKey: 'mi-key', canonicalName: 'Indomie Mi Goreng', size: null })]),
       { aliasMatching: false }
     )
-    expect(matchIndexProduct(noSize, 'Indomie Mi Goreng', '85 g')).toMatchObject({
+    expect(
+      matchIndexProduct(noSize, { name: 'Indomie Mi Goreng', unit: '85 g' }, CFG)
+    ).toMatchObject({
       productKey: 'mi-key',
       sizeUnit: null,
     })
     // …and the item carrying no unit never fails the check.
     const sized = buildIndexLookup(berasIndex(), { aliasMatching: false })
-    expect(matchIndexProduct(sized, 'Beras Ramos 5 kg', null)).toMatchObject({
+    expect(matchIndexProduct(sized, { name: 'Beras Ramos 5 kg', unit: null }, CFG)).toMatchObject({
       productKey: 'beras-ramos--ramos--5-kg',
     })
   })
@@ -435,8 +441,10 @@ describe('matchIndexProduct — the name key strips size, so the size is checked
   it('falls back to the size in the canonical name when the row has none', () => {
     const lookup = buildIndexLookup(berasIndex({ size: null }), { aliasMatching: false })
     expect(lookup.byNormalizedName.get('beras ramos')!.sizeUnit).toBe('5000 g')
-    expect(matchIndexProduct(lookup, 'Beras Ramos 10 kg', '10 kg')).toBeNull()
-    expect(matchIndexProduct(lookup, 'Beras Ramos 5 kg', '5 kg')).not.toBeNull()
+    expect(matchIndexProduct(lookup, { name: 'Beras Ramos 10 kg', unit: '10 kg' }, CFG)).toBeNull()
+    expect(
+      matchIndexProduct(lookup, { name: 'Beras Ramos 5 kg', unit: '5 kg' }, CFG)
+    ).not.toBeNull()
   })
 
   it('an incompatible size founds a new product instead of a wrong match', async () => {
@@ -453,5 +461,54 @@ describe('matchIndexProduct — the name key strips size, so the size is checked
     expect(outcomes[0]!.productKey).toBe('beras-ramos-10-kg--ramos--10-kg')
     expect(outcomes[0]!.matchMethod).toBe('solo')
     expect(stats.indexMatches).toBe(0)
+  })
+
+  it('applies gate 1 to the hit: a known brand that contradicts the canonical one refuses', () => {
+    const lookup = buildIndexLookup(berasIndex(), { aliasMatching: false })
+    const item = { name: 'Beras Ramos 5 kg', brand: 'Sania', unit: '5 kg' }
+    // The local tier refuses this pair (gate 1), so the index tier must too.
+    expect(gate1Brand(item, { brand: 'Ramos' }, CFG)).toBe('skip')
+    expect(matchIndexProduct(lookup, item, CFG)).toBeNull()
+    // Same brand, or no brand evidence on either side: the hit stands.
+    expect(matchIndexProduct(lookup, { ...item, brand: 'Ramos' }, CFG)).not.toBeNull()
+    expect(matchIndexProduct(lookup, { ...item, brand: null }, CFG)).not.toBeNull()
+  })
+
+  it('an unknown brand on the canonical row stays lenient', () => {
+    const lookup = buildIndexLookup(berasIndex({ brand: null }), { aliasMatching: false })
+    expect(
+      matchIndexProduct(lookup, { name: 'Beras Ramos 5 kg', brand: 'Sania', unit: '5 kg' }, CFG)
+    ).not.toBeNull()
+  })
+
+  it('a brand mismatch founds a new product instead of a wrong match', async () => {
+    const lookup = buildIndexLookup(berasIndex(), { aliasMatching: false })
+    const { outcomes, stats } = await run(
+      [item(ocrProduct({ name: 'Beras Ramos 5 kg', brand: 'Sania', unit: '5 kg', price: 80000 }))],
+      deps(lookup)
+    )
+    expect(outcomes[0]!.indexMatch).toBeUndefined()
+    expect(outcomes[0]!.productKey).toBe('beras-ramos-5-kg--sania--5-kg')
+    expect(stats.indexMatches).toBe(0)
+  })
+
+  it('reads the unit tolerance from the gate config, not a copied default', () => {
+    const lookup = buildIndexLookup(berasIndex(), { aliasMatching: false })
+    // 5.2 kg vs 5000 g is 4% off: inside 15%, outside a 0% tolerance.
+    const item = { name: 'Beras Ramos 5 kg', unit: '5.2 kg' }
+    expect(matchIndexProduct(lookup, item, CFG)).not.toBeNull()
+    expect(matchIndexProduct(lookup, item, { ...CFG, unitTolerancePct: 0 })).toBeNull()
+  })
+
+  it('a size row without a unit is no evidence, never a made-up unit', () => {
+    // `unit` is nullish in the schema, so it can be absent as well as null.
+    const absent = { quantity: 5000 } as unknown as CanonicalProduct['size']
+    const lookup = buildIndexLookup(berasIndex({ size: absent, canonicalName: 'Beras Ramos' }), {
+      aliasMatching: false,
+    })
+    expect(lookup.byNormalizedName.get('beras ramos')!.sizeUnit).toBeNull()
+    // …and a name that does carry the size still provides it.
+    const named = buildIndexLookup(berasIndex({ size: absent }), { aliasMatching: false })
+    expect(named.byNormalizedName.get('beras ramos')!.sizeUnit).toBe('5000 g')
   })
 })

@@ -22,13 +22,20 @@
 // tokens ("Beras Ramos 5 kg" and "10 kg" both normalize to "beras ramos"), so
 // every target also carries the product's size as a unit string and a hit is
 // accepted only when the item's own unit is compatible with it — the same
-// `unitsValueCompatible` rule the local exact gate (gate 3) applies. Without
-// that check a different size would be recorded on the wrong canonical
-// product at confidence 1.0. No size evidence on either side stays lenient,
-// exactly like the local gates' unknown-unit rule.
+// `unitsValueCompatible` rule the local exact gate (gate 3) applies, read
+// with the configured tolerance. Without that check a different size would be
+// recorded on the wrong canonical product at confidence 1.0.
+//
+// The hit is checked by the local gate set rather than re-deriving it: gate 1
+// (brand) runs over the canonical brand, because the name key only proves the
+// names agree — an item whose brand field contradicts the canonical brand is
+// exactly what the local tier refuses. No evidence on either side (null
+// brand, unknown unit, size-less row) stays lenient, exactly like the gates'
+// unknown-value rule.
 
 import type { CanonicalIndex, CanonicalProduct } from '@rumaq/contract'
 
+import { gate1Brand, type MatchableItem, type MatchGateConfig } from './gates.js'
 import { normalizeName, parseUnitToBase, unitsValueCompatible } from './normalize.js'
 
 export type IndexProductStatus = CanonicalProduct['status']
@@ -39,6 +46,13 @@ export interface IndexMatchTarget {
   productKey: string
   status: 'canonical' | 'provisional'
   matchedBy: IndexMatchMethod
+  /**
+   * The product's own identity fields (what the local catalogue entry would
+   * carry), so `matchIndexProduct` can apply the gates instead of trusting
+   * the name key alone.
+   */
+  canonicalName: string
+  brand: string | null
   /**
    * The product's size as a unit string ("2000 ml", "5000 g"), or null when
    * the index has no size evidence. `matchIndexProduct` requires the item's
@@ -71,10 +85,11 @@ export interface BuildIndexLookupOptions {
  */
 function sizeUnitOf(product: CanonicalProduct): string | null {
   const size = product.size
-  if (size && size.unit !== null) {
-    const total = size.totalQuantity ?? size.quantity
-    if (total !== null) return `${total} ${size.unit}`
-  }
+  const total = size?.totalQuantity ?? size?.quantity
+  // `nullish` fields may be absent as well as null, so test the value, not
+  // `!== null`: an undefined unit must stay "no evidence" instead of
+  // producing a "5000 undefined" string that parses to nothing.
+  if (size?.unit != null && total != null) return `${total} ${size.unit}`
   const parsed = parseUnitToBase(product.canonicalName)
   if (!parsed) return null
   const unit = parsed.type === 'weight' ? 'g' : parsed.type === 'volume' ? 'ml' : 'pcs'
@@ -82,21 +97,29 @@ function sizeUnitOf(product: CanonicalProduct): string | null {
 }
 
 /**
- * Resolve one item's raw name against the lookup. A normalized-name hit is
- * accepted only when the item's unit is compatible with the product's size —
- * `normalizeName` strips size tokens, so the name key alone cannot tell two
- * sizes apart and the local matcher's unit gates are the bar. An unresolved
- * item falls through to the local matcher (which founds a new provisional
- * product for a genuinely different size, §4.3).
+ * Resolve one item against the lookup. A normalized-name hit is accepted only
+ * when the item survives the same gate set the local sweep applies to an exact
+ * candidate: gate 1 (brand) over the canonical brand and gate 3's unit rule
+ * over the product's size, at the configured tolerance. `normalizeName`
+ * strips size tokens, so the name key alone cannot tell two sizes apart, and
+ * the brand column is the only brand evidence when the name carries none. An
+ * unresolved item falls through to the local matcher, which founds a new
+ * provisional product for a genuinely different product (§4.3).
  */
 export function matchIndexProduct(
   lookup: IndexLookup,
-  name: string,
-  unit: string | null | undefined
+  item: MatchableItem,
+  cfg: MatchGateConfig
 ): IndexMatchTarget | null {
-  const target = lookup.byNormalizedName.get(normalizeName(name))
+  const target = lookup.byNormalizedName.get(normalizeName(item.name ?? ''))
   if (!target) return null
-  if (target.sizeUnit !== null && !unitsValueCompatible(unit, target.sizeUnit)) return null
+  const candidate: MatchableItem = {
+    name: target.canonicalName,
+    brand: target.brand,
+    unit: target.sizeUnit,
+  }
+  if (gate1Brand(item, candidate, cfg) === 'skip') return null
+  if (!unitsValueCompatible(item.unit, candidate.unit, cfg.unitTolerancePct / 100)) return null
   return target
 }
 
@@ -134,6 +157,8 @@ export function buildIndexLookup(
         productKey: product.productKey,
         status: product.status,
         matchedBy: 'canonical-name',
+        canonicalName: product.canonicalName,
+        brand: product.brand ?? null,
         sizeUnit: sizeUnitOf(product),
       })
       continue
@@ -168,6 +193,8 @@ export function buildIndexLookup(
           productKey: product.productKey,
           status: product.status,
           matchedBy: 'alias',
+          canonicalName: product.canonicalName,
+          brand: product.brand ?? null,
           sizeUnit: sizeUnitOf(product),
         })
         aliasKeys++
