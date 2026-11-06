@@ -15,6 +15,7 @@ import { safeParse } from 'valibot'
 import { canonicalIndexSchema, ingestReceiptSchema } from '@rumaq/contract'
 
 import {
+  INGEST_ITEM_CAPS,
   assertPayloadValid,
   buildPayload,
   type IngestPayloadV2,
@@ -175,5 +176,75 @@ describe('outbox replay — a v2 batch replays into a valid v2 payload', () => {
       ocrModel: null,
       sourceUrl: null,
     })
+  })
+})
+
+// Thermos A1 (PR #28): the contract caps are new in v2 (v1 bounded none of
+// these strings), and an over-cap value would fail the WHOLE payload at
+// assertPayloadValid — then replay the same failure every run, because the
+// staging line is only retired after a successful publish. The producer
+// therefore truncates to exactly what the schema enforces (the
+// REJECTED_ITEM_LIMITS precedent).
+describe('contract caps — one over-cap source string cannot fail the run', () => {
+  function longProduct(over: {
+    name: string
+    brand?: string | null
+    unit?: string | null
+    promo?: string[] | null
+  }) {
+    const [validated] = validateProduct(
+      {
+        name: over.name,
+        brand: over.brand ?? null,
+        unit: over.unit ?? null,
+        price: 17000,
+        promo: over.promo ?? null,
+        period: null,
+      },
+      'page-1.jpg'
+    )
+    if (!validated) throw new Error('long product failed validation')
+    return validated
+  }
+
+  function built(products: ReturnType<typeof longProduct>[]): IngestPayloadV2 {
+    return buildPayload({
+      stores: [storeBySlug(loadConfig(), 'superindo')!],
+      images: [{ storeSlug: 'superindo', brochureUrl: null, products }],
+      scrapedAt: '2026-11-05T23:00:05Z',
+    })
+  }
+
+  it('clamps every raw field and the derived key to the schema caps', () => {
+    const long = 'A'.repeat(600)
+    const source = {
+      name: `Long ${long}`,
+      brand: long,
+      unit: long,
+      promo: ['D'.repeat(120), 'E'.repeat(120)],
+    }
+    const payload = built([longProduct(source)])
+    expect(() => assertPayloadValid(payload)).not.toThrow()
+
+    const item = payload.items[0]!
+    expect(item.rawName).toHaveLength(INGEST_ITEM_CAPS.rawName)
+    expect(item.rawBrand).toHaveLength(INGEST_ITEM_CAPS.rawBrand)
+    expect(item.promoLabel!.length).toBe(INGEST_ITEM_CAPS.promoLabel)
+    expect(item.productKey.length).toBe(INGEST_ITEM_CAPS.productKey)
+    // The unit is clamped to the cap (cleanUnit trims it first either way).
+    expect(item.rawUnit!.length).toBeLessThanOrEqual(INGEST_ITEM_CAPS.rawUnit)
+
+    // Deterministic identity: the same source yields the same key next run.
+    expect(built([longProduct(source)]).items[0]!.productKey).toBe(item.productKey)
+  })
+
+  it('keeps two distinct long names on distinct keys (no truncation collision)', () => {
+    // Same first 400 chars, different tail: a plain slice would collide.
+    const prefix = 'X'.repeat(400)
+    const keyA = built([longProduct({ name: `${prefix}A` })]).items[0]!.productKey
+    const keyB = built([longProduct({ name: `${prefix}B` })]).items[0]!.productKey
+    expect(keyA).not.toBe(keyB)
+    expect(keyA.length).toBeLessThanOrEqual(INGEST_ITEM_CAPS.productKey)
+    expect(keyB.length).toBeLessThanOrEqual(INGEST_ITEM_CAPS.productKey)
   })
 })

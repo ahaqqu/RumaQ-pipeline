@@ -17,12 +17,48 @@ export {
   type IngestStore,
 } from '@rumaq/contract'
 
+import { createHash } from 'node:crypto'
+
 import { type IngestItemV2, type IngestPayloadV2, validateIngestV2 } from '@rumaq/contract'
 import type { StoreConfig } from '../config.js'
 import type { ValidatedProduct } from '../ocr/parse.js'
 import { parsePeriod, parsePromo } from '../match/promo.js'
 import type { MatchOutcome } from '../match/matcher.js'
 import { computeUnitPrice, parseUnit } from '../units/parse.js'
+
+/**
+ * The contract's per-item string caps (§4.2, `contract/src/index.ts:133-158`).
+ * The producer truncates to exactly what the strict schema enforces — the
+ * `REJECTED_ITEM_LIMITS` precedent. Nothing else protects the run: an
+ * over-cap OCR string would fail `assertPayloadValid` for the WHOLE payload
+ * (every store's night), and the staging line it came from would replay that
+ * failure on every later run, because the outbox is only retired after a
+ * successful publish. The contract does not export these as constants yet —
+ * that is a RumaQ-first change; the clamp test fails if a future sync lowers
+ * one of them.
+ */
+export const INGEST_ITEM_CAPS = {
+  productKey: 300,
+  rawName: 500,
+  rawBrand: 200,
+  rawUnit: 200,
+  promoLabel: 200,
+} as const
+
+function clamp(value: string, max: number): string {
+  return value.length > max ? value.slice(0, max) : value
+}
+
+/**
+ * A derived key longer than the contract cap is truncated with a stable hash
+ * suffix: the identity stays deterministic across runs (never a random id)
+ * while two distinct long names cannot collapse onto the same key.
+ */
+function clampProductKey(key: string): string {
+  if (key.length <= INGEST_ITEM_CAPS.productKey) return key
+  const suffix = `-${createHash('sha1').update(key).digest('hex').slice(0, 12)}`
+  return key.slice(0, INGEST_ITEM_CAPS.productKey - suffix.length) + suffix
+}
 
 /** Stable, URL-safe product key — port of haqita make_product_key. */
 export function makeProductKey(name: string, brand: string | null, unit: string | null): string {
@@ -124,12 +160,18 @@ export function buildPayload(input: {
       const parsedUnit = parseUnit(product.unit, product.name)
       const taxonomy = input.categories?.get(product)
       items.push({
-        productKey:
-          outcome?.productKey ?? makeProductKey(product.name, product.brand, product.unit),
-        // v2 raw fields — the source's own strings, never canonical values.
-        rawName: product.name,
-        rawBrand: product.brand ?? null,
-        rawUnit: product.unit ?? null,
+        // The key is derived from the FULL source strings (identity), then
+        // clamped for the wire — truncating the inputs first would let two
+        // different products share the first N characters of their key.
+        productKey: clampProductKey(
+          outcome?.productKey ?? makeProductKey(product.name, product.brand, product.unit)
+        ),
+        // v2 raw fields — the source's own strings, never canonical values,
+        // clamped to the contract caps so one bad OCR string cannot fail the
+        // whole run (see INGEST_ITEM_CAPS).
+        rawName: clamp(product.name, INGEST_ITEM_CAPS.rawName),
+        rawBrand: product.brand ? clamp(product.brand, INGEST_ITEM_CAPS.rawBrand) : null,
+        rawUnit: product.unit ? clamp(product.unit, INGEST_ITEM_CAPS.rawUnit) : null,
         category: taxonomy?.category ?? null,
         taxoVersion: taxonomy?.taxoVersion ?? null,
         storeSlug: image.storeSlug,
@@ -143,7 +185,9 @@ export function buildPayload(input: {
         unitQtyUnit: parsedUnit?.unit ?? null,
         unitPrice: parsedUnit ? computeUnitPrice(product.price, parsedUnit) : null,
         promoType: promo.promoType === 'single' ? null : promo.promoType,
-        promoLabel: product.promo ? product.promo.join('; ') : null,
+        promoLabel: product.promo
+          ? clamp(product.promo.join('; '), INGEST_ITEM_CAPS.promoLabel)
+          : null,
         validFrom,
         validUntil,
         observedDate,
