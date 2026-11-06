@@ -6,8 +6,9 @@
 # every assertion is deterministic and needs no GitHub access:
 #
 #   pinned gate: accepts the vendored tree; fails on a manually edited fixture,
-#                a fixture deleted from disk, an unexpected extra fixture and a
-#                hand-edited schema file;
+#                a fixture deleted from disk, an unexpected extra fixture, a
+#                hand-edited schema file, a vendored symlink and a symlinked
+#                upstream file; ignores an upstream pin file;
 #   drift gate:  reports added/removed/changed fixtures against upstream main,
 #                and stays quiet when main matches the vendored tree;
 #   sync:        vendors fixtures byte-for-byte, removes fixtures deleted
@@ -161,6 +162,37 @@ cp -a "$GATE" "$SCHEMA"
 printf '\n// hand edit\n' >>"$SCHEMA/contract/src/index.ts"
 expect_gate_fail "pinned mode rejects a hand-edited schema file" \
   "$SCHEMA" pinned "CHANGED: contract/src/index.ts"
+
+# A symlink is not a vendored file: the gate must say so instead of following
+# the link, otherwise a hand-made link could hide a changed contract file.
+LINKED="$WORK/gate-vendored-link"
+cp -a "$GATE" "$LINKED"
+rm "$LINKED/contract/fixtures/valid/ingest-receipt.json"
+ln -s ingest-v2.json "$LINKED/contract/fixtures/valid/ingest-receipt.json"
+expect_gate_fail "pinned mode rejects a vendored symlink" \
+  "$LINKED" pinned "NOT-A-FILE: contract/fixtures/valid/ingest-receipt.json"
+
+# An upstream symlink cannot be vendored byte-for-byte (git stores the target
+# path as the blob) and both compare loops skip symlinks, so the gate refuses it.
+SYMLINK_SRC="$WORK/symlink-upstream"
+cp -a "$VENDORED" "$SYMLINK_SRC"
+rm "$SYMLINK_SRC/fixtures/valid/ingest-v2.json"
+ln -s ingest-receipt.json "$SYMLINK_SRC/fixtures/valid/ingest-v2.json"
+make_archive "$SHA" "RumaQ-$SHA" "$SYMLINK_SRC"
+expect_gate_fail "pinned mode refuses a symlinked upstream contract file" \
+  "$GATE" pinned "contract/ contains a symbolic link"
+
+# The pin file is pipeline metadata: an upstream copy must not read as drift,
+# or no sync could ever satisfy the gate (sync writes its own pin).
+PIN_SRC="$WORK/pin-upstream"
+cp -a "$VENDORED" "$PIN_SRC"
+printf 'ffffffffffffffffffffffffffffffffffffffff\n' >"$PIN_SRC/CONTRACT_SOURCE_SHA"
+make_archive "$SHA" "RumaQ-$SHA" "$PIN_SRC"
+expect_gate_pass "pinned mode ignores an upstream CONTRACT_SOURCE_SHA" \
+  "$GATE" pinned "matches ahaqqu/RumaQ@$SHA"
+
+# Leave the pinned archive clean for anything appended below.
+make_archive "$SHA" "RumaQ-$SHA" "$VENDORED"
 
 # --- 2. drift mode: clean and drifted upstreams -------------------------------
 make_archive "main" "RumaQ-main" "$VENDORED"
