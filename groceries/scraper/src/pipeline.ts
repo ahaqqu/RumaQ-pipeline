@@ -899,9 +899,7 @@ function processCatalogStore(
   const warnChannel = warningChannel(store.slug, entry, log)
   // The browser tier's per-card capture (issue #29) — absent on the plain
   // tier, where the plugin keeps today's page-URL evidence.
-  const captureCards: FetchContext['captureCards'] = fetcher.fetchRenderedCards
-    ? (url, opts) => fetcher.fetchRenderedCards!(url, opts)
-    : undefined
+  const captureCards = captureCapability(fetcher)
 
   return Effect.gen(function* () {
     clock.start('fetch')
@@ -928,6 +926,18 @@ function processCatalogStore(
       clock,
     })
   }).pipe(Effect.onExit(() => Effect.promise(() => fetcher.close())))
+}
+
+/**
+ * The browser tier's card-capture capability, expressed once (thermos B3, PR
+ * #30): `StoreFetcher.fetchRenderedCards` is optional (the plain tier omits
+ * it), and `FetchContext.captureCards` is the plugin-facing shape it feeds.
+ * One adapter, so the two catalogue entry points cannot drift on whether
+ * capture is offered.
+ */
+function captureCapability(fetcher: StoreFetcher): FetchContext['captureCards'] {
+  const cards = fetcher.fetchRenderedCards
+  return cards === undefined ? undefined : (url, opts) => cards(url, opts)
 }
 
 /**
@@ -1256,9 +1266,7 @@ function processHybridStore(
         fetchHtml: (url) => fetcher.fetchHtml(url),
         fetchRendered: (url, opts) => fetcher.fetchRendered(url, opts),
         // Issue #29: the same one-profile page also crops each tweet card.
-        captureCards: fetcher.fetchRenderedCards
-          ? (url, opts) => fetcher.fetchRenderedCards!(url, opts)
-          : undefined,
+        captureCards: captureCapability(fetcher),
         fetchDocument: (url) => fetcher.fetchDocument(url),
         renderPdf: options.renderPdf ?? renderPdfPages,
         warn: warnChannel.warn,

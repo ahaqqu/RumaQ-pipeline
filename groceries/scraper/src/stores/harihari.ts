@@ -46,12 +46,7 @@ import { parseIdrValue } from '../ocr/parse.js'
 import type { StoreConfig } from '../config.js'
 import type { CardCapture, RenderedCards } from '../fetch/browser.js'
 import type { FetchError } from '../fetch/errors.js'
-import {
-  captureNoteWarning,
-  captureShortfallWarning,
-  indexCaptures,
-  itemCardCapture,
-} from './evidence.js'
+import { indexCaptures, itemCardCapture, warnCaptureGap } from './evidence.js'
 import type {
   BrochurePage,
   CatalogItem,
@@ -281,10 +276,6 @@ export function createHariHariPlugin(config: StoreConfig): HybridStorePlugin {
               capture: itemCardCapture(TWEET_CARD_SELECTOR, TWEET_CARD_KEY_SELECTOR),
             })
           : { html: yield* ctx.fetchRendered(PROFILE_URL), cards: [] as CardCapture[] }
-        if (profile.captureAttempted) {
-          const captureNote = captureNoteWarning('Hari-Hari', PROFILE_URL, profile.captureNote)
-          if (captureNote) ctx.warn(captureNote)
-        }
         // One index for the profile page (thermos B1, PR #30): a price tweet's
         // crop is a status-id lookup, not a scan of every card per tweet.
         const evidenceByStatus = indexCaptures(profile.cards, statusIdFromHref)
@@ -384,10 +375,14 @@ export function createHariHariPlugin(config: StoreConfig): HybridStorePlugin {
         // catalogue plugins mean the same thing by "captured". A warning only
         // when the capture actually RAN (a page without capture support has no
         // screenshots to lose), never a store failure.
-        if (profile.captureAttempted) {
-          const shortfall = captureShortfallWarning('Hari-Hari', PROFILE_URL, items, profile.cards)
-          if (shortfall) ctx.warn(shortfall)
-        }
+        warnCaptureGap(ctx.warn, {
+          storeName: 'Hari-Hari',
+          pageUrl: PROFILE_URL,
+          items,
+          captures: profile.cards,
+          captureAttempted: profile.captureAttempted,
+          captureNote: profile.captureNote,
+        })
         // Review A4: the OCR-page budget is an enforced invariant, like
         // every other store's cap — the newest tweets queue first (window
         // order), the overflow rides a later run's novelty pass.

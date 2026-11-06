@@ -104,13 +104,14 @@ export function capturedItemCount(items: readonly { evidence?: ItemEvidence | nu
 
 /**
  * The one-line shortfall warning for a page's captures, or null when every
- * parsed item got a crop. `pageUrl` names the page an operator must look at.
+ * parsed item got a crop. Only `warnCaptureGap` calls it — going through one
+ * entry point is what keeps the two plugins' warning precedence identical. `pageUrl` names the page an operator must look at.
  * Bounded and deterministic: the reasons are tallied from the capture side,
  * never listed per card, and the item count is the item side's truth — the
  * two can differ, and the wording says so rather than reconciling them into a
  * number that means nothing.
  */
-export function captureShortfallWarning(
+function captureShortfallWarning(
   storeName: string,
   pageUrl: string,
   items: readonly { evidence?: ItemEvidence | null }[],
@@ -135,7 +136,7 @@ export function captureShortfallWarning(
  * once so both catalogue plugins warn identically. Null when the capture leg
  * produced cards or was never attempted.
  */
-export function captureNoteWarning(
+function captureNoteWarning(
   storeName: string,
   pageUrl: string,
   note: string | undefined
@@ -145,4 +146,39 @@ export function captureNoteWarning(
     `${storeName}: card capture failed on ${pageUrl} (${note}) — ` +
     'items fall back to the page URL'
   )
+}
+
+/**
+ * The one call a catalogue plugin makes to report a page's capture gap
+ * (thermos A5/B3, PR #30). It owns the precedence: a page-level capture
+ * FAILURE names its own cause and stops there — the shortfall line would have
+ * to guess at it, and did ("per-page cap or unreadable card" for a page whose
+ * capture leg simply threw). Only a capture that actually RAN and fell short
+ * produces the shortfall tally. Gated on `captureAttempted`: a tier or page
+ * that cannot screenshot has no crops to lose, so it warns about nothing.
+ */
+export function warnCaptureGap(
+  warn: (message: string) => void,
+  input: {
+    storeName: string
+    pageUrl: string
+    items: readonly { evidence?: ItemEvidence | null }[]
+    captures: readonly CardCapture[] | undefined
+    captureAttempted: boolean | undefined
+    captureNote: string | undefined
+  }
+): void {
+  if (!input.captureAttempted) return
+  const note = captureNoteWarning(input.storeName, input.pageUrl, input.captureNote)
+  if (note !== null) {
+    warn(note)
+    return
+  }
+  const shortfall = captureShortfallWarning(
+    input.storeName,
+    input.pageUrl,
+    input.items,
+    input.captures
+  )
+  if (shortfall !== null) warn(shortfall)
 }

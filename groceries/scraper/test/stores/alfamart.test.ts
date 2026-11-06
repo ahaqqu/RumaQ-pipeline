@@ -494,14 +494,23 @@ describe('alfamart plugin — item-card evidence (issue #29)', () => {
           html: serveAlfamart(url),
           cards: [],
           captureAttempted: true,
-          captureNote: 'card capture failed',
+          // The note carries the CAUSE, not a label (thermos A5, PR #30).
+          captureNote: 'TimeoutError: locator.screenshot: Timeout 10000ms exceeded',
         }),
     })
     const plugin = createAlfamartPlugin(storeBySlug(loadConfig(), 'alfamart')!)
     const items = await Effect.runPromise(plugin.listItems(ctx))
     expect(items).toHaveLength(3)
     expect(items.every((item) => item.evidence === undefined)).toBe(true)
-    expect(ctx.warnings.some((warning) => warning.includes('card capture failed'))).toBe(true)
+    // ONE warning per page, naming the cause: the shortfall line would have to
+    // guess at it ("per-page cap or unreadable card" for a page whose capture
+    // threw), so it must not also fire.
+    expect(ctx.warnings.length).toBeGreaterThan(0)
+    expect(ctx.warnings.every((warning) => warning.includes('card capture failed'))).toBe(true)
+    expect(
+      ctx.warnings.every((warning) => warning.includes('TimeoutError: locator.screenshot'))
+    ).toBe(true)
+    expect(ctx.warnings.some((warning) => warning.includes('item-card crops'))).toBe(false)
   })
 })
 

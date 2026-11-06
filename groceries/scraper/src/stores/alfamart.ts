@@ -43,13 +43,7 @@ import { Effect } from 'effect'
 import type { StoreConfig } from '../config.js'
 import type { CardCapture, RenderedCards } from '../fetch/browser.js'
 import { ScrapeStructureError, type FetchError } from '../fetch/errors.js'
-import {
-  captureKeyPath,
-  captureNoteWarning,
-  captureShortfallWarning,
-  indexCaptures,
-  itemCardCapture,
-} from './evidence.js'
+import { captureKeyPath, indexCaptures, itemCardCapture, warnCaptureGap } from './evidence.js'
 import type { CatalogItem, CatalogStorePlugin, FetchContext } from './types.js'
 
 export const PROMO_LISTING_URL = 'https://alfagift.id/promo'
@@ -331,17 +325,14 @@ export function createAlfamartPlugin(config: StoreConfig): CatalogStorePlugin {
           // URL. One line per page, with the reasons tallied. Gated on the
           // capture having RUN — a tier/page that cannot screenshot has no
           // crops to lose.
-          if (visit.captureAttempted) {
-            const shortfall = captureShortfallWarning(
-              'Alfamart',
-              campaignUrl,
-              pageItems,
-              visit.cards
-            )
-            if (shortfall) ctx.warn(shortfall)
-            const captureNote = captureNoteWarning('Alfamart', campaignUrl, visit.captureNote)
-            if (captureNote) ctx.warn(captureNote)
-          }
+          warnCaptureGap(ctx.warn, {
+            storeName: 'Alfamart',
+            pageUrl: campaignUrl,
+            items: pageItems,
+            captures: visit.cards,
+            captureAttempted: visit.captureAttempted,
+            captureNote: visit.captureNote,
+          })
         }
         // The churn signature: at least half of the visited campaigns in the
         // cycle yielded nothing (e.g. a gateway 401 leaves no cards on any

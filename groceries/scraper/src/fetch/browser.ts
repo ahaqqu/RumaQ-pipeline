@@ -593,11 +593,14 @@ export function createBrowserFetcher(
         captureNote?: string
       } = yield* Effect.tryPromise({
         try: async () => ({ cards: await captureFn(capture), captureAttempted: true }),
+        // The typed error carries the CAUSE, not a label (thermos A5, PR
+        // #30): captureNote is what the operator reads, and "card capture
+        // failed (card capture failed)" names nothing.
         catch: (cause: unknown) =>
           new FetchTransport({
             url,
             cause,
-            message: `Card capture failed for ${url}: ${String(cause)}`,
+            message: cause instanceof Error ? cause.message : String(cause),
           }),
       }).pipe(
         Effect.catch((error) =>
@@ -609,7 +612,7 @@ export function createBrowserFetcher(
             return {
               cards: [] as CardCapture[],
               captureAttempted: true,
-              captureNote: 'card capture failed',
+              captureNote: error.message,
             }
           })
         )
