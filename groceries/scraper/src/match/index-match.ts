@@ -106,6 +106,7 @@ export function buildIndexLookup(
             // Two products claim the same approved alias — ambiguous, drop.
             byNormalizedName.delete(key)
             ambiguousAlias.add(key)
+            aliasKeys--
           }
           // Same product, or a canonical name already owns the key: keep it.
           continue

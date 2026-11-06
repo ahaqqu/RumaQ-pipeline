@@ -407,10 +407,21 @@ function postPayload(
           },
           { concurrency: 1 }
         ).pipe(
-          Effect.map((receipts) => ({
-            receipt: mergeIngestReceipts(receipts, payload.scrapedAt),
-            chunks: chunks.length,
-          }))
+          // The merge throws on a backend inconsistency (same productKey, two
+          // ids). Keep that in the typed channel — a throw inside Effect.map
+          // would become a defect and bypass the run's failure reporting.
+          Effect.flatMap((receipts) =>
+            Effect.try({
+              try: () => ({
+                receipt: mergeIngestReceipts(receipts, payload.scrapedAt),
+                chunks: chunks.length,
+              }),
+              catch: (cause) =>
+                new PublishError({
+                  message: `merging ingest receipts failed: ${String(cause)}`,
+                }),
+            })
+          )
         )
       })
     )
