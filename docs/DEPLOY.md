@@ -126,18 +126,23 @@ dir — expect one sudo password prompt over the TTY.
 
 ## Publish contract sync
 
-`contract/` is vendored from RumaQ at `contract/CONTRACT_SOURCE_SHA`. To sync:
+`contract/` is vendored from RumaQ at `contract/CONTRACT_SOURCE_SHA` — the
+whole tree, including `contract/fixtures/`. To sync:
 
 ```sh
 ./scripts/sync-contract.sh <rumaq-sha>   # or no arg for RumaQ main HEAD
+./scripts/test.sh contract-sync
 ./scripts/test.sh unit groceries-scraper
 # open a PR with the diff
 ```
 
 Never edit `contract/` directly — CI's `check-contract-sync.sh` (pinned mode)
-diffs the tree against the pinned SHA and refuses manual edits. A weekly
-scheduled job (`contract-drift.yml`) files a "Contract drift" issue when RumaQ
-main moves ahead.
+compares every file against the pinned SHA, fixtures included, so a hand edit,
+a deleted fixture or an unexpected extra fixture fails the build. The gate
+fetches one source archive from codeload (no unauthenticated REST API) with a
+10 s connect / 120 s total timeout. A weekly scheduled job
+(`contract-drift.yml`) files a "Contract drift" issue that lists the
+added/removed/changed files when RumaQ main moves ahead.
 
 ## Concurrent-deploy rule
 

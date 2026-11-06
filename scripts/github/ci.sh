@@ -19,6 +19,11 @@ bash "$ROOT_DIR/scripts/test/vps-deploy.sh"
 echo "=== CI: audit ==="
 bun audit --audit-level=critical
 
+echo "=== CI: contract sync script tests ==="
+# Offline: proves the sync/gate scripts catch changed, removed and extra
+# fixtures before the real pinned gate downloads anything.
+bash "$ROOT_DIR/scripts/test/contract-sync.sh"
+
 echo "=== CI: contract sync check ==="
 bash "$ROOT_DIR/scripts/github/check-contract-sync.sh"
 
