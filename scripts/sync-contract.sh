@@ -134,6 +134,8 @@ FIXTURES=0
 if [ -d "$CONTRACT_DIR/fixtures" ]; then
   FIXTURES="$(find "$CONTRACT_DIR/fixtures" -type f | wc -l | tr -d ' ')"
 fi
-echo "==> Vendored files diff (${FIXTURES} fixture(s)):"
-git -C "$ROOT_DIR" --no-pager diff --stat -- contract/
-echo "==> Done. Review the diff, run ./scripts/test.sh unit groceries-scraper, then open a PR."
+# The whole tree is shown, untracked files included: a first vendoring adds
+# every fixture as a new file, and `git diff` alone would hide exactly those.
+echo "==> Vendored files changed (${FIXTURES} fixture(s)):"
+git -C "$ROOT_DIR" --no-pager status --short --untracked-files=all -- contract/
+echo "==> Done. Review the diff, run ./scripts/test.sh contract-sync and ./scripts/test.sh unit groceries-scraper, then open a PR."
