@@ -95,7 +95,8 @@ fetch_upstream_contract() {
 
 # collect_drift <upstream-contract-dir> <upstream-only-label> <vendored-only-label> <out>
 # Writes one "<LABEL>: contract/<rel>" line per differing file. CONTRACT_SOURCE_SHA
-# is pipeline metadata, not part of the upstream contract, so it is skipped.
+# is pipeline metadata, not part of the upstream contract, so it is skipped on
+# both sides (sync-contract.sh writes its own, so comparing it could never pass).
 #
 # The vendored side is git's view of contract/ (tracked files plus untracked
 # files that are not ignored): bun's contract/node_modules link is ignored and
@@ -109,6 +110,9 @@ collect_drift() {
   : > "$out"
   while IFS= read -r -d '' file; do
     rel="${file#"$upstream"/}"
+    if [ "$rel" = "CONTRACT_SOURCE_SHA" ]; then
+      continue
+    fi
     if [ -L "$CONTRACT_DIR/$rel" ]; then
       printf 'NOT-A-FILE: contract/%s\n' "$rel" >> "$out"
     elif [ ! -f "$CONTRACT_DIR/$rel" ]; then
