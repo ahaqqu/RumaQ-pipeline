@@ -248,6 +248,30 @@ function issueText(
     .join('; ')
 }
 
+/**
+ * Cap for the non-ok body excerpt: long enough to carry a few contract
+ * `issues`, short enough that a Worker error page cannot flood the journal.
+ */
+export const ERROR_DETAIL_MAX = 400
+
+/**
+ * A bounded, whitespace-collapsed excerpt of a non-ok response body. The
+ * internal routes answer `{error, issues}` (contract §7) — paths and schema
+ * messages, no secrets and no raw store data — and that is the only
+ * actionable part of a fatal 400. A read failure is swallowed: the status is
+ * the signal, the detail is a bonus.
+ */
+function errorDetail(response: Response): Effect.Effect<string> {
+  // `.catch` keeps the read total: a body that cannot be read must never
+  // replace the status as the failure's message.
+  return Effect.promise(() => response.text().catch(() => '')).pipe(
+    Effect.map((text) => {
+      const flat = text.replace(/\s+/g, ' ').trim()
+      return flat.length > 0 ? `: ${flat.slice(0, ERROR_DETAIL_MAX)}` : ''
+    })
+  )
+}
+
 /** A backend-bug guard, not a shape check: v2 requires skipped to be 0. */
 function skippedGuard(raw: unknown): string | null {
   if (typeof raw !== 'object' || raw === null) return null
@@ -314,19 +338,23 @@ function postChunk(
               new PublishError({ message: `${chunkLabel} POST failed: ${String(cause)}` }),
           }).pipe(
             Effect.flatMap((response): Effect.Effect<IngestReceipt, PublishFailure> => {
-              if (response.status === 401 || response.status === 403) {
-                return Effect.fail(
-                  new PublishRejected({
-                    status: response.status,
-                    message: `${chunkLabel} rejected credentials (HTTP ${response.status})`,
-                  })
-                )
-              }
               if (!response.ok) {
-                return Effect.fail(
-                  new PublishHttpStatus({
-                    status: response.status,
-                    message: `${chunkLabel} returned HTTP ${response.status}`,
+                return errorDetail(response).pipe(
+                  Effect.flatMap((detail): Effect.Effect<IngestReceipt, PublishFailure> => {
+                    if (response.status === 401 || response.status === 403) {
+                      return Effect.fail(
+                        new PublishRejected({
+                          status: response.status,
+                          message: `${chunkLabel} rejected credentials (HTTP ${response.status})${detail}`,
+                        })
+                      )
+                    }
+                    return Effect.fail(
+                      new PublishHttpStatus({
+                        status: response.status,
+                        message: `${chunkLabel} returned HTTP ${response.status}${detail}`,
+                      })
+                    )
                   })
                 )
               }

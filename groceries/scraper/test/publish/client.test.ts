@@ -178,6 +178,50 @@ describe('publishPayload — POST', () => {
     expect(sleep).not.toHaveBeenCalled()
   })
 
+  it('surfaces the backend issues from a fatal 400 (contract §7)', async () => {
+    const body = JSON.stringify({
+      error: 'Validation failed',
+      issues: [{ path: ['items', 3, 'rawName'], message: 'Expected a string' }],
+    })
+    const fetchMock = vi.fn(async () => new Response(body, { status: 400 }))
+    const failure = await Effect.runPromiseExit(
+      publishPayload(payload, {
+        stateDir: await tempStateDir(),
+        dryRun: false,
+        ingestUrl: 'https://api.example.com/api/internal/ingest/prices',
+        ingestSecret: 's3cret',
+        fetch: fetchMock,
+        sleep: async () => {},
+        retries: 3,
+      })
+    )
+    const error = exitError(failure)
+    expect(error).toBeInstanceOf(PublishHttpStatus)
+    // The failing path and schema message are the only actionable part of a
+    // contract rejection; without them the box only says "HTTP 400".
+    expect(error?.message).toContain('HTTP 400')
+    expect(error?.message).toContain('Validation failed')
+    expect(error?.message).toContain('rawName')
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('caps the error excerpt and never lets a huge body flood the journal', async () => {
+    const fetchMock = vi.fn(async () => new Response('x'.repeat(5000), { status: 500 }))
+    const failure = await Effect.runPromiseExit(
+      publishPayload(payload, {
+        stateDir: await tempStateDir(),
+        dryRun: false,
+        ingestUrl: 'https://api.example.com/api/internal/ingest/prices',
+        ingestSecret: 's3cret',
+        fetch: fetchMock,
+        sleep: async () => {},
+        retries: 0,
+      })
+    )
+    const error = exitError(failure)
+    expect(error?.message.length).toBeLessThan(500)
+  })
+
   it('still retries 429 — it is a backoff signal, not a permanent failure', async () => {
     let calls = 0
     const fetchMock = vi.fn(async () => {
