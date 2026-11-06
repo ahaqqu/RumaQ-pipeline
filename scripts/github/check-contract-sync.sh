@@ -19,7 +19,9 @@
 # unauthenticated API rate limit, and it is the *complete* pinned tree, so a
 # fixture added or deleted upstream cannot hide behind a stale manifest. The
 # transfer is bounded (10 s connect / 120 s total, 2 retries) and the drift
-# job's own timeout stays at 10 minutes.
+# job's own timeout stays at 10 minutes. Archive members are validated before
+# extraction (one top-level directory, no absolute or traversing entry), and a
+# symlinked contract file is refused rather than skipped.
 #
 # Usage:
 #   ./scripts/github/check-contract-sync.sh [pinned|drift]
@@ -56,7 +58,7 @@ pinned_sha() {
 fetch_upstream_contract() {
   local ref="$1" work="$2"
   local archive="$work/upstream.tar.gz" list="$work/archive.list"
-  local root entry upstream
+  local root entry upstream link
   echo "==> Fetching ${RUMAQ_REPO}@${ref} source archive" >&2
   curl -fsSL --connect-timeout 10 --max-time 120 --retry 2 --retry-delay 1 \
     "${ARCHIVE_BASE}/${ref}" -o "$archive" ||
@@ -81,6 +83,13 @@ fetch_upstream_contract() {
     die "could not extract the source archive for ${RUMAQ_REPO}@${ref}"
   upstream="$work/$root/contract"
   [ -d "$upstream" ] || die "${RUMAQ_REPO}@${ref} has no contract/ directory"
+  # git records a symlink as a blob holding its target, so vendoring one would
+  # silently turn it into a text file — while both compare loops below skip it
+  # (`find -type f` does not match symlinks and `-f` follows them), which would
+  # let a symlinked contract file pass the gate. Refuse one outright.
+  link="$(find "$upstream" -type l -print -quit)"
+  [ -z "$link" ] ||
+    die "${RUMAQ_REPO}@${ref} contract/ contains a symbolic link: ${link#"$upstream"/}"
   printf '%s\n' "$upstream"
 }
 
