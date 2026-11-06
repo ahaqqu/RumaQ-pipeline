@@ -65,6 +65,12 @@ export interface TaxonomyFlag {
     matchMethod: 'ai'
     confidence: number
     reason: 'taxonomy'
+    /**
+     * The product is provisional in the canonical index (v2 §6.2). Set by
+     * the pipeline once the index is loaded; status.json's queue keeps it,
+     * the strict run-report pair schema does not carry it yet.
+     */
+    provisional?: boolean
   }
 }
 

@@ -17,6 +17,7 @@ import type { IngestPayloadV2 } from '@rumaq/contract'
 import { runPipeline } from '../../src/pipeline.js'
 import type { GeminiClient } from '../../src/ocr/gemini.js'
 import {
+  canonicalIndexFixture,
   emptyLotte,
   fakeIngestReceipt,
   noSleep,
@@ -118,6 +119,9 @@ describe('indomaret render path E2E (issue #322)', () => {
     const puts: Array<{ url: string; contentType: string | null }> = []
     const posted: IngestPayloadV2[] = []
     const publishFetch = async (url: string, init?: RequestInit) => {
+      if (url.endsWith('/api/internal/canonical-index')) {
+        return new Response(JSON.stringify(canonicalIndexFixture()), { status: 200 })
+      }
       if (url.includes('/api/internal/brochures/')) {
         puts.push({ url, contentType: new Headers(init?.headers).get('Content-Type') })
         return new Response(JSON.stringify({ ok: true }), { status: 200 })

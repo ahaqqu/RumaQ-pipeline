@@ -20,6 +20,7 @@ import { runPipeline, type PipelineOptions } from '../../src/pipeline.js'
 import type { BrowserLauncher, BrowserPage } from '../../src/fetch/browser.js'
 import type { GeminiClient } from '../../src/ocr/gemini.js'
 import {
+  canonicalIndexFixture,
   emptyLotte,
   fakeIngestReceipt,
   makeReportCapture,
@@ -117,6 +118,14 @@ function baseOptions(
     sleep: noSleep,
     now: () => new Date('2026-11-01T23:00:05Z'),
     log: () => {},
+    // §6.3 requires a canonical index before matching even in dry-run — the
+    // index GET is a read, not a publish, and the fake serves the fixture.
+    ingestUrl: 'https://api.example.com/api/internal/ingest/prices',
+    ingestSecret: 'test-secret',
+    publishFetch: async (url: string) =>
+      url.endsWith('/api/internal/canonical-index')
+        ? new Response(JSON.stringify(canonicalIndexFixture()), { status: 200 })
+        : new Response(JSON.stringify(fakeIngestReceipt()), { status: 200 }),
     fetch: async (url: string) =>
       serveIndomaret(url, () => {
         if (url.includes('pbs.twimg.com')) {
@@ -194,8 +203,10 @@ describe('hari-hari hybrid E2E (issue #375)', () => {
           // A same-day rerun is a manual Scrape Now — still dry-run here, but
           // the report capture proves the skip is visible machinery.
           dryRun: false,
-          publishFetch: async () =>
-            new Response(JSON.stringify(fakeIngestReceipt()), { status: 200 }),
+          publishFetch: async (url: string) =>
+            url.endsWith('/api/internal/canonical-index')
+              ? new Response(JSON.stringify(canonicalIndexFixture()), { status: 200 })
+              : new Response(JSON.stringify(fakeIngestReceipt()), { status: 200 }),
           ingestUrl: 'https://api.example.com/api/internal/ingest/prices',
           ingestSecret: 's3cret',
         })

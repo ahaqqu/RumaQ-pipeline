@@ -22,11 +22,13 @@ import { md5Hash } from '../src/fetch/state.js'
 import { BROCHURE_UPLOAD_MAX_BYTES } from '../src/util/pdf.js'
 import type { IngestPayloadV2, RunReport } from '@rumaq/contract'
 import {
+  canonicalIndexFixture,
   emptyLotte,
   fakeIngestReceipt,
   makeReportCapture,
   noSleep,
   ocrItems,
+  serveCanonicalIndex,
   serveIndomaret,
   silentIndomaretRender,
   stubEmbedClient,
@@ -97,6 +99,11 @@ function scopedOptions(
     sleep: noSleep,
     now: () => new Date('2026-10-24T23:00:05Z'),
     log: () => {},
+    // The canonical index is required before matching (§6.3), so every
+    // scenario gets a valid index + ingest config by default; a scenario
+    // that wants the fetch path can still override publishFetch.
+    ingestUrl: 'https://api.example.com/api/internal/ingest/prices',
+    ingestSecret: 'test-secret',
     ...overrides,
   }
   // Whichever fetch wins (the empty-page default or an override) is wrapped
@@ -105,6 +112,11 @@ function scopedOptions(
   const inner =
     base.fetch ?? (async () => new Response('<html><body></body></html>', { status: 200 }))
   base.fetch = (url, init) => Promise.resolve(serveIndomaret(url, () => inner(url, init)))
+  const innerPublish =
+    base.publishFetch ??
+    (async () => new Response(JSON.stringify(fakeIngestReceipt()), { status: 200 }))
+  base.publishFetch = (url, init) =>
+    Promise.resolve(serveCanonicalIndex(url, () => innerPublish(url, init)))
   return base
 }
 
@@ -329,6 +341,9 @@ describe('runPipeline', () => {
     // extracted items are checkpointed in the outbox (and novelty state).
     // Brochure PUTs succeed (issue #293) so the failure is the ingest POST's.
     const failingPublish = async (url: string, _init?: RequestInit) => {
+      if (url.endsWith('/api/internal/canonical-index')) {
+        return new Response(JSON.stringify(canonicalIndexFixture()), { status: 200 })
+      }
       if (url.includes('/api/internal/brochures/')) {
         return new Response(JSON.stringify({ ok: true }), { status: 200 })
       }
@@ -361,6 +376,9 @@ describe('runPipeline', () => {
     // also serves the run-report endpoint the live pipeline now posts to.
     const posted: IngestPayloadV2[] = []
     const okPublish = async (url: string, init?: RequestInit) => {
+      if (url.endsWith('/api/internal/canonical-index')) {
+        return new Response(JSON.stringify(canonicalIndexFixture()), { status: 200 })
+      }
       if (url.endsWith('/api/internal/ingest/prices')) {
         posted.push(JSON.parse(init!.body as string))
         return new Response(
@@ -580,6 +598,9 @@ describe('runPipeline', () => {
     // fetch — capture only price publishes so the outbox assertions below
     // count what they mean to count.
     const okPublish = async (url: string, init?: RequestInit) => {
+      if (url.endsWith('/api/internal/canonical-index')) {
+        return new Response(JSON.stringify(canonicalIndexFixture()), { status: 200 })
+      }
       if (url.endsWith('/api/internal/ingest/prices')) {
         posted.push(JSON.parse(init!.body as string))
       }
@@ -755,6 +776,12 @@ describe('runPipeline', () => {
         stateDir,
         dryRun: true,
         fetch: failingFetch,
+        publishFetch: async (url: string) =>
+          url.endsWith('/api/internal/canonical-index')
+            ? new Response(JSON.stringify(canonicalIndexFixture()), { status: 200 })
+            : new Response(JSON.stringify(fakeIngestReceipt()), { status: 200 }),
+        ingestUrl: 'https://api.example.com/api/internal/ingest/prices',
+        ingestSecret: 'test-secret',
         sleep: noSleep,
         now: () => new Date('2026-10-24T23:00:05Z'),
         log: () => {},
@@ -773,6 +800,9 @@ describe('runPipeline', () => {
     const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
     const reported: RunReport[] = []
     const failingFetch = async (url: string, init?: RequestInit) => {
+      if (url.endsWith('/api/internal/canonical-index')) {
+        return new Response(JSON.stringify(canonicalIndexFixture()), { status: 200 })
+      }
       if (url.endsWith('/api/internal/ingest/runs')) {
         reported.push(JSON.parse(init!.body as string))
         return new Response(JSON.stringify({ ok: true }), { status: 200 })
@@ -2086,6 +2116,9 @@ describe('brochure uploads (issue #293)', () => {
     const puts: Array<{ url: string; contentType: string | null; bytes: Uint8Array }> = []
     const posted: IngestPayloadV2[] = []
     const publishFetch = async (url: string, init?: RequestInit) => {
+      if (url.endsWith('/api/internal/canonical-index')) {
+        return new Response(JSON.stringify(canonicalIndexFixture()), { status: 200 })
+      }
       if (url.includes('/api/internal/brochures/')) {
         puts.push({
           url,

@@ -10,7 +10,13 @@ import path from 'node:path'
 
 import { Data, Effect } from 'effect'
 
-import { loadConfig, storeProxyUrl, type ScraperConfig, type StoreConfig } from './config.js'
+import {
+  aliasMatchingEnabled,
+  loadConfig,
+  storeProxyUrl,
+  type ScraperConfig,
+  type StoreConfig,
+} from './config.js'
 import {
   loadCatalog,
   loadEmbeddingCache,
@@ -19,6 +25,7 @@ import {
   type CatalogIo,
 } from './match/catalog-store.js'
 import type { EmbeddingClient } from './match/embedding.js'
+import { buildIndexLookup } from './match/index-match.js'
 import {
   runMatch,
   type MatchInputItem,
@@ -75,6 +82,7 @@ import {
   makeProductKey,
   type ImageProducts,
 } from './publish/payload.js'
+import { loadCanonicalIndex, type CanonicalIndexError } from './publish/canonical-index.js'
 import { loadOutbox, retireOutbox, type OutboxIo } from './publish/outbox.js'
 import { postRunReport } from './publish/runs.js'
 import {
@@ -154,6 +162,17 @@ export interface PipelineStatus {
    * monitor number is unaffected by the payload cap.
    */
   reviewItems?: ReviewItemRecord[]
+  /**
+   * §6 canonical index actually used for this run — version + provenance of
+   * the snapshot (fresh fetch or §6.3 cache fallback). Status.json only: the
+   * strict run-report schema has no block for it yet.
+   */
+  canonicalIndex?: {
+    indexVersion: number
+    generatedAt: string
+    fetchedAt: string
+    source: 'fetch' | 'cache'
+  }
   /** Outcome of the publish stage — unset until publish was reached. */
   publish?: {
     mode: 'dry-run' | 'published'
@@ -250,6 +269,13 @@ export interface PipelineStatus {
        * classifications themselves never re-enter the payload.
        */
       taxonomy?: RunTaxonomy
+      /**
+       * §6.2: this store's items whose match resolved to a provisional
+       * canonical-index product. Status.json only — reportRun strips the
+       * count and surfaces it as a warning (the strict report schema carries
+       * no per-match provisional field yet).
+       */
+      provisionalMatches?: number
       /**
        * Brochure images uploaded to R2 this run (issue #293). status.json
        * only — reportRun strips it before posting.
@@ -348,6 +374,7 @@ type StoreRunError =
   | OutboxIo
   | CatalogIo
   | PublishFailure
+  | CanonicalIndexError
 
 function processStore(
   plugin: BrochureStorePlugin,
@@ -1376,12 +1403,37 @@ export function runPipeline(
         }
       }
       const outcomeByProduct = new Map<ValidatedProduct, MatchOutcome>()
+      // Issue #409: the match stage covers the canonical-index fetch and the
+      // one global matcher sweep (plus the catalog/cache checkpoints) —
+      // run-level matchMs, no per-store share. The verifier's backoff sleeps
+      // ride runSleep, so they land in run-level sleepMs.
+      runClock.start('match')
+      // §6.3: fetch/validate/cache the canonical index BEFORE matching. A
+      // missing or stale snapshot fails the run here — never a fallback to
+      // the local catalog. A fresh cache is the only allowed fallback when
+      // the endpoint is unavailable/invalid.
+      const canonical = yield* loadCanonicalIndex({
+        stateDir: options.stateDir,
+        ingestUrl: options.ingestUrl,
+        ingestSecret: options.ingestSecret,
+        fetch: options.publishFetch,
+        now,
+        sleep: runSleep,
+        log,
+      })
+      status.canonicalIndex = {
+        indexVersion: canonical.indexVersion,
+        generatedAt: canonical.generatedAt,
+        fetchedAt: canonical.fetchedAt,
+        source: canonical.source,
+      }
+      // §6.2: canonical/provisional products are matchable; approved aliases
+      // join the lookup only under RUMAQ_ALIAS_MATCHING=1 (default off).
+      const indexLookup = buildIndexLookup(canonical.index, {
+        aliasMatching: aliasMatchingEnabled(),
+        log,
+      })
       if (matchInput.length > 0) {
-        // Issue #409: the match sweep is one global pass over every store's
-        // items (plus the catalog/cache checkpoints that close the stage) —
-        // run-level matchMs, no per-store share. The verifier's backoff
-        // sleeps ride runSleep, so they land in run-level sleepMs.
-        runClock.start('match')
         const catalog = yield* loadCatalog(catalogFile)
         const cache = yield* loadEmbeddingCache(embeddingsFile, config.consolidation.embeddingModel)
         const matched = yield* runMatch(
@@ -1399,6 +1451,7 @@ export function runPipeline(
             verifierMaxMs: config.consolidation.verifierMaxMs,
             verifierBreakerThreshold: config.consolidation.verifierBreakerThreshold,
             storeNames: Object.fromEntries(config.stores.map((store) => [store.slug, store.name])),
+            indexLookup,
             apiKey: options.geminiApiKey,
             embedClient: options.embedClient,
             verifyClient: options.verifyClient,
@@ -1422,6 +1475,8 @@ export function runPipeline(
         log(
           `[match] ${matched.stats.exact} exact, ${matched.stats.embedding} embedding, ` +
             `${matched.stats.ai} ai-verified, ${matched.stats.solo} new — ` +
+            `${matched.stats.indexMatches} index (${matched.stats.aliasMatches} alias), ` +
+            `${matched.stats.provisionalMatches} provisional, ` +
             `${matched.stats.reviewItems} flagged for review` +
             (matched.stats.embeddingsDegraded ? ' (embeddings degraded: exact-only)' : '') +
             (verifierDegraded ? ` (verifier degraded: ${verifierDegraded})` : '')
@@ -1430,11 +1485,26 @@ export function runPipeline(
         // The cache is only mutated on embedding success; a failed sweep
         // persists whatever earlier runs accrued.
         yield* saveEmbeddingCache(matched.cache, embeddingsFile)
-        runClock.stop('match')
+        // §6.2 provisional visibility: count per store for status.json (the
+        // report surfaces it as a warning — its strict schema cannot carry a
+        // per-match flag yet).
+        const provisionalByStore = new Map<string, number>()
         matchInput.forEach((input, i) => {
-          outcomeByProduct.set(input.product, matched.outcomes[i]!)
+          const outcome = matched.outcomes[i]!
+          outcomeByProduct.set(input.product, outcome)
+          if (outcome.provisional) {
+            provisionalByStore.set(
+              input.storeSlug,
+              (provisionalByStore.get(input.storeSlug) ?? 0) + 1
+            )
+          }
         })
+        for (const [slug, count] of provisionalByStore) {
+          const storeEntry = status.stores[slug]
+          if (storeEntry) storeEntry.provisionalMatches = count
+        }
       }
+      runClock.stop('match')
 
       // Taxonomy stage (issue #373): after matching, so outbox replays and
       // fresh items classify together over the name-hash cache — each unique
@@ -1490,7 +1560,15 @@ export function runPipeline(
           )
         }
         // Flags ride the existing review queue (reason 'taxonomy') — the
-        // report's 200-pair cap bounds them with the matcher's pairs.
+        // report's 200-pair cap bounds them with the matcher's pairs. A flag
+        // whose product is provisional in the canonical index is marked too:
+        // provisional is a property of the product, not of which stage
+        // surfaced it.
+        for (const flag of taxonomy.flags) {
+          if (indexLookup.statusByProductKey.get(flag.record.itemProductKey) === 'provisional') {
+            flag.record.provisional = true
+          }
+        }
         status.reviewItems = [...(status.reviewItems ?? []), ...taxonomy.flags.map((f) => f.record)]
         log(
           `[taxonomy] ${taxonomy.stats.classified} classified, ` +
@@ -1661,13 +1739,30 @@ export function runPipeline(
     // reviewItems (the monitor count) stays the pre-slice total; the
     // truncation itself is visible data, never silent.
     const reviewPairs = status.reviewItems ?? []
-    const reviewItemPairs = reviewPairs.slice(0, REVIEW_ITEM_PAIRS_CAP)
+    // The strict review-pair schema has no `provisional` field yet (a
+    // RumaQ-first contract change owns that); the flag stays in status.json
+    // and the per-store provisional warning is the report's visible surface.
+    const reviewItemPairs = reviewPairs
+      .slice(0, REVIEW_ITEM_PAIRS_CAP)
+      .map(({ provisional: _provisional, ...pair }) => pair)
     // The store entries carry status.json-only fields (brochuresUploaded,
     // issue #293) that the strict run-report schema must never see — strip
     // them here so whichever side deploys second stays compatible.
     const perStore = Object.fromEntries(
       Object.entries(status.stores).map(
-        ([slug, { brochuresUploaded: _brochuresUploaded, ...store }]) => [slug, store]
+        ([slug, { brochuresUploaded: _brochuresUploaded, provisionalMatches, ...store }]) => {
+          // §6.2: provisional matches are visible data. The strict report
+          // schema has no per-match provisional field, so the run report
+          // carries the count as a per-store warning instead of going silent.
+          if (provisionalMatches !== undefined && provisionalMatches > 0) {
+            store.warnings = [
+              ...(store.warnings ?? []),
+              `${provisionalMatches} provisional canonical-index match(es) — ` +
+                'product(s) not yet canonical',
+            ]
+          }
+          return [slug, store]
+        }
       )
     ) as RunReport['perStore']
     // Issue #357: a store that rode more than one OCR rung gets ONE warning

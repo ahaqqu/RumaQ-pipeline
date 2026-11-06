@@ -19,6 +19,7 @@ import { runPipeline } from '../../src/pipeline.js'
 import type { GeminiClient } from '../../src/ocr/gemini.js'
 import { fakeBrowserLauncher, exitError } from '../helpers.js'
 import {
+  canonicalIndexFixture,
   fakeIngestReceipt,
   makeReportCapture,
   noSleep,
@@ -64,6 +65,9 @@ describe('alfamart catalog E2E (issue #322)', () => {
     }
     const posted: IngestPayloadV2[] = []
     const publishFetch = async (url: string, init?: RequestInit) => {
+      if (url.endsWith('/api/internal/canonical-index')) {
+        return new Response(JSON.stringify(canonicalIndexFixture()), { status: 200 })
+      }
       if (url.endsWith('/api/internal/ingest/runs')) {
         return new Response(JSON.stringify({ ok: true }), { status: 200 })
       }

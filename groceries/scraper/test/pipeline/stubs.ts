@@ -4,6 +4,8 @@
 // stubs, and the live-publish capture. Lives outside any test module so the
 // stories import it without importing a test file.
 
+import { readFileSync } from 'node:fs'
+
 import { Effect } from 'effect'
 import { parse } from 'valibot'
 
@@ -85,6 +87,31 @@ export const ocrItems = [
   { name: 'B', brand: null, unit: null, price: 5000, promo: null, period: null }, // name_too_short
 ]
 
+/** The vendored valid canonical-index fixture (contract v2 §6.1). */
+export function canonicalIndexFixture(): unknown {
+  return JSON.parse(
+    readFileSync(
+      new URL('../../../../contract/fixtures/valid/canonical-index.json', import.meta.url),
+      'utf8'
+    )
+  )
+}
+
+/**
+ * Serve the canonical-index GET. Every live pipeline scenario now needs a
+ * valid index before matching (§6.3), so fetch mocks wrap their fallback
+ * with this instead of each one inventing an index body.
+ */
+export function serveCanonicalIndex(
+  url: string,
+  inner: () => Response | Promise<Response>
+): Response | Promise<Response> {
+  if (url.endsWith('/api/internal/canonical-index')) {
+    return new Response(JSON.stringify(canonicalIndexFixture()), { status: 200 })
+  }
+  return inner()
+}
+
 /**
  * A schema-valid v2 ingest receipt. Every fake ingest response must be a
  * real receipt now: the producer validates it (§5) and refuses to trust a
@@ -105,13 +132,19 @@ export function fakeIngestReceipt(over: Partial<IngestReceipt> = {}): IngestRece
 }
 
 /** Live-publish fetch capturing run reports and price payloads; all accepted. */
-export function makeReportCapture() {
+export function makeReportCapture(
+  overrides: { canonicalIndex?: unknown; receipt?: Partial<IngestReceipt> } = {}
+) {
   const reported: RunReport[] = []
   const posted: IngestPayloadV2[] = []
+  const canonicalIndex = overrides.canonicalIndex ?? canonicalIndexFixture()
   return {
     reported,
     posted,
     publishFetch: async (url: string, init?: RequestInit) => {
+      if (url.endsWith('/api/internal/canonical-index')) {
+        return new Response(JSON.stringify(canonicalIndex), { status: 200 })
+      }
       if (url.endsWith('/api/internal/ingest/runs')) {
         // Thermos B1 (issue #347): the real ingest route validates the body
         // with this strict schema (backend/src/apps/api.ts) — parsing here
@@ -127,7 +160,10 @@ export function makeReportCapture() {
         return new Response(JSON.stringify({ ok: true }), { status: 200 })
       }
       posted.push(JSON.parse(init!.body as string))
-      return new Response(JSON.stringify(fakeIngestReceipt({ accepted: 7 })), { status: 200 })
+      return new Response(
+        JSON.stringify(fakeIngestReceipt({ accepted: 7, ...overrides.receipt })),
+        { status: 200 }
+      )
     },
   }
 }
