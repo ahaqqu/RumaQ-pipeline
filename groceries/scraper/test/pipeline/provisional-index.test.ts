@@ -13,6 +13,7 @@ import { Effect } from 'effect'
 import type { CanonicalIndex, CanonicalProduct } from '@rumaq/contract'
 
 import { runPipeline } from '../../src/pipeline.js'
+import { makeProductKey } from '../../src/publish/payload.js'
 import type { GeminiClient } from '../../src/ocr/gemini.js'
 import {
   canonicalIndexFixture,
@@ -41,6 +42,10 @@ const OCR_ITEMS = [
 
 const PROVISIONAL_KEY = 'gula-pasir-1kg--provisional'
 const PROVISIONAL_ID = '0b6f6f0e-6e0e-4f0e-9a0e-0000000000aa'
+// The second item is local-only; its derived key still needs a receipt entry
+// (§5 coverage — thermos A4).
+const ZING_KEY = makeProductKey('Zing Zang Anyer', null, null)
+const ZING_ID = '0b6f6f0e-6e0e-4f0e-9a0e-0000000000bb'
 
 function provisionalIndex(): CanonicalIndex {
   const fixture = canonicalIndexFixture() as CanonicalIndex
@@ -81,8 +86,11 @@ async function runWithIndex(index: CanonicalIndex) {
   const capture = makeReportCapture({
     canonicalIndex: index,
     receipt: {
-      products: [{ productKey: PROVISIONAL_KEY, productId: PROVISIONAL_ID, status: 'created' }],
-      productsCreated: 1,
+      products: [
+        { productKey: PROVISIONAL_KEY, productId: PROVISIONAL_ID, status: 'created' },
+        { productKey: ZING_KEY, productId: ZING_ID, status: 'created' },
+      ],
+      productsCreated: 2,
     },
   })
   const ocrClient: GeminiClient = {
@@ -141,10 +149,12 @@ describe('provisional canonical-index matches are visible (§6.2)', () => {
     expect(zing.productKey).not.toBe(PROVISIONAL_KEY)
 
     // The v2 receipt's identity map + indexVersion live in the run state.
-    expect(status.publish).toMatchObject({
-      mode: 'published',
-      indexVersion: 42,
-      products: [{ productKey: PROVISIONAL_KEY, productId: PROVISIONAL_ID, status: 'created' }],
+    expect(status.publish).toMatchObject({ mode: 'published', indexVersion: 42 })
+    expect(status.publish!.products).toHaveLength(2)
+    expect(status.publish!.products).toContainEqual({
+      productKey: PROVISIONAL_KEY,
+      productId: PROVISIONAL_ID,
+      status: 'created',
     })
 
     // The admin report carries the provisional count as a per-store warning
@@ -164,6 +174,6 @@ describe('provisional canonical-index matches are visible (§6.2)', () => {
     // status.json keeps the same evidence after the run.
     const statusFile = JSON.parse(await readFile(path.join(stateDir, 'status.json'), 'utf8'))
     expect(statusFile.stores['indomaret'].provisionalMatches).toBe(1)
-    expect(statusFile.publish.products).toHaveLength(1)
+    expect(statusFile.publish.products).toHaveLength(2)
   })
 })

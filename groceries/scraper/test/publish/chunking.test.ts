@@ -242,8 +242,12 @@ describe('receipt handling — invalid, skipped, product map', () => {
 
   it('accepts the shared valid receipt fixture', async () => {
     const valid = JSON.parse(readFileSync(new URL('valid/ingest-receipt.json', FIXTURES), 'utf8'))
+    // The fixture's receipt maps one productKey (§5), so the payload must
+    // carry exactly that key — the producer now checks the coverage.
+    const payload = payloadWithItems(1)
+    payload.items[0]!.productKey = 'filma-minyak-goreng-pch-2l--filma--2-l'
     const result = await Effect.runPromise(
-      publishPayload(payloadWithItems(1), {
+      publishPayload(payload, {
         stateDir: await tempStateDir(),
         dryRun: false,
         ingestUrl: 'https://api.example.com/api/internal/ingest/prices',
@@ -257,6 +261,52 @@ describe('receipt handling — invalid, skipped, product map', () => {
       productKey: 'filma-minyak-goreng-pch-2l--filma--2-l',
       productId: '0b6f6f0e-6e0e-4f0e-9a0e-000000000001',
     })
+  })
+
+  it('fails the run when the receipt does not map every payload productKey (§5)', async () => {
+    const payload = payloadWithItems(2, ['superindo'])
+    const partial = receiptFor(payload, 42, { products: [receiptFor(payload, 42).products[0]!] })
+    const exit = await Effect.runPromiseExit(
+      publishPayload(payload, {
+        stateDir: await tempStateDir(),
+        dryRun: false,
+        ingestUrl: 'https://api.example.com/api/internal/ingest/prices',
+        ingestSecret: 's3cret',
+        fetch: async () => new Response(JSON.stringify(partial), { status: 200 }),
+        retries: 0,
+        sleep: async () => {},
+      })
+    )
+    const error = exitError(exit)
+    expect(error).toBeInstanceOf(PublishError)
+    // A schema-valid but incomplete receipt is still a contract violation:
+    // the outbox must not retire on it.
+    expect(String(error)).toContain("does not map the payload's productKeys")
+    expect(String(error)).toContain('missing 1 key(s)')
+  })
+
+  it('fails the run when the receipt maps a key the payload never sent', async () => {
+    const payload = payloadWithItems(1, ['superindo'])
+    const extra = receiptFor(payload, 42)
+    extra.products.push({
+      productKey: 'not-in-the-payload',
+      productId: crypto.randomUUID(),
+      status: 'created',
+    })
+    const exit = await Effect.runPromiseExit(
+      publishPayload(payload, {
+        stateDir: await tempStateDir(),
+        dryRun: false,
+        ingestUrl: 'https://api.example.com/api/internal/ingest/prices',
+        ingestSecret: 's3cret',
+        fetch: async () => new Response(JSON.stringify(extra), { status: 200 }),
+        retries: 0,
+        sleep: async () => {},
+      })
+    )
+    const error = exitError(exit)
+    expect(error).toBeInstanceOf(PublishError)
+    expect(String(error)).toContain('unexpected 1 key(s)')
   })
 
   it('fails loudly on skipped !== 0 (backend bug), never partially trusting IDs', async () => {
@@ -326,6 +376,15 @@ describe('receipt handling — invalid, skipped, product map', () => {
     expect(merged.indexVersion).toBe(43)
     expect(merged.productsCreated).toBe(1)
     expect(merged.observationsUpserted).toBe(2)
+  })
+
+  it('refuses an indexVersion regression between chunks (§6.3 posture)', () => {
+    const chunk = payloadWithItems(1, ['superindo'])
+    // Sequential chunks against one backend can only move forward; a lower
+    // value means a rollback mid-run, which max() must not mask.
+    expect(() =>
+      mergeIngestReceipts([receiptFor(chunk, 43), receiptFor(chunk, 42)], '2026-11-05T23:00:05Z')
+    ).toThrow('indexVersion regressed')
   })
 
   it('refuses a backend inconsistency (same key, different ids)', () => {

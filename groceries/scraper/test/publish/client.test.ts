@@ -109,12 +109,7 @@ describe('publishPayload — POST', () => {
     const fetchMock = vi.fn(async () => {
       calls++
       if (calls < 3) return new Response('boom', { status: 500 })
-      return new Response(
-        JSON.stringify(
-          receipt({ accepted: 0, productsCreated: 0, observationsUpserted: 0, products: [] })
-        ),
-        { status: 200 }
-      )
+      return new Response(JSON.stringify(receipt({ accepted: 1 })), { status: 200 })
     })
     const sleep = vi.fn(async () => {})
     const result = await Effect.runPromise(

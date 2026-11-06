@@ -19,9 +19,9 @@ import type { GeminiClient } from '../../src/ocr/gemini.js'
 import {
   canonicalIndexFixture,
   emptyLotte,
-  fakeIngestReceipt,
   noSleep,
   ocrItems,
+  receiptForPayload,
   stubEmbedClient,
   stubVerifyClient,
 } from './stubs.js'
@@ -129,8 +129,9 @@ describe('indomaret render path E2E (issue #322)', () => {
       if (url.endsWith('/api/internal/ingest/runs')) {
         return new Response(JSON.stringify({ ok: true }), { status: 200 })
       }
-      posted.push(JSON.parse(init!.body as string))
-      return new Response(JSON.stringify(fakeIngestReceipt({ accepted: 7 })), { status: 200 })
+      const payload = JSON.parse(init!.body as string) as IngestPayloadV2
+      posted.push(payload)
+      return new Response(JSON.stringify(receiptForPayload(payload)), { status: 200 })
     }
 
     const status = await Effect.runPromise(

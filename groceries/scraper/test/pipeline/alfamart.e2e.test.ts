@@ -20,8 +20,8 @@ import type { GeminiClient } from '../../src/ocr/gemini.js'
 import { fakeBrowserLauncher, exitError } from '../helpers.js'
 import {
   canonicalIndexFixture,
-  fakeIngestReceipt,
   makeReportCapture,
+  receiptForPayload,
   noSleep,
   serveIndomaret,
   silentIndomaretRender,
@@ -71,8 +71,9 @@ describe('alfamart catalog E2E (issue #322)', () => {
       if (url.endsWith('/api/internal/ingest/runs')) {
         return new Response(JSON.stringify({ ok: true }), { status: 200 })
       }
-      posted.push(JSON.parse(init!.body as string))
-      return new Response(JSON.stringify(fakeIngestReceipt({ accepted: 3 })), { status: 200 })
+      const payload = JSON.parse(init!.body as string) as IngestPayloadV2
+      posted.push(payload)
+      return new Response(JSON.stringify(receiptForPayload(payload)), { status: 200 })
     }
 
     const status = await Effect.runPromise(

@@ -112,10 +112,13 @@ export function serveCanonicalIndex(
   return inner()
 }
 
+/** One deterministic productId for every synthesized receipt product. */
+const STUB_PRODUCT_ID = '0b6f6f0e-6e0e-4f0e-9a0e-0000000000ff'
+
 /**
- * A schema-valid v2 ingest receipt. Every fake ingest response must be a
- * real receipt now: the producer validates it (§5) and refuses to trust a
- * partial one, so a stub returning `{accepted, skipped}` would fail the run.
+ * A schema-valid v2 ingest receipt with no products. Only for responses that
+ * do not answer a prices POST (or a dry run, which never posts); a prices
+ * response must echo the request's keys — see `receiptForPayload`.
  */
 export function fakeIngestReceipt(over: Partial<IngestReceipt> = {}): IngestReceipt {
   return {
@@ -129,6 +132,31 @@ export function fakeIngestReceipt(over: Partial<IngestReceipt> = {}): IngestRece
     products: [],
     ...over,
   }
+}
+
+/**
+ * The receipt a real backend returns for `payload`: one product entry per
+ * distinct productKey (§5), which the producer now checks before trusting the
+ * run (thermos A4). Fakes that answer a prices POST must use this, or the
+ * run fails with "receipt does not map the payload's productKeys".
+ */
+export function receiptForPayload(
+  payload: IngestPayloadV2,
+  over: Partial<IngestReceipt> = {}
+): IngestReceipt {
+  const productKeys = [...new Set(payload.items.map((item) => item.productKey))]
+  return fakeIngestReceipt({
+    scrapedAt: payload.scrapedAt,
+    accepted: payload.items.length,
+    productsCreated: productKeys.length,
+    observationsUpserted: payload.items.length,
+    products: productKeys.map((productKey) => ({
+      productKey,
+      productId: STUB_PRODUCT_ID,
+      status: 'created' as const,
+    })),
+    ...over,
+  })
 }
 
 /** Live-publish fetch capturing run reports and price payloads; all accepted. */
@@ -159,11 +187,11 @@ export function makeReportCapture(
       if (url.includes('/api/internal/brochures/')) {
         return new Response(JSON.stringify({ ok: true }), { status: 200 })
       }
-      posted.push(JSON.parse(init!.body as string))
-      return new Response(
-        JSON.stringify(fakeIngestReceipt({ accepted: 7, ...overrides.receipt })),
-        { status: 200 }
-      )
+      const payload = JSON.parse(init!.body as string) as IngestPayloadV2
+      posted.push(payload)
+      return new Response(JSON.stringify(receiptForPayload(payload, overrides.receipt)), {
+        status: 200,
+      })
     },
   }
 }

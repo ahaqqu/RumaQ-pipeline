@@ -22,8 +22,8 @@ import type { GeminiClient } from '../../src/ocr/gemini.js'
 import {
   canonicalIndexFixture,
   emptyLotte,
-  fakeIngestReceipt,
   makeReportCapture,
+  receiptForPayload,
   noSleep,
   serveIndomaret,
   silentIndomaretRender,
@@ -122,10 +122,14 @@ function baseOptions(
     // index GET is a read, not a publish, and the fake serves the fixture.
     ingestUrl: 'https://api.example.com/api/internal/ingest/prices',
     ingestSecret: 'test-secret',
-    publishFetch: async (url: string) =>
+    publishFetch: async (url: string, init?: RequestInit) =>
       url.endsWith('/api/internal/canonical-index')
         ? new Response(JSON.stringify(canonicalIndexFixture()), { status: 200 })
-        : new Response(JSON.stringify(fakeIngestReceipt()), { status: 200 }),
+        : url.endsWith('/api/internal/ingest/prices')
+          ? new Response(JSON.stringify(receiptForPayload(JSON.parse(init!.body as string))), {
+              status: 200,
+            })
+          : new Response(JSON.stringify({ ok: true }), { status: 200 }),
     fetch: async (url: string) =>
       serveIndomaret(url, () => {
         if (url.includes('pbs.twimg.com')) {
@@ -203,10 +207,15 @@ describe('hari-hari hybrid E2E (issue #375)', () => {
           // A same-day rerun is a manual Scrape Now — still dry-run here, but
           // the report capture proves the skip is visible machinery.
           dryRun: false,
-          publishFetch: async (url: string) =>
+          publishFetch: async (url: string, init?: RequestInit) =>
             url.endsWith('/api/internal/canonical-index')
               ? new Response(JSON.stringify(canonicalIndexFixture()), { status: 200 })
-              : new Response(JSON.stringify(fakeIngestReceipt()), { status: 200 }),
+              : url.endsWith('/api/internal/ingest/prices')
+                ? new Response(
+                    JSON.stringify(receiptForPayload(JSON.parse(init!.body as string))),
+                    { status: 200 }
+                  )
+                : new Response(JSON.stringify({ ok: true }), { status: 200 }),
           ingestUrl: 'https://api.example.com/api/internal/ingest/prices',
           ingestSecret: 's3cret',
         })

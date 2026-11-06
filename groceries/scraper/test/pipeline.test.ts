@@ -24,8 +24,8 @@ import type { IngestPayloadV2, RunReport } from '@rumaq/contract'
 import {
   canonicalIndexFixture,
   emptyLotte,
-  fakeIngestReceipt,
   makeReportCapture,
+  receiptForPayload,
   noSleep,
   ocrItems,
   serveCanonicalIndex,
@@ -112,9 +112,17 @@ function scopedOptions(
   const inner =
     base.fetch ?? (async () => new Response('<html><body></body></html>', { status: 200 }))
   base.fetch = (url, init) => Promise.resolve(serveIndomaret(url, () => inner(url, init)))
+  // A prices POST is answered with a receipt echoing the payload's keys (§5,
+  // thermos A4); the runs POST and brochure PUTs get a plain ok.
   const innerPublish =
     base.publishFetch ??
-    (async () => new Response(JSON.stringify(fakeIngestReceipt()), { status: 200 }))
+    (async (url: string, init?: RequestInit) => {
+      if (!url.endsWith('/api/internal/ingest/prices')) {
+        return new Response(JSON.stringify({ ok: true }), { status: 200 })
+      }
+      const payload = JSON.parse(init!.body as string) as IngestPayloadV2
+      return new Response(JSON.stringify(receiptForPayload(payload)), { status: 200 })
+    })
   base.publishFetch = (url, init) =>
     Promise.resolve(serveCanonicalIndex(url, () => innerPublish(url, init)))
   return base
@@ -380,13 +388,9 @@ describe('runPipeline', () => {
         return new Response(JSON.stringify(canonicalIndexFixture()), { status: 200 })
       }
       if (url.endsWith('/api/internal/ingest/prices')) {
-        posted.push(JSON.parse(init!.body as string))
-        return new Response(
-          JSON.stringify(
-            fakeIngestReceipt({ accepted: 1, productsCreated: 1, observationsUpserted: 1 })
-          ),
-          { status: 200 }
-        )
+        const payload = JSON.parse(init!.body as string) as IngestPayloadV2
+        posted.push(payload)
+        return new Response(JSON.stringify(receiptForPayload(payload)), { status: 200 })
       }
       return new Response(JSON.stringify({ ok: true }), { status: 200 })
     }
@@ -602,9 +606,11 @@ describe('runPipeline', () => {
         return new Response(JSON.stringify(canonicalIndexFixture()), { status: 200 })
       }
       if (url.endsWith('/api/internal/ingest/prices')) {
-        posted.push(JSON.parse(init!.body as string))
+        const payload = JSON.parse(init!.body as string) as IngestPayloadV2
+        posted.push(payload)
+        return new Response(JSON.stringify(receiptForPayload(payload)), { status: 200 })
       }
-      return new Response(JSON.stringify(fakeIngestReceipt()), { status: 200 })
+      return new Response(JSON.stringify({ ok: true }), { status: 200 })
     }
 
     const failure = await Effect.runPromiseExit(
@@ -776,10 +782,11 @@ describe('runPipeline', () => {
         stateDir,
         dryRun: true,
         fetch: failingFetch,
+        // Dry run: the only non-index POST is the run report.
         publishFetch: async (url: string) =>
           url.endsWith('/api/internal/canonical-index')
             ? new Response(JSON.stringify(canonicalIndexFixture()), { status: 200 })
-            : new Response(JSON.stringify(fakeIngestReceipt()), { status: 200 }),
+            : new Response(JSON.stringify({ ok: true }), { status: 200 }),
         ingestUrl: 'https://api.example.com/api/internal/ingest/prices',
         ingestSecret: 'test-secret',
         sleep: noSleep,
@@ -2130,8 +2137,9 @@ describe('brochure uploads (issue #293)', () => {
       if (url.endsWith('/api/internal/ingest/runs')) {
         return new Response(JSON.stringify({ ok: true }), { status: 200 })
       }
-      posted.push(JSON.parse(init!.body as string))
-      return new Response(JSON.stringify(fakeIngestReceipt({ accepted: 1 })), { status: 200 })
+      const payload = JSON.parse(init!.body as string) as IngestPayloadV2
+      posted.push(payload)
+      return new Response(JSON.stringify(receiptForPayload(payload)), { status: 200 })
     }
     return { puts, posted, publishFetch }
   }

@@ -193,6 +193,16 @@ export function mergeIngestReceipts(
   let observationsUpserted = 0
   let indexVersion = 0
   for (const receipt of receipts) {
+    // Chunks are sequential POSTs against one backend, and §6.2 defines the
+    // version as monotonic (it only ever increments). A lower value means the
+    // backend rolled back mid-run — a state §6.3 refuses to accept from the
+    // cache, so the receipt path must not silently keep the higher one.
+    if (receipt.indexVersion < indexVersion) {
+      throw new Error(
+        `backend indexVersion regressed between chunks: v${indexVersion} then ` +
+          `v${receipt.indexVersion} — refusing to trust the run`
+      )
+    }
     accepted += receipt.accepted
     productsCreated += receipt.productsCreated
     observationsUpserted += receipt.observationsUpserted
@@ -270,6 +280,28 @@ function errorDetail(response: Response): Effect.Effect<string> {
       return flat.length > 0 ? `: ${flat.slice(0, ERROR_DETAIL_MAX)}` : ''
     })
   )
+}
+
+/**
+ * §5: `products[]` contains one entry per distinct `productKey` in the
+ * payload, so the run may only trust a receipt whose map covers exactly the
+ * keys it sent. A schema-valid but incomplete receipt is still a contract
+ * violation: the outbox would be retired while `status.publish.products`
+ * silently under-reports the mapping the deploy check reads.
+ */
+function assertReceiptCoversPayload(payload: IngestPayloadV2, receipt: IngestReceipt): void {
+  const sent = new Set(payload.items.map((item) => item.productKey))
+  const returned = new Set(receipt.products.map((product) => product.productKey))
+  const missing = [...sent].filter((key) => !returned.has(key))
+  const extra = [...returned].filter((key) => !sent.has(key))
+  if (missing.length === 0 && extra.length === 0) return
+  const detail = [
+    missing.length > 0 ? `missing ${missing.length} key(s), e.g. '${missing[0]}'` : '',
+    extra.length > 0 ? `unexpected ${extra.length} key(s), e.g. '${extra[0]}'` : '',
+  ]
+    .filter((part) => part.length > 0)
+    .join('; ')
+  throw new Error(`ingest receipt does not map the payload's productKeys — ${detail}`)
 }
 
 /** A backend-bug guard, not a shape check: v2 requires skipped to be 0. */
@@ -436,19 +468,25 @@ function postPayload(
           { concurrency: 1 }
         ).pipe(
           // The merge throws on a backend inconsistency (same productKey, two
-          // ids). Keep that in the typed channel — a throw inside Effect.map
-          // would become a defect and bypass the run's failure reporting.
+          // ids, a version regression). Keep that in the typed channel — a
+          // throw inside Effect.map would become a defect and bypass the run's
+          // failure reporting. Coverage is checked after the merge for the
+          // same reason (§5).
           Effect.flatMap((receipts) =>
             Effect.try({
-              try: () => ({
-                receipt: mergeIngestReceipts(receipts, payload.scrapedAt),
-                chunks: chunks.length,
-              }),
+              try: () => mergeIngestReceipts(receipts, payload.scrapedAt),
               catch: (cause) =>
                 new PublishError({
                   message: `merging ingest receipts failed: ${String(cause)}`,
                 }),
-            })
+            }).pipe(
+              Effect.flatMap((receipt) =>
+                Effect.try({
+                  try: () => assertReceiptCoversPayload(payload, receipt),
+                  catch: (cause) => new PublishError({ message: String(cause) }),
+                }).pipe(Effect.map(() => ({ receipt, chunks: chunks.length })))
+              )
+            )
           )
         )
       })
