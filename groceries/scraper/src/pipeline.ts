@@ -930,14 +930,6 @@ function processCatalogStore(
 }
 
 /**
- * Issue #29: upload every captured card crop for one page batch and return
- * the per-raw-item object URLs (aligned with rawItems; null where the item
- * has no evidence or its upload failed, so the caller falls back to the page
- * URL). The upload rides publish/brochures.ts — the same endpoint, bearer
- * channel, retry engine and idempotent PUT as page images — so evidence
- * needs no new transport and no backend surface.
- */
-/**
  * Consecutive failed evidence uploads after which a run stops attempting
  * them. A systematic failure (wrong URL, dead credentials, a deploy-order
  * 404) would otherwise pay a retry ladder per item — ~1,000 PUTs on an
@@ -953,6 +945,14 @@ interface EvidenceUploadCircuit {
   disabled: boolean
 }
 
+/**
+ * Issue #29: upload every captured card crop for one page batch and return
+ * the per-raw-item object URLs (aligned with rawItems; null where the item
+ * has no evidence, its upload failed, or the run's breaker is open, so the
+ * caller falls back to the page URL). The upload rides publish/brochures.ts —
+ * the same endpoint, bearer channel, retry engine and idempotent PUT as page
+ * images — so evidence needs no new transport and no backend surface.
+ */
 function uploadItemEvidence(input: {
   store: StoreConfig
   pageUrl: string
