@@ -1,72 +1,84 @@
-# Product Metadata — Audit and Target Model
+# Product Metadata — Live-Catalog Audit (evidence for #21)
 
-> Status: **audit/design; no production data changes.** Snapshot: production catalog
-> 2026-11-04 (2,056 entries). The contract decisions are recorded in
-> [ahaqqu/RumaQ#424](https://github.com/ahaqqu/RumaQ/pull/424); existing data is test
-> data and will be reset, not migrated. Related: `ahaqqu/RumaQ-pipeline#21`
-> (identity/naming), `ahaqqu/RumaQ#423` (admin rename), `ahaqqu/RumaQ-pipeline#22`
-> (Jev benchmark).
+> **Status: audit/evidence, not a plan of record.** This document records what the live
+> catalog actually contains and where it is wrong. It does not define the pipeline↔RumaQ
+> boundary, the target product model, or a migration; those decisions are settled in
+> RumaQ and are not reopened here.
+>
+> - **Canonical boundary and target model:** [ahaqqu/RumaQ#424](https://github.com/ahaqqu/RumaQ/pull/424)
+>   — [`docs/plan/pipeline-contract.md`](https://github.com/ahaqqu/RumaQ/blob/main/docs/plan/pipeline-contract.md).
+> - **Product-level explanation of that contract:**
+>   [`docs/PRODUCT_METADATA.md`](https://github.com/ahaqqu/RumaQ/blob/main/docs/PRODUCT_METADATA.md).
+> - **Executable schemas:** [ahaqqu/RumaQ#453](https://github.com/ahaqqu/RumaQ/pull/453) —
+>   [`contract/src/index.ts`](https://github.com/ahaqqu/RumaQ/blob/main/contract/src/index.ts),
+>   vendored here at a pinned SHA.
+> - **This document's unique value:** the live-catalog audit — coverage, per-store gaps,
+>   unit formats, name patterns, alias pollution, and first-sighting freeze evidence —
+>   feeding [ahaqqu/RumaQ-pipeline#21](https://github.com/ahaqqu/RumaQ-pipeline/issues/21).
+> - **Snapshot:** production catalog 2026-11-04, 2,056 entries — the v1 pipeline's own
+>   output. That data is reset rather than migrated, so every number here measures v1
+>   behaviour and is the baseline for #21.
+> - Related: [#21](https://github.com/ahaqqu/RumaQ-pipeline/issues/21) (identity/naming),
+>   [RumaQ#423](https://github.com/ahaqqu/RumaQ/issues/423) (admin rename),
+>   [#22](https://github.com/ahaqqu/RumaQ-pipeline/issues/22) (Jev benchmark).
 
 ## 1. Purpose
 
-The goal is a normalized, standardized **product metadata model** — not only a naming
-rule. A product needs a stable identity and a small set of typed attributes, while every
-price observation keeps its raw source evidence.
+This is the evidence base for [ahaqqu/RumaQ-pipeline#21](https://github.com/ahaqqu/RumaQ-pipeline/issues/21):
+an audit of the metadata the pipeline actually produced, measured on the live catalog
+rather than reasoned from the schema. It answers four questions:
 
-The model must answer:
+- how much of the catalog has brand, unit, and size at all, and which store's output it
+  came from;
+- which name shapes the pipeline produces (casing, retailer abbreviations, ranges, pack
+  counts);
+- how reliable the catalog's own identity is — both over-merges and under-merges;
+- how much of the gap is the first-sighting freeze rather than extraction.
 
-- What is this product? (`id`, `productKey`, `canonicalName`, `brand`, `productType`,
-  `variant`, `size`, `description`, `category`)
-- Which source names refer to it? (`aliases` with store, date, and approval status)
-- How sure are we? (`status`, field provenance)
-- What did the retailer actually say? (raw observation fields, price, promo, source URL)
+Ownership, the v2 payload, the receipt, the canonical index, alias approval, status
+semantics, and the clean reset are settled in the RumaQ contract. §4 maps each finding to
+the field or rule that settles it; §5 lists what the evidence leaves to this side.
 
-## 2. What we have today
+## 2. Metadata inventory by layer
 
 ### 2.1 Pipeline catalog
 
-`CatalogEntry` currently carries only:
+A `CatalogEntry` carries only:
 
-| Field                                                  | Meaning                              | Gap                                                         |
-| ------------------------------------------------------ | ------------------------------------ | ----------------------------------------------------------- |
-| `productKey`                                           | slug `name--brand--unit`             | derived from mutable raw name; not a stable ID              |
-| `name`                                                 | first raw OCR name                   | never promoted/enriched; no canonical name                  |
-| `brand`                                                | first sighting's brand or null       | 48.1% null; never enriched                                  |
-| `unit`                                                 | first sighting's unit string or null | 42.9% null; not decomposed                                  |
-| `firstSeenAt` / `lastSeenAt`                           | timestamps                           | useful; keep                                                |
-| `appearanceCount`, `storesFound`                       | occurrence/store evidence            | useful; keep                                                |
-| `nameVariants`                                         | up to 10 raw names                   | **not a clean alias list**; capped; polluted by over-merges |
-| `lastStoreSlug`, `lastPrice`, `lastEffectiveUnitPrice` | last price anchor                    | price is observation data, not product metadata             |
+| Field                                                  | Meaning                              | Consequence at snapshot                                        |
+| ------------------------------------------------------ | ------------------------------------ | -------------------------------------------------------------- |
+| `productKey`                                           | slug `name--brand--unit`             | derived from a mutable raw name; not a stable ID               |
+| `name`                                                 | first raw OCR name                   | never promoted or enriched; no canonical name                  |
+| `brand`                                                | first sighting's brand or null       | 48.1% null; never enriched                                     |
+| `unit`                                                 | first sighting's unit string or null | 42.9% null; never decomposed                                   |
+| `firstSeenAt` / `lastSeenAt`                           | timestamps                           | useful; kept as evidence                                       |
+| `appearanceCount`, `storesFound`                       | occurrence/store evidence            | useful; kept as evidence                                       |
+| `nameVariants`                                         | up to 10 raw names                   | not a clean alias list; capped; polluted by over-merges (§3.4) |
+| `lastStoreSlug`, `lastPrice`, `lastEffectiveUnitPrice` | last price anchor                    | price is observation data, not product metadata                |
 
-There is no `id`, `productType`, `variant`, full structured `size`, `description`, `category`,
-`status`, or `metadataVersion`. The first sighting wins for `name`, `brand`, and `unit`;
-later sightings only update price/store/variants. A product founded by a store with no
-brand/unit stays incomplete even when a richer store sees it later.
+The catalog has no `id`, `productType`, `variant`, full structured `size`, `description`,
+`category`, `status`, or `metadataVersion`.
 
-### 2.2 Ingest contract
+### 2.2 Ingest contract (v1 item, at snapshot)
 
-The ingest item carries `productKey`, `name`, `brand`, `unit`, `category`, `storeSlug`,
-`price`, `originalPrice`, `effectiveUnitPrice`, the normalized `unitQty` / `unitQtyUnit` /
+The item carried `productKey`, `name`, `brand`, `unit`, `category`, `storeSlug`, `price`,
+`originalPrice`, `effectiveUnitPrice`, the normalized `unitQty` / `unitQtyUnit` /
 `unitPrice` triple, promo/period fields, `taxoVersion`, and source/brochure evidence
-(`brochureUrl`, `sourceUrl`). It does not carry a stable `id`, `productType`, `variant`, a
+(`brochureUrl`, `sourceUrl`). It did not carry a stable `id`, `productType`, `variant`, a
 full structured size (pack count, packaging, total quantity), `description`, aliases, or
 product status.
 
+The v2 ingest shape replaces the raw name/brand/unit fields and adds the receipt and
+canonical index. That shape is the RumaQ contract's decision and is not restated here.
+
 ### 2.3 Public database
 
-`price_products` has `id` (UUID), `product_key`, `name`, `brand`, `unit`, `category`,
-`first_seen_at`, `last_seen_at`. `price_observations` carries price,
+`price_products` had `id` (UUID), `product_key`, `name`, `brand`, `unit`, `category`,
+`first_seen_at`, `last_seen_at`. `price_observations` carried price,
 `effective_unit_price`, `unit_qty` / `unit_qty_unit` / `unit_price`, promo fields, valid
 dates, `match_method`, `match_confidence`, `brochure_url`, `source_url`, `taxo_version`,
-and `scraped_at`. Observations are the right home for price/promo/source evidence;
-products lack canonical metadata and field provenance.
-
-### 2.4 Missing everywhere
-
-Stable cross-repo ID, canonical name, product type, variant, full structured size (pack
-count/packaging/total; the observation carries base quantity/unit only), neutral generated
-description, verified aliases, product status, metadata version, and field-level
-provenance.
+and `scraped_at`. Observations were already the right home for price/promo/source
+evidence; products lacked canonical metadata and field provenance.
 
 ## 3. Audit findings
 
@@ -98,11 +110,12 @@ the identity.
 | Astro     |     110 |    93.6% |    4.5% |
 | Tip Top   |       2 |     100% |      0% |
 
-The table is a proxy: `brand` and `unit` are entry-level and frozen at first sighting, so
-this is not a clean per-store extraction score. It does show the dominant gap: entries last seen at
-Alfamart are almost entirely missing brand and unit, and they are the largest group in
-the catalog. A product first founded there does not later inherit better metadata from
-Superindo/Indomaret.
+The table is a proxy for per-store extraction quality: `brand` and `unit` are entry-level
+and frozen at first sighting (see 3.5), so an entry last seen at Alfamart may have been
+founded elsewhere. It still shows the dominant gap: entries last seen at Alfamart are
+almost entirely missing brand and unit, and they are the largest group in the catalog
+(830 of 2,056 entries, 40.4%). A product first founded there does not later inherit
+better metadata from Superindo/Indomaret.
 
 ### 3.3 Units
 
@@ -113,8 +126,8 @@ Superindo/Indomaret.
 - 53 are pack-style (`N x M`).
 
 Common forms are inconsistent: `100 g`, `100gr`, `1kg`, `250gram`, `100ML`, `10's`,
-`1pcs`, `450-550gram`, `pck`, `tpk`. A structured size cannot be derived reliably from the
-current string alone; ranges and pack counts need explicit handling.
+`1pcs`, `450-550gram`, `pck`, `tpk`. A structured size cannot be derived reliably from
+the current string alone; ranges and pack counts need explicit handling.
 
 ### 3.4 Names and aliases
 
@@ -138,308 +151,102 @@ withholding. Using `nameVariants` as the alias set would amplify the error.
 Conversely, 12 normalized names appear under different keys — under-merges caused by
 first-name/OCR variance. The catalog has both problems.
 
-### 3.5 Missing metadata
+### 3.5 First-sighting freeze
 
-There is no `description` field anywhere; no explicit `productType` or `variant`; no
-full structured size; no verified aliases; no product-level `status`; no `metadataVersion`;
-and no field-level provenance saying which observation supplied a canonical value. The
-public `category` is nullable and is not carried in the pipeline catalog.
+The catalog entry is created once and enriched never: `name`, `brand`, and `unit` are
+written from the first sighting, and later sightings only update price, store, and
+`nameVariants`. Two consequences are visible in the numbers:
 
-## 4. Target model
+- a product founded by a store with no brand or unit stays incomplete even when a richer
+  store sees it later — the Alfamart group in 3.2 never inherits Superindo's or
+  Indomaret's brand/unit;
+- because the fields are entry-level, the per-store table is only a proxy for the store
+  whose sighting founded an entry, and that store is not recorded.
 
-### 4.1 Canonical product
+The freeze is why "48.1% no brand" and "42.9% no unit" are not just extraction misses:
+they are sticky, and no later evidence can repair them.
 
-```ts
-export interface CanonicalProduct {
-  id: string // stable UUID; never changes on rename
-  productKey: string // frozen URL/legacy slug; not the identity
-  canonicalName: string // display name from the standard
-  brand: string | null
-  productType: string | null // controlled vocabulary, e.g. "Minyak Goreng"
-  variant: string | null // e.g. "Full Cream", "Aceh", "Madu"
-  size: ProductSize | null
-  description: string | null // neutral generated descriptor, not marketing copy
-  category: string | null // taxonomy slug, e.g. "minyak-goreng"
-  categoryVersion: string | null
-  aliases: ProductAlias[] // verified source names
-  status: 'canonical' | 'provisional' | 'needs_review'
-  metadataVersion: number
-  firstSeenAt: string
-  lastSeenAt: string
-}
-```
+### 3.6 Missing everywhere
 
-`productType` is the product field ("what kind of product", e.g. `Minyak Goreng`);
-`category` is the taxonomy bucket and may be broader. They are separate fields.
+There was no `description` field anywhere; no explicit `productType` or `variant`; no
+full structured size; no verified aliases; no product-level `status`; no
+`metadataVersion`; and no field-level provenance saying which observation supplied a
+canonical value. The public `category` is nullable and is not carried in the pipeline
+catalog.
 
-### 4.2 Size
+## 4. Audit finding → RumaQ contract field
 
-```ts
-export interface ProductSize {
-  quantity: number | null // per pack, in `unit`
-  unit: 'g' | 'ml' | 'pcs' | null // canonical base unit
-  packCount: number | null // e.g. 5 for "5 x 90 g"
-  totalQuantity: number | null // quantity * packCount when both are known
-  packaging: string | null // "pouch", "botol", "kotak" only when it disambiguates
-  quantityMin: number | null // for ranges such as "450-550 g"
-  quantityMax: number | null
-}
-```
+Each finding is answered by an already-settled field or rule in the RumaQ contract. This
+table is a pointer for #21, not a proposal: the contract wins.
 
-Rules:
+| Audit finding (evidence)                                                                                                                                                                          | Where the RumaQ contract answers it                                                                                                                                                           |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `name` is the first raw OCR sighting, never promoted; 681 entries (33.1%) all-caps-ish, 645 (31.4%) with retailer abbreviations                                                                   | `canonicalName` is backend/admin-owned; the raw name stays evidence as `rawName` and becomes a candidate alias. The rename path is RumaQ#423.                                                 |
+| `brand` is frozen at first sighting; 988 entries (48.1%) have none                                                                                                                                | `brand` belongs to the canonical product; missing metadata surfaces as product `status`, not as a confirmed product with a silent hole                                                        |
+| `unit` frozen; 882 entries (42.9%) have none, 171 strings the numeric parser cannot read, 53 are pack-style                                                                                       | `rawUnit` stays raw on the observation; the canonical side carries structured `size`; `unitQty`/`unitQtyUnit` carry the normalized observation quantity                                       |
+| Ranges (`450-550gram`) and pack counts (`N x M`) cannot be expressed as one unit string                                                                                                           | `size.quantityMin` / `quantityMax` for ranges; `size.packCount` and `size.totalQuantity` for packs (midpoint is never guessed)                                                                |
+| `nameVariants` over-merges: 453 entries (22.0%) carry more than one name — FILMA with Sania/Sunco, Ayam Broiler cuts, Whiskas kitten/dry/wet/80 g, SGM 600 g/900 g/1.5 kg + ISOPRO, Beras bundles | Aliases from observations are candidates only and are admin-approved before use; no auto-merge on name/alias; only approved aliases enter the index                                           |
+| 12 normalized names sit under different `productKey`s (under-merge from first-name/OCR variance)                                                                                                  | `productKey` is the frozen join key; a new key creates a provisional product and an alias collision becomes an admin review item, not a silent merge; admin merge/split keeps the stable `id` |
+| No stable identity: `productKey` is derived from the mutable raw name                                                                                                                             | `id` (backend UUID) is the identity; the ingest receipt maps `productKey → productId`; `productKey` is never re-derived                                                                       |
+| No product `status`, no `metadataVersion`, no field provenance                                                                                                                                    | `status` (`canonical`/`provisional`/`needs_review`) and `metadataVersion` on the product; per-observation raw fields + `matchMethod`/`matchConfidence` retain the evidence                    |
+| Price lives on the catalog entry as a last-price anchor                                                                                                                                           | Price/promo are observation fields; the contract's ownership table keeps them out of canonical metadata                                                                                       |
+| No `description`; no explicit `productType`/`variant` (both embedded in the name); `category` nullable and absent from the catalog                                                                | `description`, `productType`, and `variant` are backend/admin-owned; `category` stays a pipeline proposal with `taxoVersion` and backend null-fill                                            |
+| `nameVariants` is capped at 10; only 3 entries reached the cap, so the local catalog does not hold the full raw history                                                                           | Raw names are retained per observation in the v2 stream, not only in the capped local list                                                                                                    |
+| 1,918 entries (93.3%) are single-store; 804 (39.1%) were seen once                                                                                                                                | Alias evidence is per store (`storeSlug` on the alias) and a first observation creates a provisional product — single-store entries are expected, not modelled around                         |
 
-- Normalize to base units: `kg` → `1000 g`, `L` → `1000 ml`, `pcs` for count.
-- `N x M unit` → `packCount=N`, `quantity=M`, `totalQuantity=N*M`.
-- `10's`, `1pcs` → pcs.
-- `pck`/`tpk` are packaging/pack hints, not units.
-- Ranges are stored as `quantityMin`/`quantityMax`; do not guess a midpoint.
-- If size cannot be parsed, keep `size: null` and set `status: 'provisional'` or
-  `'needs_review'`.
+## 5. What the evidence leaves open (this side, #21)
 
-### 4.3 Alias
+Settled in RumaQ and not reopened here: ownership, the v2 payload, the receipt, the
+canonical index and its freshness, alias approval, status semantics, range/pack handling,
+and the clean-reset sequence. Everything below is pipeline work that the audit measures
+but does not decide.
 
-```ts
-export interface ProductAlias {
-  name: string // raw source name, verbatim
-  storeSlug: string
-  firstSeenAt: string
-  lastSeenAt: string
-  source: 'ocr' | 'catalog' | 'admin'
-  status: 'candidate' | 'approved' | 'rejected'
-}
-```
+- **Over-merge classification.** The method for splitting the 453 multi-variant entries
+  into same-product vs different-product is documented above; the actual split list is
+  future work for #21 plus admin review.
+- **Unit parser coverage.** The 171 unreadable and 53 pack-style strings are parser work
+  feeding `unitQty`/`unitQtyUnit`; ranges need the min/max path.
+- **Extraction quality per store.** Alfamart's near-total brand/unit loss (93.5% / 93.7%)
+  is an extraction problem, not a naming problem, and it dominates the catalog
+  (830 of 2,056 entries).
+- **Normalization quality.** Whether AI-assisted naming (#21) handles the 22.0%
+  multi-variant and 31.4% abbreviation load without adding new merges — measured, not
+  decided here.
+- **Review throughput.** 453 multi-variant entries plus 12 under-merged names is the
+  alias/merge backlog this audit implies for admin review (RumaQ#423).
 
-Only `approved` aliases feed matching and public display. A raw variant starts as
-`candidate`; the audit/merge step decides. Retain all approved aliases; do not cap the
-evidence list just for display.
+## 6. Baseline numbers to re-measure
 
-### 4.4 Price observation
+| Metric                                   | v1 baseline (2026-11-04) |
+| ---------------------------------------- | -----------------------: |
+| Brand coverage                           |                    51.9% |
+| Unit coverage                            |                    57.1% |
+| Unit strings the numeric parser reads    |              1,003/1,174 |
+| Entries with more than one recorded name |                    22.0% |
+| Entries with retailer abbreviations      |                    31.4% |
+| Entries with all-caps-ish names          |                    33.1% |
+| Single-store entries                     |                    93.3% |
+| Seen-once entries                        |                    39.1% |
+| Normalized names under more than one key |                       12 |
 
-Price and promo remain observation-level, not product-level:
+Re-measure the same set against v2 output after the reset; these are the before/after
+numbers for #21. The contract's own acceptance criteria are checked in RumaQ and are not
+duplicated here.
 
-```ts
-export interface PriceObservation {
-  productId: string
-  storeSlug: string
-  rawName: string
-  rawBrand: string | null
-  rawUnit: string | null
-  price: number
-  originalPrice: number | null
-  unitQty: number | null // quantity in the base unit
-  unitQtyUnit: 'g' | 'ml' | 'pcs' | null
-  unitPrice: number | null // listed price per display unit
-  promo: {
-    type: string | null
-    label: string | null
-    validFrom: string | null
-    validUntil: string | null
-    effectiveUnitPrice: number | null
-  }
-  observedDate: string
-  sourceUrl: string | null
-  brochureUrl: string | null
-  page: number | null
-  matchMethod: 'exact' | 'embedding' | 'ai' | 'solo'
-  matchConfidence: number
-  matchStatus: 'confirmed' | 'unverified' | 'rejected'
-  ocrModel: string | null
-}
-```
+## 7. Related
 
-This preserves the truth of what the retailer said while the canonical product is curated
-separately.
-
-For example, `FILMA MINYAK GORENG PCH 2L` becomes:
-
-```json
-{
-  "id": "0b6f6f0e-6e0e-4f0e-9a0e-000000000001",
-  "productKey": "filma-minyak-goreng-pch-2l--filma--2-l",
-  "canonicalName": "Filma Minyak Goreng Pouch 2 L",
-  "brand": "Filma",
-  "productType": "Minyak Goreng",
-  "variant": null,
-  "size": {
-    "quantity": 2000,
-    "unit": "ml",
-    "packCount": 1,
-    "totalQuantity": 2000,
-    "packaging": "Pouch",
-    "quantityMin": null,
-    "quantityMax": null
-  },
-  "description": "Filma Minyak Goreng 2 L",
-  "category": "minyak-goreng",
-  "categoryVersion": "v0.2",
-  "aliases": [
-    {
-      "name": "FILMA MINYAK GORENG PCH 2L",
-      "storeSlug": "alfamart",
-      "firstSeenAt": "2026-10-26T00:00:00Z",
-      "lastSeenAt": "2026-11-04T00:00:00Z",
-      "source": "ocr",
-      "status": "approved"
-    }
-  ],
-  "status": "canonical",
-  "metadataVersion": 1,
-  "firstSeenAt": "2026-10-26T00:00:00Z",
-  "lastSeenAt": "2026-11-04T00:00:00Z"
-}
-```
-
-The exact timestamps are illustrative; the point is the separation between identity,
-curated fields, aliases, and raw observations.
-
-## 5. Normalization rules
-
-### 5.1 Canonical name
-
-Default pattern: `{Brand} {ProductType} {Variant} {Size} [{Packaging}]`
-
-- Brand as sold; preserve official spelling and casing.
-- Product type in Indonesian, title-cased (`Minyak Goreng`, `Susu UHT`, `Mi Instan
-  Goreng`, `Beras`).
-- Variant/flavor after the product type (`Full Cream`, `Aceh`, `Madu`).
-- Size normalized: `90 g`, `1 L`, `5 x 90 g`.
-- Packaging only when it disambiguates (`Pouch`, `Botol`, `Kotak`).
-- No store name, price, promo claim, or retailer abbreviation in the canonical name.
-- The default pattern is not a grammar. Name order follows the conventional Indonesian
-  display: brand-first for manufactured products, type-first for commodity brands such as
-  `Beras Ramos`. The structured fields still record `brand=Ramos`, `productType=Beras`.
-- Keep the raw source name as an alias.
-
-Examples:
-
-| Source                                     | Canonical                            |
-| ------------------------------------------ | ------------------------------------ |
-| `FILMA MINYAK GORENG PCH 2L`               | `Filma Minyak Goreng Pouch 2 L`      |
-| `Ultra Milk Susu UHT Full Cream Kotak 1 L` | `Ultra Milk Susu UHT Full Cream 1 L` |
-| `Indomie Mi Instan Goreng Aceh 90 g`       | `Indomie Mi Instan Goreng Aceh 90 g` |
-| `Beras Ramos 5kg`                          | `Beras Ramos 5 kg`                   |
-| `Sedaap Mi Instan Goreng isi 5 x 90 g`     | `Sedaap Mi Instan Goreng 5 x 90 g`   |
-
-### 5.2 Description
-
-`description` is a neutral one-line descriptor generated from the canonical fields. It
-follows the same word order as `canonicalName`, omits packaging unless it disambiguates,
-and contains no marketing or promo copy.
-
-Examples: `Filma Minyak Goreng 2 L`; `Indomie Mi Instan Goreng Aceh 90 g`;
-`Beras Ramos 5 kg`.
-
-It is not scraped marketing copy, not a promo sentence, and not an AI invention. If the
-fields are incomplete, omit the unknown parts and keep the product `provisional`; do not
-fill gaps with guesses. The exact generated template remains an open decision.
-
-### 5.3 Status
-
-- `canonical` — brand, product type, and size present and validated; name standard applied.
-- `provisional` — one or more core fields missing; safe to store but excluded from strong
-  comparisons/rankings.
-- `needs_review` — ambiguous type/variant/size or a suspected over-merge.
-
-The public product should expose this status; unverified observations should not silently
-look like confirmed price comparisons.
-
-### 5.4 Identity
-
-- `id` is the identity. It is generated once and never changes on rename, merge, or split.
-- `productKey` is a frozen slug for URLs/backward compatibility; it is not derived again
-  from a new name.
-- Existing products keep their current key; the migration maps key → id.
-- A rename changes `canonicalName` and adds an alias; it never changes `id`/`productKey`.
-
-## 6. Current → target mapping
-
-| Concept      | Current                                                                           | Target                                                    |
-| ------------ | --------------------------------------------------------------------------------- | --------------------------------------------------------- |
-| Identity     | public UUID; pipeline only productKey                                             | stable `id` shared across repos; `productKey` legacy slug |
-| Name         | first raw OCR name                                                                | `canonicalName` + verified aliases                        |
-| Brand        | optional, frozen; 48.1% null                                                      | normalized `brand`; missing → provisional                 |
-| Product type | embedded in name                                                                  | controlled `productType`                                  |
-| Variant      | embedded in name                                                                  | explicit `variant`                                        |
-| Size         | free `unit`; contract has `unitQty`/`unitQtyUnit`; catalog drops them; 42.9% null | full `ProductSize`                                        |
-| Description  | absent                                                                            | neutral generated descriptor                              |
-| Category     | public nullable; not in catalog                                                   | `category` + `categoryVersion`                            |
-| Aliases      | `nameVariants`, polluted                                                          | `ProductAlias[]` with approval status                     |
-| Status       | observation match method only                                                     | product `status` + observation `matchStatus`              |
-| Provenance   | observation URLs/dates                                                            | per-observation raw fields + canonical field provenance   |
-| Price/promo  | catalog last price; observation fields                                            | observation-level only                                    |
-| Version      | absent                                                                            | `metadataVersion` + naming/taxonomy version               |
-
-## 7. Rollout plan (clean reset, no data migration)
-
-Existing price data is test data: it is discarded, not migrated. The 453-variant
-classification remains audit evidence, not a migration prerequisite. The target model is
-introduced for new data.
-
-### Phase 0 — Contract and backend registry (RumaQ)
-
-- Define contract v2: raw observation fields, canonical index, receipt, shared fixtures.
-- Add backend canonical fields, aliases, status, metadata version, and the index endpoint.
-- Add admin alias approval (rename UI is `ahaqqu/RumaQ#423`).
-- Deploy Worker-first; no pipeline v2 traffic yet.
-
-### Phase 1 — Pipeline v2
-
-- Sync the contract v2 SHA and fixtures.
-- Replace v1 `name`/`brand`/`unit` with `rawName`/`rawBrand`/`rawUnit`.
-- Fetch/validate/cache the canonical index before matching; fail closed after 48 hours.
-- Validate the ingest receipt and cache `productKey` → `productId`.
-- Match on canonical names + approved aliases; include provisional products with a flag;
-  do not use candidate aliases for matching.
-- Send category as the existing taxonomy proposal; no canonical writes.
-
-### Phase 2 — Clean reset and first run
-
-- Reset the price domain only: products, observations, aliases, reviews, backfill, and
-  run history; keep sources, users, and app tables.
-- Reset the pipeline catalog and outbox.
-- Run the first v2 scrape; verify receipt IDs, index version, and alias approval.
-- No backfill, no dual-write, no v1 compatibility.
-
-### Phase 3 — Normalization for new data
-
-- Derive product type/variant/size from new observations; generate descriptions.
-- Use AI only for ambiguous new products; human approves; no historical backfill.
-- Measure coverage and accuracy on the new data.
-
-### Phase 4 — Admin and verifier
-
-- Rename/merge/split with stable IDs; apply review verdicts; audit and revert.
-- Keep the verifier as the ambiguity safety net; benchmark Jev; cache verdicts.
-- Harden gates for missing brand/unit; measure over-merge/duplicate/wrong-link rates.
-
-## 8. Verification
-
-| Area              | Metric                                                                  |
-| ----------------- | ----------------------------------------------------------------------- |
-| Identity          | 100% of products have an `id`; rename never changes it                  |
-| Metadata coverage | brand/unit/type/size coverage by store; size parse rate                 |
-| Canonical names   | canonical-name coverage; alias approval rate                            |
-| Accuracy          | over-merge rate, duplicate rate, wrong-link rate, review rate           |
-| Truthfulness      | `status` distribution; field provenance coverage; raw evidence retained |
-| Consistency       | canonical name uniqueness; key stability; metadata version coverage     |
-| Reset             | clean price domain, first-run receipt/index, no v1 data                 |
-| Contract          | fixtures pass in both repos; drift check green; no duplicated types     |
-| Index freshness   | `indexVersion` monotonic; cache ≤ 48 h; fail closed on stale/missing    |
-
-## 9. Contract decisions (resolved)
-
-Recorded in [ahaqqu/RumaQ#424](https://github.com/ahaqqu/RumaQ/pull/424):
-
-- RumaQ backend owns canonical IDs, names, brands, types, variants, sizes, descriptions,
-  status, and approved aliases.
-- The pipeline only writes raw observations, category proposals, and candidate aliases;
-  it pulls a read-only canonical index and receives an ingest receipt.
-- `productKey` is frozen; `id` is the identity. `metadataVersion` tracks canonical edits.
-- `productType` is separate from the existing 48-bucket `category`; category remains a
-  pipeline proposal with backend null-fill.
-- Aliases are admin-only; only approved aliases enter the index and matching.
-- Provisional products are in the index and matchable with a visible flag; `needs_review`
-  products are not matchable until resolved.
-- Ranges use `quantityMin`/`quantityMax`; no guessed midpoint.
-- Contract v2 is a clean break; no v1 compatibility; the existing data is reset, not
-  migrated.
+- [ahaqqu/RumaQ-pipeline#21](https://github.com/ahaqqu/RumaQ-pipeline/issues/21) — product
+  identity: canonical naming standard + AI-assisted normalization (this document is its
+  evidence base).
+- [ahaqqu/RumaQ#423](https://github.com/ahaqqu/RumaQ/issues/423) — admin rename with
+  stable identity, aliases, and audit.
+- [ahaqqu/RumaQ-pipeline#22](https://github.com/ahaqqu/RumaQ-pipeline/issues/22) — verifier
+  benchmark (Jev); the ambiguity safety net for matching.
+- [ahaqqu/RumaQ#424](https://github.com/ahaqqu/RumaQ/pull/424) —
+  [`docs/plan/pipeline-contract.md`](https://github.com/ahaqqu/RumaQ/blob/main/docs/plan/pipeline-contract.md),
+  the canonical boundary and target model.
+- [`docs/PRODUCT_METADATA.md`](https://github.com/ahaqqu/RumaQ/blob/main/docs/PRODUCT_METADATA.md)
+  — the product-level explanation of that contract.
+- [ahaqqu/RumaQ#453](https://github.com/ahaqqu/RumaQ/pull/453) —
+  [`contract/src/index.ts`](https://github.com/ahaqqu/RumaQ/blob/main/contract/src/index.ts),
+  the executable schemas vendored here under `contract/`.
