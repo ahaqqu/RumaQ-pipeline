@@ -46,8 +46,9 @@ export type FetchLike = (url: string, init?: RequestInit) => Promise<Response>
 /**
  * Maximum items per ingest POST. The backend's measured ceiling is 649 cold
  * (first run after the reset: every product new) / 900 warm; 650+ is refused
- * with nothing written. 400 sits comfortably below the cold ceiling and is
- * the single constant both the producer and its tests use.
+ * before any product or observation write (the header carries the arithmetic).
+ * 400 sits comfortably below the cold ceiling and is the single constant both
+ * the producer and its tests use.
  */
 export const INGEST_CHUNK_SIZE = 400
 

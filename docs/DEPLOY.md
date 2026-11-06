@@ -162,9 +162,14 @@ the vendored schema + fixtures are in `contract/`).
 
 Failure signatures to know: `canonical index unavailable — no cached snapshot
 exists` (endpoint down + no fresh cache), `canonical index version regression`
-(backend rolled back), `invalid ingest receipt` (malformed 200), and
+(backend rolled back), `invalid ingest receipt` (malformed 200),
 `ingest receipt reported skipped=…` (backend bug — the run deliberately does
-not trust the IDs).
+not trust the IDs), `ingest receipt does not map the payload's productKeys`
+(a valid-shaped receipt that omits or invents a key — the run keeps the
+staged items), and `backend indexVersion regressed between chunks` (the
+canonical index moved backwards mid-run; the same posture as §6.3). A fatal
+4xx also carries the backend's own `{error, issues}` excerpt (≤400 chars), so
+the journal names the failing field path instead of only the status code.
 
 ## Box state dump (read-only diagnosis)
 
