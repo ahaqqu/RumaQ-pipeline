@@ -247,4 +247,30 @@ describe('contract caps — one over-cap source string cannot fail the run', () 
     expect(keyA.length).toBeLessThanOrEqual(INGEST_ITEM_CAPS.productKey)
     expect(keyB.length).toBeLessThanOrEqual(INGEST_ITEM_CAPS.productKey)
   })
+
+  it('never splits a surrogate pair at the cut (the wire must stay well-formed)', () => {
+    // The cap is measured in UTF-16 code units (Valibot's maxLength), so the
+    // 500th unit can land inside an astral character. A lone surrogate passes
+    // the schema but every UTF-8 encoder replaces it with U+FFFD.
+    const emoji = '😀' // 2 code units
+    const cases = [
+      { name: 'A'.repeat(499) + emoji + 'tail', expected: 499 }, // cut lands mid-pair
+      { name: 'A'.repeat(498) + emoji + 'tail', expected: 500 }, // pair ends at the cap
+      { name: 'A'.repeat(500) + emoji, expected: 500 }, // pair starts after the cut
+      { name: 'A' + emoji.repeat(300), expected: 499 }, // every cut lands mid-pair
+    ]
+    for (const { name, expected } of cases) {
+      const item = built([longProduct({ name })]).items[0]!
+      expect(item.rawName).toHaveLength(expected)
+      // A lone surrogate survives JSON but not a UTF-8 round trip; this is
+      // the same encoding the POST body and the D1 write apply.
+      const bytes = new TextEncoder().encode(item.rawName)
+      expect(new TextDecoder('utf-8', { fatal: true }).decode(bytes)).toBe(item.rawName)
+      expect(JSON.parse(JSON.stringify(item.rawName))).toBe(item.rawName)
+    }
+    // …and the clamped payload still validates.
+    expect(() =>
+      assertPayloadValid(built([longProduct({ name: 'A'.repeat(499) + emoji + 'tail' })]))
+    ).not.toThrow()
+  })
 })

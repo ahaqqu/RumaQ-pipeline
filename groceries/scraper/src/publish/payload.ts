@@ -45,8 +45,24 @@ export const INGEST_ITEM_CAPS = {
   promoLabel: 200,
 } as const
 
+/**
+ * Truncate to at most `max` UTF-16 code units — the unit Valibot's
+ * `maxLength` measures, so a clamped value can never fail the schema. The cut
+ * lands on a code-point boundary: splitting a surrogate pair would leave a
+ * lone surrogate in the payload, which JSON accepts but which every UTF-8
+ * encoder (the POST body, the D1 write) replaces with U+FFFD. A 1-unit cap
+ * that would fall inside an astral character keeps the unit rather than
+ * emptying a required field — unreachable with the current caps (≥200).
+ */
+function clampToCodePoint(value: string, max: number): string {
+  const code = value.charCodeAt(max - 1)
+  const endsMidPair = code >= 0xd800 && code <= 0xdbff
+  const cut = endsMidPair && max > 1 ? max - 1 : max
+  return value.slice(0, cut)
+}
+
 function clamp(value: string, max: number): string {
-  return value.length > max ? value.slice(0, max) : value
+  return value.length > max ? clampToCodePoint(value, max) : value
 }
 
 /**
@@ -57,7 +73,7 @@ function clamp(value: string, max: number): string {
 function clampProductKey(key: string): string {
   if (key.length <= INGEST_ITEM_CAPS.productKey) return key
   const suffix = `-${createHash('sha1').update(key).digest('hex').slice(0, 12)}`
-  return key.slice(0, INGEST_ITEM_CAPS.productKey - suffix.length) + suffix
+  return clampToCodePoint(key, INGEST_ITEM_CAPS.productKey - suffix.length) + suffix
 }
 
 /** Stable, URL-safe product key — port of haqita make_product_key. */
