@@ -68,7 +68,8 @@ The item carried `productKey`, `name`, `brand`, `unit`, `category`, `storeSlug`,
 full structured size (pack count, packaging, total quantity), `description`, aliases, or
 product status.
 
-The v2 ingest shape renames the raw fields and adds the receipt and canonical index. That shape is the RumaQ contract's decision and is not restated here.
+The v2 ingest shape renames the raw fields and adds the receipt and canonical index. That
+shape is the RumaQ contract's decision and is not restated here.
 
 ### 2.3 Public database
 
