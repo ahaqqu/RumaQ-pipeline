@@ -618,3 +618,107 @@ describe('captureCardShots (issue #29)', () => {
     expect(none).toEqual([])
   })
 })
+
+// Issue #29's capture leg on the real fetcher seam (thermos C1, PR #30): the
+// two contracts the plugins rely on and nothing asserted — a capture failure
+// must never fail the fetch, and capture must ride the SAME navigation.
+describe('createBrowserFetcher — card capture (issue #29)', () => {
+  const CAPTURE = { selector: 'a[href]', maxCards: 5, maxBytes: 8 }
+
+  function captureLauncher(outcome: { throw?: Error; cards?: number }) {
+    const state = { gotos: 0, captures: 0 }
+    const launcher: BrowserLauncher = {
+      async launch(): Promise<BrowserSession> {
+        return {
+          async newPage(): Promise<BrowserPage> {
+            return {
+              async goto() {
+                state.gotos++
+              },
+              async waitFor() {},
+              async content() {
+                return '<html><body><a href="/p/x-1">x</a></body></html>'
+              },
+              async captureCards() {
+                state.captures++
+                if (outcome.throw) throw outcome.throw
+                return Array.from({ length: outcome.cards ?? 1 }, (_, index) => ({
+                  key: `/p/x-${index}`,
+                  bytes: new Uint8Array([index]),
+                  contentType: CAPTURE_CONTENT_TYPE,
+                }))
+              },
+              async close() {},
+            }
+          },
+          async close() {},
+        }
+      },
+    }
+    return { launcher, state }
+  }
+
+  it('degrades a capture failure to a cause-carrying note — the fetch still succeeds', async () => {
+    const { launcher } = captureLauncher({
+      throw: new Error('TimeoutError: locator.screenshot: Timeout 10000ms exceeded'),
+    })
+    const fetcher = createBrowserFetcher(browserStore, { launcher, log: () => {} })
+    const read = await Effect.runPromise(
+      fetcher.fetchRenderedCards('https://example.test/promo/x', { capture: CAPTURE })
+    )
+    await fetcher.close()
+    // The DOM read stands: the page's items still publish.
+    expect(read.html).toContain('/p/x-1')
+    expect(read.cards).toEqual([])
+    // The leg RAN and failed, and the note names the cause rather than a label
+    // (thermos A5: the plugin turns this into exactly one warning).
+    expect(read.captureAttempted).toBe(true)
+    expect(read.captureNote).toBe('TimeoutError: locator.screenshot: Timeout 10000ms exceeded')
+  })
+
+  it('crops on the SAME navigation that reads the page — no extra visit', async () => {
+    const { launcher, state } = captureLauncher({ cards: 3 })
+    const fetcher = createBrowserFetcher(browserStore, { launcher, log: () => {} })
+    const read = await Effect.runPromise(
+      fetcher.fetchRenderedCards('https://example.test/promo/x', { capture: CAPTURE })
+    )
+    await fetcher.close()
+    expect(state.captures).toBe(1)
+    expect(read.cards).toHaveLength(3)
+    expect(read.captureAttempted).toBe(true)
+    // One navigation for the HTML and the crops together.
+    expect(state.gotos).toBe(1)
+  })
+
+  it('reports no capture at all when the tier cannot screenshot', async () => {
+    const state = { gotos: 0 }
+    const launcher: BrowserLauncher = {
+      async launch(): Promise<BrowserSession> {
+        return {
+          async newPage(): Promise<BrowserPage> {
+            return {
+              async goto() {
+                state.gotos++
+              },
+              async waitFor() {},
+              async content() {
+                return '<html></html>'
+              },
+              async close() {},
+            }
+          },
+          async close() {},
+        }
+      },
+    }
+    const fetcher = createBrowserFetcher(browserStore, { launcher, log: () => {} })
+    const read = await Effect.runPromise(
+      fetcher.fetchRenderedCards('https://example.test/promo/x', { capture: CAPTURE })
+    )
+    await fetcher.close()
+    // No capability: no crops and NO captureAttempted — the plugins gate their
+    // warnings on it, so a plain page must never warn about lost crops.
+    expect(read.cards).toEqual([])
+    expect(read.captureAttempted).toBeUndefined()
+  })
+})

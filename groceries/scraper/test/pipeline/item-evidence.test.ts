@@ -256,6 +256,68 @@ describe('item-card evidence (issue #29)', () => {
     expect([...bytesFor(byPrice(4900).brochureUrl!).bytes]).toEqual([2, 2, 2])
   })
 
+  it('keeps per-item URLs aligned when a captured item is rejected (thermos C1)', async () => {
+    // The index alignment is the PR's highest-risk invariant: a raw item that
+    // carries evidence but fails validation must DROP its URL too, or every
+    // later item in the batch inherits its neighbour's crop.
+    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const campaign = 'https://alfagift.id/promo/Alignment-Campaign'
+    const listing = `<html><body><a href="${campaign}">campaign</a></body></html>`
+    const detail =
+      '<html><body>' +
+      '<a href="/p/align-a-111"><p>Align Product A</p><p>Rp 10.000</p></a>' +
+      // Rp 5 is below MIN_PRICE: rejected as price_invalid, never published.
+      '<a href="/p/align-b-222"><p>Align Product B</p><p>Rp 5</p></a>' +
+      '<a href="/p/align-c-333"><p>Align Product C</p><p>Rp 20.000</p></a>' +
+      '</body></html>'
+    const crops: CardCapture[] = [
+      { key: '/p/align-a-111', bytes: new Uint8Array([0xa1]) },
+      { key: '/p/align-b-222', bytes: new Uint8Array([0xb2]) },
+      { key: '/p/align-c-333', bytes: new Uint8Array([0xc3]) },
+    ]
+    const { puts, posted, publishFetch } = makeCapture()
+    const browser = fakeBrowserLauncher(
+      { '/promo/': detail, 'alfagift.id/promo': listing },
+      { cards: (url) => (url === campaign ? crops : []) }
+    )
+    const status = await Effect.runPromise(
+      runPipeline({
+        launcher: browser.launcher,
+        embedClient: stubEmbedClient,
+        verifyClient: stubVerifyClient,
+        stateDir,
+        stores: ['alfamart'],
+        dryRun: false,
+        fetch: async () => new Response('<html><body></body></html>', { status: 200 }),
+        renderPdf: silentIndomaretRender,
+        ocrClient: noOcr,
+        publishFetch,
+        ingestUrl: 'https://api.example.com/api/internal/ingest/prices',
+        ingestSecret: 's3cret',
+        sleep: noSleep,
+        now: () => new Date('2026-11-01T23:00:05Z'),
+        log: () => {},
+      })
+    )
+    expect(status.stores['alfamart']!.itemsRejected).toBe(1)
+    // Three PUTs: the rejected item's crop was uploaded before validation
+    // filtered it out — the object exists, it is simply not referenced.
+    expect(puts).toHaveLength(3)
+
+    const items = posted[0]!.items.filter((item) => item.storeSlug === 'alfamart')
+    expect(items.map((item) => item.rawName)).toEqual(['Align Product A', 'Align Product C'])
+    // The surviving C item points at ITS crop, not at the rejected B's.
+    const c = items.find((item) => item.rawName === 'Align Product C')!
+    expect(c.brochureUrl).toBe(
+      `/api/brochures/alfamart/20261101/${itemEvidenceFilename(campaign, '/p/align-c-333')}`
+    )
+    // And A keeps its own, so the pair is (A→A, C→C), not shifted by B.
+    const a = items.find((item) => item.rawName === 'Align Product A')!
+    expect(a.brochureUrl).toBe(
+      `/api/brochures/alfamart/20261101/${itemEvidenceFilename(campaign, '/p/align-a-111')}`
+    )
+  })
+
   it('replays the stored evidence URLs without a second upload (crash before publish)', async () => {
     const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
     const { listing } = await fixtures()
