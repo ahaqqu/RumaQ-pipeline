@@ -35,8 +35,7 @@ import {
   type EmbeddingCache,
   type EmbeddingClient,
 } from './embedding.js'
-import { normalizeName } from './normalize.js'
-import type { IndexLookup } from './index-match.js'
+import { matchIndexProduct, type IndexLookup } from './index-match.js'
 import {
   gate0UnitType,
   gate1Brand,
@@ -376,7 +375,12 @@ export function runMatch(
       provisionalKeys?.get(productKey) === 'provisional'
 
     items.forEach((item, index) => {
-      const target = deps.indexLookup?.byNormalizedName.get(normalizeName(item.product.name))
+      // matchIndexProduct also requires the item's unit to be compatible with
+      // the resolved product's size: the name key strips size tokens, so the
+      // key alone would put a different size on the wrong canonical product.
+      const target = deps.indexLookup
+        ? matchIndexProduct(deps.indexLookup, item.product.name, item.product.unit)
+        : null
       if (!target) {
         unresolved.push({ item, index })
         return

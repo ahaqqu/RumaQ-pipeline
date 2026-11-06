@@ -17,10 +17,19 @@
 // with a different product's canonical name — the lookup drops it instead of
 // guessing: canonical names always win over aliases, and an unresolved item
 // falls through to the existing local matcher.
+//
+// The name key alone cannot carry the size: `normalizeName` strips unit
+// tokens ("Beras Ramos 5 kg" and "10 kg" both normalize to "beras ramos"), so
+// every target also carries the product's size as a unit string and a hit is
+// accepted only when the item's own unit is compatible with it — the same
+// `unitsValueCompatible` rule the local exact gate (gate 3) applies. Without
+// that check a different size would be recorded on the wrong canonical
+// product at confidence 1.0. No size evidence on either side stays lenient,
+// exactly like the local gates' unknown-unit rule.
 
 import type { CanonicalIndex, CanonicalProduct } from '@rumaq/contract'
 
-import { normalizeName } from './normalize.js'
+import { normalizeName, parseUnitToBase, unitsValueCompatible } from './normalize.js'
 
 export type IndexProductStatus = CanonicalProduct['status']
 export type IndexMatchMethod = 'canonical-name' | 'alias'
@@ -30,6 +39,12 @@ export interface IndexMatchTarget {
   productKey: string
   status: 'canonical' | 'provisional'
   matchedBy: IndexMatchMethod
+  /**
+   * The product's size as a unit string ("2000 ml", "5000 g"), or null when
+   * the index has no size evidence. `matchIndexProduct` requires the item's
+   * unit to be compatible with it before a hit is accepted.
+   */
+  sizeUnit: string | null
 }
 
 export interface IndexLookup {
@@ -46,6 +61,43 @@ export interface BuildIndexLookupOptions {
   /** RUMAQ_ALIAS_MATCHING=1 — off by default; approved aliases only. */
   aliasMatching: boolean
   log?: (message: string) => void
+}
+
+/**
+ * A product's size as a unit string the item's own unit can be compared with.
+ * The parsed `size` columns win; a row without them (provisional products
+ * usually have none) falls back to the size tokens in its canonical name
+ * ("Beras Ramos 5 kg"). Null means "no size evidence" — never a mismatch.
+ */
+function sizeUnitOf(product: CanonicalProduct): string | null {
+  const size = product.size
+  if (size && size.unit !== null) {
+    const total = size.totalQuantity ?? size.quantity
+    if (total !== null) return `${total} ${size.unit}`
+  }
+  const parsed = parseUnitToBase(product.canonicalName)
+  if (!parsed) return null
+  const unit = parsed.type === 'weight' ? 'g' : parsed.type === 'volume' ? 'ml' : 'pcs'
+  return `${parsed.value} ${unit}`
+}
+
+/**
+ * Resolve one item's raw name against the lookup. A normalized-name hit is
+ * accepted only when the item's unit is compatible with the product's size —
+ * `normalizeName` strips size tokens, so the name key alone cannot tell two
+ * sizes apart and the local matcher's unit gates are the bar. An unresolved
+ * item falls through to the local matcher (which founds a new provisional
+ * product for a genuinely different size, §4.3).
+ */
+export function matchIndexProduct(
+  lookup: IndexLookup,
+  name: string,
+  unit: string | null | undefined
+): IndexMatchTarget | null {
+  const target = lookup.byNormalizedName.get(normalizeName(name))
+  if (!target) return null
+  if (target.sizeUnit !== null && !unitsValueCompatible(unit, target.sizeUnit)) return null
+  return target
 }
 
 /**
@@ -82,6 +134,7 @@ export function buildIndexLookup(
         productKey: product.productKey,
         status: product.status,
         matchedBy: 'canonical-name',
+        sizeUnit: sizeUnitOf(product),
       })
       continue
     }
@@ -115,6 +168,7 @@ export function buildIndexLookup(
           productKey: product.productKey,
           status: product.status,
           matchedBy: 'alias',
+          sizeUnit: sizeUnitOf(product),
         })
         aliasKeys++
       }
