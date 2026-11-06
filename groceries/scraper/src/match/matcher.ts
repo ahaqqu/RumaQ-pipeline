@@ -114,6 +114,9 @@ export interface MatchOutcome {
 }
 
 export interface MatchStats {
+  /** Exact tier — INCLUDES index hits (their matchMethod is 'exact'). The
+   * run report carries only this split, so indexMatches is a status.json
+   * figure until a RumaQ-first contract change adds it to runReportSchema. */
   exact: number
   embedding: number
   ai: number

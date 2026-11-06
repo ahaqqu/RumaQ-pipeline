@@ -204,10 +204,11 @@ vision path.
 - The canonical index snapshot is cached atomically and is usable only while
   both its fetch time and generation time are within 48 hours. A lower backend
   index version is a failed run, never a downgrade.
-- The backend refuses a payload above its per-invocation query budget
-  (measured at 649 items on a cold reset and 900 warm). The publisher splits a
-  run into chunks of at most 400 items, each declaring only the stores it uses,
-  and merges the per-chunk receipts; any chunk failure fails the run.
+- The backend refuses a payload above its per-invocation 50-query budget
+  (exactly 50 queries at 649 items on a cold reset and at 900 warm). The
+  publisher splits a run into chunks of at most 400 items — 33 queries at the
+  cold worst case — each declaring only the stores it uses, and merges the
+  per-chunk receipts; any chunk failure fails the run.
 - A live publish retires staged items only after every chunk succeeded. A
   dry-run never consumes staged items.
 - A failed store keeps its staged items for the next run; healthy stores still

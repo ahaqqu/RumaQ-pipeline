@@ -138,12 +138,14 @@ the vendored schema + fixtures are in `contract/`).
   catalogue fallback. Deleting the cache is safe only while the endpoint is
   healthy; the next run refetches it.
 - **Chunking ceiling.** The backend refuses a payload above its per-invocation
-  query budget: measured 649 items cold (the first run after the operator
-  reset — every product new) and 900 warm; 650+ is refused with nothing
-  written. The publisher sends chunks of at most **400** items, each declaring
-  only the stores its items use, and merges the per-chunk receipts. A chunk
-  failure fails the run, so staged items are retired only after every chunk
-  succeeded.
+  query budget: 649 items cold (the first run after the operator reset — every
+  product new) and 900 warm both cost exactly the 50-query budget, so 650+ is
+  refused before any product or observation write (only the idempotent store
+  metadata upserts precede the check). The publisher sends chunks of at most
+  **400** items — 33 of the 50 queries at the cold worst case, 34% query
+  headroom — each declaring only the stores its items use, and merges the
+  per-chunk receipts. A chunk failure fails the run, so staged items are
+  retired only after every chunk succeeded.
 - **Alias gate.** `RUMAQ_ALIAS_MATCHING=1` (operator-owned env file; unset or
   any other value = off) adds approved aliases to the name lookup. It is
   default-off for the v2 rollout: only canonical names resolve first, and
@@ -151,9 +153,12 @@ the vendored schema + fixtures are in `contract/`).
 - **Provisional products.** A match to a provisional backend product is
   matchable but visibly flagged: `status.json` carries
   `match.provisionalMatches` and per-store counts, and the run report carries a
-  per-store warning. The strict run-report schema does not yet carry per-match
-  provisional flags or the receipt's `products`/`indexVersion` — those live in
-  `status.json` until a RumaQ-first contract change adds them.
+  per-store warning. The same deferral applies to the index counters and the
+  receipt map: the strict run-report schema does not yet carry per-match
+  provisional flags, `match.indexMatches`/`aliasMatches` (and the fact that
+  `match.exact` now includes index hits), or the receipt's
+  `products`/`indexVersion` — those live in `status.json` until a RumaQ-first
+  contract change adds them.
 
 Failure signatures to know: `canonical index unavailable — no cached snapshot
 exists` (endpoint down + no fresh cache), `canonical index version regression`

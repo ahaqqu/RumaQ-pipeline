@@ -5,15 +5,26 @@
 // config are fatal (never retried); server errors back off.
 //
 // Chunking is a hard wire requirement, not an optimization: the backend
-// refuses a payload above its per-invocation D1 query budget — measured at
-// 649 cold items (every product new: the first run after the operator reset)
-// and 900 warm; 650+ is refused with nothing written. INGEST_CHUNK_SIZE is
-// 400, deliberately below the cold ceiling: it leaves ~38% headroom under the
-// worst measured budget so store/query growth cannot re-cross the refusal
-// line, bounds each request's retry cost, and keeps every chunk declaring
-// only the stores its items use (the backend 400s an undeclared store, §4.3).
-// Each chunk is validated before its POST; any chunk failure fails the run,
-// so the caller retires the outbox only after every chunk succeeded.
+// refuses a payload above its per-invocation D1 query budget (50 queries,
+// backend/src/lib/d1.ts). Recomputed from `ingestPricesV2`'s
+// `assertQueryBudget` for a COLD chunk (every product new, ≤9 stores):
+//
+//   store upsert batch ceil(9/50)                                  1
+//   price_sources select ceil(9/90)                                1
+//   price_products select ceil(items/90)                           …
+//   batches ceil((items inserts + items aliases + items obs + 1 bump)/50)
+//   version read                                                   1
+//
+// 400 items → 1+1+5+25+1 = 33 of 50 (66%), i.e. 17 queries spare; the cold
+// ceiling lands at exactly 50 for 649 items and 50 for 900 warm (650/901 are
+// refused). INGEST_CHUNK_SIZE is 400, deliberately below the cold ceiling so
+// store/query growth cannot re-cross the refusal line, bounds each request's
+// retry cost, and keeps every chunk declaring only the stores its items use
+// (the backend 400s an undeclared store, §4.3). The refusal happens before any
+// product or observation write (only the idempotent store metadata upserts
+// precede the budget check). Each chunk is validated before its POST; any
+// chunk failure fails the run, so the caller retires the outbox only after
+// every chunk succeeded.
 
 import { mkdir, writeFile } from 'node:fs/promises'
 import path from 'node:path'
