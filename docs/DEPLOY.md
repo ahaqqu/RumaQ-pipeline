@@ -78,7 +78,13 @@ starts a runner at all. It activates when the owner sets repo variable
      alarm (the 2026-11-03 nightly shipped RumaQ's pre-#2 `scraper/` exactly
      this way).
 5. Next nightly (13:00 UTC / 20:00 WIB) shows a green run report across all
-   stores on `/admin/scrape`.
+   stores on `/admin/scrape`. The log also carries the contract v2 lines
+   `[index] v<N>: …` (the canonical index snapshot used) and
+   `[publish] N item(s) across M chunk(s)` (the 400-item POST split).
+6. Contract v2 state check: `/srv/rumaq-scraper/state/canonical-index.json`
+   exists and its `fetchedAt` is from this run. `status.json` carries
+   `canonicalIndex` (version, generatedAt, fetchedAt, source) and
+   `publish.products` / `publish.indexVersion` from the merged receipt.
 
 ### Playwright-core bump (deploy rolls back on self-check)
 
@@ -100,7 +106,9 @@ The backend accepts both `HAQITA_INGEST_SECRET` and
 `HAQITA_INGEST_SECRET_NEXT` (timing-safe, both compared every request —
 RumaQ `backend/src/apps/api.ts` `requireIngestSecret`). The scraper side is
 `RUMAQ_INGEST_SECRET` in the box's root-only `/etc/rumaq/scraper.env`
-(env values are operator-owned; never paste them into a repository).
+(env values are operator-owned; never paste them into a repository). The same
+secret authorizes the canonical-index GET, so a rotation covers ingest and the
+index together.
 
 1. Cloudflare: set Worker secret `HAQITA_INGEST_SECRET_NEXT = <new>` (deploy or
    `cf workers secrets update`). The Worker now accepts old + new.
@@ -113,6 +121,45 @@ RumaQ `backend/src/apps/api.ts` `requireIngestSecret`). The scraper side is
 
 The nightly never sees a 401 because both secrets are live throughout the
 window.
+
+## Contract v2 operation (canonical index, chunking, alias gate)
+
+The pipeline publishes contract v2 (`docs/plan/pipeline-contract.md` in RumaQ;
+the vendored schema + fixtures are in `contract/`).
+
+- **Canonical index.** Before matching, every run fetches
+  `GET /api/internal/canonical-index` with the same bearer secret as ingest,
+  validates it, and caches it atomically in the state dir as
+  `canonical-index.json` (`fetchedAt`, `generatedAt`, `indexVersion`, snapshot).
+  The cache is a fallback only while BOTH timestamps are at most 48 hours old.
+  A lower index version than the cache is a failed run; an equal version keeps
+  the cached copy; a higher version replaces it. A missing/stale cache with an
+  unavailable endpoint fails the run before matching — there is no local
+  catalogue fallback. Deleting the cache is safe only while the endpoint is
+  healthy; the next run refetches it.
+- **Chunking ceiling.** The backend refuses a payload above its per-invocation
+  query budget: measured 649 items cold (the first run after the operator
+  reset — every product new) and 900 warm; 650+ is refused with nothing
+  written. The publisher sends chunks of at most **400** items, each declaring
+  only the stores its items use, and merges the per-chunk receipts. A chunk
+  failure fails the run, so staged items are retired only after every chunk
+  succeeded.
+- **Alias gate.** `RUMAQ_ALIAS_MATCHING=1` (operator-owned env file; unset or
+  any other value = off) adds approved aliases to the name lookup. It is
+  default-off for the v2 rollout: only canonical names resolve first, and
+  aliases are ignored until the operator enables them.
+- **Provisional products.** A match to a provisional backend product is
+  matchable but visibly flagged: `status.json` carries
+  `match.provisionalMatches` and per-store counts, and the run report carries a
+  per-store warning. The strict run-report schema does not yet carry per-match
+  provisional flags or the receipt's `products`/`indexVersion` — those live in
+  `status.json` until a RumaQ-first contract change adds them.
+
+Failure signatures to know: `canonical index unavailable — no cached snapshot
+exists` (endpoint down + no fresh cache), `canonical index version regression`
+(backend rolled back), `invalid ingest receipt` (malformed 200), and
+`ingest receipt reported skipped=…` (backend bug — the run deliberately does
+not trust the IDs).
 
 ## Box state dump (read-only diagnosis)
 
