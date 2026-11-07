@@ -191,6 +191,37 @@ describe('classifyItems (#373)', () => {
     expect(outcome.stats.fallbackRules).toBe(8)
   })
 
+  it('a cache hit keeps the review flag: doubtful answers stay flagged every run', async () => {
+    const cache = emptyCache('v0.2')
+    cache.entries[nameHash('Onigiri Aneh XYZ')] = {
+      category: 'makanan-siap-saji',
+      taxoVersion: 'v0.2',
+      confidence: 0.25,
+      source: 'jev',
+    }
+    cache.entries[nameHash('Susu Dancow Full Cream 800gr')] = {
+      category: 'susu-uht',
+      taxoVersion: 'v0.2',
+      confidence: 0.9,
+      source: 'jev',
+    }
+    const jev = jevStub({})
+    const outcome = await Effect.runPromise(
+      classifyItems([item('Onigiri Aneh XYZ'), item('Susu Dancow Full Cream 800gr')], {
+        jev: jev.client,
+        cache,
+        cacheFile: null,
+      })
+    )
+    // Zero calls, but the cached answers are still audited like fresh ones.
+    expect(jev.calls).toEqual([])
+    expect(outcome.stats).toMatchObject({ cacheHits: 2, lowConfidence: 1, disagreements: 1 })
+    expect(outcome.flags.map((flag) => flag.kind).sort()).toEqual([
+      'disagreement',
+      'low_confidence',
+    ])
+  })
+
   it('low-confidence Jev answers publish but flag to the review queue (self-pair, reason taxonomy)', async () => {
     const jev = jevStub({ 'Onigiri Aneh XYZ': { choice: 'makanan-siap-saji', confidence: 0.25 } })
     const outcome = await Effect.runPromise(

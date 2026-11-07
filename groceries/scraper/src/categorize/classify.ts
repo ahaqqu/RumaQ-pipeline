@@ -174,11 +174,22 @@ export function classifyItems(
       // unique product name classified once [by Jev]"). A jev-sourced entry
       // is final.
       if (cached && cached.source === 'jev') {
+        // The cache stores the answer, not the review flag: recompute it so a
+        // doubtful category keeps riding the queue on every run, not just the
+        // run that first asked Jev. Same precedence as the Jev path above —
+        // a rules disagreement outranks low confidence.
+        const rulesCategory = classifyByRules(name)
+        let flagged: NameClassification['flagged'] = null
+        if (rulesCategory !== null && rulesCategory !== cached.category) {
+          flagged = 'disagreement'
+        } else if (cached.confidence !== null && cached.confidence < TAXONOMY_LOW_CONFIDENCE) {
+          flagged = 'low_confidence'
+        }
         classification = {
           category: cached.category,
           confidence: cached.confidence,
           source: 'cache',
-          flagged: null,
+          flagged,
         }
         stats.cacheHits++
       } else {

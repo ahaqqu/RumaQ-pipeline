@@ -301,6 +301,13 @@ describe('unconditional features over the real pipeline (#373, #489)', () => {
     const second = await runOnce({ stateDir, salt: 2 })
     expect(second.jev.calls).toEqual([])
     const taxonomy = second.capture.reported[0]!.perStore['indomaret']!.taxonomy!
-    expect(taxonomy).toMatchObject({ classified: 2, cacheHits: 2, lowConfidence: 0 })
+    // A cache hit keeps the review flag: a doubtful answer must not go quiet
+    // just because the nightly stopped asking Jev for it.
+    expect(taxonomy).toMatchObject({ classified: 2, cacheHits: 2, lowConfidence: 1 })
+    const taxonomyPairs = (second.capture.reported[0]!.match?.reviewItemPairs ?? []).filter(
+      (pair) => pair.reason === 'taxonomy'
+    )
+    expect(taxonomyPairs).toHaveLength(1)
+    expect(taxonomyPairs[0]!.itemName).toBe('Zing Zang Anyer')
   })
 })
