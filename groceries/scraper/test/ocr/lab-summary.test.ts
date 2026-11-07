@@ -201,6 +201,22 @@ describe('renderRunSummary — provider vs content', () => {
     expect(resumed).toContain('only: hypermart/JAWA')
   })
 
+  it('renders n/a agreement when one arm returned nothing', () => {
+    const onlyR1 = renderRunSummary({
+      plan: plan(),
+      matrix: matrix(),
+      records: records(),
+      scores: scores().filter((entry) => entry.variantId === 'current-r1'),
+      sent: 7,
+      retries: 1,
+      runDir: '/tmp/ocr-lab-run',
+    })
+    expect(onlyR1).toContain(
+      '| current-r1 | current-r2 | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a |'
+    )
+    expect(onlyR1).toContain('A flaky provider is missing data, not a prompt disagreement')
+  })
+
   it('includes banner_like rejects in the intrinsic rejected total', () => {
     // The pipeline validator rejects the banner row as banner_like; the
     // summary's "rejected" column must count every histogram bucket.

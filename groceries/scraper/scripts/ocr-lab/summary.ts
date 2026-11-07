@@ -240,16 +240,39 @@ export function renderRunSummary(input: RunSummaryInput): string {
   if (ids.includes('current-r1') && ids.includes('candidate')) {
     pairs.push({ left: 'current-r1', right: 'candidate' })
   }
-  for (const pair of pairs) {
-    const agreement: Agreement = compareScores(
-      variantOf(input.scores, pair.left),
-      variantOf(input.scores, pair.right),
-      pair
-    )
+  const agreements: {
+    pair: { left: string; right: string }
+    agreement: Agreement
+    comparable: boolean
+  }[] = pairs.map((pair) => {
+    const leftScores = variantOf(input.scores, pair.left)
+    const rightScores = variantOf(input.scores, pair.right)
+    return {
+      pair,
+      // One arm returning nothing means there is no agreement measurement at
+      // all: render n/a, never a fabricated "100% count delta / 0% Jaccard"
+      // row that reads like a prompt disagreement. (On a partially returned
+      // arm the lab's existing conservative rule still counts a one-sided
+      // page as a full count mismatch; the provider table above shows why.)
+      comparable: leftScores.length > 0 && rightScores.length > 0,
+      agreement: compareScores(leftScores, rightScores, pair),
+    }
+  })
+  for (const { pair, agreement, comparable } of agreements) {
+    if (!comparable) {
+      lines.push(`| ${pair.left} | ${pair.right} | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a |`)
+      continue
+    }
     lines.push(
       `| ${pair.left} | ${pair.right} | ${agreement.matchedPairs} | ${agreement.namePairs} | ` +
         `${pct(agreement.countDelta)} | ${pct(agreement.nameJaccard)} | ${pct(agreement.priceAgree)} | ` +
         `${pct(agreement.unitAgree)} | ${pct(agreement.originalAgree)} | ${pct(agreement.promoAgree)} |`
+    )
+  }
+  if (agreements.some(({ comparable }) => !comparable)) {
+    lines.push('')
+    lines.push(
+      '`n/a` = one arm returned no pages (provider failure or a gap); rerun with `--resume` to fill it. A flaky provider is missing data, not a prompt disagreement.'
     )
   }
   lines.push('')

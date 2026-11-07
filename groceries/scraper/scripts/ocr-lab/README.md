@@ -101,6 +101,13 @@ recovers it instead of losing the matrix:
   timeout; each retry gets a fresh one. The default was raised from 120 s
   because successful pages in the live run took 40–95 s and the 120 s ceiling
   cut off calls that were still working.
+- **Hard quota and auth stop the run early.** A 429 that names a spent day or
+  billing cap (as the first live run hit: free tier, 20 requests/day) and an
+  invalid key are account-wide and non-retryable — every later send would fail
+  the same way. The lab records the failure, stops before spending the rest of
+  the matrix, and leaves the remaining cells as gaps for `--resume` once the
+  quota window resets or the key is fixed. A cell-specific 400 does not stop
+  the run: the next page may still be fine.
 - **Every send, retry included, counts against `--max-calls`.** The pre-run
   print states the planned cells and the worst case:
   `calls to send: 16 cell(s) → worst case 32 send(s)`. If the worst case

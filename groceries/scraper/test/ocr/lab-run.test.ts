@@ -118,8 +118,15 @@ describe('classifyProviderError', () => {
       false,
     ],
     [
-      'hard daily quota',
-      apiError(429, 'Quota exceeded for quota metric generate_content per day'),
+      "the live run's free-tier daily quota",
+      apiError(
+        429,
+        '{"error":{"code":429,"message":"You exceeded your current quota, please check your ' +
+          'plan and billing details. Quota exceeded for metric: ' +
+          'generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: 20, ' +
+          'description: Generate content requests per day limit exceeded on Free Tier. ' +
+          'Please retry in 10h30m39s.","status":"RESOURCE_EXHAUSTED"}}'
+      ),
       'quota',
       false,
     ],
@@ -283,6 +290,50 @@ describe('executeCells', () => {
     expect(result.notAttempted.map((call) => call.id)).toEqual([second.id])
     expect(result.stoppedByCap).toBe(true)
     expect(sentTo).toEqual([first.id, first.id])
+  })
+
+  it('stops the whole run on hard quota instead of spending one 429 per cell', async () => {
+    const first = cell('current-r1', page('hypermart', 'JAWA-10.jpg'))
+    const second = cell('current-r1', page('hypermart', 'JAWA-11.jpg'))
+    let attempts = 0
+    const { promise } = run(
+      async () => {
+        attempts += 1
+        throw apiError(
+          429,
+          '{"error":{"code":429,"message":"You exceeded your current quota, please check your ' +
+            'plan and billing details. Quota exceeded for metric: generate_content_free_tier_requests, ' +
+            'limit: 20, description: Generate content requests per day limit exceeded on Free Tier. ' +
+            'Please retry in 10h30m39s.","status":"RESOURCE_EXHAUSTED"}}'
+        )
+      },
+      { cells: [first, second], maxCalls: 10, retries: 1 }
+    )
+    const result = await promise
+    expect(attempts).toBe(1)
+    expect(result.sent).toBe(1)
+    expect(result.outcomes).toHaveLength(1)
+    expect(result.outcomes[0]!.record.errorClass).toBe('quota')
+    expect(result.notAttempted.map((call) => call.id)).toEqual([second.id])
+    expect(result.stoppedByKind).toBe('quota')
+  })
+
+  it('stops the whole run when the API key is dead', async () => {
+    const first = cell('current-r1', page('hypermart', 'JAWA-10.jpg'))
+    const second = cell('current-r1', page('hypermart', 'JAWA-11.jpg'))
+    let attempts = 0
+    const { promise } = run(
+      async () => {
+        attempts += 1
+        throw authError()
+      },
+      { cells: [first, second], maxCalls: 10, retries: 1 }
+    )
+    const result = await promise
+    expect(attempts).toBe(1)
+    expect(result.outcomes[0]!.record.errorClass).toBe('auth')
+    expect(result.notAttempted.map((call) => call.id)).toEqual([second.id])
+    expect(result.stoppedByKind).toBe('auth')
   })
 
   it('honours --retries 0 (no retry) while still metering the send', async () => {

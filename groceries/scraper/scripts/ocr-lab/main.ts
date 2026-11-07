@@ -885,7 +885,14 @@ async function cmdRun(args: Args): Promise<void> {
   let done = 0
   const result: ExecuteResult =
     pending.length === 0
-      ? { outcomes: [], sent: 0, retries: 0, notAttempted: [], stoppedByCap: false }
+      ? {
+          outcomes: [],
+          sent: 0,
+          retries: 0,
+          notAttempted: [],
+          stoppedByCap: false,
+          stoppedByKind: null,
+        }
       : await executeCells({
           cells: pending.map((call) => call.cell),
           send: async (cell) => {
@@ -930,7 +937,16 @@ async function cmdRun(args: Args): Promise<void> {
           },
         })
 
-  if (result.notAttempted.length > 0) {
+  if (result.stoppedByKind) {
+    const why =
+      result.stoppedByKind === 'quota'
+        ? 'hard provider quota is exhausted (the provider message usually says when it resets)'
+        : 'authentication failed (check GEMINI_API_KEY)'
+    console.error(
+      `STOPPED: ${why} — ${result.notAttempted.length} remaining cell(s) were not attempted. ` +
+        'Rerun with --resume after the quota window resets / the key is fixed; successful cells are kept.'
+    )
+  } else if (result.notAttempted.length > 0) {
     console.error(
       `WARNING: --max-calls ${maxCalls} reached — ${result.notAttempted.length} cell(s) were ` +
         'not attempted. Rerun with --resume to fill them (raise --max-calls if the cap is the limit).'

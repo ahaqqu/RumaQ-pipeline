@@ -226,9 +226,15 @@ export interface ExecuteResult {
   /** Sends made (primary attempts + retries) — what --max-calls meters. */
   sent: number
   retries: number
-  /** Cells the cap stopped before their first send. */
+  /** Cells not attempted (cap reached or a run-level account failure). */
   notAttempted: RunCell[]
   stoppedByCap: boolean
+  /**
+   * A non-retryable account failure that makes every later send pointless:
+   * hard quota (wait for the window) or auth (fix the key). The run stops so
+   * a spent daily limit cannot burn the remaining cells one 429 at a time.
+   */
+  stoppedByKind: 'quota' | 'auth' | null
 }
 
 const defaultSleep = (ms: number): Promise<void> =>
@@ -257,6 +263,7 @@ export async function executeCells(options: ExecuteOptions): Promise<ExecuteResu
   let retriesUsed = 0
   let notAttempted: RunCell[] = []
   let stoppedByCap = false
+  let stoppedByKind: 'quota' | 'auth' | null = null
 
   for (let index = 0; index < options.cells.length; index++) {
     const cell = options.cells[index]!
@@ -312,8 +319,16 @@ export async function executeCells(options: ExecuteOptions): Promise<ExecuteResu
     }
     outcomes.push(outcome)
     options.onOutcome?.(outcome)
+    const errorClass = outcome.record.errorClass
+    if (errorClass === 'quota' || errorClass === 'auth') {
+      // Every later call would fail the same way; keep the remaining cells as
+      // gaps for a resume after the quota window resets / the key is fixed.
+      stoppedByKind = errorClass
+      notAttempted = options.cells.slice(index + 1)
+      break
+    }
   }
-  return { outcomes, sent, retries: retriesUsed, notAttempted, stoppedByCap }
+  return { outcomes, sent, retries: retriesUsed, notAttempted, stoppedByCap, stoppedByKind }
 }
 
 function buildRecord(
