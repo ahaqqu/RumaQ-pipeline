@@ -75,7 +75,12 @@ export interface TaxonomyFlag {
 }
 
 export interface ClassifyDeps {
-  jev: JevClient | null
+  /**
+   * The Jev client. Always present: "Jev unavailable" is a failed call (a
+   * missing key fails as a JevError too), handled by the rules fallback — not
+   * an absent dependency.
+   */
+  jev: JevClient
   cache: CategoryCache
   cacheFile: string | null
   log?: (message: string) => void
@@ -151,8 +156,8 @@ export function classifyItems(
       // A rules-sourced cache entry is an upgrade candidate: when Jev is
       // reachable the name re-classifies once properly (the canon's "each
       // unique product name classified once [by Jev]"). A jev-sourced entry
-      // (or Jev unavailable) is final.
-      if (cached && (cached.source === 'jev' || deps.jev === null)) {
+      // is final.
+      if (cached && cached.source === 'jev') {
         classification = {
           category: cached.category,
           confidence: cached.confidence,
@@ -163,43 +168,41 @@ export function classifyItems(
       } else {
         const rulesCategory = classifyByRules(name)
         let jevFailed = true
-        if (deps.jev) {
-          const answered = yield* deps.jev.classify(name).pipe(
-            Effect.map((answer) => ({ ok: true as const, answer })),
-            Effect.catch(() => Effect.succeed({ ok: false as const }))
+        const answered = yield* deps.jev.classify(name).pipe(
+          Effect.map((answer) => ({ ok: true as const, answer })),
+          Effect.catch(() => Effect.succeed({ ok: false as const }))
+        )
+        // Domain guard (issue #373): a choice outside the sealed 48
+        // buckets is not an answer — it must never ride the payload, the
+        // cache, or the explorer's filter domain (the Worker contract
+        // accepts any producer string, so the producer is the gate).
+        // Treat it like a failed call: the rules head decides below (a
+        // guessed bucket is worse than none).
+        const inDomain = answered.ok && BUCKETS.includes(answered.answer.choice)
+        if (answered.ok && !inDomain) {
+          log(
+            `[taxonomy] Jev answered '${answered.answer.choice}' for "${name}" — ` +
+              'not a sealed bucket; falling back to rules'
           )
-          // Domain guard (issue #373): a choice outside the sealed 48
-          // buckets is not an answer — it must never ride the payload, the
-          // cache, or the explorer's filter domain (the Worker contract
-          // accepts any producer string, so the producer is the gate).
-          // Treat it like a failed call: the rules head decides below (a
-          // guessed bucket is worse than none).
-          const inDomain = answered.ok && BUCKETS.includes(answered.answer.choice)
-          if (answered.ok && !inDomain) {
-            log(
-              `[taxonomy] Jev answered '${answered.answer.choice}' for "${name}" — ` +
-                'not a sealed bucket; falling back to rules'
-            )
+        }
+        if (answered.ok && inDomain) {
+          jevFailed = false
+          const { choice, confidence } = answered.answer
+          // The disagreement guard (sealed rules head vs Jev): a rules
+          // hit that disagrees routes to review, never silently wins —
+          // the Jev answer still publishes.
+          let flagged: NameClassification['flagged'] = null
+          if (rulesCategory !== null && rulesCategory !== choice) {
+            flagged = 'disagreement'
+          } else if (confidence < TAXONOMY_LOW_CONFIDENCE) {
+            flagged = 'low_confidence'
           }
-          if (answered.ok && inDomain) {
-            jevFailed = false
-            const { choice, confidence } = answered.answer
-            // The disagreement guard (sealed rules head vs Jev): a rules
-            // hit that disagrees routes to review, never silently wins —
-            // the Jev answer still publishes.
-            let flagged: NameClassification['flagged'] = null
-            if (rulesCategory !== null && rulesCategory !== choice) {
-              flagged = 'disagreement'
-            } else if (confidence < TAXONOMY_LOW_CONFIDENCE) {
-              flagged = 'low_confidence'
-            }
-            classification = { category: choice, confidence, source: 'jev', flagged }
-            cache.entries[key] = {
-              category: choice,
-              taxoVersion: TAXO_VERSION,
-              confidence,
-              source: 'jev',
-            }
+          classification = { category: choice, confidence, source: 'jev', flagged }
+          cache.entries[key] = {
+            category: choice,
+            taxoVersion: TAXO_VERSION,
+            confidence,
+            source: 'jev',
           }
         }
         if (jevFailed) {

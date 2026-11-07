@@ -130,14 +130,16 @@ describe('classifyItems (#373)', () => {
     expect(outcome.flags).toEqual([])
   })
 
-  it('with no Jev client at all the rules head answers offline', async () => {
+  it('a failing Jev client answers offline from the rules head', async () => {
+    const jev = jevStub({})
     const outcome = await Effect.runPromise(
       classifyItems([item('Indomie Goreng 85g')], {
-        jev: null,
+        jev: jev.client,
         cache: emptyCache('v0.2'),
         cacheFile: null,
       })
     )
+    expect(jev.calls).toEqual(['Indomie Goreng 85g'])
     expect(outcome.byName.get('Indomie Goreng 85g')).toMatchObject({
       category: 'mi-instan-pasta',
       source: 'rules',
