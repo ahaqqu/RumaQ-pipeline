@@ -64,9 +64,9 @@ matching. Host configuration is operator-managed in
   image or OCR step.
 - **Canonical index client** — fetches, validates and caches RumaQ's canonical
   product snapshot before matching; the only source of canonical identities.
-- **Matcher** — resolves items against the canonical index first, then against
-  the persistent local catalogue using deterministic checks, embeddings and an
-  AI verifier for ambiguous pairs.
+- **Matcher** — resolves items against the canonical index first by normalized
+  name and size (§6.4), then against the persistent local catalogue using
+  deterministic checks, embeddings and an AI verifier for ambiguous pairs.
 - **Publisher** — builds and validates the contract payload, splits it into
   bounded chunks, publishes or dry-runs, retires staged data and posts the run
   report.
@@ -94,9 +94,10 @@ matching. Host configuration is operator-managed in
    RumaQ, validated, and cached. A missing or stale snapshot fails the run; it
    never falls back to the local catalogue.
 7. **Match.** All items — fresh and replayed — are resolved against the
-   canonical index first (canonical and provisional products only), then
-   against the local catalogue for names the index does not own. An optional
-   category pass may follow.
+   canonical index first, by normalized name and size (canonical and
+   provisional products only; §6.4), then against the local catalogue for
+   names the index does not own or leaves ambiguous. An optional category
+   pass may follow.
 8. **Publish.** One normalized snapshot is validated, split into bounded
    chunks that each declare only the stores they use, and sent to RumaQ. After
    every chunk succeeds, staged items are retired and old page images pruned.
@@ -194,10 +195,17 @@ page whose scrolling is slow loses the warm-up, never every crop.
   are cleaned, and impossible promo dates are dropped rather than published.
 - Catalogue sources skip OCR and feed the same validation path from structured
   data.
-- Matching is layered: an exact normalized raw-name hit on the canonical index
-  wins first; otherwise deterministic brand, unit and name checks, then name
-  similarity, then unit and price plausibility. Only confident candidates match
-  automatically.
+- Matching is layered: the canonical index resolves first on a size-inclusive
+  key — normalized name plus the unit-normalized size tuple (RumaQ contract
+  §6.4: 2 L == 2000 ml, ranges compare against `quantityMin`/`quantityMax`,
+  and `packCount` is part of the identity). A size-stripped name resolves only
+  when it is unique across the index and the item's size does not contradict
+  the candidate at the gates' unit tolerance (range bounds are exact on the
+  exact-size tier and tolerance-widened on the stripped tier); anything still
+  ambiguous is dropped to the local matcher, and a size-mismatched candidate
+  never resolves. Otherwise deterministic brand,
+  unit and name checks, then name similarity, then unit and price
+  plausibility. Only confident candidates match automatically.
 - `needs_review` index products are visible but not matchable. Provisional
   products are matchable and their results are flagged visibly in the run
   state and report until an admin makes them canonical. Approved aliases are

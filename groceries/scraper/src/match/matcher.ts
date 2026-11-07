@@ -101,8 +101,8 @@ export interface MatchOutcome {
   isNew: boolean
   /**
    * Set when the canonical index resolved the item before the local matcher:
-   * an exact normalized raw-name match ('canonical-name') or an approved
-   * alias ('alias', only with RUMAQ_ALIAS_MATCHING=1).
+   * the normalized name + size key ('canonical-name') or an approved alias
+   * ('alias', only with RUMAQ_ALIAS_MATCHING=1).
    */
   indexMatch?: 'canonical-name' | 'alias'
   /**
@@ -122,7 +122,10 @@ export interface MatchStats {
   ai: number
   solo: number
   reviewItems: number
-  /** Items resolved by a normalized-name hit on the canonical index. */
+  /**
+   * Items resolved by the canonical index (§6.4 name+size key, or the unique
+   * size-stripped fallback). This is status.json's index-coverage figure.
+   */
   indexMatches: number
   /** Of indexMatches, the subset resolved through an approved alias. */
   aliasMatches: number
@@ -360,12 +363,13 @@ export function runMatch(
 
   return Effect.gen(function* () {
     // --- Canonical-index pre-pass ------------------------------------------
-    // §6.2 resolution order: an exact normalized raw-name match on the
-    // canonical registry wins before any local matcher work. Only canonical +
-    // provisional products are in the lookup (needs_review is excluded by
-    // buildIndexLookup). An index hit still feeds the local catalog under the
-    // canonical productKey, so later local-only items in this same run can
-    // cross-match the product through the gates as usual.
+    // §6.2/§6.4 resolution order: the exact normalized name + size key on the
+    // canonical registry wins before any local matcher work, then a unique
+    // size-stripped name whose size does not contradict the item. Only
+    // canonical + provisional products are in the lookup (needs_review is
+    // excluded by buildIndexLookup). An index hit still feeds the local
+    // catalog under the canonical productKey, so later local-only items in
+    // this same run can cross-match the product through the gates as usual.
     //
     // Outcomes are pre-allocated by item index: the caller maps outcome[i]
     // back to input[i], so the unresolved sweep must not compact the array.
@@ -378,10 +382,10 @@ export function runMatch(
       provisionalKeys?.get(productKey) === 'provisional'
 
     items.forEach((item, index) => {
-      // matchIndexProduct runs the local gates over the hit: the name key
-      // strips size tokens and the item's brand column is independent, so the
-      // key alone could put a different size or brand on the wrong canonical
-      // product at confidence 1.0.
+      // matchIndexProduct resolves name+size itself (RumaQ §6.4) and still
+      // runs the brand gate over the hit: the item's brand column is
+      // independent evidence, so a contradicting brand must not land on the
+      // wrong canonical product at confidence 1.0.
       const target = deps.indexLookup
         ? matchIndexProduct(deps.indexLookup, item.product, deps.cfg)
         : null

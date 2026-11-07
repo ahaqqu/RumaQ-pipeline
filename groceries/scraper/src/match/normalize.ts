@@ -91,8 +91,18 @@ const UNIT_VALUE_RE = /(\d+(?:[.,]\d+)?)\s*(?:[×xX]\s*(\d+(?:[.,]\d+)?))?\s*([a
 
 /** Parsed unit: normalized value in base units (g / ml / pieces) + its type. */
 export interface ParsedUnit {
+  /** Total quantity in base units: `perPack × packCount`. */
   value: number
   type: UnitType
+  /**
+   * Quantity of ONE pack in base units. "6 x 200 ml" → 200; a single "2 L"
+   * → 2000. Kept apart from the total so a multipack can never collapse into
+   * the total of a different product (RumaQ contract §6.4: `packCount` is part
+   * of the identity when present).
+   */
+  perPack: number
+  /** Packs the unit token declares: "6 x 200 ml" → 6, otherwise 1. */
+  packCount: number
 }
 
 export function parseUnitToBase(unit: string | null | undefined): ParsedUnit | null {
@@ -101,20 +111,68 @@ export function parseUnitToBase(unit: string | null | undefined): ParsedUnit | n
   const m = UNIT_VALUE_RE.exec(unit)
   if (!m) return null
 
-  const qty = Number.parseFloat(m[1]!.replace(',', '.'))
-  const multiplier = m[2] ? Number.parseFloat(m[2].replace(',', '.')) : 1.0
+  // The regex reads "6 x 200 ml" as packCount 6 × per-pack 200; "2 L" as a
+  // single 2 L pack.
+  const first = Number.parseFloat(m[1]!.replace(',', '.'))
+  const second = m[2] ? Number.parseFloat(m[2].replace(',', '.')) : null
   const rawUnit = m[3]!.toLowerCase()
 
   const type = unitType(rawUnit)
   if (type === null) return null
 
-  let total = qty * multiplier
+  // Convert to base: kg→g, L→ml. The index's own unit column is already
+  // restricted to the base units, so this conversion only applies to raw
+  // name/unit strings.
+  const factor =
+    (type === 'weight' && rawUnit === 'kg') ||
+    (type === 'volume' && ['l', 'lt', 'liter'].includes(rawUnit))
+      ? 1000
+      : 1
 
-  // Convert to base: kg→g, L→ml
-  if (type === 'weight' && rawUnit === 'kg') total *= 1000
-  else if (type === 'volume' && ['l', 'lt', 'liter'].includes(rawUnit)) total *= 1000
+  const packCount = second === null ? 1 : first
+  const perPack = (second === null ? first : second) * factor
+  return { value: perPack * packCount, perPack, packCount, type }
+}
 
-  return { value: total, type }
+/**
+ * Unit-normalized size identity of one entry or item (RumaQ contract §6.4).
+ * All quantities are base units (g / ml / pcs); `packCount` stays explicit so
+ * a 6 × 200 ml pack is not a 200 ml product. Range entries carry their
+ * inclusive per-pack bounds; the midpoint is never guessed.
+ */
+export interface SizeTuple {
+  type: UnitType
+  /** Quantity of one pack in base units. */
+  perPack: number
+  /** Packs the size declares (1 for a single pack). */
+  packCount: number
+  /** Inclusive per-pack lower bound when the source declares a range. */
+  min: number | null
+  /** Inclusive per-pack upper bound when the source declares a range. */
+  max: number | null
+}
+
+/** Build a size tuple from a raw unit/name string; null = no size evidence. */
+export function parseSizeTuple(unit: string | null | undefined): SizeTuple | null {
+  const parsed = parseUnitToBase(unit)
+  if (parsed === null) return null
+  return {
+    type: parsed.type,
+    perPack: parsed.perPack,
+    packCount: parsed.packCount,
+    min: null,
+    max: null,
+  }
+}
+
+/**
+ * Numeric closeness with the gates' tolerance rule. Zero (or an unknown
+ * value) stays lenient, exactly like the pre-existing unit-value check.
+ */
+export function sizeValuesCompatible(a: number, b: number, tolerance: number): boolean {
+  if (a === 0 || b === 0) return true
+  const ratio = Math.min(a, b) / Math.max(a, b)
+  return ratio >= 1.0 - tolerance
 }
 
 /** True if unit values are within tolerance (default ±15% for OCR noise). */
@@ -127,9 +185,44 @@ export function unitsValueCompatible(
   const p2 = parseUnitToBase(u2)
   if (p1 === null || p2 === null) return true
   if (p1.type !== p2.type) return false
-  if (p1.value === 0 || p2.value === 0) return true
-  const ratio = Math.min(p1.value, p2.value) / Math.max(p1.value, p2.value)
-  return ratio >= 1.0 - tolerance
+  return sizeValuesCompatible(p1.value, p2.value, tolerance)
+}
+
+/**
+ * True if `perPack` falls inside the target's declared inclusive range. A
+ * missing bound is open-ended. `tolerance` widens the bounds by that fraction
+ * (the gate's OCR-noise allowance); the exact-size tier uses 0.
+ */
+export function perPackInRange(
+  perPack: number,
+  min: number | null,
+  max: number | null,
+  tolerance = 0
+): boolean {
+  // Relative epsilon only absorbs float representation noise (e.g. a value
+  // computed as 1.1 × 1000), never a real out-of-range size.
+  const lower = min === null ? Number.NEGATIVE_INFINITY : min * (1 - tolerance)
+  const upper = max === null ? Number.POSITIVE_INFINITY : max * (1 + tolerance)
+  const lowerEps = Number.isFinite(lower) ? Math.abs(lower) * 1e-9 : 0
+  const upperEps = Number.isFinite(upper) ? Math.abs(upper) * 1e-9 : 0
+  return perPack + lowerEps >= lower && perPack - upperEps <= upper
+}
+
+/**
+ * True when the item's size can be the same identity as the target's size:
+ * same unit type, same pack count (packCount is part of the identity), and a
+ * compatible quantity — inside the target's range when it declares one,
+ * otherwise within the configured tolerance. A range is never collapsed to a
+ * midpoint. Target sizes without a range never match via a different
+ * pack count or unit type.
+ */
+export function sizeCompatible(item: SizeTuple, target: SizeTuple, tolerance: number): boolean {
+  if (item.type !== target.type) return false
+  if (item.packCount !== target.packCount) return false
+  if (target.min !== null || target.max !== null) {
+    return perPackInRange(item.perPack, target.min, target.max, tolerance)
+  }
+  return sizeValuesCompatible(item.perPack, target.perPack, tolerance)
 }
 
 // ---------------------------------------------------------------------------
