@@ -57,15 +57,26 @@ export function errorStatus(error: unknown): number | undefined {
 }
 
 /**
+ * Billing wording is a spent-cap signal only when it names a cap: a 429 whose
+ * message says the billing/spending cap is reached is hard quota (Gemini's cap
+ * message need not spell "quota"), while a permission/configuration error like
+ * "the billing account for the project is not enabled" is a permanent failure
+ * of a different kind. Classifying the latter as quota sends the operator to
+ * the quota dashboard instead of the key/billing setup.
+ */
+function isBillingCap(errLower: string): boolean {
+  return errLower.includes('billing') && /(limit|cap|exceed|reached)/.test(errLower)
+}
+
+/**
  * A quota response that cannot succeed on retry: the day/month cap is spent,
  * the billing/spending cap is reached, or the provider says quota is
  * insufficient. A per-minute throttle is explicitly excluded — it is a
  * backoff signal the retry ladder absorbs; only a rate limit that outlives
  * the bounded retry counts as exhaustion (withQuotaPolicy's
  * `exhaustOnPersistentRateLimit`). The caller has already established a
- * quota/429/RESOURCE_EXHAUSTED context, so billing/monthly wording alone is a
- * sufficient hard-quota signal (Gemini's billing cap message spells no
- * "quota").
+ * quota/429/RESOURCE_EXHAUSTED context, so a named cap alone is a sufficient
+ * hard-quota signal.
  */
 function isHardQuota(errLower: string): boolean {
   if (isPerMinuteThrottle(errLower)) return false
@@ -79,7 +90,7 @@ function isHardQuota(errLower: string): boolean {
     errLower.includes('insufficient quota') ||
     errLower.includes('quota exceeded') ||
     errLower.includes('exceeded your current quota') ||
-    errLower.includes('billing') ||
+    isBillingCap(errLower) ||
     errLower.includes('spending limit') ||
     errLower.includes('spending cap')
   )
@@ -92,7 +103,7 @@ export function classifyQuotaError(cause: unknown): QuotaExhausted | null {
   const quotaContext =
     isQuotaSignal(errStr, errLower) ||
     errLower.includes('quota') ||
-    errLower.includes('billing') ||
+    isBillingCap(errLower) ||
     errLower.includes('spending limit') ||
     errLower.includes('spending cap')
   if (!quotaContext) return null

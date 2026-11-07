@@ -61,6 +61,35 @@ describe('classifyQuotaError', () => {
   it('returns null for non-quota errors', () => {
     expect(classifyQuotaError(new Error('Some other error'))).toBeNull()
   })
+
+  // A quota classifier that over-fires is worse than one that under-fires: it
+  // aborts the night with the wrong reason, sending the operator to the quota
+  // dashboard instead of the real cause. A 5xx/network failure keeps the
+  // generic exit-1 path.
+  it.each([
+    '500 INTERNAL: internal error encountered',
+    'TypeError: fetch failed',
+    'ECONNRESET: socket hang up',
+    '400 INVALID_ARGUMENT: API key not valid. Please pass a valid API key.',
+  ])('does not classify a non-quota failure as exhaustion: %s', (message) => {
+    expect(classifyQuotaError(new Error(message))).toBeNull()
+  })
+
+  // "billing" alone is not a spent quota: a permission error must stay
+  // `embedding_unavailable`, not masquerade as `embedding_quota`.
+  it.each([
+    '403 PERMISSION_DENIED: The billing account for the project is not enabled.',
+    '400 FAILED_PRECONDITION: billing is not enabled for this project',
+    '400 INVALID_ARGUMENT: unknown product brand "Quota Billing" at products[0]',
+  ])('does not mistake billing/product wording for a spent quota: %s', (message) => {
+    expect(classifyQuotaError(new Error(message))).toBeNull()
+  })
+
+  it('still classifies a named billing cap as hard quota', () => {
+    expect(
+      classifyQuotaError(new Error('429 RESOURCE_EXHAUSTED: project billing cap reached'))
+    ).toBeInstanceOf(QuotaExhausted)
+  })
 })
 
 class Transient extends Data.TaggedError('Transient')<{ message: string }> {}
@@ -281,6 +310,23 @@ describe('withQuotaPolicy', () => {
       expect(Cause.squash(exit.cause)).toBeInstanceOf(QuotaExhausted)
     }
     expect(attempts).toBe(2)
+  })
+
+  it('waits the rate-limit delay for an SDK 429 whose body omits the code', async () => {
+    // The status suffix errorText appends also fixes the wait schedule on the
+    // ladders that never opted into exhaustOnPersistentRateLimit (OCR, the AI
+    // verifier): a bare SDK 429 now takes the 60s rate-limit fallback instead
+    // of the 1s exponential step. Pin it so the shared blast radius stays
+    // deliberate.
+    const sleep = vi.fn(async () => {})
+    const throttled = Object.assign(new Error('Resource has been exhausted (e.g. check quota).'), {
+      status: 429,
+    })
+    const exit = await Effect.runPromiseExit(
+      withQuotaPolicy(Effect.fail(throttled), { retries: 1, sleep })
+    )
+    expect(exit._tag).toBe('Failure')
+    expect(sleep).toHaveBeenCalledWith(60_000)
   })
 
   it('retries transient errors with exponential backoff, then re-fails', async () => {

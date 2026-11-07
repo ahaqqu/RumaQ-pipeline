@@ -964,6 +964,69 @@ describe('runPipeline', () => {
     expect(existsSync(path.join(stateDir, 'embeddings.json'))).toBe(false)
   })
 
+  it('a non-quota embedding failure aborts as embedding_unavailable (exit 1)', async () => {
+    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const katalogHtml = await readFile(
+      path.join(__dirname, 'fixtures/superindo/katalog-super-hemat.html'),
+      'utf8'
+    )
+    const koranHtml = await readFile(
+      path.join(__dirname, 'fixtures/superindo/promo-koran.html'),
+      'utf8'
+    )
+    const fetchMock = makeFetchMock(katalogHtml, koranHtml, fakeJpegBytes())
+    const ocrClient: GeminiClient = {
+      models: { generateContent: async () => ({ text: JSON.stringify(ocrItems) }) },
+    }
+    let embedCalls = 0
+    // A network failure is not a quota: it keeps the exit-1/unavailable path
+    // (the same fail-closed abort, a different reason) after the bounded
+    // retry — never a degraded publish.
+    const unavailable: EmbeddingClient = {
+      models: {
+        embedContent: async () => {
+          embedCalls++
+          throw new TypeError('socket hang up')
+        },
+      },
+    }
+    const { reported, posted, publishFetch } = makeReportCapture()
+    const exit = await Effect.runPromiseExit(
+      runPipeline(
+        scopedOptions(stateDir, ['superindo'], {
+          dryRun: false,
+          fetch: fetchMock,
+          ocrClient,
+          embedClient: unavailable,
+          publishFetch,
+          ingestUrl: 'https://api.example.com/api/internal/ingest/prices',
+          ingestSecret: 's3cret',
+          now: () => new Date('2026-10-24T23:00:05Z'),
+        })
+      )
+    )
+    const failure = exitError(exit) as (Error & { exitCode?: number; code?: string }) | null
+    if (!failure) throw new Error('expected the run to fail on embedding unavailability')
+    expect(failure.exitCode).toBe(1)
+    expect(failure.code).toBe('embedding_unavailable')
+    expect(failure.message).toContain('embedding_unavailable')
+    expect(failure.message).toMatch(/nothing was published/i)
+    // The generic transient ladder: first attempt + the two default retries.
+    expect(embedCalls).toBe(3)
+    expect(posted).toHaveLength(0)
+    expect(reported).toHaveLength(1)
+    expect(reported[0]).toMatchObject({ status: 'failed', exitCode: 1, stage: 'match' })
+    expect(reported[0]!.error).toContain('embedding_unavailable')
+    expect(reported[0]!.match).toBeNull()
+    expect(reported[0]!.publish).toBeNull()
+    const statusFile = JSON.parse(await readFile(path.join(stateDir, 'status.json'), 'utf8'))
+    expect(statusFile.stage).toBe('match')
+    expect(statusFile.failure).toMatchObject({ code: 'embedding_unavailable' })
+    // Nothing was checkpointed: the previous matching state stays authoritative.
+    expect(existsSync(path.join(stateDir, 'catalog.json'))).toBe(false)
+    expect(existsSync(path.join(stateDir, 'embeddings.json'))).toBe(false)
+  })
+
   it('a single 429 that succeeds on retry is transient — the run completes and publishes', async () => {
     const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
     const katalogHtml = await readFile(

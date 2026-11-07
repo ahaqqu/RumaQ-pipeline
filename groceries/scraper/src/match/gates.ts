@@ -125,11 +125,13 @@ export function gate3ExactMatch(
 // ---------------------------------------------------------------------------
 
 /**
- * Gate 4: Embedding similarity. A null score means gate 4 is configured off
- * (an explicit deployment capability — production's allGates() always enables
- * it), so only exact matches survive. A missing embedding stage is NOT a null
- * score any more: the matcher aborts the run before publishing a sweep
- * computed without vectors.
+ * Gate 4: Embedding similarity. A null score means there is no vector pair to
+ * compare: either gate 4 is configured off (an explicit deployment capability —
+ * production's allGates() always enables it), or the catalog entry was founded
+ * earlier in this same sweep and so missed the embedding batch (gate 3 exact
+ * matching still applies to it). A null score is never an embedding failure:
+ * the matcher aborts the run before publishing a sweep computed without
+ * vectors.
  */
 export function gate4Embedding(
   a: MatchableItem,

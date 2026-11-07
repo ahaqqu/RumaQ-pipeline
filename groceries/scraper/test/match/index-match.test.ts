@@ -367,6 +367,32 @@ describe('runMatch — canonical-index resolution', () => {
     expect(catalog.entries['filma-key']).toBeDefined()
   })
 
+  it('makes no embedding call when every item resolves through the index', async () => {
+    // The only legitimate no-embedding path: nothing is unresolved, so the
+    // sweep needs no vectors. A regression here would abort an index-only run
+    // on an exhausted embedding quota it never needed.
+    let embedCalls = 0
+    const lookup = buildIndexLookup(
+      indexOf([
+        product({ productKey: 'filma-key', canonicalName: 'Filma Minyak Goreng Pouch 2 L' }),
+      ])
+    )
+    const { outcomes, stats } = await run([item(ocrProduct())], {
+      ...deps(lookup),
+      embedClient: {
+        models: {
+          embedContent: async () => {
+            embedCalls++
+            throw new Error('embedding called for an index-resolved sweep')
+          },
+        },
+      },
+    })
+    expect(outcomes[0]).toMatchObject({ productKey: 'filma-key', indexMatch: 'canonical-name' })
+    expect(stats.indexMatches).toBe(1)
+    expect(embedCalls).toBe(0)
+  })
+
   it('resolves an approved alias on every run — no env gate', async () => {
     const { outcomes, stats } = await run(
       [item(ocrProduct({ name: 'FILMA MINYAK GORENG PCH 2L' }))],

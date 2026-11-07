@@ -54,9 +54,9 @@ matching. Host configuration is operator-managed in
   the public product stay in their own repositories.
 - **Observable runs.** Every run leaves a durable outcome and a per-store
   report; failures are visible without reading logs first. A failed run records
-  its stage, exit code and a stable reason (`embedding_quota`,
-  `embedding_unavailable`, or the generic message) in status.json and the run
-  report.
+  its stage and a stable reason (`embedding_quota`, `embedding_unavailable`, or
+  the generic message) in status.json; the run report carries the same reason
+  as its `error` prefix next to the exit code and stage.
 
 ## Components
 

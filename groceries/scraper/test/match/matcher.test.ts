@@ -165,8 +165,8 @@ describe('runMatch — embedding tier', () => {
       },
     }
     // Seed a catalog with a working embedding client first, then fail on the
-    // next sweep: the catalog must stay byte-identical (nothing is matched or
-    // attached before the embedding pass succeeds).
+    // next sweep: the seeded catalog must stay byte-identical (the caller
+    // persists nothing until the sweep succeeds, and no outcome is produced).
     const seeded = emptyCatalog()
     const seed: MatchInputItem = {
       storeSlug: 'superindo',
