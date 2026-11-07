@@ -176,6 +176,19 @@ export interface PipelineStatus {
     generatedAt: string
     fetchedAt: string
     source: 'fetch' | 'cache'
+    /**
+     * §6.4 lookup coverage computed from this snapshot: matchable products,
+     * fixed name+size keys, names with range-sized targets, unique stripped
+     * names the second tier can resolve, and the ambiguous keys dropped
+     * (canonical name families, exact-key and alias collisions). Derived
+     * from the actual lookup build — never hardcoded — so "size families now
+     * resolve" is visible in status.json without reading the `[index]` log.
+     */
+    matchable?: number
+    exactSizeKeys?: number
+    rangeNames?: number
+    uniqueNames?: number
+    ambiguousKeys?: number
   }
   /** Outcome of the publish stage — unset until publish was reached. */
   publish?: {
@@ -1707,18 +1720,27 @@ export function runPipeline(
         sleep: runSleep,
         log,
       })
-      status.canonicalIndex = {
-        indexVersion: canonical.indexVersion,
-        generatedAt: canonical.generatedAt,
-        fetchedAt: canonical.fetchedAt,
-        source: canonical.source,
-      }
       // §6.2: canonical/provisional products are matchable; approved aliases
       // join the lookup only under RUMAQ_ALIAS_MATCHING=1 (default off).
       const indexLookup = buildIndexLookup(canonical.index, {
         aliasMatching: aliasMatchingEnabled(),
         log,
       })
+      status.canonicalIndex = {
+        indexVersion: canonical.indexVersion,
+        generatedAt: canonical.generatedAt,
+        fetchedAt: canonical.fetchedAt,
+        source: canonical.source,
+        // §6.4: coverage from the actual lookup build (status.json only).
+        matchable: indexLookup.stats.matchable,
+        exactSizeKeys: indexLookup.stats.exactSizeKeys,
+        rangeNames: indexLookup.stats.rangeNames,
+        uniqueNames: indexLookup.stats.uniqueNames,
+        ambiguousKeys:
+          indexLookup.stats.ambiguousNames +
+          indexLookup.stats.ambiguousSizeKeys +
+          indexLookup.stats.ambiguousAliasNames,
+      }
       if (matchInput.length > 0) {
         const catalog = yield* loadCatalog(catalogFile)
         const cache = yield* loadEmbeddingCache(embeddingsFile, config.consolidation.embeddingModel)

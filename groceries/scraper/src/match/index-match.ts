@@ -1,9 +1,8 @@
-// Canonical-index name lookup (contract v2 docs/plan/pipeline-contract.md
-// §6.2): the pipeline's first identity resolution tier. The index is the
-// backend's canonical registry — a raw name whose normalized form exactly
-// matches a canonical product name resolves to that productKey before any
-// local matcher work; an approved alias may resolve it only when the
-// RUMAQ_ALIAS_MATCHING gate is on.
+// Canonical-index lookup (contract v2 docs/plan/pipeline-contract.md §6.2 and
+// the size-aware key in RumaQ pipeline-contract §6.4): the pipeline's first
+// identity resolution tier. The index is the backend's canonical registry, so
+// an observation whose normalized name AND normalized size match a canonical
+// product resolves to that productKey before any local matcher work.
 //
 // Only `canonical` and `provisional` products are matchable: `needs_review`
 // products are visible in the index but deliberately excluded from the lookup
@@ -11,32 +10,52 @@
 // and the resolver carries that status so the match outcome, review queue and
 // run report can mark the result visibly rather than silently.
 //
+// The lookup key is the normalized name plus the normalized size tuple (§6.4).
+// `normalizeName` strips size tokens, so the name alone cannot tell "Beras
+// Ramos 5 kg" from "Beras Ramos 10 kg"; the size tuple is what keeps them
+// apart. The tuple is built from the index's existing fields (`quantity`,
+// `unit`, `packCount`, `quantityMin`/`quantityMax`) and from the item's own
+// unit string, with one parser for both sides (`parseUnitToBase`). Sizes are
+// unit-normalized (2 L == 2000 ml), ranges compare against min/max (never a
+// midpoint), and `packCount` is part of the identity when present (6 × 200 ml
+// is not a 200 ml product).
+//
+// Resolution order (§6.4):
+//   1. the exact size-inclusive key — including range entries whose bounds
+//      contain the item's size;
+//   2. the size-stripped name key, but only when that name is unique across
+//      the index and the item's size does not contradict the candidate;
+//   3. anything still ambiguous is dropped. The pipeline never guesses; the
+//      local matcher handles whatever the index drops.
+//
+// A size-mismatched candidate never resolves through the index: the pre-fix
+// pre-pass matched a 10 kg item to the 5 kg canonical product at confidence
+// 1.0 (pipeline PR #28, finding A2). An item with no size evidence cannot
+// confirm a size family, so a non-unique stripped name stays ambiguous; it may
+// resolve only when the stripped name points at exactly one product.
+//
 // The index contains approved aliases only (candidate aliases never leave the
-// backend), so a name in `aliases[]` is by definition safe to use. When a
-// normalized key is ambiguous — two products claim it, or an alias collides
-// with a different product's canonical name — the lookup drops it instead of
-// guessing: canonical names always win over aliases, and an unresolved item
-// falls through to the existing local matcher.
+// backend), so a name in `aliases[]` is by definition safe to use. When the
+// alias gate is on, an alias name is keyed exactly like a canonical name but
+// never overrides one: canonical names always win over aliases, and an alias
+// collision across products is ambiguous and dropped.
 //
-// The name key alone cannot carry the size: `normalizeName` strips unit
-// tokens ("Beras Ramos 5 kg" and "10 kg" both normalize to "beras ramos"), so
-// every target also carries the product's size as a unit string and a hit is
-// accepted only when the item's own unit is compatible with it — the same
-// `unitsValueCompatible` rule the local exact gate (gate 3) applies, read
-// with the configured tolerance. Without that check a different size would be
-// recorded on the wrong canonical product at confidence 1.0.
-//
-// The hit is checked by the local gate set rather than re-deriving it: gate 1
-// (brand) runs over the canonical brand, because the name key only proves the
-// names agree — an item whose brand field contradicts the canonical brand is
-// exactly what the local tier refuses. No evidence on either side (null
-// brand, unknown unit, size-less row) stays lenient, exactly like the gates'
-// unknown-value rule.
+// The hit is checked by the local brand gate rather than re-deriving it: the
+// name+size key proves the identity fields agree, and an item whose brand
+// field contradicts the canonical brand is exactly what the local tier
+// refuses. No evidence on either side (null brand, size-less row) stays
+// lenient, exactly like the gates' unknown-value rule.
 
 import type { CanonicalIndex, CanonicalProduct } from '@rumaq/contract'
 
 import { gate1Brand, type MatchableItem, type MatchGateConfig } from './gates.js'
-import { normalizeName, parseUnitToBase, unitsValueCompatible } from './normalize.js'
+import {
+  normalizeName,
+  parseSizeTuple,
+  sizeCompatible,
+  unitType,
+  type SizeTuple,
+} from './normalize.js'
 
 export type IndexProductStatus = CanonicalProduct['status']
 export type IndexMatchMethod = 'canonical-name' | 'alias'
@@ -48,27 +67,61 @@ export interface IndexMatchTarget {
   matchedBy: IndexMatchMethod
   /**
    * The product's own identity fields (what the local catalogue entry would
-   * carry), so `matchIndexProduct` can apply the gates instead of trusting
-   * the name key alone.
+   * carry), so `matchIndexProduct` can apply the brand gate instead of
+   * trusting the name+size key alone.
    */
   canonicalName: string
   brand: string | null
   /**
-   * The product's size as a unit string ("2000 ml", "5000 g"), or null when
-   * the index has no size evidence. `matchIndexProduct` requires the item's
-   * unit to be compatible with it before a hit is accepted.
+   * Unit-normalized size identity, or null when the index has no size
+   * evidence (a size-less row with no size token in its canonical name).
+   * Range entries carry their bounds here; the midpoint is never used.
    */
-  sizeUnit: string | null
+  size: SizeTuple | null
+}
+
+/** Honest build-time counters — the `[index]` log line and status coverage. */
+export interface IndexLookupStats {
+  /** Products in the snapshot, matchable or not. */
+  products: number
+  /** canonical + provisional products (the lookup's candidate set). */
+  matchable: number
+  /** Distinct normalized names the lookup covers (canonical + approved aliases). */
+  names: number
+  /** Fixed name+size keys in the exact tier. */
+  exactSizeKeys: number
+  /** Distinct names with at least one range-sized target. */
+  rangeNames: number
+  /** Size-stripped names unique across the index (the second tier). */
+  uniqueNames: number
+  /** Canonical names kept out of the stripped tier (several products claim them). */
+  ambiguousNames: number
+  /** Name+size keys dropped because several products claim the same key. */
+  ambiguousSizeKeys: number
+  /** Approved-alias names kept out of the lookup (collision across products). */
+  ambiguousAliasNames: number
+  /** Approved-alias names added (0 when the alias gate is off). */
+  aliasNames: number
 }
 
 export interface IndexLookup {
-  /** normalizeName(raw source name) → the index product it resolves to. */
-  byNormalizedName: Map<string, IndexMatchTarget>
+  /** `${normalizeName}|${unit}:${perPack}:${packCount}` → its fixed-size product. */
+  byExactSizeKey: Map<string, IndexMatchTarget>
+  /** normalizeName → range-sized targets; scanned per lookup (usually 0–2). */
+  byRangeName: Map<string, IndexMatchTarget[]>
+  /**
+   * normalizeName → the single product that claims it once size tokens are
+   * stripped. Only unique names enter this map; a size family is ambiguous
+   * unless the exact key resolves it first.
+   */
+  byStrippedName: Map<string, IndexMatchTarget>
   /**
    * Every product's status by key, including `needs_review` (so a local match
    * that independently derives a provisional productKey is still flagged).
    */
   statusByProductKey: Map<string, IndexProductStatus>
+  /** Build-time coverage counters (log + status.json), never hardcoded. */
+  stats: IndexLookupStats
 }
 
 export interface BuildIndexLookupOptions {
@@ -78,64 +131,151 @@ export interface BuildIndexLookupOptions {
 }
 
 /**
- * A product's size as a unit string the item's own unit can be compared with.
- * The parsed `size` columns win; a row without them (provisional products
- * usually have none) falls back to the size tokens in its canonical name
- * ("Beras Ramos 5 kg"). Null means "no size evidence" — never a mismatch.
+ * A product's normalized size tuple. The parsed `size` columns win; a row
+ * without usable columns (provisional products usually have none) falls back
+ * to the size tokens in its canonical name ("Beras Ramos 5 kg"). The contract
+ * defines `quantity` as the per-pack base-unit amount and `totalQuantity` as
+ * `quantity × packCount`; `quantity` is the identity, `packCount` stays
+ * explicit, and a row that only has `totalQuantity` derives the per-pack
+ * amount from it. Null means "no size evidence" — never a mismatch.
  */
-function sizeUnitOf(product: CanonicalProduct): string | null {
+function sizeTupleOf(product: CanonicalProduct): SizeTuple | null {
   const size = product.size
-  const total = size?.totalQuantity ?? size?.quantity
-  // `nullish` fields may be absent as well as null, so test the value, not
-  // `!== null`: an undefined unit must stay "no evidence" instead of
-  // producing a "5000 undefined" string that parses to nothing.
-  if (size?.unit != null && total != null) return `${total} ${size.unit}`
-  const parsed = parseUnitToBase(product.canonicalName)
-  if (!parsed) return null
-  const unit = parsed.type === 'weight' ? 'g' : parsed.type === 'volume' ? 'ml' : 'pcs'
-  return `${parsed.value} ${unit}`
+  const type = size?.unit != null ? unitType(size.unit) : null
+  if (size != null && type !== null) {
+    const packCount = size.packCount ?? 1
+    const perPack =
+      size.quantity ??
+      (size.totalQuantity != null && packCount > 0 ? size.totalQuantity / packCount : null)
+    const min = size.quantityMin ?? null
+    const max = size.quantityMax ?? null
+    if (min !== null || max !== null) {
+      // Range entries never collapse to a midpoint: keep both bounds and use
+      // any declared quantity only as a nominal per-pack value.
+      const nominal = perPack ?? min ?? max
+      if (nominal !== null) return { type, perPack: nominal, packCount, min, max }
+    } else if (perPack !== null) {
+      return { type, perPack, packCount, min: null, max: null }
+    }
+  }
+  return parseSizeTuple(product.canonicalName)
+}
+
+function targetOf(
+  product: CanonicalProduct & { status: 'canonical' | 'provisional' },
+  matchedBy: IndexMatchMethod
+): IndexMatchTarget {
+  return {
+    productKey: product.productKey,
+    status: product.status,
+    matchedBy,
+    canonicalName: product.canonicalName,
+    brand: product.brand ?? null,
+    size: sizeTupleOf(product),
+  }
 }
 
 /**
- * Resolve one item against the lookup. A normalized-name hit is accepted only
- * when the item survives the same gate set the local sweep applies to an exact
- * candidate: gate 1 (brand) over the canonical brand and gate 3's unit rule
- * over the product's size, at the configured tolerance. `normalizeName`
- * strips size tokens, so the name key alone cannot tell two sizes apart, and
- * the brand column is the only brand evidence when the name carries none. An
- * unresolved item falls through to the local matcher, which founds a new
- * provisional product for a genuinely different product (§4.3).
+ * Round base-unit quantities before hashing: `1.1 L` is computed as
+ * 1100.0000000000002 in binary floating point, which must key the same as a
+ * product row's literal 1100. Six decimals is far finer than any real
+ * package size, so this only absorbs representation noise.
+ */
+function canonicalNumber(value: number): string {
+  const rounded = Math.round(value * 1e6) / 1e6
+  return String(rounded === 0 ? 0 : rounded)
+}
+
+function exactSizeKey(name: string, size: SizeTuple): string {
+  return `${name}\u0000${size.type}:${canonicalNumber(size.perPack)}:${canonicalNumber(size.packCount)}`
+}
+
+/** Gate 1 over the canonical brand — the only gate a name+size key cannot prove. */
+function brandAccepts(
+  item: MatchableItem,
+  target: IndexMatchTarget,
+  cfg: MatchGateConfig
+): boolean {
+  return gate1Brand(item, { name: target.canonicalName, brand: target.brand }, cfg) !== 'skip'
+}
+
+/**
+ * Resolve one item against the lookup in the §6.4 order: the exact
+ * size-inclusive key first, then the size-stripped name only when it is unique
+ * and the item's size does not contradict the candidate. Every surviving
+ * candidate still passes the local brand gate (an item whose brand field
+ * contradicts the canonical brand is what the local tier refuses). Ambiguity
+ * — several index products claiming the same exact key, or a non-unique
+ * stripped name — drops the item instead of guessing; it then falls through to
+ * the local matcher, which can found a new provisional product (§4.3).
  */
 export function matchIndexProduct(
   lookup: IndexLookup,
   item: MatchableItem,
   cfg: MatchGateConfig
 ): IndexMatchTarget | null {
-  const target = lookup.byNormalizedName.get(normalizeName(item.name ?? ''))
-  if (!target) return null
-  const candidate: MatchableItem = {
-    name: target.canonicalName,
-    brand: target.brand,
-    unit: target.sizeUnit,
+  const name = normalizeName(item.name ?? '')
+  if (name.length === 0) return null
+  // Only the structured unit field is item size evidence (the same field the
+  // local gates compare). A size token in the raw name is deliberately not
+  // re-parsed: OCR name text is where a fractional size ("1/2 kg") would be
+  // read as a different size, and guessing a size is exactly what §6.4 bans.
+  const size = parseSizeTuple(item.unit)
+  const tolerance = cfg.unitTolerancePct / 100
+
+  // Tier 1 — exact size-inclusive key (+ range entries whose bounds contain
+  // the item's size). A fixed-size lookup is O(1); range lists are tiny.
+  if (size !== null) {
+    const hits = new Map<string, IndexMatchTarget>()
+    const exact = lookup.byExactSizeKey.get(exactSizeKey(name, size))
+    if (exact !== undefined) hits.set(exact.productKey, exact)
+    for (const target of lookup.byRangeName.get(name) ?? []) {
+      // Range comparison is exact (tolerance 0): "in range" is the identity
+      // claim, and a midpoint must never be invented.
+      if (target.size !== null && sizeCompatible(size, target.size, 0)) {
+        hits.set(target.productKey, target)
+      }
+    }
+    // More than one product can survive the size checks when an exact key
+    // and an overlapping range (or two ranges) both hit. The brand gate may
+    // rule one out; if it cannot, the item is dropped, never guessed. (An
+    // exact-key collision across products was already dropped at build time.)
+    const compatible = [...hits.values()].filter((target) => brandAccepts(item, target, cfg))
+    if (compatible.length > 1) return null
+    const hit = compatible[0]
+    if (hit !== undefined) return hit
+    // No size-compatible exact hit: a unique stripped name may still resolve
+    // the item below (its own size check decides whether it contradicts).
   }
-  if (gate1Brand(item, candidate, cfg) === 'skip') return null
-  if (!unitsValueCompatible(item.unit, candidate.unit, cfg.unitTolerancePct / 100)) return null
-  return target
+
+  // Tier 2 — size-stripped name, only when it is unique across the index.
+  // The size family case (several products share the stripped name) never
+  // reaches this map; an item with no size cannot confirm such a family.
+  const target = lookup.byStrippedName.get(name)
+  if (target === undefined) return null
+  if (size !== null && target.size !== null && !sizeCompatible(size, target.size, tolerance)) {
+    return null
+  }
+  return brandAccepts(item, target, cfg) ? target : null
 }
 
 /**
- * Build the normalized-name → productKey lookup over `canonical` +
- * `provisional` products. Pure; exported for the matching tests.
+ * Build the size-aware lookup over `canonical` + `provisional` products. Pure;
+ * exported for the matching tests. Three maps are built in one pass per
+ * product: exact name+size keys, range name lists, and the unique stripped
+ * names the second tier is allowed to use. Ambiguous keys are counted and
+ * dropped, never guessed.
  */
 export function buildIndexLookup(
   index: CanonicalIndex,
   options: BuildIndexLookupOptions
 ): IndexLookup {
   const log = options.log ?? (() => {})
-  const byNormalizedName = new Map<string, IndexMatchTarget>()
   const statusByProductKey = new Map<string, IndexProductStatus>()
-  const ambiguousCanonical = new Set<string>()
-  const ambiguousAlias = new Set<string>()
+  const byExactSizeKey = new Map<string, IndexMatchTarget>()
+  const byRangeName = new Map<string, IndexMatchTarget[]>()
+  const byStrippedName = new Map<string, IndexMatchTarget>()
+  const ambiguousSizeKeys = new Set<string>()
 
   for (const product of index.products) {
     statusByProductKey.set(product.productKey, product.status)
@@ -146,68 +286,98 @@ export function buildIndexLookup(
       product.status !== 'needs_review'
   )
 
-  // Canonical names first: they own their normalized key. A collision across
-  // products is backend data we cannot resolve — drop the key, never guess.
+  // Every matchable product's canonical name, grouped by its stripped name.
+  // A group with more than one product is a size family: its exact keys can
+  // still resolve each size, but the stripped tier must stay ambiguous.
+  const canonicalGroups = new Map<string, IndexMatchTarget[]>()
   for (const product of matchable) {
-    const key = normalizeName(product.canonicalName)
-    if (key.length === 0) continue
-    const existing = byNormalizedName.get(key)
-    if (!existing) {
-      byNormalizedName.set(key, {
-        productKey: product.productKey,
-        status: product.status,
-        matchedBy: 'canonical-name',
-        canonicalName: product.canonicalName,
-        brand: product.brand ?? null,
-        sizeUnit: sizeUnitOf(product),
-      })
-      continue
+    const name = normalizeName(product.canonicalName)
+    if (name.length === 0) continue
+    const target = targetOf(product, 'canonical-name')
+    const group = canonicalGroups.get(name)
+    if (group) group.push(target)
+    else canonicalGroups.set(name, [target])
+  }
+
+  const addSizeTarget = (name: string, target: IndexMatchTarget): void => {
+    const size = target.size
+    if (size === null) return
+    if (size.min !== null || size.max !== null) {
+      const list = byRangeName.get(name)
+      if (list) list.push(target)
+      else byRangeName.set(name, [target])
+      return
     }
-    if (existing.productKey !== product.productKey) {
-      byNormalizedName.delete(key)
-      ambiguousCanonical.add(key)
+    const key = exactSizeKey(name, size)
+    if (ambiguousSizeKeys.has(key)) return
+    const existing = byExactSizeKey.get(key)
+    if (existing === undefined) {
+      byExactSizeKey.set(key, target)
+    } else if (existing.productKey !== target.productKey) {
+      byExactSizeKey.delete(key)
+      ambiguousSizeKeys.add(key)
     }
   }
 
-  // Approved aliases fill only unclaimed keys; an alias can never override a
-  // canonical name (a different product's canonical identity is stronger).
-  let aliasKeys = 0
+  let ambiguousNames = 0
+  for (const [name, targets] of canonicalGroups) {
+    const productKeys = new Set(targets.map((target) => target.productKey))
+    if (productKeys.size > 1) ambiguousNames++
+    else byStrippedName.set(name, targets[0]!)
+    for (const target of targets) addSizeTarget(name, target)
+  }
+
+  // Approved aliases fill only unclaimed names: a canonical name (even an
+  // ambiguous one) always wins over another product's alias. Aliases key
+  // exactly like canonical names once claimed, so the same size rules apply.
+  let aliasNames = 0
+  let ambiguousAliasNames = 0
   if (options.aliasMatching) {
+    const aliasGroups = new Map<string, IndexMatchTarget[]>()
     for (const product of matchable) {
+      const target = targetOf(product, 'alias')
       for (const alias of product.aliases) {
-        const key = normalizeName(alias.name)
-        if (key.length === 0) continue
-        if (ambiguousCanonical.has(key) || ambiguousAlias.has(key)) continue
-        const existing = byNormalizedName.get(key)
-        if (existing) {
-          if (existing.productKey !== product.productKey && existing.matchedBy === 'alias') {
-            // Two products claim the same approved alias — ambiguous, drop.
-            byNormalizedName.delete(key)
-            ambiguousAlias.add(key)
-            aliasKeys--
-          }
-          // Same product, or a canonical name already owns the key: keep it.
-          continue
-        }
-        byNormalizedName.set(key, {
-          productKey: product.productKey,
-          status: product.status,
-          matchedBy: 'alias',
-          canonicalName: product.canonicalName,
-          brand: product.brand ?? null,
-          sizeUnit: sizeUnitOf(product),
-        })
-        aliasKeys++
+        const name = normalizeName(alias.name)
+        if (name.length === 0) continue
+        if (canonicalGroups.has(name)) continue
+        const group = aliasGroups.get(name)
+        if (group) group.push(target)
+        else aliasGroups.set(name, [target])
       }
     }
+    for (const [name, targets] of aliasGroups) {
+      const productKeys = new Set(targets.map((target) => target.productKey))
+      if (productKeys.size > 1) {
+        ambiguousAliasNames++
+        continue
+      }
+      const target = targets[0]!
+      byStrippedName.set(name, target)
+      aliasNames++
+      addSizeTarget(name, target)
+    }
   }
 
-  const ambiguous = ambiguousCanonical.size + ambiguousAlias.size
+  const stats: IndexLookupStats = {
+    products: index.products.length,
+    matchable: matchable.length,
+    names: canonicalGroups.size + aliasNames,
+    exactSizeKeys: byExactSizeKey.size,
+    rangeNames: byRangeName.size,
+    uniqueNames: byStrippedName.size,
+    ambiguousNames,
+    ambiguousSizeKeys: ambiguousSizeKeys.size,
+    ambiguousAliasNames,
+    aliasNames,
+  }
+  const ambiguous = stats.ambiguousNames + stats.ambiguousSizeKeys + stats.ambiguousAliasNames
   log(
-    `[index] v${index.indexVersion}: ${index.products.length} product(s), ` +
-      `${matchable.length} matchable, ${byNormalizedName.size} lookup name(s)` +
-      (options.aliasMatching ? `, ${aliasKeys} approved alias key(s)` : ', aliases off') +
+    `[index] v${index.indexVersion}: ${stats.products} product(s), ` +
+      `${stats.matchable} matchable, ${stats.names} lookup name(s), ` +
+      `${stats.exactSizeKeys} exact-size key(s), ${stats.rangeNames} range name(s), ` +
+      `${stats.uniqueNames} unique name(s)` +
+      (options.aliasMatching ? `, ${stats.aliasNames} approved alias key(s)` : ', aliases off') +
       (ambiguous > 0 ? `, ${ambiguous} ambiguous key(s) dropped` : '')
   )
-  return { byNormalizedName, statusByProductKey }
+  return { byExactSizeKey, byRangeName, byStrippedName, statusByProductKey, stats }
 }

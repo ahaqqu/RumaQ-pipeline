@@ -7,7 +7,11 @@ import {
   canonicalTokens,
   normalizeBrand,
   normalizeName,
+  parseSizeTuple,
   parseUnitToBase,
+  perPackInRange,
+  sizeCompatible,
+  sizeValuesCompatible,
   tokenOverlap,
   unitType,
   unitsTypeCompatible,
@@ -118,13 +122,15 @@ describe('unitsTypeCompatible', () => {
 // ---------------------------------------------------------------------------
 
 describe('parseUnitToBase', () => {
+  // `value` stays the total (the gates compare totals), while `perPack` +
+  // `packCount` keep a multipack's identity apart for the §6.4 lookup key.
   it.each([
-    ['85 g', { value: 85, type: 'weight' }],
-    ['1 kg', { value: 1000, type: 'weight' }],
-    ['1.5 L', { value: 1500, type: 'volume' }],
-    ['2 x 800 ml', { value: 1600, type: 'volume' }],
-    ['6 x 45 ml', { value: 270, type: 'volume' }],
-    ['3 pcs', { value: 3, type: 'count' }],
+    ['85 g', { value: 85, type: 'weight', perPack: 85, packCount: 1 }],
+    ['1 kg', { value: 1000, type: 'weight', perPack: 1000, packCount: 1 }],
+    ['1.5 L', { value: 1500, type: 'volume', perPack: 1500, packCount: 1 }],
+    ['2 x 800 ml', { value: 1600, type: 'volume', perPack: 800, packCount: 2 }],
+    ['6 x 45 ml', { value: 270, type: 'volume', perPack: 45, packCount: 6 }],
+    ['3 pcs', { value: 3, type: 'count', perPack: 3, packCount: 1 }],
   ])('parses %s', (input, expected) => {
     expect(parseUnitToBase(input)).toEqual(expected)
   })
@@ -169,6 +175,100 @@ describe('unitsValueCompatible', () => {
 
   it('allows unknown units', () => {
     expect(unitsValueCompatible('100 g', 'unknown')).toBe(true)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Size tuples (§6.4)
+// ---------------------------------------------------------------------------
+
+describe('parseSizeTuple', () => {
+  it('normalizes mass and volume to base units', () => {
+    expect(parseSizeTuple('5 kg')).toMatchObject({ type: 'weight', perPack: 5000, packCount: 1 })
+    expect(parseSizeTuple('2 L')).toEqual({
+      type: 'volume',
+      perPack: 2000,
+      packCount: 1,
+      min: null,
+      max: null,
+    })
+    expect(parseSizeTuple('2000 ml')).toEqual(parseSizeTuple('2 L'))
+  })
+
+  it('keeps the pack count apart from the total', () => {
+    expect(parseSizeTuple('6 x 200 ml')).toEqual({
+      type: 'volume',
+      perPack: 200,
+      packCount: 6,
+      min: null,
+      max: null,
+    })
+    expect(parseSizeTuple('6 x 200 ml')).not.toEqual(parseSizeTuple('1200 ml'))
+  })
+
+  it('returns null when the unit carries no parsable size', () => {
+    expect(parseSizeTuple(null)).toBeNull()
+    expect(parseSizeTuple('pcs')).toBeNull()
+  })
+})
+
+describe('sizeCompatible', () => {
+  const single = (type: 'weight' | 'volume', perPack: number) => ({
+    type,
+    perPack,
+    packCount: 1,
+    min: null,
+    max: null,
+  })
+
+  it('converts units: 2 L == 2000 ml', () => {
+    expect(sizeCompatible(single('volume', 2000), single('volume', 2000), 0)).toBe(true)
+  })
+
+  it('never crosses unit types', () => {
+    expect(sizeCompatible(single('weight', 2000), single('volume', 2000), 0)).toBe(false)
+  })
+
+  it('never crosses pack counts, even when the totals agree', () => {
+    const sixPack = { ...single('volume', 200), packCount: 6 }
+    expect(sizeCompatible(single('volume', 1200), sixPack, 0.15)).toBe(false)
+  })
+
+  it('uses the gate tolerance for fixed sizes', () => {
+    expect(sizeCompatible(single('weight', 5200), single('weight', 5000), 0.15)).toBe(true)
+    expect(sizeCompatible(single('weight', 5200), single('weight', 5000), 0)).toBe(false)
+    expect(sizeCompatible(single('weight', 10000), single('weight', 5000), 0.15)).toBe(false)
+  })
+
+  it('compares ranges against min/max, never a midpoint', () => {
+    const range = { ...single('weight', 5000), min: 5000, max: 10000 }
+    expect(sizeCompatible(single('weight', 7000), range, 0)).toBe(true)
+    expect(sizeCompatible(single('weight', 5000), range, 0)).toBe(true)
+    expect(sizeCompatible(single('weight', 10000), range, 0)).toBe(true)
+    expect(sizeCompatible(single('weight', 4999), range, 0)).toBe(false)
+    expect(sizeCompatible(single('weight', 15000), range, 0)).toBe(false)
+  })
+})
+
+describe('sizeValuesCompatible / perPackInRange', () => {
+  it('stays lenient on zero and unknown values', () => {
+    expect(sizeValuesCompatible(0, 500, 0)).toBe(true)
+    expect(sizeValuesCompatible(500, 500, 0)).toBe(true)
+    expect(sizeValuesCompatible(500, 560, 0.15)).toBe(true)
+    expect(sizeValuesCompatible(500, 600, 0.15)).toBe(false)
+  })
+
+  it('handles open-ended ranges', () => {
+    expect(perPackInRange(1, 5000, null)).toBe(false)
+    expect(perPackInRange(5000, 5000, null)).toBe(true)
+    expect(perPackInRange(1, null, 5000)).toBe(true)
+    expect(perPackInRange(5001, null, 5000)).toBe(false)
+  })
+
+  it('widens bounds by the requested tolerance', () => {
+    expect(perPackInRange(4200, 5000, 10000, 0)).toBe(false)
+    expect(perPackInRange(4300, 5000, 10000, 0)).toBe(false)
+    expect(perPackInRange(4300, 5000, 10000, 0.15)).toBe(true)
   })
 })
 

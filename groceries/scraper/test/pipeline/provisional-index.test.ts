@@ -33,12 +33,45 @@ const detailHtml =
   '</script></body></html>'
 const pdfBytes = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x34])
 
-const OCR_ITEMS = [
+interface OcrItemFixture {
+  name: string
+  brand: string | null
+  unit: string | null
+  price: number
+  promo: null
+  period: null
+}
+
+const OCR_ITEMS: OcrItemFixture[] = [
   // Hits the provisional canonical product below (normalizes to "gula pasir").
   { name: 'Gula Pasir 1kg', brand: null, unit: null, price: 17000, promo: null, period: null },
   // Not in the index — must still resolve through the local matcher.
   { name: 'Zing Zang Anyer', brand: null, unit: null, price: 12000, promo: null, period: null },
 ]
+
+// §6.4 size family: one stripped name, two sizes. The exact name+size key
+// resolves each size; the stripped tier must stay ambiguous, and status.json
+// must show that honest split.
+const RICE_ITEMS: OcrItemFixture[] = [
+  {
+    name: 'Beras Ramos 5 kg',
+    brand: 'Ramos',
+    unit: '5 kg',
+    price: 70000,
+    promo: null,
+    period: null,
+  },
+  {
+    name: 'Beras Ramos 10 kg',
+    brand: 'Ramos',
+    unit: '10 kg',
+    price: 130000,
+    promo: null,
+    period: null,
+  },
+]
+const RICE_5_KEY = 'beras-ramos--ramos--5-kg'
+const RICE_10_KEY = 'beras-ramos--ramos--10-kg'
 
 const PROVISIONAL_KEY = 'gula-pasir-1kg--provisional'
 const PROVISIONAL_ID = '0b6f6f0e-6e0e-4f0e-9a0e-0000000000aa'
@@ -61,6 +94,35 @@ function provisionalIndex(): CanonicalIndex {
   return { ...fixture, products: [...fixture.products, provisional] }
 }
 
+function riceFamilyIndex(): CanonicalIndex {
+  const fixture = canonicalIndexFixture() as CanonicalIndex
+  const base = structuredClone(fixture.products[0]!) as CanonicalProduct
+  const rice = (grams: number, productKey: string, id: string): CanonicalProduct => ({
+    ...base,
+    id,
+    productKey,
+    canonicalName: `Beras Ramos ${grams / 1000} kg`,
+    brand: 'Ramos',
+    aliases: [],
+    size: {
+      quantity: grams,
+      unit: 'g',
+      packCount: 1,
+      totalQuantity: grams,
+      packaging: null,
+      quantityMin: null,
+      quantityMax: null,
+    },
+  })
+  return {
+    ...fixture,
+    products: [
+      rice(5000, RICE_5_KEY, '0b6f6f0e-6e0e-4f0e-9a0e-0000000000c1'),
+      rice(10000, RICE_10_KEY, '0b6f6f0e-6e0e-4f0e-9a0e-0000000000c2'),
+    ],
+  }
+}
+
 function fakeRender() {
   return Effect.succeed([
     {
@@ -81,7 +143,11 @@ function fakeRender() {
   ])
 }
 
-async function runWithIndex(index: CanonicalIndex) {
+async function runWithIndex(
+  index: CanonicalIndex,
+  options: { items?: typeof OCR_ITEMS; dryRun?: boolean } = {}
+) {
+  const items = options.items ?? OCR_ITEMS
   const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-provisional-'))
   const capture = makeReportCapture({
     canonicalIndex: index,
@@ -94,7 +160,7 @@ async function runWithIndex(index: CanonicalIndex) {
     },
   })
   const ocrClient: GeminiClient = {
-    models: { generateContent: async () => ({ text: JSON.stringify(OCR_ITEMS) }) },
+    models: { generateContent: async () => ({ text: JSON.stringify(items) }) },
   }
   const status = await Effect.runPromise(
     runPipeline({
@@ -102,7 +168,7 @@ async function runWithIndex(index: CanonicalIndex) {
       verifyClient: stubVerifyClient,
       stateDir,
       stores: ['indomaret'],
-      dryRun: false,
+      dryRun: options.dryRun ?? false,
       fetch: async (url) => {
         if (url === HUB_URL) return new Response(hubHtml, { status: 200 })
         if (url === PDF_URL) {
@@ -131,8 +197,17 @@ describe('provisional canonical-index matches are visible (§6.2)', () => {
   it('marks the outcome, the store status, and the run report warning', async () => {
     const { status, capture, stateDir } = await runWithIndex(provisionalIndex())
 
-    // The snapshot actually used is recorded.
-    expect(status.canonicalIndex).toMatchObject({ indexVersion: 42, source: 'fetch' })
+    // The snapshot actually used is recorded, together with the §6.4 coverage
+    // derived from building the lookup (never a constant).
+    expect(status.canonicalIndex).toMatchObject({
+      indexVersion: 42,
+      source: 'fetch',
+      matchable: 2,
+      exactSizeKeys: 2,
+      rangeNames: 0,
+      uniqueNames: 2,
+      ambiguousKeys: 0,
+    })
 
     // Match counters: one index hit, flagged provisional; the other item is
     // local and unflagged.
@@ -175,5 +250,24 @@ describe('provisional canonical-index matches are visible (§6.2)', () => {
     const statusFile = JSON.parse(await readFile(path.join(stateDir, 'status.json'), 'utf8'))
     expect(statusFile.stores['indomaret'].provisionalMatches).toBe(1)
     expect(statusFile.publish.products).toHaveLength(2)
+  })
+
+  it('reports size-family coverage in status.json and resolves both sizes', async () => {
+    const { status } = await runWithIndex(riceFamilyIndex(), { items: RICE_ITEMS, dryRun: true })
+
+    // §6.4: the coverage block shows the family split honestly — two exact
+    // name+size keys (one per size), no unique stripped name because the
+    // family's name is ambiguous. These values come from the lookup build.
+    expect(status.canonicalIndex).toMatchObject({
+      matchable: 2,
+      exactSizeKeys: 2,
+      rangeNames: 0,
+      uniqueNames: 0,
+      ambiguousKeys: 1,
+    })
+    // Both sizes resolve through the index, so the family no longer falls
+    // through to the local matcher and index coverage reflects it.
+    expect(status.match!.indexMatches).toBe(2)
+    expect(status.match!.solo).toBe(0)
   })
 })

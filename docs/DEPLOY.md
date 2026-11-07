@@ -79,12 +79,16 @@ starts a runner at all. It activates when the owner sets repo variable
      this way).
 5. Next nightly (13:00 UTC / 20:00 WIB) shows a green run report across all
    stores on `/admin/scrape`. The log also carries the contract v2 lines
-   `[index] v<N>: …` (the canonical index snapshot used) and
-   `[publish] N item(s) across M chunk(s)` (the 400-item POST split).
+   `[index] v<N>: …` (the canonical index snapshot used, with the §6.4
+   coverage counters: matchable products, exact-size keys, range/unique names
+   and ambiguous keys dropped) and `[publish] N item(s) across M chunk(s)`
+   (the 400-item POST split).
 6. Contract v2 state check: `/srv/rumaq-scraper/state/canonical-index.json`
    exists and its `fetchedAt` is from this run. `status.json` carries
-   `canonicalIndex` (version, generatedAt, fetchedAt, source) and
-   `publish.products` / `publish.indexVersion` from the merged receipt.
+   `canonicalIndex` (version, generatedAt, fetchedAt, source, plus the
+   `matchable`/`exactSizeKeys`/`rangeNames`/`uniqueNames`/`ambiguousKeys`
+   lookup coverage) and `publish.products` / `publish.indexVersion` from the
+   merged receipt.
 
 ### Playwright-core bump (deploy rolls back on self-check)
 
@@ -137,6 +141,17 @@ the vendored schema + fixtures are in `contract/`).
   unavailable endpoint fails the run before matching — there is no local
   catalogue fallback. Deleting the cache is safe only while the endpoint is
   healthy; the next run refetches it.
+- **Size-aware lookup key.** RumaQ contract §6.4: an item resolves on the
+  normalized name plus its unit-normalized size tuple (`2 L == 2000 ml`,
+  ranges compare against `quantityMin`/`quantityMax`, and `packCount` stays
+  part of the identity — a 6 × 200 ml item never matches a 200 ml product).
+  A size-stripped name resolves only when it is unique across the index and
+  the item's size does not contradict the candidate; anything still ambiguous
+  is dropped to the local matcher, never guessed. The `[index]` log line and
+  the `status.json` `canonicalIndex` block report the honest split
+  (`matchable`, `exactSizeKeys`, `rangeNames`, `uniqueNames`,
+  `ambiguousKeys`), and `match.indexMatches` reports how many items the index
+  actually resolved this run.
 - **Chunking ceiling.** The backend refuses a payload above its per-invocation
   query budget: 649 items cold (the first run after the operator reset — every
   product new) and 900 warm both cost exactly the 50-query budget, so 650+ is
@@ -147,9 +162,10 @@ the vendored schema + fixtures are in `contract/`).
   per-chunk receipts. A chunk failure fails the run, so staged items are
   retired only after every chunk succeeded.
 - **Alias gate.** `RUMAQ_ALIAS_MATCHING=1` (operator-owned env file; unset or
-  any other value = off) adds approved aliases to the name lookup. It is
+  any other value = off) adds approved aliases to the name+size lookup. It is
   default-off for the v2 rollout: only canonical names resolve first, and
-  aliases are ignored until the operator enables them.
+  aliases are ignored until the operator enables them. When on, an alias obeys
+  the same size rules and can never override a canonical name.
 - **Provisional products.** A match to a provisional backend product is
   matchable but visibly flagged: `status.json` carries
   `match.provisionalMatches` and per-store counts, and the run report carries a
