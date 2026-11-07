@@ -1,0 +1,115 @@
+// The call matrix: which pages get which prompt/config/repeat, under a hard
+// call budget. Pure and clock-free so the budget arithmetic is unit-tested —
+// the lab must never exceed --max-calls by "just one more page".
+
+import type { ConfigKind, PageRef, PromptKind } from './types.js'
+
+export interface MatrixOptions {
+  pages: PageRef[]
+  repeats: number
+  maxCalls: number
+  pinnedPages: number
+  candidatePages: number
+  candidateAvailable: boolean
+  candidateSchema: boolean
+}
+
+export interface PlannedVariant {
+  id: string
+  prompt: PromptKind
+  config: ConfigKind
+  repeat: number
+  pages: PageRef[]
+}
+
+export interface MatrixPlan {
+  variants: PlannedVariant[]
+  totalCalls: number
+  dropped: string[]
+}
+
+/** Evenly spaced picks without importing the sampler (keeps the matrix pure). */
+function evenPick<T>(list: readonly T[], count: number): T[] {
+  if (count <= 0 || list.length === 0) return []
+  if (count >= list.length) return [...list]
+  if (count === 1) return [list[Math.floor((list.length - 1) / 2)]!]
+  const out: T[] = []
+  const seen = new Set<number>()
+  for (let i = 0; i < count; i++) {
+    let idx = Math.round((i * (list.length - 1)) / (count - 1))
+    while (seen.has(idx)) idx = (idx + 1) % list.length
+    seen.add(idx)
+    out.push(list[idx]!)
+  }
+  return out
+}
+
+/**
+ * Build the matrix and trim it to the budget. Trimming order is deliberate:
+ * the repeated current-prompt calls are the consistency baseline and are kept
+ * first; then the pinned probe; then the candidate prompt. Every trim is
+ * reported in `dropped` so a run is never silently smaller than requested.
+ */
+export function planMatrix(options: MatrixOptions): MatrixPlan {
+  const pageCount = options.pages.length
+  const repeats = Math.max(1, Math.trunc(options.repeats))
+  const maxCalls = Math.max(1, Math.trunc(options.maxCalls))
+  const fixed = pageCount * repeats
+  if (fixed > maxCalls) {
+    throw new Error(
+      `--max-calls ${maxCalls} cannot cover ${repeats} repeat(s) of ${pageCount} page(s) ` +
+        `(${fixed} calls); lower --pages/--repeats or raise --max-calls`
+    )
+  }
+  const dropped: string[] = []
+  let budget = maxCalls - fixed
+
+  let candidatePages = options.candidateAvailable
+    ? Math.max(0, Math.min(options.candidatePages, pageCount))
+    : 0
+  if (candidatePages > budget) {
+    if (candidatePages > 0) dropped.push(`candidate pages ${candidatePages} → ${budget}`)
+    candidatePages = budget
+  }
+  budget -= candidatePages
+
+  let pinnedPages = Math.max(0, Math.min(options.pinnedPages, pageCount))
+  if (pinnedPages > budget) {
+    if (pinnedPages > 0) dropped.push(`pinned pages ${pinnedPages} → ${budget}`)
+    pinnedPages = budget
+  }
+
+  const variants: PlannedVariant[] = []
+  for (let repeat = 1; repeat <= repeats; repeat++) {
+    variants.push({
+      id: `current-r${repeat}`,
+      prompt: 'current',
+      config: 'default',
+      repeat,
+      pages: options.pages,
+    })
+  }
+  if (pinnedPages > 0) {
+    variants.push({
+      id: 'current-pinned',
+      prompt: 'current',
+      config: 'pinned',
+      repeat: 1,
+      pages: evenPick(options.pages, pinnedPages),
+    })
+  }
+  if (candidatePages > 0) {
+    variants.push({
+      id: 'candidate',
+      prompt: 'candidate',
+      config: options.candidateSchema ? 'candidate' : 'default',
+      repeat: 1,
+      pages: evenPick(options.pages, candidatePages),
+    })
+  }
+  return {
+    variants,
+    totalCalls: variants.reduce((sum, variant) => sum + variant.pages.length, 0),
+    dropped,
+  }
+}

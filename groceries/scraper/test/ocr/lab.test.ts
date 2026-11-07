@@ -1,0 +1,367 @@
+// OCR prompt lab (manual action I): sampler, scorer, matrix budget and the
+// derived metrics block. Pure functions only — no network, no key, no SDK.
+
+import { describe, expect, it } from 'vite-plus/test'
+
+import { planMatrix } from '../../scripts/ocr-lab/matrix.js'
+import {
+  buildMetricsReport,
+  classifyFailure,
+  parseRejectedLog,
+} from '../../scripts/ocr-lab/report.js'
+import { evenPick, filterPeriod, samplePages } from '../../scripts/ocr-lab/sample.js'
+import { aggregateVariant, compareScores, scoreResponse } from '../../scripts/ocr-lab/score.js'
+import type { PageRef } from '../../scripts/ocr-lab/types.js'
+
+function pages(count: number, store: string, period = '20261106'): PageRef[] {
+  return Array.from({ length: count }, (_, i) => ({
+    store,
+    period,
+    filename: `page-${String(i + 1).padStart(2, '0')}.jpg`,
+    path: `/tmp/${store}/${period}/page-${String(i + 1).padStart(2, '0')}.jpg`,
+  }))
+}
+
+function score(variantId: string, text: string) {
+  return scoreResponse(
+    { store: 'hypermart', period: '20261106', filename: 'page-01.jpg', variantId },
+    text
+  )
+}
+
+const BASELINE = JSON.stringify([
+  { name: 'Indomie Mi Goreng 85 g', unit: '85 g', price: 3500 },
+  { name: 'Frisian Flag 1+ All Variant', unit: '900 g', price: 42000 },
+  { name: 'Frisian Flag 1+ All Variant', unit: '900 g', price: 42000 },
+])
+
+describe('samplePages', () => {
+  it('evenPick is deterministic, distinct and order-preserving', () => {
+    const list = Array.from({ length: 13 }, (_, i) => i)
+    expect(evenPick(list, 5)).toEqual(evenPick(list, 5))
+    expect(new Set(evenPick(list, 5)).size).toBe(5)
+    expect(evenPick(list, 5)).toEqual([...evenPick(list, 5)].sort((a, b) => a - b))
+    expect(evenPick(list, 0)).toEqual([])
+    expect(evenPick(list, 99)).toEqual(list)
+  })
+
+  it('spreads a 20-page sample evenly across four stores', () => {
+    const all = [
+      ...pages(13, 'superindo'),
+      ...pages(8, 'hypermart'),
+      ...pages(8, 'indomaret'),
+      ...pages(40, 'yogya'),
+    ]
+    const sample = samplePages(all, { total: 20 })
+    expect(sample).toHaveLength(20)
+    const counts = new Map<string, number>()
+    for (const page of sample) counts.set(page.store, (counts.get(page.store) ?? 0) + 1)
+    expect([...counts.values()]).toEqual([5, 5, 5, 5])
+    // The same stored set always yields the same sample.
+    expect(samplePages(all, { total: 20 })).toEqual(sample)
+  })
+
+  it('honours a per-store cap so a 40-page store cannot crowd the rest', () => {
+    const all = [...pages(40, 'yogya'), ...pages(4, 'superindo')]
+    const sample = samplePages(all, { total: 20, perStore: 5 })
+    expect(sample.filter((p) => p.store === 'yogya')).toHaveLength(5)
+    expect(sample.filter((p) => p.store === 'superindo')).toHaveLength(4)
+  })
+
+  it('keeps only the latest period per store', () => {
+    const all = [
+      ...pages(3, 'superindo', '20261101'),
+      ...pages(3, 'superindo', '20261106'),
+      ...pages(3, 'hypermart', '20261105'),
+    ]
+    const latest = filterPeriod(all, 'latest')
+    expect(latest.filter((p) => p.store === 'superindo')).toHaveLength(3)
+    expect(latest.every((p) => p.period === '20261106' || p.store === 'hypermart')).toBe(true)
+  })
+})
+
+describe('scoreResponse', () => {
+  it('scores a clean response and flags banner-like duplicate names', () => {
+    const result = score('current-r1', BASELINE)
+    expect(result.jsonOk).toBe(true)
+    expect(result.rawCount).toBe(3)
+    expect(result.validCount).toBe(3)
+    expect(result.bannerLike).toBe(2)
+    expect(result.duplicateNames).toBe(2)
+    expect(result.rejects).toEqual({
+      price_missing: 0,
+      price_invalid: 0,
+      name_too_short: 0,
+      other: 0,
+    })
+    expect(result.items[1]!.flags).toContain('banner_like')
+  })
+
+  it('classifies missing, zero and short-name rejects without throwing', () => {
+    const text = JSON.stringify([
+      { name: 'No Price Item 300 g', unit: '300 g', price: null },
+      { name: 'Zero Price 500 g', unit: '500 g', price: 0 },
+      { name: 'X', unit: '1 g', price: 1000 },
+    ])
+    const result = score('current-r1', text)
+    expect(result.validCount).toBe(0)
+    expect(result.rejects.price_missing).toBe(1)
+    expect(result.rejects.price_invalid).toBe(1)
+    expect(result.rejects.name_too_short).toBe(1)
+    expect(result.items.find((i) => i.rawPrice === '0')!.flags).toContain('price_zero')
+  })
+
+  it('records invalid JSON as a scorable failure instead of crashing', () => {
+    const result = score('current-r1', 'I could not read this image.')
+    expect(result.jsonOk).toBe(false)
+    expect(result.rawCount).toBe(0)
+    expect(result.validCount).toBe(0)
+    expect(result.jsonError).toContain('No JSON array found')
+  })
+
+  it('flags a page-internal price outlier (digit-error smell)', () => {
+    const text = JSON.stringify([
+      { name: 'Oil A 1 L', unit: '1 L', price: 15000 },
+      { name: 'Oil B 1 L', unit: '1 L', price: 16000 },
+      { name: 'Oil C 1 L', unit: '1 L', price: 17000 },
+      { name: 'Oil D 1 L', unit: '1 L', price: 18000 },
+      { name: 'Oil E 1 L', unit: '1 L', price: 900000 },
+    ])
+    const result = score('current-r1', text)
+    expect(result.priceOutliers).toBe(1)
+  })
+
+  it('aggregates reject rate over the page set', () => {
+    const clean = score('current-r1', BASELINE)
+    const broken = score('current-r1', JSON.stringify([{ name: 'Zero Price 500 g', price: 0 }]))
+    const aggregate = aggregateVariant([clean, broken])
+    expect(aggregate.pages).toBe(2)
+    expect(aggregate.validItems).toBe(3)
+    expect(aggregate.rejects.price_invalid).toBe(1)
+    expect(aggregate.rejectRate).toBeCloseTo(1 / 4)
+  })
+})
+
+describe('compareScores', () => {
+  it('reports perfect agreement for identical runs', () => {
+    const agreement = compareScores([score('a', BASELINE)], [score('b', BASELINE)], {
+      left: 'a',
+      right: 'b',
+    })
+    expect(agreement.pages).toBe(1)
+    expect(agreement.matchedPairs).toBe(3)
+    expect(agreement.countDelta).toBe(0)
+    expect(agreement.nameJaccard).toBe(1)
+    expect(agreement.priceAgree).toBe(1)
+    expect(agreement.unitAgree).toBe(1)
+    expect(agreement.originalAgree).toBe(1)
+    expect(agreement.promoAgree).toBe(1)
+  })
+
+  it('quantifies a single price drift as a partial disagreement', () => {
+    const changed = JSON.stringify([
+      { name: 'Indomie Mi Goreng 85 g', unit: '85 g', price: 5300 },
+      { name: 'Frisian Flag 1+ All Variant', unit: '900 g', price: 42000 },
+      { name: 'Frisian Flag 1+ All Variant', unit: '900 g', price: 42000 },
+    ])
+    const agreement = compareScores([score('a', BASELINE)], [score('b', changed)], {
+      left: 'a',
+      right: 'b',
+    })
+    expect(agreement.priceAgree).toBeCloseTo(2 / 3)
+    expect(agreement.unitAgree).toBe(1)
+  })
+
+  it('counts a page missing from one side as a full count mismatch', () => {
+    const twoPages = [
+      score('a', BASELINE),
+      scoreResponse(
+        { store: 'yogya', period: '20261106', filename: 'page-02.jpg', variantId: 'a' },
+        BASELINE
+      ),
+    ]
+    const agreement = compareScores(twoPages, [twoPages[0]!], { left: 'a', right: 'b' })
+    expect(agreement.pages).toBe(2)
+    expect(agreement.countDelta).toBe(0.5)
+  })
+})
+
+describe('planMatrix', () => {
+  const base = pages(20, 'hypermart')
+
+  it('default matrix is 60 calls and shows every probe', () => {
+    const plan = planMatrix({
+      pages: base,
+      repeats: 2,
+      maxCalls: 60,
+      pinnedPages: 10,
+      candidatePages: 10,
+      candidateAvailable: true,
+      candidateSchema: false,
+    })
+    expect(plan.totalCalls).toBe(60)
+    expect(plan.variants.map((v) => `${v.id}=${v.pages.length}`)).toEqual([
+      'current-r1=20',
+      'current-r2=20',
+      'current-pinned=10',
+      'candidate=10',
+    ])
+    expect(plan.dropped).toEqual([])
+  })
+
+  it('trims the candidate probes first, then pinned, never repeats', () => {
+    const plan = planMatrix({
+      pages: base,
+      repeats: 2,
+      maxCalls: 45,
+      pinnedPages: 10,
+      candidatePages: 10,
+      candidateAvailable: true,
+      candidateSchema: false,
+    })
+    expect(plan.totalCalls).toBe(45)
+    expect(plan.variants.find((v) => v.id === 'candidate')?.pages ?? []).toHaveLength(5)
+    expect(plan.variants.find((v) => v.id === 'current-pinned')).toBeUndefined()
+    expect(plan.dropped.length).toBeGreaterThan(0)
+  })
+
+  it('refuses a budget that cannot cover the repeated baseline', () => {
+    expect(() =>
+      planMatrix({
+        pages: base,
+        repeats: 2,
+        maxCalls: 30,
+        pinnedPages: 10,
+        candidatePages: 10,
+        candidateAvailable: true,
+        candidateSchema: false,
+      })
+    ).toThrow(/cannot cover/)
+  })
+
+  it('skips the candidate variant when no candidate file is available', () => {
+    const plan = planMatrix({
+      pages: base,
+      repeats: 2,
+      maxCalls: 60,
+      pinnedPages: 10,
+      candidatePages: 10,
+      candidateAvailable: false,
+      candidateSchema: false,
+    })
+    expect(plan.variants.map((v) => v.id)).toEqual(['current-r1', 'current-r2', 'current-pinned'])
+  })
+})
+
+describe('report classification', () => {
+  it.each([
+    ['Embedding quota exhausted — failing before publish', 'embedding_quota'],
+    ['PublishRejected: Ingest endpoint rejected credentials (HTTP 401)', 'publish_auth'],
+    ['BrowserTierRequired: Incapsula challenge', 'browser_tier'],
+    ['Daily quota exhausted for gemini-3.8-flash', 'ocr_quota'],
+    ['ChainExhausted: all 5 chain rungs exhausted', 'ocr_chain_exhausted'],
+    ['something unknown', 'store_failure'],
+  ])('classifies %s as %s', (message, code) => {
+    expect(classifyFailure(message)?.code).toBe(code)
+    expect(classifyFailure(null)).toBeNull()
+  })
+
+  it('parses the rejection log histogram', () => {
+    const log = [
+      '2026-11-06T21:33:50.038Z\thypermart\tJAWA-10.jpg\tItem A\tprice_missing',
+      '2026-11-06T21:33:51.000Z\thypermart\tJAWA-10.jpg\tItem B\tprice_invalid: 0',
+      '2026-11-06T21:40:00.000Z\tyogya\tNAT-16.jpg\tItem C\tprice_missing',
+      '',
+    ].join('\n')
+    const summary = parseRejectedLog(log, { path: 'rejected-items.log' })
+    expect(summary.lines).toBe(3)
+    expect(summary.byStore).toEqual({ hypermart: 2, yogya: 1 })
+    expect(summary.byReason).toEqual({ price_missing: 2, price_invalid: 1 })
+    expect(summary.topPages[0]).toEqual({ page: 'hypermart/JAWA-10.jpg', count: 2 })
+  })
+
+  it('derives the proposed metrics block from status + log + catalog', () => {
+    const report = buildMetricsReport({
+      status: {
+        runStartedAt: '2026-11-07T04:30:32.373Z',
+        stage: 'done',
+        stores: {
+          hypermart: {
+            pagesFound: 8,
+            newImages: 8,
+            existingImages: 0,
+            skipped: 0,
+            itemsExtracted: 177,
+            itemsRejected: 75,
+            warnings: ['Hypermart campaign rendered 0 product cards — skipped'],
+            error: 'PublishRejected: Ingest endpoint rejected credentials (HTTP 401)',
+            provisionalMatches: 3,
+          },
+        },
+        match: {
+          exact: 1,
+          embedding: 0,
+          ai: 0,
+          solo: 1,
+          provisionalMatches: 3,
+          reviewItems: 0,
+          embeddingsDegraded: false,
+          verifierPairs: 0,
+          verifierCalls: 0,
+        },
+        publish: { mode: 'published', accepted: 177, skipped: 0 },
+      },
+      prompt: {
+        model: 'gemini-3.8-flash',
+        promptHash: 'sha256:test',
+        temperature: null,
+        topP: null,
+        seed: null,
+        responseSchema: false,
+        thinkingBudget: null,
+        retries: 2,
+      },
+      rejectedLogText: [
+        '2026-11-06T21:33:50.038Z\thypermart\tJAWA-10.jpg\tItem A\tprice_missing',
+        '2026-11-06T21:33:51.000Z\thypermart\tJAWA-10.jpg\tItem B\tprice_invalid: 0',
+      ].join('\n'),
+      rejectedLogPath: 'rejected-items.log',
+      catalog: {
+        entries: {
+          a: {
+            lastStoreSlug: 'hypermart',
+            name: 'A 500 g',
+            unit: null,
+            brand: null,
+            lastPrice: 1000,
+          },
+          b: {
+            lastStoreSlug: 'hypermart',
+            name: 'B 500 g',
+            unit: '500 g',
+            brand: 'B',
+            lastPrice: 3000,
+          },
+        },
+      },
+      now: new Date('2026-11-07T00:00:00.000Z'),
+    })
+    const store = report.stores[0]!
+    expect(store.pages).toEqual({ found: 8, failed: 1, empty: 1 })
+    expect(store.items.accepted).toBe(177)
+    expect(store.items.rejected).toBe(75)
+    expect(store.rejects).toEqual({
+      price_missing: 1,
+      price_invalid: 1,
+      name_too_short: 0,
+      other: 0,
+    })
+    expect(store.quality.source).toBe('catalog-last-sighting')
+    expect(store.quality.items).toBe(2)
+    expect(store.quality.unitMissing).toBe(1)
+    expect(store.quality.medianPrice).toBe(3000)
+    expect(store.failure?.code).toBe('publish_auth')
+    expect(report.run.match?.provisional).toBe(3)
+    expect(report.run.failure?.code).toBe('publish_auth')
+  })
+})
