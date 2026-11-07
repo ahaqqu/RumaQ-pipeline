@@ -2066,18 +2066,22 @@ export function runPipeline(
     // them here so whichever side deploys second stays compatible.
     const perStore = Object.fromEntries(
       Object.entries(status.stores).map(
-        ([slug, { brochuresUploaded: _brochuresUploaded, provisionalMatches, ...store }]) => {
-          // §6.2 / issue #463: provisional matches are visible data. The count
-          // now rides the report's own per-store field (the contract carries
-          // it additively-nullish); a store with no provisional hit has no
-          // count in status.json either, so the field is OMITTED rather than
-          // fabricated as 0, and a legacy report keeps validating.
-          const entry: RunReport['perStore'][string] =
-            provisionalMatches === undefined ? store : { ...store, provisionalMatches }
-          // The human sentence stays next to the machine count: it names WHY
-          // the number matters ("product(s) not yet canonical") and older
-          // monitors already render it, so dropping it would lose surface.
-          if (provisionalMatches !== undefined && provisionalMatches > 0) {
+        ([slug, { brochuresUploaded: _brochuresUploaded, provisionalMatches, ...store }]): [
+          string,
+          RunReport['perStore'][string],
+        ] => {
+          // §6.2 / issue #463: the count rides the report's own per-store field
+          // (the contract carries it additively-nullish), next to the human
+          // sentence naming WHY it matters — older monitors already render
+          // that line, so dropping it would lose surface. A store with no
+          // provisional hit has no count in status.json either, so the field
+          // is OMITTED rather than fabricated as 0, and a legacy report keeps
+          // validating. `store` is already a fresh rest-copy here, so the
+          // warning array lands on the copy — never on status.json (§357's
+          // rule, same reasoning).
+          if (provisionalMatches === undefined) return [slug, store]
+          const entry: RunReport['perStore'][string] = { ...store, provisionalMatches }
+          if (provisionalMatches > 0) {
             entry.warnings = [
               ...(entry.warnings ?? []),
               `${provisionalMatches} provisional canonical-index match(es) — ` +
