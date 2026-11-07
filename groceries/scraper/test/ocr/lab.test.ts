@@ -32,8 +32,8 @@ function score(variantId: string, text: string) {
 
 const BASELINE = JSON.stringify([
   { name: 'Indomie Mi Goreng 85 g', unit: '85 g', price: 3500 },
-  { name: 'Frisian Flag 1+ All Variant', unit: '900 g', price: 42000 },
-  { name: 'Frisian Flag 1+ All Variant', unit: '900 g', price: 42000 },
+  { name: 'Frisian Flag 1+ 900 g', unit: '900 g', price: 42000 },
+  { name: 'Frisian Flag 1+ 900 g', unit: '900 g', price: 42000 },
 ])
 
 describe('samplePages', () => {
@@ -82,12 +82,12 @@ describe('samplePages', () => {
 })
 
 describe('scoreResponse', () => {
-  it('scores a clean response and flags banner-like duplicate names', () => {
+  it('scores a clean response: no banner smell, duplicates counted', () => {
     const result = score('current-r1', BASELINE)
     expect(result.jsonOk).toBe(true)
     expect(result.rawCount).toBe(3)
     expect(result.validCount).toBe(3)
-    expect(result.bannerLike).toBe(2)
+    expect(result.bannerLike).toBe(0)
     expect(result.bannerLikeRejected).toBe(0)
     expect(result.priceTextMissing).toBe(3)
     expect(result.priceTextMismatch).toBe(0)
@@ -96,9 +96,31 @@ describe('scoreResponse', () => {
       price_missing: 0,
       price_invalid: 0,
       name_too_short: 0,
+      banner_like: 0,
       other: 0,
     })
-    expect(result.items[1]!.flags).toContain('banner_like')
+  })
+
+  it('rejects banner rows as banner_like and keeps a real promo-word product', () => {
+    // Issue #373 review item 3: the pipeline now rejects the banner shapes the
+    // lab used to count as "published smell" — and a genuine product whose name
+    // merely CONTAINS a promo word still publishes.
+    const text = JSON.stringify([
+      { name: 'All Variant 380g', unit: '380 g', price: 169900 },
+      { name: 'BELI 2 GRATIS 1', unit: null, price: null },
+      { name: 'Sabun Lifebuoy Diskon 20% 85g', unit: '85 g', price: 4500 },
+    ])
+    const result = score('current-r1', text)
+    expect(result.validCount).toBe(1)
+    expect(result.rejects.banner_like).toBe(2)
+    // The smell counter still sees the published row's promo word — smell is
+    // not rejection, which is exactly the distinction the 4.1% figure needs.
+    expect(result.bannerLike).toBe(1)
+    expect(result.bannerLikeRejected).toBe(2)
+    expect(result.items.find((item) => item.name === 'All Variant 380g')!.reason).toBe(
+      'banner_like'
+    )
+    expect(result.items.find((item) => item.name === 'BELI 2 GRATIS 1')!.reason).toBe('banner_like')
   })
 
   it('classifies missing, zero and short-name rejects without throwing', () => {
@@ -216,8 +238,8 @@ describe('compareScores', () => {
   it('quantifies a single price drift as a partial disagreement', () => {
     const changed = JSON.stringify([
       { name: 'Indomie Mi Goreng 85 g', unit: '85 g', price: 5300 },
-      { name: 'Frisian Flag 1+ All Variant', unit: '900 g', price: 42000 },
-      { name: 'Frisian Flag 1+ All Variant', unit: '900 g', price: 42000 },
+      { name: 'Frisian Flag 1+ 900 g', unit: '900 g', price: 42000 },
+      { name: 'Frisian Flag 1+ 900 g', unit: '900 g', price: 42000 },
     ])
     const agreement = compareScores([score('a', BASELINE)], [score('b', changed)], {
       left: 'a',
@@ -244,12 +266,12 @@ describe('compareScores', () => {
   it('excludes rejected pairs from field agreement so nulls cannot inflate it', () => {
     const left = JSON.stringify([
       { name: 'Indomie Mi Goreng 85 g', unit: '85 g', price: 3500 },
-      { name: 'Frisian Flag 1+ All Variant', unit: '900 g', price: 42000 },
+      { name: 'Frisian Flag 1+ 900 g', unit: '900 g', price: 42000 },
       { name: 'Zero Price 500 g', unit: '500 g', price: 0 },
     ])
     const right = JSON.stringify([
       { name: 'Indomie Mi Goreng 85 g', unit: '85 g', price: 5300 },
-      { name: 'Frisian Flag 1+ All Variant', unit: '900 g', price: 42000 },
+      { name: 'Frisian Flag 1+ 900 g', unit: '900 g', price: 42000 },
       { name: 'Zero Price 500 g', unit: '500 g', price: 0 },
     ])
     const agreement = compareScores([score('a', left)], [score('b', right)], {
@@ -473,6 +495,7 @@ describe('report classification', () => {
       price_missing: 1,
       price_invalid: 1,
       name_too_short: 0,
+      banner_like: 0,
       other: 0,
     })
     expect(store.quality.source).toBe('catalog-last-sighting')
@@ -568,6 +591,7 @@ describe('report classification', () => {
       price_missing: 0,
       price_invalid: 0,
       name_too_short: 0,
+      banner_like: 0,
       other: 0,
     })
 

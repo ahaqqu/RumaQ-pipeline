@@ -1,0 +1,283 @@
+// Status-only run monitoring block (docs/AI-PROMPT-REVIEW.md §5.3/§5.4 —
+// issue #373 review items 1 and 4). `status.json` is pipeline-private, so this
+// block is additive and needs NO RumaQ contract change; it is the shape the
+// later run-report contract extension should adopt (spec in the PR body).
+//
+// It answers, from one file, the questions the #367/#42 evidence had to
+// reconstruct from catalog.json + rejected-items.log + journald:
+//   - what generation config and prompt actually ran (`ai`);
+//   - per store: pages found/OCR'd/failed, items accepted/rejected with a FULL
+//     reason histogram (banner_like included; the reason vocabulary lives in
+//     ocr/parse.ts next to the validation that produces it), unit/brand/promo
+//     gaps, normalized duplicates and the median price;
+//   - audit health (sampled / failed / diffs) instead of silence;
+//   - the failure code, and the items-published-per-successful-run scalar.
+
+import { normalizeName } from '../match/normalize.js'
+import type { AuditHealth } from '../ocr/audit.js'
+import { OCR_PROMPT_HASH, OCR_PROMPT_ID } from '../ocr/gemini.js'
+import { deterministicConfig, RESPONSE_SCHEMA_USED } from '../ocr/generation.js'
+import { emptyRejectHistogram, type RejectHistogram, type ValidatedProduct } from '../ocr/parse.js'
+import type { ImageProducts } from '../publish/payload.js'
+
+// ---------------------------------------------------------------------------
+// Per-store quality
+// ---------------------------------------------------------------------------
+
+export interface StoreQuality {
+  /** Accepted items whose `unit` is null. */
+  unitMissing: number
+  /** Accepted items whose `brand` is null. */
+  brandMissing: number
+  /** Accepted items whose `promo` is null. */
+  promoMissing: number
+  /** Distinct normalized names carried by more than one accepted item. */
+  duplicateGroups: number
+  /** Accepted items sitting in one of those groups (the review's "22 entries"). */
+  duplicateEntries: number
+  /** Median of the accepted prices, integer IDR; null with no items. */
+  medianPrice: number | null
+}
+
+function median(values: readonly number[]): number | null {
+  if (values.length === 0) return null
+  const sorted = [...values].sort((a, b) => a - b)
+  const mid = Math.floor(sorted.length / 2)
+  // An even count averages the two middles; prices are integer IDR, so round
+  // to an integer rather than emit a half-rupiah the monitor would mis-format.
+  return sorted.length % 2 === 1 ? sorted[mid]! : Math.round((sorted[mid - 1]! + sorted[mid]!) / 2)
+}
+
+/**
+ * Quality counters over one store's publishable items, computed from the
+ * already-parsed products (zero extra calls — the review's "free at
+ * validation time"). Duplicates are keyed on `normalizeName`, so casing,
+ * whitespace, and punctuation cannot hide a repeat.
+ */
+export function storeQuality(products: readonly ValidatedProduct[]): StoreQuality {
+  let unitMissing = 0
+  let brandMissing = 0
+  let promoMissing = 0
+  const nameGroups = new Map<string, number>()
+  const prices: number[] = []
+  for (const product of products) {
+    if (product.unit === null) unitMissing += 1
+    if (product.brand === null) brandMissing += 1
+    if (product.promo === null) promoMissing += 1
+    const key = normalizeName(product.name)
+    nameGroups.set(key, (nameGroups.get(key) ?? 0) + 1)
+    prices.push(product.price)
+  }
+  let duplicateGroups = 0
+  let duplicateEntries = 0
+  for (const count of nameGroups.values()) {
+    if (count > 1) {
+      duplicateGroups += 1
+      duplicateEntries += count
+    }
+  }
+  return {
+    unitMissing,
+    brandMissing,
+    promoMissing,
+    duplicateGroups,
+    duplicateEntries,
+    medianPrice: median(prices),
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Generation / prompt identity (item 1)
+// ---------------------------------------------------------------------------
+
+/** One AI stage's effective generation config, as sent AND as recorded. */
+export interface AiStageConfig {
+  /** The configured chain head — per-store `modelsUsed` records what ran. */
+  model: string
+  chain: string[]
+  temperature: number
+  seed: number
+  /** Whether a structured-output schema was sent (false today). */
+  responseSchema: boolean
+  /** Extra attempts after the first (the quota-aware policy's `retries`). */
+  retries: number
+}
+
+export interface AiConfig {
+  ocr: AiStageConfig & { promptId: string; promptHash: string }
+  verifier: AiStageConfig
+}
+
+/**
+ * The run's AI config block. Built from the SAME `deterministicConfig()` the
+ * call sites pass to generateContent, so "what was sent" and "what was
+ * recorded" cannot drift; the prompt id/hash come from the text the OCR
+ * client actually sends.
+ */
+export function buildAiConfig(input: {
+  ocrChain: readonly string[]
+  verifierChain: readonly string[]
+  ocrRetries: number
+  verifierRetries: number
+}): AiConfig {
+  const generation = deterministicConfig()
+  return {
+    ocr: {
+      promptId: OCR_PROMPT_ID,
+      promptHash: OCR_PROMPT_HASH,
+      model: input.ocrChain[0]!,
+      chain: [...input.ocrChain],
+      temperature: generation.temperature,
+      seed: generation.seed,
+      responseSchema: RESPONSE_SCHEMA_USED,
+      retries: input.ocrRetries,
+    },
+    verifier: {
+      model: input.verifierChain[0]!,
+      chain: [...input.verifierChain],
+      temperature: generation.temperature,
+      seed: generation.seed,
+      responseSchema: RESPONSE_SCHEMA_USED,
+      retries: input.verifierRetries,
+    },
+  }
+}
+
+// ---------------------------------------------------------------------------
+// The monitoring block
+// ---------------------------------------------------------------------------
+
+export interface StoreMonitoring {
+  pages: { found: number; ocr: number; failed: number }
+  items: { extracted: number; accepted: number; rejected: number; rejectRate: number }
+  rejects: RejectHistogram
+  quality: StoreQuality
+  /** Items this run staged for publish from this store (fresh + replayed). */
+  publishable: number
+  audit: AuditHealth
+  /** The store's failure, when it had one (mirrors status.stores[slug].error). */
+  error?: string
+}
+
+export interface RunMonitoring {
+  ai: AiConfig
+  failure: { code: string | null; message: string } | null
+  audit: AuditHealth
+  publish: {
+    /** Items the ingest receipt accepted; null on a dry run / no receipt. */
+    accepted: number | null
+    /** Items the run staged for publish (fresh + replayed). */
+    staged: number
+    /**
+     * Items published per successful run — the health scalar that replaces
+     * provisional counts once fail-closed embedding lands: null when the run
+     * was not green (a failed night is not a successful run, and a fabricated
+     * 0 would read as a quiet-zero night in the trend).
+     */
+    perSuccess: number | null
+  }
+  stores: Record<string, StoreMonitoring>
+}
+
+/** The status-only counters a store entry carries into the monitoring block. */
+export interface MonitoringStoreInput {
+  pagesFound: number
+  newImages: number
+  /** Fresh pages whose OCR call raised (the store then failed). */
+  pagesFailed?: number
+  /** Fresh pages that actually reached an OCR call (absent on a legacy run). */
+  pagesOcr?: number
+  itemsExtracted: number
+  itemsRejected: number
+  /** The full reason histogram accumulated during validation. */
+  rejects?: RejectHistogram
+  /** Shadow-audit health accumulated during the store run. */
+  auditHealth?: AuditHealth
+  error?: string
+}
+
+export interface MonitoringInput {
+  ai: AiConfig
+  /** The run's exit code: 0 is the only "successful run" for perSuccess. */
+  exitCode: 0 | 1 | 2
+  stores: Record<string, MonitoringStoreInput>
+  /** The run's publishable batches — the source of the per-store quality. */
+  batches: readonly Pick<ImageProducts, 'storeSlug' | 'products'>[]
+  publish?: { accepted?: number }
+  failure?: { code?: string; message: string }
+}
+
+const ZERO_AUDIT: AuditHealth = { sampled: 0, failed: 0, diffs: 0 }
+
+function rejectRate(rejected: number, extracted: number): number {
+  if (extracted === 0) return 0
+  // 4 dp: enough to compare nights, short enough to diff in a JSON file.
+  return Math.round((rejected / extracted) * 10_000) / 10_000
+}
+
+/**
+ * Build the run's monitoring block. Pure from the status entries, the staged
+ * batches and the publish outcome — every store in scope appears, with zeroed
+ * counters when it did nothing, so a missing store is a bug and not an
+ * ambiguous "no data" (the #42 review could not tell the two apart).
+ */
+export function buildMonitoring(input: MonitoringInput): RunMonitoring {
+  const productsByStore = new Map<string, ValidatedProduct[]>()
+  for (const batch of input.batches) {
+    const products = productsByStore.get(batch.storeSlug)
+    if (products) products.push(...batch.products)
+    else productsByStore.set(batch.storeSlug, [...batch.products])
+  }
+  const stores: Record<string, StoreMonitoring> = {}
+  const auditTotals: AuditHealth = { ...ZERO_AUDIT }
+  for (const [slug, entry] of Object.entries(input.stores)) {
+    const products = productsByStore.get(slug) ?? []
+    const audit = entry.auditHealth ?? ZERO_AUDIT
+    auditTotals.sampled += audit.sampled
+    auditTotals.failed += audit.failed
+    auditTotals.diffs += audit.diffs
+    const extracted = entry.itemsExtracted + entry.itemsRejected
+    stores[slug] = {
+      pages: {
+        found: entry.pagesFound,
+        // Fresh pages that actually reached an OCR call (the counted
+        // attempts) — catalog stores have no pages to OCR, so this is 0 for
+        // them by construction. Falls back to the discovered count only for a
+        // status entry that predates the counter.
+        ocr: entry.pagesOcr ?? entry.newImages,
+        failed: entry.pagesFailed ?? 0,
+      },
+      items: {
+        extracted,
+        accepted: entry.itemsExtracted,
+        rejected: entry.itemsRejected,
+        rejectRate: rejectRate(entry.itemsRejected, extracted),
+      },
+      // A store that rejected nothing still carries the full zeroed histogram:
+      // presence is the "audit could see this store" signal, not the numbers.
+      rejects: entry.rejects ?? emptyRejectHistogram(),
+      quality: storeQuality(products),
+      publishable: products.length,
+      audit,
+      ...(entry.error === undefined ? {} : { error: entry.error }),
+    }
+  }
+  const accepted = input.publish?.accepted ?? null
+  return {
+    ai: input.ai,
+    failure: input.failure
+      ? { code: input.failure.code ?? null, message: input.failure.message }
+      : null,
+    audit: auditTotals,
+    publish: {
+      accepted,
+      // ONE definition of "staged": the per-store publishable counts summed,
+      // not a second accumulator walking the same batches — two counters over
+      // one fact can disagree, and a batch for a store outside `stores` would
+      // then be counted in the total but invisible in every row.
+      staged: Object.values(stores).reduce((total, store) => total + store.publishable, 0),
+      perSuccess: input.exitCode === 0 && accepted !== null ? accepted : null,
+    },
+    stores,
+  }
+}

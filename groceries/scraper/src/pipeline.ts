@@ -49,21 +49,38 @@ import {
   type OcrError,
 } from './ocr/gemini.js'
 import {
+  createAuditPlan,
   createShadowOcr,
-  diffOcrItems,
   newAuditAccumulator,
+  openStoreShare,
   parseAuditGate,
+  recordSample,
   resolveShadowModel,
   runShadowAudit,
-  shouldSamplePage,
   summarizeAudit,
+  summarizeAuditHealth,
+  takeSample,
+  type AuditHealth,
   type AuditPlan,
 } from './ocr/audit.js'
 import { classifyItems, storeTaxonomy, type ClassifyItem } from './categorize/classify.js'
 import { createJevClient, type JevClient } from './categorize/jev.js'
 import { loadCategoryCache } from './categorize/cache.js'
 import { TAXO_VERSION } from './categorize/taxonomy.js'
-import { validateProduct, type RawOcrItem, type ValidatedProduct } from './ocr/parse.js'
+import {
+  bumpReject,
+  emptyRejectHistogram,
+  validateProduct,
+  type RawOcrItem,
+  type RejectHistogram,
+  type ValidatedProduct,
+} from './ocr/parse.js'
+import {
+  buildAiConfig,
+  buildMonitoring,
+  type AiConfig,
+  type RunMonitoring,
+} from './status/monitoring.js'
 import {
   assertPayloadValid,
   buildPayload,
@@ -237,6 +254,23 @@ export interface PipelineStatus {
    * AND the run report (additive, like modelsUsed).
    */
   timing?: RunTiming
+  /**
+   * Issue #373 review item 1: the effective generation config of every AI
+   * stage (model + chain, temperature, seed, prompt id/hash, whether a
+   * response schema was sent, retries). Set once from the SAME builders the
+   * call sites pass to generateContent, so a run is reproducible on paper.
+   * status.json only — the strict run-report schema has no block for it
+   * (it is the RumaQ contract follow-up named in the PR body).
+   */
+  ai: AiConfig
+  /**
+   * Issue #373 review items 3 + 4: the monitoring block — per-store pages /
+   * items / full reject histogram / quality counters / audit health, the
+   * failure code, and the items-published-per-successful-run scalar.
+   * status.json only, additive, no contract change. Built on BOTH the success
+   * and failure paths just before the status file is written.
+   */
+  monitoring?: RunMonitoring
   stores: Record<
     string,
     {
@@ -246,6 +280,38 @@ export interface PipelineStatus {
       skipped: number
       itemsExtracted: number
       itemsRejected: number
+      /**
+       * Issue #373 review item 4: fresh pages whose OCR call raised. A page
+       * failure fails the whole store today (the error rides `error`), so this
+       * is 0 or 1 in practice — but it turns "the store died mid-OCR" into a
+       * page-health number instead of an inference from an items dip.
+       * status.json only — reportRun strips it (the contract has no field).
+       */
+      pagesFailed?: number
+      /**
+       * Issue #373 review item 4: fresh pages that actually reached an OCR
+       * call. `newImages` is the DISCOVERED fresh-page count, so on a store
+       * that dies mid-OCR (the first raised page ends the store) the two
+       * differ — reporting discovered pages as OCR'd would show a full bar on
+       * a failed night, the quiet-zero distortion this block exists to end.
+       * status.json only — reportRun strips it (the contract has no field).
+       */
+      pagesOcr?: number
+      /**
+       * Issue #373 review item 3/4: the FULL reject histogram, bucketed by
+       * stability (`price_invalid: 0` → `price_invalid`), accumulated during
+       * validation. The 10-row `rejectedItems` sample stays the report's copy;
+       * this is the count the monitor graphs. status.json only — reportRun
+       * strips it.
+       */
+      rejects?: RejectHistogram
+      /**
+       * Issue #373 review item 3: shadow-audit health for this store (samples
+       * attempted, failures, total diffs). Kept OUT of the contract-typed
+       * `audit` object above (a strict contract field cannot grow) and folded
+       * into the monitoring block. status.json only — reportRun strips it.
+       */
+      auditHealth?: AuditHealth
       /** Set when this store's run failed — the run still publishes the rest. */
       error?: string
       /**
@@ -532,6 +598,12 @@ function runBrochureFlow(input: BrochureFlowInput): Effect.Effect<ImageProducts[
   // The store's running audit state (issue #367), folded into entry.audit
   // after each sampled page so a later failure keeps what was measured.
   const auditAcc = newAuditAccumulator()
+  // Issue #373 review: claim this store's share of the run budget ONCE, before
+  // the page loop — the share is the floor of what no earlier store spent over
+  // the stores left, so the tail stores keep their slot instead of being
+  // starved by the run total. An off gate builds no shadow OCR and never
+  // touches the plan.
+  if (shadowOcr) openStoreShare(audit)
   let freshPageIndex = 0
 
   return Effect.gen(function* () {
@@ -569,7 +641,21 @@ function runBrochureFlow(input: BrochureFlowInput): Effect.Effect<ImageProducts[
         Effect.map((buffer) => new Uint8Array(buffer))
       )
       clock.start('ocr')
-      const rawItems = yield* ocr.ocrImage(bytes, image.contentType)
+      // An ATTEMPT is a page this run actually put through OCR — the count
+      // monitoring reports, so a failed page lands in `ocr` AND `failed`
+      // instead of inflating `ocr` with pages never attempted.
+      entry.pagesOcr = (entry.pagesOcr ?? 0) + 1
+      const rawItems = yield* ocr.ocrImage(bytes, image.contentType).pipe(
+        // Issue #373 review item 4: a page that raises is a page-health number.
+        // The error still fails the store (per-store isolation is unchanged),
+        // but monitoring now counts the failed page instead of inferring it
+        // from an itemsExtracted dip.
+        Effect.tapError(() =>
+          Effect.sync(() => {
+            entry.pagesFailed = (entry.pagesFailed ?? 0) + 1
+          })
+        )
+      )
       clock.stop('ocr')
       // Observability (issue #347): the rung that just succeeded is what this
       // store actually OCR'd with — recorded store-scoped and de-duplicated,
@@ -621,10 +707,15 @@ function runBrochureFlow(input: BrochureFlowInput): Effect.Effect<ImageProducts[
       )
       // Shadow-OCR audit (issue #367): only fresh pages ever reach this loop
       // (MD5-cached images are existingImages), so the gate here can never
-      // re-OCR a page that was already paid for. One one-shot shadow call —
-      // failures are swallowed inside runShadowAudit (sample skipped, store
-      // never fails) — and the diff lands in entry.audit as measurement only.
-      if (shadowOcr && shouldSamplePage(audit.gate, freshPageIndex)) {
+      // re-OCR a page that was already paid for. One shadow call with ONE
+      // transient retry — a failure is swallowed inside runShadowAudit (the
+      // store never fails) but is COUNTED in entry.auditHealth, and the diff
+      // lands in entry.audit as measurement only.
+      // Issue #373 review item 3: takeSample applies the RUN-level budget on
+      // top of the gate — this store's even share plus the run total — so the
+      // #367 Indomaret-36 pattern (one store, 36 samples, 36 failures) cannot
+      // repeat. A failed attempt spends its slot and is COUNTED (recordSample).
+      if (shadowOcr && takeSample(audit, freshPageIndex, auditAcc.attempts)) {
         // The shadow sample is an OCR model call — it counts as ocrMs (the
         // gate is measurement-only; off by default it never opens a span).
         clock.start('ocr')
@@ -636,10 +727,13 @@ function runBrochureFlow(input: BrochureFlowInput): Effect.Effect<ImageProducts[
           log
         )
         clock.stop('ocr')
-        if (shadowItems) {
-          diffOcrItems(products, shadowItems, image.filename, auditAcc)
-          entry.audit = summarizeAudit(auditAcc)
-        }
+        recordSample(auditAcc, { primary: products, shadowItems, imageFilename: image.filename })
+        // The contract object only exists once a sample produced items (as
+        // before); the health counters are written on EVERY attempt, so a
+        // failed sample is visible instead of "audit was off" — and a later
+        // store failure keeps whatever was measured.
+        if (shadowItems) entry.audit = summarizeAudit(auditAcc)
+        entry.auditHealth = summarizeAuditHealth(auditAcc)
       }
       freshPageIndex += 1
       imageProducts.push({
@@ -815,6 +909,10 @@ function appendValidatedBatch(
         }
       } else {
         entry.itemsRejected++
+        // Issue #373 review items 3 + 4: every reject lands in the FULL
+        // histogram (banner_like included) — the 10-row sample below stays the
+        // report's copy, the histogram is the monitor's count.
+        bumpReject((entry.rejects ??= emptyRejectHistogram()), rejectReason!)
         const name = raw.name ? String(raw.name) : undefined
         // Issue #362: the first 10 rejects ride the run report (same data the
         // log line below carries); the count increments for every reject
@@ -1635,10 +1733,6 @@ export function runPipeline(
       `[audit] RUMAQ_OCR_AUDIT='${auditEnv}' not recognized (off | all | sample:N) — audit stays off`
     )
   }
-  const audit: AuditPlan = {
-    gate: auditGate,
-    shadowModel: resolveShadowModel(ocrChain.chain, process.env.RUMAQ_OCR_AUDIT_MODEL),
-  }
   // Taxonomy (issue #373): unconditional since the 2026-11-07 owner directive
   // — every run classifies its items with Jev and publishes category +
   // taxoVersion (the owner accepted the per-run Jev cost). There is no gate
@@ -1663,11 +1757,43 @@ export function runPipeline(
       itemsRejected: 0,
     },
   }))
+  // Issue #373 review item 3: the run's shadow-audit budget. One plan per run,
+  // shared by every store (they run sequentially), so the cap is the run's and
+  // the share is even — the #367 audit spent 36 of its 42 lifetime samples in
+  // one Indomaret run and all 36 failed. Each store re-derives its share from
+  // what is LEFT when it starts (openStoreShare), so the last store keeps its
+  // slot instead of being starved. Off by default, unchanged.
+  const audit: AuditPlan = createAuditPlan({
+    gate: auditGate,
+    shadowModel: resolveShadowModel(ocrChain.chain, process.env.RUMAQ_OCR_AUDIT_MODEL),
+    maxSamples: config.audit.maxSamples,
+    storeCount: runs.length,
+  })
+  if (audit.gate.mode !== 'off') {
+    log(
+      `[audit] run budget: ${audit.maxSamples} sample(s) across ${runs.length} store(s) ` +
+        `(≥${audit.share}/store, re-derived per store), shadow model ${audit.shadowModel}`
+    )
+  }
   const status: PipelineStatus = {
     runStartedAt: scrapedAt,
     stage: 'scrape',
+    // Issue #373 review item 1: recorded from the same builders the calls use.
+    ai: buildAiConfig({
+      ocrChain: config.ocr.modelChain,
+      verifierChain: config.ocr.verifierModelChain,
+      ocrRetries: config.ocr.maxRetries,
+      verifierRetries: config.consolidation.verifierRetries,
+    }),
     stores: Object.fromEntries(runs.map(({ plugin, entry }) => [plugin.config.slug, entry])),
   }
+  /**
+   * Issue #373 review item 4: the run's publishable batches, hoisted so the
+   * monitoring block (built in reportRun on both the success and failure
+   * paths) can derive per-store quality, publishable counts and the staged
+   * total without a second walk over the items.
+   */
+  const allImageProducts: ImageProducts[] = []
 
   const program: Effect.Effect<PipelineStatus, StoreRunError | PublishFailure | PipelineFailure> =
     Effect.gen(function* () {
@@ -1682,7 +1808,7 @@ export function runPipeline(
       // Outbox replay: items OCR'd by a previous run that never published
       // (crash, exhausted retries) are re-included here so paid-for Gemini
       // work always reaches D1. The ingest upsert makes replay idempotent.
-      const allImageProducts: ImageProducts[] = []
+      // allImageProducts is hoisted above the program for the monitoring block.
       for (const { plugin } of runs) {
         const pending = yield* loadOutbox(options.stateDir, plugin.config.slug, log)
         if (pending.length > 0) {
@@ -2164,6 +2290,19 @@ export function runPipeline(
       runClock,
       finished.getTime() - Date.parse(status.runStartedAt)
     )
+    // Issue #373 review items 3 + 4: the monitoring block is finalized on BOTH
+    // paths (success and failure), from the same objects the status file will
+    // record. `ai` is the SAME reference as the top-level block — one
+    // assignment, so what status.json reports at the top level and inside the
+    // monitoring block cannot drift.
+    status.monitoring = buildMonitoring({
+      ai: status.ai,
+      exitCode,
+      stores: status.stores,
+      batches: allImageProducts,
+      ...(status.publish === undefined ? {} : { publish: status.publish }),
+      ...(status.failure === undefined ? {} : { failure: status.failure }),
+    })
     if (options.dryRun) return Effect.void
     const match = status.match
     // Issue #294: at most 200 review pairs ride the report — a degraded run
@@ -2184,10 +2323,22 @@ export function runPipeline(
     // them here so whichever side deploys second stays compatible.
     const perStore = Object.fromEntries(
       Object.entries(status.stores).map(
-        ([slug, { brochuresUploaded: _brochuresUploaded, provisionalMatches, ...store }]): [
-          string,
-          RunReport['perStore'][string],
-        ] => {
+        ([
+          slug,
+          {
+            brochuresUploaded: _brochuresUploaded,
+            provisionalMatches,
+            // Issue #373 review items 3 + 4: status.json-only counters. The
+            // strict report schema must never see them (the same reason
+            // brochuresUploaded is stripped here), so they are dropped from
+            // the report copy while the monitoring block keeps them.
+            pagesFailed: _pagesFailed,
+            pagesOcr: _pagesOcr,
+            rejects: _rejects,
+            auditHealth: _auditHealth,
+            ...store
+          },
+        ]): [string, RunReport['perStore'][string]] => {
           // §6.2 / issue #463: the count rides the report's own per-store field
           // (the contract carries it additively-nullish), next to the human
           // sentence naming WHY it matters — older monitors already render

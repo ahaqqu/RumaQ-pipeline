@@ -5,8 +5,11 @@
 // (issue #347); only a whole-dead chain surfaces, as `ChainExhaustedError`
 // riding per-store isolation.
 
+import { createHash } from 'node:crypto'
+
 import { Data, Effect } from 'effect'
 
+import { deterministicConfig, type GenerationConfig } from './generation.js'
 import type { RawOcrItem } from './parse.js'
 import { parseOcrJson } from './parse.js'
 import { lazyGeminiClient } from '../util/gemini.js'
@@ -54,6 +57,21 @@ const PROMPTS: Record<string, string> = {
   yogya: `Extract all product promotions from this Yogya supermarket brochure image.\n\n${PROMPT_BODY}`,
 }
 
+/**
+ * Prompt identity for the run's config fingerprint (docs/AI-PROMPT-REVIEW.md
+ * §5.3): a stable id for the shared, load-bearing prompt BODY plus its
+ * truncated SHA-256. The per-store intro sentence ("… Superindo supermarket
+ * brochure …") is structural, not load-bearing, so it is deliberately not
+ * part of the hash — one hash covers every OCR store's prompt version.
+ * The hash is computed from the text that is actually sent, so a prompt edit
+ * moves it without a second place to remember.
+ */
+export const OCR_PROMPT_ID = 'ocr-brochure-v1'
+export const OCR_PROMPT_HASH = `sha256:${createHash('sha256')
+  .update(PROMPT_BODY)
+  .digest('hex')
+  .slice(0, 16)}`
+
 export function getPrompt(storeSlug: string): string {
   const prompt = PROMPTS[storeSlug]
   // The prompt table and the store registry live in the same package — a
@@ -68,6 +86,13 @@ export interface GeminiClient {
     generateContent(args: {
       model: string
       contents: { parts: { text?: string; inlineData?: { mimeType: string; data: string } }[] }[]
+      /**
+       * The SDK's GenerateContentConfig slice this pipeline sets (issue #373
+       * review item 1): an explicit temperature/seed, never the provider's
+       * sampling defaults. Optional in the structural type so an injected
+       * test double can ignore it; every production call site passes it.
+       */
+      config?: GenerationConfig
     }): Promise<{ text?: string }>
   }
 }
@@ -149,6 +174,11 @@ export function createOcr(options: OcrOptions): Ocr {
                   contents: [
                     { parts: [{ text: prompt }, { inlineData: { mimeType, data: base64 } }] },
                   ],
+                  // Issue #373 review item 1: the ONE place the generation
+                  // parameters are decided. Same builder as the status.ai
+                  // record, so "what was sent" and "what was reported" are
+                  // the same values by construction.
+                  config: deterministicConfig(),
                 }),
               catch: (cause: unknown) =>
                 classifyQuotaError(cause) ??

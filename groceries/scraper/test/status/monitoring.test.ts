@@ -1,0 +1,317 @@
+// Status monitoring block tests (issue #373 review items 1 and 4): the
+// per-store histogram/quality counters, the audit health totals, the
+// published-per-success scalar, the failure code and the recorded AI config.
+// Everything here is pure — no pipeline, no network.
+
+import { describe, expect, it } from 'vite-plus/test'
+
+import {
+  emptyRejectHistogram,
+  reasonBucket,
+  validateProduct,
+  type ValidatedProduct,
+} from '../../src/ocr/parse.js'
+import {
+  DETERMINISTIC_SEED,
+  DETERMINISTIC_TEMPERATURE,
+  deterministicConfig,
+} from '../../src/ocr/generation.js'
+import { OCR_PROMPT_HASH, OCR_PROMPT_ID } from '../../src/ocr/gemini.js'
+import {
+  buildAiConfig,
+  buildMonitoring,
+  storeQuality,
+  type MonitoringStoreInput,
+} from '../../src/status/monitoring.js'
+
+function product(over: Record<string, unknown> = {}): ValidatedProduct {
+  const [validated] = validateProduct(
+    {
+      name: 'Teh Kotak 250ml',
+      brand: 'Ultrajaya',
+      unit: '250 ml',
+      price: 5000,
+      promo: ['MAX 1'],
+      ...over,
+    },
+    'page.jpg'
+  )
+  return validated!
+}
+
+function store(over: Partial<MonitoringStoreInput> = {}): MonitoringStoreInput {
+  return {
+    pagesFound: 2,
+    newImages: 2,
+    itemsExtracted: 1,
+    itemsRejected: 0,
+    ...over,
+  }
+}
+
+const AI = buildAiConfig({
+  ocrChain: ['gemini-3.8-flash', 'gemini-3.7-flash'],
+  verifierChain: ['gemini-3.8-flash'],
+  ocrRetries: 2,
+  verifierRetries: 3,
+})
+
+describe('reasonBucket (issue #373 review items 3 + 4)', () => {
+  it('buckets every known reason and folds the embedded value', () => {
+    expect(reasonBucket('name_too_short')).toBe('name_too_short')
+    expect(reasonBucket('price_missing')).toBe('price_missing')
+    expect(reasonBucket('banner_like')).toBe('banner_like')
+    expect(reasonBucket('price_invalid: 0')).toBe('price_invalid')
+    expect(reasonBucket('price_invalid: Rp abc')).toBe('price_invalid')
+  })
+
+  it('falls back to other rather than dropping an unknown reason', () => {
+    expect(reasonBucket('something_new')).toBe('other')
+    expect(reasonBucket('')).toBe('other')
+  })
+
+  it('starts a full histogram at zero, banner_like included', () => {
+    expect(emptyRejectHistogram()).toEqual({
+      name_too_short: 0,
+      price_missing: 0,
+      price_invalid: 0,
+      banner_like: 0,
+      other: 0,
+    })
+  })
+})
+
+describe('storeQuality (issue #373 review item 4)', () => {
+  it('counts unit/brand/promo gaps over the accepted items only', () => {
+    const quality = storeQuality([
+      product(),
+      product({ name: 'Sabun A 85g', brand: null }),
+      product({ name: 'Sabun B 85g', unit: null }),
+      product({ name: 'Sabun C 85g', promo: null }),
+    ])
+    expect(quality.unitMissing).toBe(1)
+    expect(quality.brandMissing).toBe(1)
+    expect(quality.promoMissing).toBe(1)
+  })
+
+  it('counts duplicates on the normalized name, not the raw string', () => {
+    const quality = storeQuality([
+      product({ name: 'Teh Kotak 250ml' }),
+      // Same name after normalizeName: casing, extra spaces and punctuation
+      // must not hide a repeat.
+      product({ name: 'TEH   KOTAK 250ML' }),
+      product({ name: 'Teh-Kotak, 250ml' }),
+      product({ name: 'Kopi Kapal Api 165g' }),
+    ])
+    // The first three normalize to one group; the fourth is unique.
+    expect(quality.duplicateGroups).toBe(1)
+    expect(quality.duplicateEntries).toBe(3)
+  })
+
+  it('reports the median of the item prices (integer IDR)', () => {
+    expect(storeQuality([product({ price: 3000 }), product({ price: 5000 })])).toMatchObject({
+      medianPrice: 4000,
+    })
+    expect(
+      storeQuality([product({ price: 3000 }), product({ price: 5000 }), product({ price: 9000 })])
+    ).toMatchObject({ medianPrice: 5000 })
+    expect(storeQuality([])).toMatchObject({ medianPrice: null })
+  })
+})
+
+describe('buildAiConfig (issue #373 review item 1)', () => {
+  it('records the same temperature/seed the call sites send', () => {
+    const config = deterministicConfig()
+    expect(AI.ocr.temperature).toBe(config.temperature)
+    expect(AI.ocr.seed).toBe(config.seed)
+    expect(AI.verifier.temperature).toBe(config.temperature)
+    expect(AI.verifier.seed).toBe(config.seed)
+    // The concrete values are part of the contract with the lab and the
+    // monitor: dropping either field must fail here.
+    expect(AI.ocr.temperature).toBe(DETERMINISTIC_TEMPERATURE)
+    expect(AI.ocr.seed).toBe(DETERMINISTIC_SEED)
+  })
+
+  it('records the prompt id/hash and the configured chain', () => {
+    expect(AI.ocr.promptId).toBe(OCR_PROMPT_ID)
+    expect(AI.ocr.promptHash).toBe(OCR_PROMPT_HASH)
+    expect(AI.ocr.model).toBe('gemini-3.8-flash')
+    expect(AI.ocr.chain).toEqual(['gemini-3.8-flash', 'gemini-3.7-flash'])
+    expect(AI.verifier.chain).toEqual(['gemini-3.8-flash'])
+  })
+
+  it('records that no response schema is used, and each stage’s retries', () => {
+    expect(AI.ocr.responseSchema).toBe(false)
+    expect(AI.verifier.responseSchema).toBe(false)
+    expect(AI.ocr.retries).toBe(2)
+    expect(AI.verifier.retries).toBe(3)
+  })
+})
+
+describe('buildMonitoring (issue #373 review items 3 + 4)', () => {
+  it('carries every store in scope with pages, items and the FULL histogram', () => {
+    const monitoring = buildMonitoring({
+      ai: AI,
+      exitCode: 0,
+      stores: {
+        superindo: store({
+          pagesFound: 18,
+          newImages: 18,
+          itemsExtracted: 3,
+          itemsRejected: 3,
+          rejects: { ...emptyRejectHistogram(), banner_like: 2, price_missing: 1 },
+        }),
+        yogya: store({
+          pagesFound: 40,
+          newImages: 12,
+          pagesFailed: 1,
+          itemsExtracted: 477,
+          itemsRejected: 125,
+          rejects: { ...emptyRejectHistogram(), price_missing: 124, name_too_short: 1 },
+        }),
+      },
+      batches: [
+        {
+          storeSlug: 'superindo',
+          products: [product(), product({ name: 'Sabun 85g' }), product({ name: 'Kopi 165g' })],
+        },
+        {
+          storeSlug: 'yogya',
+          products: [product({ name: 'Beras 5kg', price: 60000 })],
+        },
+      ],
+      publish: { accepted: 4 },
+    })
+
+    // Mutation guard: dropping a store from the histogram fails this.
+    expect(Object.keys(monitoring.stores)).toEqual(['superindo', 'yogya'])
+
+    expect(monitoring.stores['superindo']!.pages).toEqual({ found: 18, ocr: 18, failed: 0 })
+    expect(monitoring.stores['superindo']!.items).toEqual({
+      extracted: 6,
+      accepted: 3,
+      rejected: 3,
+      rejectRate: 0.5,
+    })
+    expect(monitoring.stores['superindo']!.rejects).toEqual({
+      name_too_short: 0,
+      price_missing: 1,
+      price_invalid: 0,
+      banner_like: 2,
+      other: 0,
+    })
+    expect(monitoring.stores['superindo']!.publishable).toBe(3)
+    // A store that rejected nothing still carries the full zeroed histogram —
+    // presence is the "the audit could see this store" signal.
+    expect(monitoring.stores['yogya']!.rejects.banner_like).toBe(0)
+    expect(monitoring.stores['yogya']!.pages.failed).toBe(1)
+    expect(monitoring.stores['yogya']!.quality.medianPrice).toBe(60000)
+  })
+
+  it('sums audit health across stores — 0/0/0 when the gate was off', () => {
+    const off = buildMonitoring({
+      ai: AI,
+      exitCode: 0,
+      stores: { superindo: store() },
+      batches: [{ storeSlug: 'superindo', products: [product()] }],
+      publish: { accepted: 1 },
+    })
+    expect(off.audit).toEqual({ sampled: 0, failed: 0, diffs: 0 })
+
+    const on = buildMonitoring({
+      ai: AI,
+      exitCode: 0,
+      stores: {
+        superindo: store({ auditHealth: { sampled: 3, failed: 0, diffs: 2 } }),
+        yogya: store({ auditHealth: { sampled: 3, failed: 3, diffs: 0 } }),
+      },
+      batches: [{ storeSlug: 'superindo', products: [product()] }],
+      publish: { accepted: 1 },
+    })
+    expect(on.audit).toEqual({ sampled: 6, failed: 3, diffs: 2 })
+    expect(on.stores['yogya']!.audit).toEqual({ sampled: 3, failed: 3, diffs: 0 })
+  })
+
+  it('counts replayed batches as staged and publishable without inventing extraction', () => {
+    const monitoring = buildMonitoring({
+      ai: AI,
+      exitCode: 0,
+      stores: {
+        superindo: store({ pagesFound: 0, newImages: 0, itemsExtracted: 0, itemsRejected: 0 }),
+      },
+      // An outbox replay: items from a previous run, none extracted tonight.
+      batches: [{ storeSlug: 'superindo', products: [product(), product({ name: 'Kopi 165g' })] }],
+      publish: { accepted: 2 },
+    })
+    const entry = monitoring.stores['superindo']!
+    expect(entry.items.extracted).toBe(0)
+    expect(entry.publishable).toBe(2)
+    expect(monitoring.publish.staged).toBe(2)
+    expect(monitoring.publish.perSuccess).toBe(2)
+  })
+
+  it('records the failure code and refuses a perSuccess for a failed run', () => {
+    const failed = buildMonitoring({
+      ai: AI,
+      exitCode: 2,
+      stores: { superindo: store({ error: 'embedding_quota: quota exhausted' }) },
+      batches: [],
+      failure: { code: 'embedding_quota', message: 'embedding_quota: quota exhausted' },
+    })
+    expect(failed.failure).toEqual({
+      code: 'embedding_quota',
+      message: 'embedding_quota: quota exhausted',
+    })
+    expect(failed.stores['superindo']!.error).toBe('embedding_quota: quota exhausted')
+    // A failed night is not a successful run: the trend scalar stays null
+    // rather than reporting a fabricated 0 (the quiet-zero trap).
+    expect(failed.publish.accepted).toBeNull()
+    expect(failed.publish.perSuccess).toBeNull()
+
+    const success = buildMonitoring({
+      ai: AI,
+      exitCode: 0,
+      stores: { superindo: store() },
+      batches: [{ storeSlug: 'superindo', products: [product()] }],
+      publish: { accepted: 1 },
+    })
+    expect(success.failure).toBeNull()
+    expect(success.publish.perSuccess).toBe(1)
+  })
+
+  it('reports OCR ATTEMPTS, not discovered fresh pages, when a store dies mid-run', () => {
+    // Issue #373 review item 4: `newImages` is what the novelty gate found;
+    // `pagesOcr` is what actually reached a vision call. A store that dies on
+    // page 2 of 6 must not chart as six OCR'd pages.
+    const monitoring = buildMonitoring({
+      ai: AI,
+      exitCode: 1,
+      stores: {
+        superindo: store({
+          pagesFound: 9,
+          newImages: 6,
+          pagesOcr: 2,
+          pagesFailed: 1,
+          itemsExtracted: 0,
+          itemsRejected: 0,
+          error: 'ocr exploded',
+        }),
+      },
+      batches: [],
+    })
+    expect(monitoring.stores['superindo']!.pages).toEqual({ found: 9, ocr: 2, failed: 1 })
+  })
+
+  it('a catalog store has no OCR pages but still reports found pages and quality', () => {
+    const monitoring = buildMonitoring({
+      ai: AI,
+      exitCode: 0,
+      stores: {
+        astro: store({ pagesFound: 10, newImages: 0, itemsExtracted: 2, itemsRejected: 0 }),
+      },
+      batches: [{ storeSlug: 'astro', products: [product(), product({ name: 'Kopi 165g' })] }],
+      publish: { accepted: 2 },
+    })
+    expect(monitoring.stores['astro']!.pages).toEqual({ found: 10, ocr: 0, failed: 0 })
+  })
+})

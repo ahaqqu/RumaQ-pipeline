@@ -113,9 +113,224 @@ export function normalizePromo(promo: unknown): string[] | null {
 
 export type ValidatedProduct = OcrItem & { imageSource: string }
 
+// ---------------------------------------------------------------------------
+// Reject reasons (issue #373 review item 4)
+// ---------------------------------------------------------------------------
+
+/**
+ * The known `validateProduct` reject reasons. `banner_like` is its own bucket
+ * (issue #373 review item 3): it is an identity defect and must never hide
+ * inside `price_missing` again. The monitoring block, the run report's
+ * histogram and the OCR lab all read this ONE list, so a new reason cannot be
+ * counted in one place and forgotten in another.
+ */
+export const REJECT_REASONS = [
+  'name_too_short',
+  'price_missing',
+  'price_invalid',
+  'banner_like',
+] as const
+
+export type RejectReason = (typeof REJECT_REASONS)[number] | 'other'
+
+/** Every known reason at 0, plus `other` — a monitor graphs the full set. */
+export type RejectHistogram = Record<RejectReason, number>
+
+export function emptyRejectHistogram(): RejectHistogram {
+  return { name_too_short: 0, price_missing: 0, price_invalid: 0, banner_like: 0, other: 0 }
+}
+
+/**
+ * The stable bucket of a reject reason. Validation returns
+ * `price_invalid: <raw value>` for some reasons (the offending value is useful
+ * in the log, useless as a histogram key), so the bucket is the text before
+ * the first colon; anything unrecognised lands in `other` rather than
+ * vanishing — the histogram must always sum to the reject count.
+ */
+export function reasonBucket(reason: string): RejectReason {
+  const bucket = (reason.split(':', 1)[0] ?? '').trim()
+  return (REJECT_REASONS as readonly string[]).includes(bucket) ? (bucket as RejectReason) : 'other'
+}
+
+export function bumpReject(histogram: RejectHistogram, reason: string): void {
+  histogram[reasonBucket(reason)] += 1
+}
+
+// ---------------------------------------------------------------------------
+// Banner guard (issue #373 review, item 3)
+// ---------------------------------------------------------------------------
+//
+// The extraction prompt has no rule that a section header / multi-variant
+// banner / multi-buy tile is NOT a product, so the model emits them as items:
+// 41 of 1,004 published OCR rows (4.1%) matched a banner-name smell and one
+// PediaSure banner became three catalog products at one price. Prompt text is
+// frozen until the manual live lab (I2) clears a change, so the guard lives in
+// validation: a banner row is REJECTED (`banner_like`, counted) instead of
+// publishing a fake identity.
+//
+// Conservative by construction — each rule needs an unambiguous marker, and a
+// real product name that merely CONTAINS a promo word still passes:
+//   - a variant/selection marker ("All Variant", "selected item") — a banner,
+//     never a product name, wherever it appears;
+//   - a tile whose ENTIRE text is a promo instruction ("beli 2 gratis 1",
+//     "diskon 20%", "gratis 1 pcs") AND that shows no Rupiah price — the
+//     no-price qualifier is what keeps a genuine product whose name happens to
+//     carry a promo word out of the rule;
+//   - a repeated variant list: ≥3 comma-separated alternates of ≤2 words each
+//     ("PediSure Coklat, Madu, Vanilla 380gr"). Two-part names (a grade or a
+//     pack count plus the product) stay eligible.
+
+/** A variant/selection BANNER marker: present ⇒ the row is not a product. */
+const ALL_VARIANTS = /\ball\s+variants?\b/i
+const SELECTED_ITEM = /\bselected\s+items?\b/i
+
+/**
+ * A whole name that is nothing but a promo instruction. Anchored at both ends
+ * and matched against the punctuation-stripped, lower-cased name, so
+ * "Diskon 20% Sabun Lifebuoy" (a product name carrying a promo word) can
+ * never match — only the bare tile does.
+ */
+const PURE_PROMO_TILES: readonly RegExp[] = [
+  // "beli 2", "beli 2 gratis 1", "buy 1 get 1"
+  /^(beli|buy)\s*\d+\s*(gratis|get|free)?\s*\d*$/i,
+  // "diskon 20%", "potongan 50%"
+  /^(diskon|discount|potongan)\s*\d{1,2}\s*%$/i,
+  // "20%", "20% off"
+  /^\d{1,2}\s*%\s*(off|discount|diskon)?$/i,
+  // "gratis", "gratis 1", "gratis 1 pcs"
+  /^(gratis|free)\s*\d*\s*(pcs?|pc|items?|unit|buah)?$/i,
+]
+
+/** A repeated variant list: at least this many comma-separated alternates. */
+const VARIANT_LIST_MIN_PARTS = 3
+/** …and each alternate is at most this many words ("Coklat", "Vanilla 380gr"). */
+const VARIANT_PART_MAX_WORDS = 2
+
+/**
+ * Size and pack words: a part made only of these ("20 g", "3 pcs") is a
+ * size/pack note, not a variant alternate — which is what keeps "Beras Pandan
+ * Wangi, Premium, 5 kg" and "Beng Beng, 20 g, 10 pcs" out of the banner rule.
+ */
+const SIZE_UNITS = [
+  'gram',
+  'liter',
+  'bungkus',
+  'sachet',
+  'kaleng',
+  'botol',
+  'pack',
+  'pcs',
+  'gr',
+  'kg',
+  'ml',
+  'lt',
+  'pc',
+  'pck',
+  'pch',
+  'bks',
+  'box',
+  'tub',
+  'bag',
+  'set',
+  'unit',
+  'buah',
+  'g',
+  'l',
+].sort((a, b) => b.length - a.length)
+
+/** Tokens that carry no product identity: the size units above plus filler. */
+const NON_IDENTITY_TOKENS = new Set([...SIZE_UNITS, 'dan', 'the'])
+
+/**
+ * A size/pack token welded to its number ("380gr", "1kg", "250ml", "10x20g") —
+ * the no-space twin of a SIZE_UNITS token. It carries no identity the way
+ * "Vanilla 380gr" still carries "vanilla", so a part whose ONLY word is a size
+ * is a pack note in either spelling — without this, a real product named
+ * `Chitato, Sapi Panggang, 68g` read as three "variant alternates" and was
+ * dropped, while the same product with `68 g` published.
+ */
+const WELDED_SIZE = new RegExp(
+  `^\\d+(?:[.,]\\d+)?(?:x\\d+(?:[.,]\\d+)?)?(?:${SIZE_UNITS.join('|')})$`
+)
+
+/**
+ * The name with banner typography (asterisks, bullets, leading dashes) and
+ * repeated whitespace removed — what the anchored tile patterns match against.
+ */
+function tileText(name: string): string {
+  return name
+    .replace(/[*•·]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .replace(/^[\s\-–—:]+/, '')
+    .replace(/[\s\-–—:]+$/, '')
+    .toLowerCase()
+}
+
+/**
+ * True when the tile shows an actual Rupiah price. A missing/blank price and
+ * the model's literal `0` (its only way to fill a field the prompt says is an
+ * integer on a tile that has no price) both count as "no price" — which is
+ * what makes a bare promo tile a banner rather than a price defect.
+ */
+function hasRupiahPrice(price: number | string | null | undefined): boolean {
+  if (price === null || price === undefined || String(price).trim() === '') return false
+  const value = parseIdrValue(price)
+  return value !== null && value > 0
+}
+
+/** True when the part carries at least one word that names something. */
+function hasIdentityWord(part: string): boolean {
+  return part
+    .toLowerCase()
+    .split(/[^a-z0-9%+]+/)
+    .some(
+      (token) =>
+        token.length >= 3 &&
+        /[a-z]/.test(token) &&
+        !NON_IDENTITY_TOKENS.has(token) &&
+        !WELDED_SIZE.test(token)
+    )
+}
+
+/**
+ * A repeated variant list: ≥3 comma/semicolon-separated alternates, each at
+ * most two words and each carrying an identity word. "PediSure Coklat, Madu,
+ * Vanilla 380gr" is one banner listing three variants, not three products;
+ * "Bango Kecap Manis Pouch 520ml, 2 pcs" (two parts) and "Beras Pandan Wangi,
+ * Premium, 5 kg" (a pack note, no identity word in the last part) stay
+ * eligible — the rule rejects only a list that is unambiguously alternate
+ * variants.
+ */
+function isRepeatedVariantList(name: string): boolean {
+  const parts = name
+    .split(/[,;]/)
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0)
+  if (parts.length < VARIANT_LIST_MIN_PARTS) return false
+  return parts.every(
+    (part) => part.split(/\s+/).length <= VARIANT_PART_MAX_WORDS && hasIdentityWord(part)
+  )
+}
+
+/**
+ * The `banner_like` guard (issue #373 review item 3). Rejects only the
+ * unambiguous banner/multi-buy/tile shapes above; a real product name that
+ * merely contains a promo word ("Sabun Lifebuoy Diskon 20% 85g") does not
+ * match any rule and still validates.
+ */
+export function isBannerLike(raw: RawOcrItem): boolean {
+  const name = String(raw.name ?? '').trim()
+  if (name.length === 0) return false
+  if (ALL_VARIANTS.test(name) || SELECTED_ITEM.test(name)) return true
+  if (!hasRupiahPrice(raw.price) && PURE_PROMO_TILES.some((re) => re.test(tileText(name)))) {
+    return true
+  }
+  return isRepeatedVariantList(name)
+}
+
 /**
  * Validate one raw OCR item. Returns [null, reason] when the item must be
- * rejected (short name, missing price, unusable price).
+ * rejected (short name, banner row, missing price, unusable price).
  */
 export function validateProduct(
   raw: RawOcrItem,
@@ -123,6 +338,13 @@ export function validateProduct(
 ): [ValidatedProduct, null] | [null, string] {
   const name = String(raw.name ?? '').trim()
   if (name.length < 3) return [null, 'name_too_short']
+
+  // Issue #373 review item 3: the banner guard runs BEFORE the price checks.
+  // A banner row is an IDENTITY defect, not a price defect — reporting the 34
+  // banner names that happened to carry no price as `price_missing` (and the
+  // 7 with `diskon 20%` tiles as `price_invalid`) hid the real cause and let
+  // the 41 price-bearing banner rows publish.
+  if (isBannerLike(raw)) return [null, 'banner_like']
 
   // Issue #365: an absent price (null/undefined/blank — the no-price lineup
   // entries some sources carry) is expected and benign, not a misread, so it

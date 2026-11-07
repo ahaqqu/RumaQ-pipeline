@@ -45,8 +45,9 @@ export function parseAuditGate(raw: string | undefined): AuditGate {
 
 /**
  * Whether the fresh page at `freshPageIndex` (0-based, per store run) gets a
- * shadow call. Deterministic positional sampling (first page, then every
- * Nth) so a run is reproducible and testable without a clock.
+ * shadow call under the GATE alone. Deterministic positional sampling (first
+ * page, then every Nth) so a run is reproducible and testable without a
+ * clock. The run-level budget is applied by `takeSample` on top of this.
  */
 export function shouldSamplePage(gate: AuditGate, freshPageIndex: number): boolean {
   if (gate.mode === 'off') return false
@@ -65,10 +66,102 @@ export function resolveShadowModel(
   return override?.trim() || ocrChain[1] || ocrChain[0]!
 }
 
-/** What processStore needs to run the audit for one store. */
+/**
+ * The run-level audit budget (issue #373 review item 3). The #367 audit could
+ * spend every sample in one store — 36 of its 42 lifetime samples were
+ * Indomaret pages from a single run, and all 36 failed (503 storm), producing
+ * zero measurement. The cap is therefore the RUN's, shared evenly across the
+ * stores in scope, not a per-store allowance: an all-mode night cannot burn
+ * the whole night's audit on the first store's page list.
+ */
 export interface AuditPlan {
   gate: AuditGate
   shadowModel: string
+  /** Run-level cap on shadow samples, all stores together (≥ 1). */
+  maxSamples: number
+  /** Stores in scope — the divisor for the share re-derived per store. */
+  storeCount: number
+  /**
+   * The running store's allowance, re-derived by `openStoreShare` from what is
+   * LEFT and how many stores are left, and seeded at creation with the even
+   * floor so a caller that never opens a share cannot exceed it either.
+   */
+  share: number
+  /** Stores that have opened their share so far (they run sequentially). */
+  storesStarted: number
+  /** Samples already spent this run — mutated by takeSample. */
+  consumed: number
+}
+
+export function createAuditPlan(input: {
+  gate: AuditGate
+  shadowModel: string
+  maxSamples: number
+  storeCount: number
+}): AuditPlan {
+  const maxSamples = Math.max(1, Math.trunc(input.maxSamples))
+  const storeCount = Math.max(1, input.storeCount)
+  return {
+    gate: input.gate,
+    shadowModel: input.shadowModel,
+    maxSamples,
+    storeCount,
+    // Floor, not ceil: ceil shares sum ABOVE the cap (12 samples over 9
+    // stores → ceil 2 each = 18), so the tail stores were starved by the
+    // run total instead of measured (issue #373 review: the "spread evenly"
+    // promise only held when maxSamples divided storeCount exactly).
+    share: evenShare(maxSamples, storeCount),
+    storesStarted: 0,
+    consumed: 0,
+  }
+}
+
+/**
+ * The even floor of one store's share, never 0: a cap smaller than the store
+ * count still gives every store one chance, and `takeSample`'s run-total check
+ * is what keeps the sum bounded.
+ */
+function evenShare(remaining: number, storesLeft: number): number {
+  return Math.max(1, Math.floor(remaining / Math.max(1, storesLeft)))
+}
+
+/**
+ * Claim the running store's fair share of what is left, and make it the plan's
+ * current share. Called ONCE per store flow when its sampling site comes up
+ * (stores run sequentially, so the plan's single `share` slot is the current
+ * store's — the same reasoning as `consumed`).
+ *
+ * Re-deriving from the remaining budget is what makes "spread evenly" true for
+ * every store count: a store's share is the floor of what no earlier store
+ * spent, so the tail stores keep their slot instead of being starved by the
+ * run total (12 samples over 9 stores: 1,1,1,1,1,1,2,2,2 — every store sampled,
+ * still 12 spent).
+ */
+export function openStoreShare(plan: AuditPlan): number {
+  plan.storesStarted += 1
+  const storesLeft = Math.max(1, plan.storeCount - plan.storesStarted + 1)
+  plan.share = evenShare(plan.maxSamples - plan.consumed, storesLeft)
+  return plan.share
+}
+
+/**
+ * Decide whether the fresh page at `freshPageIndex` gets a shadow call, and
+ * spend the budget when it does: the gate's positional rule AND this store's
+ * share AND the run total. `sampledThisStore` counts ATTEMPTS (a failed
+ * sample spends a slot — it cost a call, and the #367 failure storm must not
+ * look free). Mutation is deliberate: the plan is the run's one shared
+ * counter, and stores run sequentially.
+ */
+export function takeSample(
+  plan: AuditPlan,
+  freshPageIndex: number,
+  sampledThisStore: number
+): boolean {
+  if (!shouldSamplePage(plan.gate, freshPageIndex)) return false
+  if (sampledThisStore >= plan.share) return false
+  if (plan.consumed >= plan.maxSamples) return false
+  plan.consumed += 1
+  return true
 }
 
 // ---------------------------------------------------------------------------
@@ -84,16 +177,20 @@ export interface ShadowOcrOptions {
 }
 
 /**
- * The shadow OCR is a one-shot by construction: a pinned single model string
- * (never a ModelChainState — no rung can advance) and zero retries (no
- * aggressive ladder). It reuses createOcr's machinery so the prompt, client
- * resolution, and error typing have exactly one definition (issue #367).
+ * The shadow OCR is a one-shot per PAGE with ONE transient retry (issue #373
+ * review item 3): a pinned single model string (never a ModelChainState — no
+ * rung can advance) and `retries: 1`, so a 503/timeout gets a second chance
+ * instead of silently losing the sample — the #367 audit lost 42 of 42
+ * samples to transient failures with zero retries. Hard quota and model-gone
+ * errors still fail fast inside withQuotaPolicy, and runShadowAudit swallows
+ * whatever escapes. It reuses createOcr's machinery so the prompt, client
+ * resolution, and error typing have exactly one definition.
  */
 export function createShadowOcr(options: ShadowOcrOptions): Ocr {
   return createOcr({
     model: options.model,
     storeSlug: options.storeSlug,
-    retries: 0,
+    retries: 1,
     client: options.client,
     sleep: options.sleep,
     log: options.log,
@@ -132,9 +229,29 @@ export function runShadowAudit(
 /** Fallback name-match floor (issue #367): token Jaccard ≥ 0.6. */
 export const NAME_MATCH_JACCARD_MIN = 0.6
 
+/**
+ * The audit's status.json health surface (issue #373 review item 3): the
+ * counts the #367 audit swallowed. `sampled` is every shadow ATTEMPT (a failed
+ * call is a sample spent — 42 samples / 42 failures must read as 42/42, never
+ * as "no data"), `failed` the attempts that returned no items, and `diffs` the
+ * TOTAL field disagreements observed (the report's `disagreements` array is
+ * capped at the contract limit, so it cannot be used as the count).
+ */
+export interface AuditHealth {
+  sampled: number
+  failed: number
+  diffs: number
+}
+
 /** Per-store running audit state across one run's sampled pages. */
 export interface AuditAccumulator {
   sampledPages: number
+  /** Shadow ATTEMPTS on this store (successful or failed) — AuditHealth.sampled. */
+  attempts: number
+  /** Attempts whose shadow call failed after its retry — AuditHealth.failed. */
+  failedSamples: number
+  /** TOTAL disagreements observed, capped array notwithstanding — AuditHealth.diffs. */
+  diffs: number
   /** Primary items seen on sampled pages — the name denominator. */
   primaryItems: number
   /** Primary items that matched a shadow item — name agreement. */
@@ -150,6 +267,9 @@ export interface AuditAccumulator {
 export function newAuditAccumulator(): AuditAccumulator {
   return {
     sampledPages: 0,
+    attempts: 0,
+    failedSamples: 0,
+    diffs: 0,
     primaryItems: 0,
     nameAgree: 0,
     matchedPairs: 0,
@@ -256,61 +376,61 @@ export function diffOcrItems(
   for (let i = 0; i < primary.length; i++) {
     const j = partner.get(i)
     if (j === undefined) {
-      acc.disagreements.push(
-        truncate({
-          imageFilename,
-          field: 'name',
-          primary: primary[i]!.name,
-          shadow: '(no match)',
-        })
-      )
+      recordDisagreement(acc, {
+        imageFilename,
+        field: 'name',
+        primary: primary[i]!.name,
+        shadow: '(no match)',
+      })
       continue
     }
     acc.matchedPairs += 1
     acc.nameAgree += 1
     const s = shadow[j]!
     if (primary[i]!.price !== s.price) {
-      acc.disagreements.push(
-        truncate({
-          imageFilename,
-          field: 'price',
-          primary: String(primary[i]!.price),
-          shadow: renderValue(s.price),
-        })
-      )
+      recordDisagreement(acc, {
+        imageFilename,
+        field: 'price',
+        primary: String(primary[i]!.price),
+        shadow: renderValue(s.price),
+      })
     } else {
       acc.priceAgree += 1
     }
     if (primary[i]!.originalPrice !== s.originalPrice) {
-      acc.disagreements.push(
-        truncate({
-          imageFilename,
-          field: 'originalPrice',
-          primary: renderValue(primary[i]!.originalPrice),
-          shadow: renderValue(s.originalPrice),
-        })
-      )
+      recordDisagreement(acc, {
+        imageFilename,
+        field: 'originalPrice',
+        primary: renderValue(primary[i]!.originalPrice),
+        shadow: renderValue(s.originalPrice),
+      })
     } else {
       acc.originalAgree += 1
     }
     if ((primary[i]!.promo !== null) !== (s.promo !== null)) {
-      acc.disagreements.push(
-        truncate({
-          imageFilename,
-          field: 'promo',
-          primary: renderPromo(primary[i]!.promo),
-          shadow: renderPromo(s.promo),
-        })
-      )
+      recordDisagreement(acc, {
+        imageFilename,
+        field: 'promo',
+        primary: renderPromo(primary[i]!.promo),
+        shadow: renderPromo(s.promo),
+      })
     } else {
       acc.promoAgree += 1
     }
   }
-  // The contract caps the report copy (maxItems) — keep the accumulator
-  // bounded so a catastrophic page can only crowd out later ones, never
-  // blow the schema.
-  if (acc.disagreements.length > AUDIT_DISAGREEMENTS_LIMIT) {
-    acc.disagreements.length = AUDIT_DISAGREEMENTS_LIMIT
+}
+
+/**
+ * Record one disagreement (issue #373 review item 3). The TOTAL counter
+ * always moves — that is the health block's `diffs`, which must not be
+ * truncated by the contract's array cap — while the report-bound array stops
+ * at AUDIT_DISAGREEMENTS_LIMIT so a catastrophic page can only crowd out
+ * later ones, never blow the schema.
+ */
+function recordDisagreement(acc: AuditAccumulator, disagreement: AuditDisagreement): void {
+  acc.diffs += 1
+  if (acc.disagreements.length < AUDIT_DISAGREEMENTS_LIMIT) {
+    acc.disagreements.push(truncate(disagreement))
   }
 }
 
@@ -330,4 +450,36 @@ export function summarizeAudit(acc: AuditAccumulator): RunAudit {
     promoAgreePct: pct(acc.promoAgree, acc.matchedPairs),
     disagreements: acc.disagreements.slice(0, AUDIT_DISAGREEMENTS_LIMIT),
   }
+}
+
+/**
+ * Fold the accumulator into the status.json health surface (issue #373 review
+ * item 3): samples attempted, failures, and the total disagreement count. This
+ * is the line that makes "42 sampled / 42 failed / 0 diffs" visible instead of
+ * indistinguishable from "audit off" (the #367 report simply omitted `audit`).
+ */
+export function summarizeAuditHealth(acc: AuditAccumulator): AuditHealth {
+  return { sampled: acc.attempts, failed: acc.failedSamples, diffs: acc.diffs }
+}
+
+/**
+ * Record one attempted sample's outcome: a null shadow result (the call failed
+ * after its ONE retry) is a counted failure, never a skipped sample; a
+ * successful one folds into the field diff. Also increments the attempt
+ * counter that spends the run-level sampling budget's slot.
+ */
+export function recordSample(
+  acc: AuditAccumulator,
+  outcome: {
+    primary: readonly ValidatedProduct[]
+    shadowItems: RawOcrItem[] | null
+    imageFilename: string
+  }
+): void {
+  acc.attempts += 1
+  if (outcome.shadowItems === null) {
+    acc.failedSamples += 1
+    return
+  }
+  diffOcrItems(outcome.primary, outcome.shadowItems, outcome.imageFilename, acc)
 }

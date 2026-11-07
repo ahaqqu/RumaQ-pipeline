@@ -14,6 +14,7 @@ import {
   type VerifyPair,
 } from '../../src/ocr/verify.js'
 import type { GeminiClient } from '../../src/ocr/gemini.js'
+import type { GenerationConfig } from '../../src/ocr/generation.js'
 import { createModelChain } from '../../src/util/model-chain.js'
 
 const PAIR: VerifyPair = {
@@ -407,5 +408,29 @@ describe('verifyPairs — circuit breaker (issue #418)', () => {
     expect(c.calls).toBe(7)
     expect(outcome.answers.every((a) => a === null)).toBe(true)
     expect(outcome.metrics.breakerTripped).toBe(true)
+  })
+})
+
+// Issue #373 review item 1: the verifier is a binary decision, so it gets the
+// same explicit temperature/seed as the OCR stage — recorded on the wire.
+describe('verifyPairs — deterministic generation config (issue #373 review item 1)', () => {
+  it('sends temperature 0 and the fixed seed with every verifier call', async () => {
+    const configs: (GenerationConfig | undefined)[] = []
+    const client: GeminiClient = {
+      models: {
+        generateContent: async (args) => {
+          configs.push(args.config)
+          return { text: 'YES' }
+        },
+      },
+    }
+    const outcome = await Effect.runPromise(
+      verifyPairs([PAIR, PAIR], { model: 'v', client, sleep: async () => {} })
+    )
+    expect(outcome.answers).toEqual(['YES', 'YES'])
+    expect(configs).toEqual([
+      { temperature: 0, seed: 42 },
+      { temperature: 0, seed: 42 },
+    ])
   })
 })

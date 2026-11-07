@@ -2,6 +2,8 @@
 // Pure data only: nothing here imports the SDK or reads env, so the scorer and
 // the sampler are fully testable offline.
 
+import type { RejectHistogram } from '../../src/ocr/parse.js'
+
 /** One stored brochure page, addressed the same way the pipeline stores it. */
 export interface PageRef {
   store: string
@@ -74,12 +76,8 @@ export interface ScoredItem {
   flags: string[]
 }
 
-export interface RejectCounts {
-  price_missing: number
-  price_invalid: number
-  name_too_short: number
-  other: number
-}
+/** The pipeline's reject histogram (`validateProduct` reasons) — one shape. */
+export type RejectCounts = RejectHistogram
 
 /** Everything one model response scores without a human label. */
 export interface PageScore {

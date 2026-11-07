@@ -16,7 +16,7 @@ import { Effect } from 'effect'
 
 import { runPipeline, type PipelineOptions, type PipelineStatus } from '../src/pipeline.js'
 import { exitError, fakeBrowserLauncher } from './helpers.js'
-import type { GeminiClient } from '../src/ocr/gemini.js'
+import { OCR_PROMPT_HASH, OCR_PROMPT_ID, type GeminiClient } from '../src/ocr/gemini.js'
 import type { EmbeddingClient } from '../src/match/embedding.js'
 import { md5Hash } from '../src/fetch/state.js'
 import { BROCHURE_UPLOAD_MAX_BYTES } from '../src/util/pdf.js'
@@ -659,6 +659,20 @@ describe('runPipeline', () => {
       .map((line) => JSON.parse(line))
     expect(survivors).toHaveLength(1)
     expect(survivors[0]!.products[0]!.name).toBe('Gula Pasir')
+
+    // Issue #373 review item 4: the page-health counter counts ATTEMPTS, not
+    // discovered pages — the store OCR'd page 1, page 2 raised, and the run
+    // stopped there despite 12 discovered URLs. `ocr` must say 2, not 12, so a
+    // failed night cannot chart as a full bar.
+    const failedStatus = JSON.parse(await readFile(path.join(stateDir, 'status.json'), 'utf8'))
+    expect(failedStatus.stores['superindo'].newImages).toBe(2)
+    expect(failedStatus.stores['superindo'].pagesOcr).toBe(2)
+    expect(failedStatus.stores['superindo'].pagesFailed).toBe(1)
+    expect(failedStatus.monitoring.stores['superindo'].pages).toEqual({
+      found: 12,
+      ocr: 2,
+      failed: 1,
+    })
 
     // Next run (same pages, healthy OCR): the stranded image replays without
     // re-OCR, the publish covers it, and only then does its file retire.
@@ -2808,10 +2822,11 @@ describe('shadow-OCR audit (issue #367)', () => {
           })
         )
       )
-      // Two primary + two one-shot shadow attempts (no retries, no rung
-      // advancing — the primary chain never saw the 503), and the store's
-      // outcome is untouched.
-      expect(ocrCalls).toBe(4)
+      // Two primary + two shadow samples, each retried ONCE on the 503
+      // (issue #373 review item 3: a transient failure must not silently lose
+      // the sample) = 6 calls. No rung advances — the primary chain never saw
+      // the 503 — and the store's outcome is untouched.
+      expect(ocrCalls).toBe(6)
       expect(status.stage).toBe('done')
       expect(reported[0]!.status).toBe('success')
       expect(reported[0]!.perStore['superindo']!.audit).toBeUndefined()
@@ -2851,6 +2866,163 @@ describe('shadow-OCR audit (issue #367)', () => {
       expect(status.stores['superindo']!.audit!.sampledPages).toBe(1)
     } finally {
       restoreAudit()
+    }
+  })
+})
+
+// Issue #373 review items 1, 3 and 4, end to end: the run's status.json now
+// records the effective AI config, the per-store monitoring block (full reject
+// histogram + quality + audit health) and banner rows are rejected instead of
+// publishing. One run, one file, every claim checked against disk and payload.
+describe('status ai + monitoring block (issue #373 review items 1, 3 and 4)', () => {
+  function scrubMonitoringEnv(): () => void {
+    const names = ['RUMAQ_OCR_AUDIT', 'RUMAQ_OCR_AUDIT_MODEL', 'RUMAQ_OCR_AUDIT_MAX_SAMPLES']
+    const previous = names.map((name) => process.env[name])
+    for (const name of names) delete process.env[name]
+    return () => {
+      names.forEach((name, i) => {
+        if (previous[i] !== undefined) process.env[name] = previous[i]!
+        else delete process.env[name]
+      })
+    }
+  }
+
+  it('records ai + monitoring, counts banner_like, and never publishes a banner row', async () => {
+    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const katalogHtml = await readFile(
+      path.join(__dirname, 'fixtures/superindo/katalog-super-hemat.html'),
+      'utf8'
+    )
+    const koranHtml = await readFile(
+      path.join(__dirname, 'fixtures/superindo/promo-koran.html'),
+      'utf8'
+    )
+    // The fixtures discover 12 page URLs; two DISTINCT image hashes keep the
+    // novelty gate from collapsing them all into one (the rest are in-run
+    // duplicates) — the same two-fresh-page shape the audit scenarios ride.
+    const jpegA = fakeJpegBytes()
+    const jpegB = (() => {
+      const bytes = fakeJpegBytes()
+      bytes.fill(0xdd, 29)
+      return bytes
+    })()
+    const seen = new Map<string, Uint8Array<ArrayBuffer>>()
+    const fetchMock = async (url: string): Promise<Response> => {
+      if (url.includes('katalog-super-hemat')) return new Response(katalogHtml, { status: 200 })
+      if (url.includes('promo-koran')) return new Response(koranHtml, { status: 200 })
+      if (!seen.has(url)) seen.set(url, seen.size === 0 ? jpegA : jpegB)
+      return new Response(seen.get(url)!, {
+        status: 200,
+        headers: { 'content-type': 'image/jpeg' },
+      })
+    }
+    const pageItems = [
+      // One real product…
+      {
+        name: 'Gula Pasir',
+        brand: 'Gulaku',
+        unit: '1 kg',
+        price: 17000,
+        promo: ['MAX 1'],
+        period: '22 - 28 Okt 2026',
+      },
+      // …and the banner shapes the prompt still emits as items.
+      { name: 'All Variant 380g', unit: '380 g', price: 169900 },
+      { name: 'PediaSure Coklat, Madu, Vanilla 380gr', price: 169900 },
+      { name: 'Tanpa Harga 1 kg', unit: '1 kg', price: null },
+    ]
+    const ocrClient: GeminiClient = {
+      models: {
+        generateContent: async (args) => {
+          if (args.model === 'gemini-3.7-flash') {
+            // The shadow sample: same name, misread price → one diff.
+            return {
+              text: JSON.stringify([{ name: 'Gula Pasir', price: 17500, promo: ['MAX 1'] }]),
+            }
+          }
+          return { text: JSON.stringify(pageItems) }
+        },
+      },
+    }
+    const { posted, publishFetch } = makeReportCapture()
+    const restoreEnv = scrubMonitoringEnv()
+    process.env.RUMAQ_OCR_AUDIT = 'all'
+    try {
+      const status = await Effect.runPromise(
+        runPipeline(
+          scopedOptions(stateDir, ['superindo'], {
+            dryRun: false,
+            fetch: fetchMock,
+            ocrClient,
+            publishFetch,
+            ingestUrl: 'https://api.example.com/api/internal/ingest/prices',
+            ingestSecret: 's3cret',
+          })
+        )
+      )
+
+      // --- item 1: the effective AI config -----------------------------------
+      expect(status.ai.ocr).toMatchObject({
+        promptId: OCR_PROMPT_ID,
+        promptHash: OCR_PROMPT_HASH,
+        model: 'gemini-3.8-flash',
+        temperature: 0,
+        seed: 42,
+        responseSchema: false,
+        retries: 2,
+      })
+      expect(status.ai.ocr.chain[0]).toBe('gemini-3.8-flash')
+      expect(status.ai.verifier.temperature).toBe(0)
+      expect(status.ai.verifier.seed).toBe(42)
+
+      // --- item 4: the monitoring block -------------------------------------
+      const monitoring = status.monitoring!
+      expect(Object.keys(monitoring.stores)).toEqual(['superindo'])
+      const store = monitoring.stores['superindo']!
+      // 12 page URLs discovered across the two fixtures; two DISTINCT images
+      // survive novelty and are each OCR'd once.
+      expect(store.pages).toEqual({ found: 12, ocr: 2, failed: 0 })
+      // 4 raw items per page × 2 pages: 2 accepted (the real product, one per
+      // page), 6 rejected.
+      expect(store.items).toEqual({ extracted: 8, accepted: 2, rejected: 6, rejectRate: 0.75 })
+      expect(store.rejects).toEqual({
+        name_too_short: 0,
+        price_missing: 2,
+        price_invalid: 0,
+        banner_like: 4,
+        other: 0,
+      })
+      // Both accepted rows are the same product → one normalized duplicate group.
+      expect(store.quality).toEqual({
+        unitMissing: 0,
+        brandMissing: 0,
+        promoMissing: 0,
+        duplicateGroups: 1,
+        duplicateEntries: 2,
+        medianPrice: 17000,
+      })
+      // --- item 3: audit health is counted, not swallowed -------------------
+      // One diff per sampled page (the shadow's misread price) — 2 samples,
+      // 2 diffs, 0 failures: the honest counter the #367 report never had.
+      expect(store.audit).toEqual({ sampled: 2, failed: 0, diffs: 2 })
+      expect(monitoring.audit).toEqual({ sampled: 2, failed: 0, diffs: 2 })
+
+      // --- item 4: failure code + published-per-success ---------------------
+      expect(monitoring.failure).toBeNull()
+      expect(monitoring.publish.staged).toBe(2)
+      expect(monitoring.publish.accepted).toBe(2)
+      expect(monitoring.publish.perSuccess).toBe(2)
+
+      // --- the same block is on disk, and no banner row published -----------
+      const onDisk = JSON.parse(
+        await readFile(path.join(stateDir, 'status.json'), 'utf8')
+      ) as PipelineStatus
+      expect(onDisk.ai).toEqual(status.ai)
+      expect(onDisk.monitoring).toEqual(monitoring)
+      expect(posted).toHaveLength(1)
+      expect(posted[0]!.items.map((item) => item.rawName)).toEqual(['Gula Pasir', 'Gula Pasir'])
+    } finally {
+      restoreEnv()
     }
   })
 })
