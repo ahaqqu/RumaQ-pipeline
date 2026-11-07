@@ -116,8 +116,8 @@ matching. Host configuration is operator-managed in
    exhausted (or a 429 persists past the bounded retry), matching aborts here:
    nothing is published, the catalogue/embedding cache is left untouched, and
    the staged items stay for the next run. A category pass follows every
-   successful match: every item is classified (OpenRouter decisions, sealed-
-   rules fallback) and its category proposal rides the payload.
+   successful match: every item is classified (OpenRouter decisions,
+   sealed-rules fallback) and its category proposal rides the payload.
 8. **Publish.** One normalized snapshot is validated, split into bounded
    chunks that each declare only the stores they use, and sent to RumaQ. After
    every chunk succeeds, staged items are retired and old page images pruned.

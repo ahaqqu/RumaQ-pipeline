@@ -183,7 +183,10 @@ the vendored schema + fixtures are in `contract/`).
   agreement when both models are confident (89.5% raw). One paid call per name
   per taxonomy version, cached by name hash in `category-cache.json`, and
   publishes `category` + `taxoVersion` on every item (the owner accepted this
-  standing per-run cost on 2026-11-07). There is no env gate: a leftover
+  standing per-run cost on 2026-11-07). The cache source tag moved `'jev'` →
+  `'model'`; entries written by the previous classifier fail the load guard and
+  re-classify once, so the first run after this deploy pays one extra call per
+  cached name. There is no env gate: a leftover
   `RUMAQ_CATEGORY` changes nothing. The wire sends the product name as a
   one-element `state` array and the sealed taxonomy as the choice-keyed
   `criteria` record (the slug list IS the answer vocabulary). A failed call
