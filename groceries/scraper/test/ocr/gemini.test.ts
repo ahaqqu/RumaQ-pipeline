@@ -54,7 +54,7 @@ describe('getPrompt', () => {
     expect(prompt).toContain('If they disagree, the extraction is wrong: omit the item.')
   })
 
-  it('carries the member/app-price rule (verdict §5.3)', () => {
+  it('carries the member/app-price rule WITHOUT recording the member price (§5.3, revised)', () => {
     const prompt = getPrompt('superindo')
     expect(prompt).toContain('The shelf price is the NON-member price.')
     expect(prompt).toContain('OVO')
@@ -62,6 +62,13 @@ describe('getPrompt', () => {
     // Both printed → shelf price wins; only a member price → no invented shelf.
     expect(prompt).toContain('When a tile prints both a shelf price and a member/app price')
     expect(prompt).toContain('do not invent a shelf price')
+    // The verdict's "put the member price in promo" half is deliberately NOT
+    // shipped (thermo C1): promo is published as promoLabel and parsed into
+    // unitPrice, so a member price there is a published number. The rule must
+    // forbid every field, not just `price`.
+    expect(prompt).toContain('the member/app price is recorded in NO field')
+    expect(prompt).toContain('not "price", not "promo", not "originalPrice"')
+    expect(prompt).not.toContain('belongs in "promo"')
   })
 
   it('does NOT adopt the candidate prompt\'s priceQty or "package size only" unit rule', () => {
@@ -377,9 +384,11 @@ describe('createOcr — deterministic generation config (issue #373 review item 
     // change. A format-only assertion would let a prompt edit ride a
     // parameter PR unnoticed, so the literal is pinned: changing PROMPT_BODY
     // must update this line, in a PR that names the lab run that cleared it.
-    // Cleared by: OCR prompt lab verdict (docs/OCR-LAB-VERDICT.md, #46
-    // follow-up) — priceText grounding + member/app-price rules ported into
-    // the shipping prompt; candidate priceQty/unit wording deliberately not.
-    expect(OCR_PROMPT_HASH).toBe('sha256:c73bd42535ac33d8')
+    // Cleared by: OCR prompt lab verdict (docs/OCR-LAB-VERDICT.md §5.2–5.3,
+    // #46 follow-up) — priceText grounding + the member/app-price rule, with
+    // the member price recorded in NO field instead of "promo" (thermo C1:
+    // promo is published as promoLabel and parsed into unitPrice). Candidate
+    // priceQty/unit wording deliberately not.
+    expect(OCR_PROMPT_HASH).toBe('sha256:d523de71aca2bedc')
   })
 })

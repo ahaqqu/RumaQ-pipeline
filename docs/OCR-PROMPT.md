@@ -64,24 +64,27 @@ every row extracted before this field existed omits it.
 > The shelf price is the NON-member price. A loyalty, app or membership badge
 > (e.g. OVO, "harga member", "harga khusus", app-only price) is NOT the shelf
 > price. When a tile prints both a shelf price and a member/app price, `price`
-> is the shelf price; the member/app price, if shown, belongs in `promo`. When
-> only a member/app price is printed, use it as `price` — do not invent a shelf
-> price.
+> is the shelf price; the member/app price is recorded in NO field — not
+> `price`, not `promo`, not `originalPrice`. When only a member/app price is
+> printed, use it as `price` — do not invent a shelf price.
 
 This is the one confirmed wrong price in the lab run: a red `Rp 34.900` shelf
 price beside a blue `OVO Rp 32.900` badge was stored as `32900` by one arm. The
 validator cannot catch that class — only this rule and the human spot-check
 can.
 
-`promo` is not a private note: it is published (joined into `promoLabel`) and
-parsed by `parsePromo` (`src/match/promo.ts`) into `promoType`/`unitPrice`,
-which the ingest persists. Record the member/app price as **one labelled
-string** (`OVO Rp 32.900`), never a range or an `x/2` total — `Rp 32.900 / Rp
-34.900` matches the parser's `multi_price` pattern and publishes a nonsense
-per-unit price. The shipped rule does not pin that shape yet; it rides the next
-lab-run prompt edit (thermo review C1, PR #47). The verdict run has 44 promo
-entries carrying an `Rp …` string and all classify as `single` — safe today,
-unmeasured for the range form.
+**The member/app price is recorded nowhere** (thermo review C1, PR #47). This is
+a deliberate deviation from `docs/OCR-LAB-VERDICT.md` §5.3, which suggested
+putting it in `promo`: `promo` is not a private note — it is published (joined
+into `promoLabel`) and parsed by `parsePromo` (`src/match/promo.ts`) into
+`promoType`/`unitPrice`, which the ingest persists. A member price there would
+become a published number, and a range form (`Rp 32.900 / Rp 34.900`) matches
+the parser's `multi_price` pattern and publishes a nonsense per-unit price
+(measured: `effectiveUnitPrice` 38 and 1). Keeping it out of every field costs
+nothing — `price` is already the shelf price — and closes the wrong-data path.
+The verdict run has 44 promo entries carrying an `Rp …` string, all from the
+unprompted model, and all classify as `single`; the shipped rule now forbids
+adding more. The live lab run validates this final wording.
 
 ### 3. Unit wording is unchanged
 

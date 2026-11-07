@@ -24,10 +24,14 @@ import { classifyQuotaError, QuotaExhausted, withQuotaPolicy } from '../util/ret
 //   - OCR prompt lab verdict (docs/OCR-LAB-VERDICT.md §5.2–5.3): the priceText
 //     grounding field with its consistency rule, and the member/app-price rule
 //     (the one confirmed wrong price in the lab run was an OVO badge read as
-//     the shelf price). The candidate prompt's `priceQty` and its "package
-//     size only" unit wording were deliberately NOT adopted — one was a
-//     verified wrong claim (Rp 27.900/pc stored as covering 2) and the other
-//     nulled printed Pack/Pcs/Ekor units.
+//     the shelf price). The verdict's "put the member price in promo" half is
+//     deliberately NOT shipped: promo is published as promoLabel and parsed
+//     into unitPrice (src/match/promo.ts), so a member price there is a
+//     published number — the rule records it in no field instead. The
+//     candidate prompt's `priceQty` and its "package size only" unit wording
+//     were deliberately NOT adopted — one was a verified wrong claim
+//     (Rp 27.900/pc stored as covering 2) and the other nulled printed
+//     Pack/Pcs/Ekor units.
 const PROMPT_BODY = `Return ONLY a valid JSON array. No explanation. No markdown. Start with [ and end with ].
 
 Each item must follow this exact structure:
@@ -51,7 +55,7 @@ Rules:
 - DO NOT include both "original_price" and "discounted_price" in "promo"
 - Field "price" MUST be an integer. Indonesian '.' separator: "Rp 8.500" → 8500. Exactly as shown in brochure, do not convert to per-unit price or apply any discount calculation.
 - "priceText" MUST quote the printed Rupiah string, digits and separators unchanged. "price" MUST equal that string parsed as Indonesian rupiah (8.500 → 8500). If they disagree, the extraction is wrong: omit the item.
-- The shelf price is the NON-member price. A loyalty, app or membership badge (e.g. OVO, "harga member", "harga khusus", app-only price) is NOT the shelf price. When a tile prints both a shelf price and a member/app price, "price" is the shelf price; the member/app price, if shown, belongs in "promo". When only a member/app price is printed, use it as "price" — do not invent a shelf price.
+- The shelf price is the NON-member price. A loyalty, app or membership badge (e.g. OVO, "harga member", "harga khusus", app-only price) is NOT the shelf price. When a tile prints both a shelf price and a member/app price, "price" is the shelf price; the member/app price is recorded in NO field — not "price", not "promo", not "originalPrice". When only a member/app price is printed, use it as "price" — do not invent a shelf price.
 - Extract EVERY product visible, including small items.`
 
 const PROMPTS: Record<string, string> = {
