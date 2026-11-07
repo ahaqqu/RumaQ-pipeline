@@ -17,6 +17,32 @@ export interface PageRef {
 export type PromptKind = 'current' | 'candidate'
 export type ConfigKind = 'default' | 'pinned' | 'candidate'
 
+/**
+ * Why one call failed, in the lab's retry vocabulary. Only `unavailable`,
+ * `rate_limit`, `timeout` and `network` are transient (worth a retry); the
+ * rest are deterministic for this run — `auth` and `bad_request` are operator
+ * mistakes, `quota` is a spent cap, and `fatal` covers a dead model or an
+ * unrecognised error.
+ */
+export type CallFailureKind =
+  | 'unavailable'
+  | 'rate_limit'
+  | 'timeout'
+  | 'network'
+  | 'auth'
+  | 'quota'
+  | 'bad_request'
+  | 'fatal'
+
+/** A lab run plan: the sampled pages plus where they came from. */
+export interface LabRunPlan {
+  generatedAt: string
+  pagesDir: string
+  period: string
+  stores: string[]
+  pages: PageRef[]
+}
+
 /** One (page × prompt × generation-config × repeat) cell of the call matrix. */
 export interface VariantRef {
   id: string
@@ -50,7 +76,14 @@ export interface CallRecord {
   startedAt: string
   latencyMs: number
   ok: boolean
+  /**
+   * Sends this cell used in the invocation that wrote this record (1 when it
+   * never retried). Absent on records written before retries existed.
+   */
+  attempts?: number
   error?: string
+  /** Classified failure when ok is false. Absent on pre-retry records. */
+  errorClass?: CallFailureKind
   /** Raw response text path, relative to the run directory. */
   textPath?: string
   /** Provider usage metadata when the SDK reports it. */

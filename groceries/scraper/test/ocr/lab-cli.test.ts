@@ -1,0 +1,156 @@
+// OCR prompt lab: CLI-level resume/--only dry-run. Spawns the real entrypoint
+// in a temporary run directory with no API key and no network: --dry-run must
+// print the resume accounting and the worst-case send count, then exit 0.
+// This is the glue test the fake-client unit tests cannot cover (main.ts is a
+// CLI entrypoint, so importing it would execute it).
+
+import { spawnSync } from 'node:child_process'
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+
+import { afterAll, describe, expect, it } from 'vite-plus/test'
+
+import type { CallRecord, LabRunPlan } from '../../scripts/ocr-lab/types.js'
+
+const MAIN = path.resolve(import.meta.dirname, '../../scripts/ocr-lab/main.ts')
+const BUN_AVAILABLE = spawnSync('bun', ['--version'], { stdio: 'ignore' }).status === 0
+const fixtureRoots: string[] = []
+
+afterAll(() => {
+  for (const root of fixtureRoots) rmSync(root, { force: true, recursive: true })
+})
+
+/** A run directory with one success, one recorded 503 and one never-attempted cell. */
+function fixture(): { runDir: string; pagesDir: string } {
+  const root = mkdtempSync(path.join(tmpdir(), 'ocr-lab-cli-'))
+  fixtureRoots.push(root)
+  const pagesDir = path.join(root, 'pages')
+  const runDir = path.join(root, 'run')
+  mkdirSync(runDir, { recursive: true })
+  const pages = [
+    { store: 'hypermart', period: '20261106', filename: 'JAWA-01.jpg' },
+    { store: 'hypermart', period: '20261106', filename: 'JAWA-02.jpg' },
+    { store: 'yogya', period: '20261105', filename: 'NAT-01.jpg' },
+  ]
+  const plan: LabRunPlan = {
+    generatedAt: '2026-11-07T04:30:00.000Z',
+    pagesDir,
+    period: 'latest',
+    stores: ['hypermart', 'yogya'],
+    pages: pages.map((page) => {
+      const dir = path.join(pagesDir, page.store, 'images', page.period)
+      mkdirSync(dir, { recursive: true })
+      const file = path.join(dir, page.filename)
+      writeFileSync(file, 'fake-jpeg')
+      return { ...page, path: file }
+    }),
+  }
+  const cell = (store: string, period: string, filename: string): string =>
+    `current-r1__${store}__${period}__${filename.replace(/\.[^.]+$/, '')}`
+  const base = {
+    variantId: 'current-r1',
+    model: 'gemini-3.8-flash',
+    promptHash: 'sha256:test',
+    generation: {},
+    startedAt: '2026-11-07T04:30:00.000Z',
+    latencyMs: 63000,
+  }
+  const ok: CallRecord = {
+    ...base,
+    id: cell('hypermart', '20261106', 'JAWA-01.jpg'),
+    store: 'hypermart',
+    period: '20261106',
+    filename: 'JAWA-01.jpg',
+    ok: true,
+    attempts: 1,
+    textPath: 'raw/current-r1__hypermart__20261106__JAWA-01.txt',
+  }
+  mkdirSync(path.join(runDir, 'raw'), { recursive: true })
+  writeFileSync(path.join(runDir, ok.textPath!), '[]\n')
+  const failed: CallRecord = {
+    ...base,
+    id: cell('hypermart', '20261106', 'JAWA-02.jpg'),
+    store: 'hypermart',
+    period: '20261106',
+    filename: 'JAWA-02.jpg',
+    ok: false,
+    attempts: 2,
+    error: '{"error":{"code":503,"status":"UNAVAILABLE"}}',
+  }
+  writeFileSync(path.join(runDir, 'plan.json'), JSON.stringify(plan, null, 2))
+  writeFileSync(
+    path.join(runDir, 'matrix.json'),
+    JSON.stringify(
+      {
+        generatedAt: '2026-11-07T04:30:00.000Z',
+        model: 'gemini-3.8-flash',
+        maxCalls: 3,
+        totalCalls: 3,
+        candidate: null,
+        candidatePages: 0,
+        pinnedPages: 0,
+        dropped: [],
+        variants: [{ id: 'current-r1', prompt: 'current', config: 'default', pages: 3 }],
+      },
+      null,
+      2
+    )
+  )
+  writeFileSync(
+    path.join(runDir, 'calls.jsonl'),
+    `${JSON.stringify(ok)}\n${JSON.stringify(failed)}\n`
+  )
+  return { runDir, pagesDir }
+}
+
+function runCli(args: string[]): { status: number | null; stdout: string; stderr: string } {
+  const env = { ...process.env }
+  delete env.GEMINI_API_KEY
+  const result = spawnSync('bun', ['--no-env-file', MAIN, ...args], {
+    cwd: path.dirname(MAIN),
+    encoding: 'utf8',
+    env,
+  })
+  return { status: result.status, stdout: result.stdout, stderr: result.stderr }
+}
+
+describe.skipIf(!BUN_AVAILABLE)('ocr-lab CLI resume (dry run)', () => {
+  it('reports skipped successes, re-attempted failures and the worst case', () => {
+    const { runDir } = fixture()
+    const result = runCli(['run', '--resume', '--out', runDir, '--dry-run'])
+    expect(result.status).toBe(0)
+    expect(result.stdout).toContain(
+      'resume: 1 succeeded skipped; 1 transient + 0 deterministic failure(s) re-attempted; 1 new cell(s)'
+    )
+    expect(result.stdout).toContain('calls to send: 2 cell(s) → worst case 4 send(s)')
+    expect(result.stdout).toContain('(dry run — 0 calls made')
+    // Inherited cap 3 < worst case 4: the hard-stop warning must be explicit.
+    expect(result.stderr).toContain('WARNING: worst case 4 send(s) exceeds --max-calls 3')
+    // Dry run must never mutate the interrupted run.
+    expect(existsSync(path.join(runDir, 'calls.jsonl'))).toBe(true)
+  })
+
+  it('restricts the matrix with --only for a targeted fill', () => {
+    const { runDir } = fixture()
+    const result = runCli(['run', '--resume', '--out', runDir, '--only', 'yogya/NAT', '--dry-run'])
+    expect(result.status).toBe(0)
+    expect(result.stdout).toContain('only: yogya/NAT → 1/3 page(s)')
+    expect(result.stdout).toContain('resume: 0 succeeded skipped; 0 transient + 0 deterministic')
+    expect(result.stdout).toContain('calls to send: 1 cell(s) → worst case 2 send(s)')
+  })
+
+  it('refuses an --only that matches nothing', () => {
+    const { runDir } = fixture()
+    const result = runCli(['run', '--resume', '--out', runDir, '--only', 'nope/NOPE', '--dry-run'])
+    expect(result.status).toBe(1)
+    expect(result.stderr).toContain('--only nope/NOPE matched no page')
+  })
+
+  it('refuses to overwrite recorded calls without --resume', () => {
+    const { runDir } = fixture()
+    const result = runCli(['run', '--out', runDir, '--plan', path.join(runDir, 'plan.json')])
+    expect(result.status).toBe(1)
+    expect(result.stderr).toContain('already has 2 recorded call(s); pass --resume')
+  })
+})

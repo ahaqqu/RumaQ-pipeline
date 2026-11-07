@@ -405,6 +405,8 @@ GEMINI_API_KEY=… ./scripts/ocr-lab.sh run \
   --plan /tmp/ocr-pages/plan.json \
   --candidate groceries/scraper/scripts/ocr-lab/prompts/candidate-ocr-v2.md \
   --repeats 2 --pinned-pages 10 --candidate-pages 10 --max-calls 60
+./scripts/ocr-lab.sh run --resume --dry-run                      # 0 calls, what a resume sends
+GEMINI_API_KEY=… ./scripts/ocr-lab.sh run --resume --only hypermart/JAWA
 ./scripts/ocr-lab.sh score --run /tmp/ocr-lab-run                # 0 calls, re-score
 ```
 
