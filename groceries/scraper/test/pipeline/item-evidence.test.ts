@@ -25,6 +25,7 @@ import {
   EVIDENCE_UPLOAD_BREAKER,
   EVIDENCE_UPLOAD_CONCURRENCY,
   runPipeline,
+  unsettledEvidenceWarning,
   type PipelineStatus,
 } from '../../src/pipeline.js'
 import type { GeminiClient } from '../../src/ocr/gemini.js'
@@ -35,7 +36,7 @@ import {
   parsePromoCampaigns,
   PROMO_LISTING_URL,
 } from '../../src/stores/alfamart.js'
-import type { CatalogItem } from '../../src/stores/types.js'
+import type { CatalogItem, ItemEvidence } from '../../src/stores/types.js'
 import { loadConfig, storeBySlug } from '../../src/config.js'
 import { StageClock } from '../../src/util/timing.js'
 import { fakeBrowserLauncher, exitError, fullFetchContext } from '../helpers.js'
@@ -963,5 +964,32 @@ describe('item-card evidence memory bound (issue #31)', () => {
         expect(item.sourceUrl).toBe(pageB)
       }
     }
+  })
+
+  it('names the crops a plugin captured but never settled (issue #31, thermos B1)', () => {
+    // The pipeline can no longer make the handoff happen — only notice that it
+    // did not. Without this line a plugin that captures and forgets to call
+    // `FetchContext.uploadEvidence` loses its crops in silence: the shortfall
+    // measure already saw them captured, and the payload reads only the URL.
+    const pageUrl = 'https://alfagift.id/promo/Unsettled'
+    const crop: ItemEvidence = {
+      bytes: new Uint8Array([0xff, 0xd8, 1]),
+      contentType: 'image/jpeg',
+      key: '/p/unsettled-1',
+    }
+    const item = (name: string, withCrop: boolean): CatalogItem => ({
+      name,
+      price: 1000,
+      pageUrl,
+      ...(withCrop ? { evidence: crop } : {}),
+    })
+
+    // A settled (or capture-less) run says nothing.
+    expect(unsettledEvidenceWarning('alfamart', [item('a', false), item('b', false)])).toBeNull()
+    expect(unsettledEvidenceWarning('alfamart', [])).toBeNull()
+    const warning = unsettledEvidenceWarning('alfamart', [item('a', true), item('b', false)])
+    expect(warning).toContain('alfamart: 1 of 2 captured item crop(s) reached the stage unsettled')
+    expect(warning).toContain('FetchContext.uploadEvidence')
+    expect(warning).toContain(pageUrl)
   })
 })

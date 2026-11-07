@@ -70,9 +70,11 @@ export interface FetchContext {
    * affected item simply has no `evidenceUrl` (its `brochureUrl` falls back
    * to the page URL); it never fails the fetch or the store. Dry-run makes no
    * PUT and returns items with no URL either, so nothing is staged that was
-   * never uploaded. Absent only in a context without an upload target (a
-   * plugin unit test that exercises capture alone); the pipeline always hands
-   * catalogue/hybrid plugins one.
+   * never uploaded. The object key's page is each item's own `pageUrl`; an
+   * item without one is keyed on `pageUrl` (the page the plugin settled).
+   * Absent only in a context without an upload target (a plugin unit test that
+   * exercises capture alone); the pipeline always hands catalogue/hybrid
+   * plugins one.
    */
   uploadEvidence?(pageUrl: string, items: readonly CatalogItem[]): Effect.Effect<CatalogItem[]>
   /**

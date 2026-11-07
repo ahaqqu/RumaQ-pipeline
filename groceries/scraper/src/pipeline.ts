@@ -710,6 +710,38 @@ function catalogItemToRaw(item: CatalogItem): RawOcrItem {
 }
 
 /**
+ * The "settle was skipped" line for a store run (issue #31, thermos B1) —
+ * null when every captured crop came back settled.
+ *
+ * Capture is a plugin capability and the settle is the plugin's call, so the
+ * pipeline cannot make the handoff happen; it can only notice that it did not.
+ * An item still carrying `ItemEvidence` here came from a plugin that captured
+ * but never called `FetchContext.uploadEvidence`: the raw item never carries
+ * the bytes and the payload reads only `evidenceUrl`, so without this line the
+ * crops are dropped in silence (the shortfall measure already ran before the
+ * settle and found them captured, and `brochuresUploaded` just stays low).
+ * Evidence is best-effort by contract — this is a warning, never a run failure.
+ */
+export function unsettledEvidenceWarning(
+  storeSlug: string,
+  items: readonly CatalogItem[]
+): string | null {
+  const unsettled = items.filter((item) => item.evidence)
+  if (unsettled.length === 0) return null
+  // The pages whose crops were dropped, capped: one line names the problem
+  // without listing a thousand items.
+  const pageUrls = new Set<string>()
+  for (const item of unsettled) if (item.pageUrl) pageUrls.add(item.pageUrl)
+  const pages = [...pageUrls].slice(0, 2)
+  return (
+    `${storeSlug}: ${unsettled.length} of ${items.length} captured item crop(s) reached the ` +
+    'stage unsettled — the plugin never called FetchContext.uploadEvidence, so those crops are ' +
+    'dropped and their items keep the page URL' +
+    (pages.length > 0 ? ` (pages: ${pages.join(', ')})` : '')
+  )
+}
+
+/**
  * Validate one batch of raw items, log the rejects, update the entry
  * counters, and append the batch to the run's outbox file — the at-least-once
  * mechanics shared by the brochure and catalog store paths, so the outbox
@@ -952,6 +984,7 @@ function processCatalogStore(
       scrapedAt,
       entry,
       log,
+      warn: warnChannel.warn,
     })
   }).pipe(Effect.onExit(() => Effect.promise(() => fetcher.close())))
 }
@@ -1098,7 +1131,10 @@ export function createItemEvidenceUploader(input: {
               // The page in the key is the ITEM's own page URL when it has one
               // (Hari-Hari's price items carry the tweet deep link) — the same
               // input #29 hashed from its per-page batches, so moving the upload
-              // earlier renames no object a replay might already reference.
+              // earlier renames no object a replay might already reference. An
+              // item with no page of its own is keyed on the page the plugin
+              // settled (thermos B2, PR #38): #29 hashed the empty group key for
+              // those, and no store produces one today.
               filename: itemEvidenceFilename(
                 item.pageUrl ?? pageUrl,
                 itemEvidenceIdentity(evidence.key, String(item.name ?? ''))
@@ -1184,9 +1220,19 @@ function runCatalogFlow(input: {
   scrapedAt: string
   entry: PipelineStatus['stores'][string]
   log: LogFn
+  /** The store's warning channel (status.json + run report). */
+  warn: (message: string) => void
 }): Effect.Effect<ImageProducts[], StoreRunError> {
-  const { store, items, options, scrapedAt, entry, log } = input
+  const { store, items, options, scrapedAt, entry, log, warn } = input
   return Effect.gen(function* () {
+    // Issue #31 (thermos B1): the pipeline no longer sees crop bytes — the
+    // plugin settles them through FetchContext.uploadEvidence while the page is
+    // the only material resident. An item that still carries them here skipped
+    // that handoff; say so once, because nothing downstream can (the raw item
+    // drops the bytes and the payload reads only evidenceUrl).
+    const unsettled = unsettledEvidenceWarning(store.slug, items)
+    if (unsettled !== null) warn(unsettled)
+
     // Pages that yielded at least one item; a page URL is optional on
     // CatalogItem, and an item without one has no page to count. (The
     // hybrid flow overwrites this afterwards with its tweet-page count.)
@@ -1452,6 +1498,7 @@ function processHybridStore(
       scrapedAt,
       entry,
       log,
+      warn: warnChannel.warn,
     })
     const brochureBatches = yield* runBrochureFlow({
       store,
