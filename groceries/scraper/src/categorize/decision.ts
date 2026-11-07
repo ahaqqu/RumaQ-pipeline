@@ -19,7 +19,7 @@
 // allowed choice (the taxonomy's slug → sealed text) instead of the old
 // `- slug: text` string. The response is a superset: `usage`, `model`,
 // `provider` and `id` are ignored; `answers.kategori.choice/confidence` are
-// read. An alias model id (the default `~typesafe/jev-latest`) resolves
+// read. An alias model id (`~typesafe/jev-latest`, the alternative) resolves
 // server-side — the response's `model` names the concrete build.
 
 import { Data, Effect } from 'effect'
@@ -41,7 +41,7 @@ export function resolveDecisionModel(override?: string): string {
   return override ?? process.env.DECISION_MODEL ?? DECISION_MODEL
 }
 
-/** Per-attempt timeout (probe median 367 ms / max 758 ms — 10 s is slack). */
+/** Per-attempt timeout (#48 p50 934 ms, pplx arm — 10 s is generous slack). */
 export const DEFAULT_DECISION_TIMEOUT_MS = 10_000
 
 export type FetchLike = (url: string, init?: RequestInit) => Promise<Response>
