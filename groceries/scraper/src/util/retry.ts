@@ -2,10 +2,11 @@
 // retry_call + QuotaExhaustedError. `withRetries` is the canonical generic
 // engine (used by the fetch ladder and the publish client);
 // `withQuotaPolicy` is the Gemini-specific policy that understands SDK quota
-// errors (429 / RESOURCE_EXHAUSTED, daily quota vs per-minute rate limit,
-// retry-delay hints from the error payload — which is why this is not a
-// `Schedule`: schedules cannot read the failed error to pick a delay) and
-// model-gone fatals (404 NOT_FOUND — a deprecated model never recovers).
+// errors (429 / RESOURCE_EXHAUSTED, hard quota — daily/monthly/billing/
+// insufficient — vs per-minute rate limit, retry-delay hints from the error
+// payload — which is why this is not a `Schedule`: schedules cannot read the
+// failed error to pick a delay) and model-gone fatals (404 NOT_FOUND — a
+// deprecated model never recovers).
 // Everywhere in this package `retries` counts EXTRA attempts after the first
 // (so `retries: 2` makes at most 3 calls). Sleep stays injectable so tests
 // are fast and deterministic.
@@ -31,25 +32,84 @@ export function parseRetryDelay(errorMessage: string): number | null {
 
 function isQuotaSignal(err: string, errLower: string): boolean {
   return (
-    err.includes('429') || err.includes('RESOURCE_EXHAUSTED') || errLower.includes('rate limit')
+    err.includes('429') ||
+    err.includes('RESOURCE_EXHAUSTED') ||
+    errLower.includes('rate limit') ||
+    errLower.includes('too many requests')
   )
 }
 
-function isDailyQuota(err: string, errLower: string): boolean {
+/** A per-minute/per-second throttle: transient by definition, never exhaustion. */
+function isPerMinuteThrottle(errLower: string): boolean {
+  return /per[ _-]?(minute|second)/.test(errLower) || errLower.includes('perminute')
+}
+
+/**
+ * The HTTP status an SDK error carries (`@google/genai`'s ApiError exposes
+ * `status`; plain Errors do not). Callers that wrap the cause into their own
+ * typed error re-append it to the message so the retry ladder keeps seeing a
+ * bare "status 429" even when the provider body did not spell the code out.
+ */
+export function errorStatus(error: unknown): number | undefined {
+  if (typeof error !== 'object' || error === null) return undefined
+  const status = (error as { status?: unknown }).status
+  return typeof status === 'number' ? status : undefined
+}
+
+/**
+ * Billing wording is a spent-cap signal only when it names a cap: a 429 whose
+ * message says the billing/spending cap is reached is hard quota (Gemini's cap
+ * message need not spell "quota"), while a permission/configuration error like
+ * "the billing account for the project is not enabled" is a permanent failure
+ * of a different kind. Classifying the latter as quota sends the operator to
+ * the quota dashboard instead of the key/billing setup.
+ */
+function isBillingCap(errLower: string): boolean {
+  return errLower.includes('billing') && /(limit|cap|exceed|reached)/.test(errLower)
+}
+
+/**
+ * A quota response that cannot succeed on retry: the day/month cap is spent,
+ * the billing/spending cap is reached, or the provider says quota is
+ * insufficient. A per-minute throttle is explicitly excluded — it is a
+ * backoff signal the retry ladder absorbs; only a rate limit that outlives
+ * the bounded retry counts as exhaustion (withQuotaPolicy's
+ * `exhaustOnPersistentRateLimit`). The caller has already established a
+ * quota/429/RESOURCE_EXHAUSTED context, so a named cap alone is a sufficient
+ * hard-quota signal.
+ */
+function isHardQuota(errLower: string): boolean {
+  if (isPerMinuteThrottle(errLower)) return false
   return (
-    errLower.includes('quota') &&
-    (errLower.includes('per day') || errLower.includes('daily') || err.includes('PerDay'))
+    errLower.includes('per day') ||
+    errLower.includes('daily') ||
+    errLower.includes('perday') ||
+    errLower.includes('per month') ||
+    errLower.includes('monthly') ||
+    errLower.includes('permonth') ||
+    errLower.includes('insufficient quota') ||
+    errLower.includes('quota exceeded') ||
+    errLower.includes('exceeded your current quota') ||
+    isBillingCap(errLower) ||
+    errLower.includes('spending limit') ||
+    errLower.includes('spending cap')
   )
 }
 
 /** Maps a thrown SDK error to its typed retry classification. */
 export function classifyQuotaError(cause: unknown): QuotaExhausted | null {
-  const errStr = String(cause)
+  const errStr = errorText(cause)
   const errLower = errStr.toLowerCase()
-  if (isQuotaSignal(errStr, errLower) && isDailyQuota(errStr, errLower)) {
-    return new QuotaExhausted({ message: `Daily quota exhausted: ${errStr.slice(0, 200)}` })
-  }
-  return null
+  const quotaContext =
+    isQuotaSignal(errStr, errLower) ||
+    errLower.includes('quota') ||
+    isBillingCap(errLower) ||
+    errLower.includes('spending limit') ||
+    errLower.includes('spending cap')
+  if (!quotaContext) return null
+  if (!isHardQuota(errLower)) return null
+  const window = /per[ _-]?day|daily|perday/.test(errLower) ? 'Daily quota' : 'Quota'
+  return new QuotaExhausted({ message: `${window} exhausted: ${errStr.slice(0, 200)}` })
 }
 
 const defaultSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
@@ -125,6 +185,16 @@ export interface RetryOptions {
    * stay deterministic.
    */
   jitter?: (waitMs: number) => number
+  /**
+   * Opt-in for call sites where a throttle that outlives the bounded retry
+   * means the quota is effectively spent. When the final attempt fails on a
+   * 429/RESOURCE_EXHAUSTED/rate-limit signal, fail with `QuotaExhausted`
+   * instead of the raw provider error — the embedding stage's rule: a single
+   * 429 that succeeds on retry is transient, a persistent one is exhaustion.
+   * Off by default so the OCR/verifier ladders keep their per-store/flagged
+   * degradation semantics.
+   */
+  exhaustOnPersistentRateLimit?: boolean
 }
 
 /** The effective wait for an attempt: exponential or server-parsed, then
@@ -195,21 +265,23 @@ export function withRetries<A, E>(
  * deprecated model never recovers by retrying —, per-minute rate limits
  * sleep the delay parsed from the error payload (60s fallback), everything
  * else backs off exponentially. On the final attempt the real error is
- * re-failed — a persistent rate limit surfaces as itself. An opt-in
- * `isFatal` (default absent, behavior unchanged) lets a call site add its
- * own fail-fast class — the verifier's budget exhaustion (issue #418) —
- * checked after the two built-ins.
+ * re-failed — a persistent rate limit surfaces as itself — unless the caller
+ * opted into `exhaustOnPersistentRateLimit`, which converts that final
+ * rate-limit error into `QuotaExhausted` (the embedding stage's hard
+ * dependency rule). An opt-in `isFatal` (default absent, behavior unchanged)
+ * lets a call site add its own fail-fast class — the verifier's budget
+ * exhaustion (issue #418) — checked after the two built-ins.
  */
 export function withQuotaPolicy<A, E>(
   effect: Effect.Effect<A, E>,
   options: RetryOptions = {}
-): Effect.Effect<A, E> {
+): Effect.Effect<A, E | QuotaExhausted> {
   const retries = options.retries ?? 2
   const context = options.context ?? 'call'
   const sleep = options.sleep ?? defaultSleep
   const log = options.log ?? (() => {})
 
-  const attempt = (n: number): Effect.Effect<A, E> =>
+  const attempt = (n: number): Effect.Effect<A, E | QuotaExhausted> =>
     Effect.suspend(() => effect).pipe(
       Effect.catchIf(
         () => true,
@@ -217,9 +289,20 @@ export function withQuotaPolicy<A, E>(
           if (error instanceof QuotaExhausted) return Effect.fail(error)
           if (isModelFatalError(error)) return Effect.fail(error)
           if (options.isFatal?.(error)) return Effect.fail(error)
-          if (n >= retries) return Effect.fail(error)
           const errStr = errorText(error)
           const isRateLimit = isQuotaSignal(errStr, errStr.toLowerCase())
+          if (n >= retries) {
+            if (options.exhaustOnPersistentRateLimit && isRateLimit) {
+              return Effect.fail(
+                new QuotaExhausted({
+                  message:
+                    `Rate limit persisted through ${retries + 1} attempt(s) — ` +
+                    `treating it as quota exhaustion: ${errStr.slice(0, 200)}`,
+                })
+              )
+            }
+            return Effect.fail(error)
+          }
           // parseRetryDelay speaks seconds (haqita convention); sleep speaks ms.
           const waitTime = retryWait(
             isRateLimit ? (parseRetryDelay(errStr) ?? 60) * 1000 : 2 ** n * 1000,
@@ -244,5 +327,8 @@ export function withQuotaPolicy<A, E>(
 }
 
 function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error)
+  const message = error instanceof Error ? error.message : String(error)
+  const status = errorStatus(error)
+  if (status === undefined || new RegExp(`\\b${status}\\b`).test(message)) return message
+  return `${message} (status ${status})`
 }

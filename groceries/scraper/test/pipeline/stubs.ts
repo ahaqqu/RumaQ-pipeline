@@ -68,9 +68,30 @@ export function serveIndomaret(
 
 // Deterministic Gemini stubs — a dev machine with GEMINI_API_KEY in the
 // environment must never make the test suite call the real API.
+//
+// Embedding vectors are one-hot per distinct text: two different names are
+// orthogonal (cosine 0, so the embedding gate never merges them by accident)
+// and an identical name maps to the same axis (it already resolves at gate 3).
+// Matching is a hard dependency now, so the stub MUST return one vector per
+// input — a short response is a real EmbeddingError and fails the run.
+// Scenarios that need a specific similarity inject their own client.
+const stubVectorAxes = new Map<string, number[]>()
+function stubEmbedding(text: string): number[] {
+  let vector = stubVectorAxes.get(text)
+  if (!vector) {
+    const axis = stubVectorAxes.size
+    vector = new Array(axis + 1).fill(0)
+    vector[axis] = 1
+    stubVectorAxes.set(text, vector)
+  }
+  return vector
+}
+
 export const stubEmbedClient: EmbeddingClient = {
   models: {
-    embedContent: async () => ({ embeddings: [{ values: [1, 0] }] }),
+    embedContent: async ({ contents }) => ({
+      embeddings: contents.map((text) => ({ values: stubEmbedding(text) })),
+    }),
   },
 }
 export const stubVerifyClient: GeminiClient = {

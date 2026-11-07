@@ -125,9 +125,13 @@ export function gate3ExactMatch(
 // ---------------------------------------------------------------------------
 
 /**
- * Gate 4: Embedding similarity. A null score (embeddings unavailable — the
- * whole stage failed, or gate disabled) is a PASS so only exact matches
- * survive, mirroring haqita's model-is-None behavior.
+ * Gate 4: Embedding similarity. A null score means there is no vector pair to
+ * compare: either gate 4 is configured off (an explicit deployment capability —
+ * production's allGates() always enables it), or the catalog entry was founded
+ * earlier in this same sweep and so missed the embedding batch (gate 3 exact
+ * matching still applies to it). A null score is never an embedding failure:
+ * the matcher aborts the run before publishing a sweep computed without
+ * vectors.
  */
 export function gate4Embedding(
   a: MatchableItem,

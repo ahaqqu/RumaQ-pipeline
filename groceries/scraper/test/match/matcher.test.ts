@@ -7,7 +7,12 @@ import { describe, expect, it } from 'vite-plus/test'
 import { Effect } from 'effect'
 
 import { allGates, type MatchGateConfig } from '../../src/match/gates.js'
-import { cosineSimilarity, emptyCache, type EmbeddingClient } from '../../src/match/embedding.js'
+import {
+  cosineSimilarity,
+  emptyCache,
+  EmbeddingError,
+  type EmbeddingClient,
+} from '../../src/match/embedding.js'
 import {
   emptyCatalog,
   runMatch,
@@ -17,6 +22,8 @@ import {
 import type { GeminiClient } from '../../src/ocr/gemini.js'
 import type { ValidatedProduct } from '../../src/ocr/parse.js'
 import { createModelChain } from '../../src/util/model-chain.js'
+import { QuotaExhausted } from '../../src/util/retry.js'
+import { exitError } from '../helpers.js'
 
 function product(over: Partial<ValidatedProduct> = {}): ValidatedProduct {
   return {
@@ -41,6 +48,8 @@ const CFG: MatchGateConfig = {
   priceRatioMax: 3.0,
   gates: allGates(),
 }
+
+const now = '2026-10-25T23:00:00Z'
 
 /** Deterministic 2-D embedding client: name → vector by lookup table. */
 function embedClient(vectors: Record<string, number[]>): EmbeddingClient {
@@ -74,15 +83,18 @@ function deps(over: Partial<MatchDeps> = {}): MatchDeps {
     verifierChain: createModelChain(['test-verifier']),
     verifierRetries: 2,
     storeNames: { superindo: 'Superindo', 'lotte-mart': 'Lotte' },
+    // Embeddings are a hard dependency of matching now, so every scenario
+    // needs a client. The default yields parallel vectors: identical names
+    // still resolve at gate 3 first, and scenarios that assert embedding/AI
+    // behaviour override it with their own vector table.
+    embedClient: embedClient({}),
     log: () => {},
     ...over,
   }
 }
 
 function run(items: MatchInputItem[], d: MatchDeps, catalog = emptyCatalog()) {
-  return Effect.runPromise(
-    runMatch(items, catalog, emptyCache('test-embedding'), d, '2026-10-25T23:00:00Z')
-  )
+  return Effect.runPromise(runMatch(items, catalog, emptyCache('test-embedding'), d, now))
 }
 
 describe('runMatch — catalog founding and same-run cross-store matching', () => {
@@ -140,7 +152,11 @@ describe('runMatch — embedding tier', () => {
     expect(stats.embedding).toBe(1)
   })
 
-  it('degrades to exact-only when embeddings are unavailable', async () => {
+  it('fails the run when embeddings are unavailable — no exact-only fallback', async () => {
+    const vectors = {
+      'Indomie Goreng': [1, 0],
+      'Indomie Goreng Spesial': [1, 0],
+    }
     const embedFails: EmbeddingClient = {
       models: {
         embedContent: async () => {
@@ -148,17 +164,82 @@ describe('runMatch — embedding tier', () => {
         },
       },
     }
+    // Seed a catalog with a working embedding client first, then fail on the
+    // next sweep: the seeded catalog must stay byte-identical (the caller
+    // persists nothing until the sweep succeeds, and no outcome is produced).
     const seeded = emptyCatalog()
     const seed: MatchInputItem = {
       storeSlug: 'superindo',
       product: product({ name: 'Indomie Goreng Spesial' }),
     }
-    await run([seed], deps({ embedClient: embedFails }), seeded)
+    await run([seed], deps({ embedClient: embedClient(vectors) }), seeded)
+    const before = JSON.stringify(seeded)
 
     const fresh: MatchInputItem = { storeSlug: 'lotte-mart', product: product() }
-    const { outcomes, stats } = await run([fresh], deps({ embedClient: embedFails }), seeded)
-    expect(stats.embeddingsDegraded).toBe(true)
-    expect(outcomes[0]!.matchMethod).toBe('solo')
+    const exit = await Effect.runPromiseExit(
+      runMatch(
+        [fresh],
+        seeded,
+        emptyCache('test-embedding'),
+        deps({ embedClient: embedFails }),
+        now
+      )
+    )
+    const error = exitError(exit)
+    expect(error).toBeInstanceOf(EmbeddingError)
+    expect((error as Error).message).toMatch(/Embedding batch failed/)
+    // No partial catalog mutation and no provisional/exact match published.
+    expect(JSON.stringify(seeded)).toBe(before)
+  })
+
+  it('fails the run on exhausted embedding quota with QuotaExhausted', async () => {
+    const embedQuota: EmbeddingClient = {
+      models: {
+        embedContent: async () => {
+          throw new Error(
+            '429 RESOURCE_EXHAUSTED: You exceeded your current quota, please check your plan and billing details.'
+          )
+        },
+      },
+    }
+    const fresh: MatchInputItem = { storeSlug: 'lotte-mart', product: product() }
+    const exit = await Effect.runPromiseExit(
+      runMatch(
+        [fresh],
+        emptyCatalog(),
+        emptyCache('test-embedding'),
+        deps({ embedClient: embedQuota }),
+        now
+      )
+    )
+    const error = exitError(exit)
+    expect(error).toBeInstanceOf(QuotaExhausted)
+    expect((error as Error).message).toMatch(/Quota exhausted/)
+  })
+
+  it('treats a persistent 429 as quota exhaustion after the bounded retry', async () => {
+    let calls = 0
+    const embedThrottled: EmbeddingClient = {
+      models: {
+        embedContent: async () => {
+          calls++
+          throw new Error('429 RESOURCE_EXHAUSTED: retry in 30s')
+        },
+      },
+    }
+    const fresh: MatchInputItem = { storeSlug: 'lotte-mart', product: product() }
+    const exit = await Effect.runPromiseExit(
+      runMatch(
+        [fresh],
+        emptyCatalog(),
+        emptyCache('test-embedding'),
+        deps({ embedClient: embedThrottled, sleep: async () => {} }),
+        now
+      )
+    )
+    expect(exitError(exit)).toBeInstanceOf(QuotaExhausted)
+    // First attempt + the default two retries, then the run aborts.
+    expect(calls).toBe(3)
   })
 })
 

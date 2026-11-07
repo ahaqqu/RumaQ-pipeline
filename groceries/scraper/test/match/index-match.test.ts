@@ -297,6 +297,17 @@ function deps(indexLookup?: MatchDeps['indexLookup']): MatchDeps {
     verifierChain: createModelChain(['test-verifier']),
     verifierRetries: 1,
     storeNames: { superindo: 'Superindo' },
+    // Matching requires embeddings for any item the index does not resolve
+    // (there is no exact-only fallback). These scenarios either resolve via
+    // the index or found new entries against an empty catalog, so a stable
+    // parallel vector is enough.
+    embedClient: {
+      models: {
+        embedContent: async ({ contents }: { contents: string[] }) => ({
+          embeddings: contents.map(() => ({ values: [1, 0] })),
+        }),
+      },
+    },
     indexLookup,
     log: () => {},
   }
@@ -354,6 +365,32 @@ describe('runMatch — canonical-index resolution', () => {
     // The hit still feeds the local catalog so later local-only items can
     // cross-match the product in the same run.
     expect(catalog.entries['filma-key']).toBeDefined()
+  })
+
+  it('makes no embedding call when every item resolves through the index', async () => {
+    // The only legitimate no-embedding path: nothing is unresolved, so the
+    // sweep needs no vectors. A regression here would abort an index-only run
+    // on an exhausted embedding quota it never needed.
+    let embedCalls = 0
+    const lookup = buildIndexLookup(
+      indexOf([
+        product({ productKey: 'filma-key', canonicalName: 'Filma Minyak Goreng Pouch 2 L' }),
+      ])
+    )
+    const { outcomes, stats } = await run([item(ocrProduct())], {
+      ...deps(lookup),
+      embedClient: {
+        models: {
+          embedContent: async () => {
+            embedCalls++
+            throw new Error('embedding called for an index-resolved sweep')
+          },
+        },
+      },
+    })
+    expect(outcomes[0]).toMatchObject({ productKey: 'filma-key', indexMatch: 'canonical-name' })
+    expect(stats.indexMatches).toBe(1)
+    expect(embedCalls).toBe(0)
   })
 
   it('resolves an approved alias on every run — no env gate', async () => {

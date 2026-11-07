@@ -3,7 +3,7 @@
 // injected no-op sleep).
 
 import { describe, expect, it, vi } from 'vite-plus/test'
-import { Data, Effect } from 'effect'
+import { Cause, Data, Effect } from 'effect'
 
 import {
   classifyQuotaError,
@@ -22,6 +22,12 @@ const DAILY_QUOTA_ERRORS = [
   '429 RESOURCE_EXHAUSTED: quota metric per day limit exceeded',
   '429 Quota exceeded for quota metric GenerateRequests per day',
   'RESOURCE_EXHAUSTED: Quota exceeded for GenerateRequestsPerDayPerProjectPerModel',
+  // Provider quota/insufficient-quota responses (owner directive 2026-11-07):
+  // they cannot succeed on retry even without the words "per day".
+  '429 RESOURCE_EXHAUSTED: You exceeded your current quota, please check your plan and billing details.',
+  '429 RESOURCE_EXHAUSTED: insufficient quota',
+  '429 Your project has exceeded its monthly spending limit.',
+  'Quota exceeded for GenerateRequestsPerMonthPerProjectPerModel',
 ]
 
 const RATE_LIMIT_ERRORS = [
@@ -42,10 +48,10 @@ describe('parseRetryDelay', () => {
 })
 
 describe('classifyQuotaError', () => {
-  it.each(DAILY_QUOTA_ERRORS)('classifies daily quota messages: %s', (message) => {
+  it.each(DAILY_QUOTA_ERRORS)('classifies hard quota messages: %s', (message) => {
     const error = classifyQuotaError(new Error(message))
     expect(error).toBeInstanceOf(QuotaExhausted)
-    expect(error!.message).toContain('Daily quota exhausted')
+    expect(error!.message).toMatch(/^(Daily )?quota exhausted/i)
   })
 
   it.each(RATE_LIMIT_ERRORS)('does not classify per-minute limits as fatal: %s', (message) => {
@@ -54,6 +60,35 @@ describe('classifyQuotaError', () => {
 
   it('returns null for non-quota errors', () => {
     expect(classifyQuotaError(new Error('Some other error'))).toBeNull()
+  })
+
+  // A quota classifier that over-fires is worse than one that under-fires: it
+  // aborts the night with the wrong reason, sending the operator to the quota
+  // dashboard instead of the real cause. A 5xx/network failure keeps the
+  // generic exit-1 path.
+  it.each([
+    '500 INTERNAL: internal error encountered',
+    'TypeError: fetch failed',
+    'ECONNRESET: socket hang up',
+    '400 INVALID_ARGUMENT: API key not valid. Please pass a valid API key.',
+  ])('does not classify a non-quota failure as exhaustion: %s', (message) => {
+    expect(classifyQuotaError(new Error(message))).toBeNull()
+  })
+
+  // "billing" alone is not a spent quota: a permission error must stay
+  // `embedding_unavailable`, not masquerade as `embedding_quota`.
+  it.each([
+    '403 PERMISSION_DENIED: The billing account for the project is not enabled.',
+    '400 FAILED_PRECONDITION: billing is not enabled for this project',
+    '400 INVALID_ARGUMENT: unknown product brand "Quota Billing" at products[0]',
+  ])('does not mistake billing/product wording for a spent quota: %s', (message) => {
+    expect(classifyQuotaError(new Error(message))).toBeNull()
+  })
+
+  it('still classifies a named billing cap as hard quota', () => {
+    expect(
+      classifyQuotaError(new Error('429 RESOURCE_EXHAUSTED: project billing cap reached'))
+    ).toBeInstanceOf(QuotaExhausted)
   })
 })
 
@@ -217,6 +252,81 @@ describe('withQuotaPolicy', () => {
     // attempt 0 sleeps the parsed delay; attempt 1 is final → no second sleep.
     expect(sleep).toHaveBeenCalledTimes(1)
     expect(sleep).toHaveBeenCalledWith(45_000)
+  })
+
+  it('treats a 429 that outlives the bounded retry as quota exhaustion when opted in', async () => {
+    const sleep = vi.fn(async () => {})
+    let attempts = 0
+    const effect = Effect.suspend(() => {
+      attempts++
+      return Effect.fail(new Transient({ message: '429 RESOURCE_EXHAUSTED: retry in 30s' }))
+    })
+    const exit = await Effect.runPromiseExit(
+      withQuotaPolicy(effect, { retries: 1, sleep, exhaustOnPersistentRateLimit: true })
+    )
+    expect(exit._tag).toBe('Failure')
+    if (exit._tag === 'Failure') {
+      const error = Cause.squash(exit.cause)
+      expect(error).toBeInstanceOf(QuotaExhausted)
+      expect((error as Error).message).toMatch(/persisted through 2 attempt\(s\)/)
+    }
+    expect(attempts).toBe(2)
+    expect(sleep).toHaveBeenCalledTimes(1)
+  })
+
+  it('does NOT treat a 429 that succeeds on retry as exhaustion (opted in)', async () => {
+    const sleep = vi.fn(async () => {})
+    let attempts = 0
+    const effect = Effect.suspend(() => {
+      attempts++
+      return attempts === 1
+        ? Effect.fail(new Transient({ message: '429 RESOURCE_EXHAUSTED: retry in 30s' }))
+        : Effect.succeed('ok')
+    })
+    await expect(
+      Effect.runPromise(
+        withQuotaPolicy(effect, { retries: 2, sleep, exhaustOnPersistentRateLimit: true })
+      )
+    ).resolves.toBe('ok')
+    expect(attempts).toBe(2)
+    expect(sleep).toHaveBeenCalledTimes(1)
+  })
+
+  it('reads the SDK numeric status when the error body omits the 429 code', async () => {
+    const sleep = vi.fn(async () => {})
+    let attempts = 0
+    const throttled = Object.assign(new Error('Resource has been exhausted (e.g. check quota).'), {
+      status: 429,
+    })
+    const effect = Effect.suspend(() => {
+      attempts++
+      return Effect.fail(throttled)
+    })
+    const exit = await Effect.runPromiseExit(
+      withQuotaPolicy(effect, { retries: 1, sleep, exhaustOnPersistentRateLimit: true })
+    )
+    expect(exit._tag).toBe('Failure')
+    if (exit._tag === 'Failure') {
+      expect(Cause.squash(exit.cause)).toBeInstanceOf(QuotaExhausted)
+    }
+    expect(attempts).toBe(2)
+  })
+
+  it('waits the rate-limit delay for an SDK 429 whose body omits the code', async () => {
+    // The status suffix errorText appends also fixes the wait schedule on the
+    // ladders that never opted into exhaustOnPersistentRateLimit (OCR, the AI
+    // verifier): a bare SDK 429 now takes the 60s rate-limit fallback instead
+    // of the 1s exponential step. Pin it so the shared blast radius stays
+    // deliberate.
+    const sleep = vi.fn(async () => {})
+    const throttled = Object.assign(new Error('Resource has been exhausted (e.g. check quota).'), {
+      status: 429,
+    })
+    const exit = await Effect.runPromiseExit(
+      withQuotaPolicy(Effect.fail(throttled), { retries: 1, sleep })
+    )
+    expect(exit._tag).toBe('Failure')
+    expect(sleep).toHaveBeenCalledWith(60_000)
   })
 
   it('retries transient errors with exponential backoff, then re-fails', async () => {
