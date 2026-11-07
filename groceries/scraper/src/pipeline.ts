@@ -576,30 +576,29 @@ function runBrochureFlow(input: BrochureFlowInput): Effect.Effect<ImageProducts[
         filename: image.filename,
         contentType: image.contentType,
       }
-      // Issue #32: a dry run makes no PUT, so it has no object to name — and
-      // its staged line OUTLIVES it (a dry run never retires the outbox), so
-      // the next live run replays the line and would publish a brochureUrl
-      // that 404s. Unlike the catalogue path, where an item's nulled evidence
-      // falls back to the listing page it already carries (PR #30, A3), a
-      // brochure page's object URL IS its only evidence — nulling it would
-      // drop the observation's evidence entirely. So a dry run stages the
-      // retailer's source deep-link instead: what every pre-#293 run
-      // published, and where the page actually came from. Live runs unchanged.
-      const objectUrl = options.dryRun ? null : brochureObjectUrl(uploadTarget)
+      // The evidence URL this page's observations publish, decided ONCE here
+      // and carried by BOTH the outbox line and the in-memory batch — a replay
+      // therefore re-emits exactly what this run would publish, with no second
+      // expression of the same decision to keep in step. Live: the R2 object
+      // URL (issue #293). Dry (issue #32): the retailer's source deep-link,
+      // because a dry run makes no PUT — its object URL would name an object
+      // that never existed, and its staged line OUTLIVES it (a dry run never
+      // retires the outbox), so the next live replay would publish a 404ing
+      // evidence URL. Nulling is not the fix here: a catalogue item's crop is
+      // an extra its page URL can stand in for (PR #30, A3), but a brochure
+      // page's object URL IS the observation's only evidence — so a dry run
+      // falls back to where every pre-#293 run pointed, the source page.
+      const evidenceUrl = options.dryRun ? image.brochureUrl : brochureObjectUrl(uploadTarget)
       const { products } = yield* appendValidatedBatch(
         options,
         store.slug,
         runItemsFile,
         entry,
-        // A live outbox line carries the OBJECT URL: a replayed batch must
-        // emit the R2-backed URL, not the retailer listing page. A dry-run
-        // line carries the source deep-link (issue #32) — it points where the
-        // data came from rather than at an object that was never created.
-        // sourceUrl (issue #380) rides alongside in both cases — the retailer
-        // campaign page, so a replayed batch keeps its "open source page"
-        // evidence.
+        // The outbox line carries the same evidence URL this run would
+        // publish, plus sourceUrl (issue #380) — the retailer campaign page,
+        // so a replayed batch keeps its "open source page" evidence.
         {
-          brochureUrl: objectUrl ?? image.brochureUrl,
+          brochureUrl: evidenceUrl,
           sourceUrl: image.brochureUrl,
           imageFilename: image.filename,
           page: pageByImageUrl.get(image.imageUrl) ?? null,
@@ -635,14 +634,15 @@ function runBrochureFlow(input: BrochureFlowInput): Effect.Effect<ImageProducts[
       freshPageIndex += 1
       imageProducts.push({
         storeSlug: store.slug,
-        brochureUrl: image.brochureUrl,
-        // Live only: the payload's brochureUrl resolves to this object. A dry
-        // run staged no object, so the field stays absent and the payload
-        // falls through to brochureUrl — the source deep-link (issue #32).
-        ...(objectUrl ? { brochureObjectUrl: objectUrl } : {}),
-        // Issue #380: the retailer campaign page — the review pair's LEFT
-        // "open source page" link. Distinct from brochureObjectUrl (the R2
-        // page image), which the payload's brochureUrl already carries.
+        // The same evidence URL as the outbox line above: one decision, one
+        // field — the payload's brochureUrl and the review pair's LEFT link
+        // both resolve to it (payload.ts takes the first present of
+        // itemBrochureUrls → brochureUrl).
+        brochureUrl: evidenceUrl,
+        // Issue #380: the retailer campaign page, kept next to brochureUrl so
+        // a live observation's review card can link both the page image and
+        // its source page. Distinct the moment brochureUrl is an object URL
+        // (live); on a dry run the two coincide, which is the point.
         sourceUrl: image.brochureUrl,
         page: pageByImageUrl.get(image.imageUrl) ?? null,
         ocrModel: usedModel,
@@ -1782,20 +1782,16 @@ export function runPipeline(
             storeSlug: batch.storeSlug,
             product,
             // Issue #380: the LEFT side's evidence, frozen into every review
-            // pair the matcher emits for this item. The page image is the
-            // exact URL the observation's brochure_url will store (the R2
-            // object URL for brochure stores — current-run batches carry it
-            // in brochureObjectUrl, replayed ones already in brochureUrl).
+            // pair the matcher emits for this item. It is exactly the URL the
+            // observation's brochure_url will store (the R2 object URL for a
+            // live brochure store, the source page for a dry run — issue #32);
+            // current-run and replayed batches both carry it in brochureUrl.
             // Issue #29: a catalogue item's OWN cropped card is its evidence,
             // so the per-item list wins when present; an item without a crop
             // (or a legacy batch without the list) falls back to the batch
             // URL — the listing page — exactly as before. The source page
             // always rides sourceUrl.
-            itemBrochureUrl:
-              batch.itemBrochureUrls?.[index] ??
-              batch.brochureObjectUrl ??
-              batch.brochureUrl ??
-              null,
+            itemBrochureUrl: batch.itemBrochureUrls?.[index] ?? batch.brochureUrl ?? null,
             itemSourceUrl: batch.sourceUrl ?? null,
           })
         }
@@ -1936,11 +1932,7 @@ export function runPipeline(
               storeSlug: batch.storeSlug,
               // Issue #29: the item's own cropped card, same fallback rule as
               // the match pair above (classification review rows use it).
-              itemBrochureUrl:
-                batch.itemBrochureUrls?.[index] ??
-                batch.brochureObjectUrl ??
-                batch.brochureUrl ??
-                null,
+              itemBrochureUrl: batch.itemBrochureUrls?.[index] ?? batch.brochureUrl ?? null,
               itemSourceUrl: batch.sourceUrl ?? null,
               productKey:
                 outcome?.productKey ?? makeProductKey(product.name, product.brand, product.unit),

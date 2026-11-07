@@ -308,8 +308,9 @@ describe('buildPayload — sourceUrl (issue #380)', () => {
       images: [
         {
           storeSlug: 'superindo',
-          brochureUrl: 'https://www.superindo.co.id/promosi/katalog-super-hemat/',
-          brochureObjectUrl: '/api/brochures/superindo/20261024/page-1.jpg',
+          // The evidence URL the batch's observations publish — the R2 object
+          // URL a live brochure run uploaded (issue #293).
+          brochureUrl: '/api/brochures/superindo/20261024/page-1.jpg',
           // The retailer campaign page — distinct from the R2 object URL
           // the observation's brochureUrl stores.
           sourceUrl: 'https://www.superindo.co.id/promosi/katalog-super-hemat/',
