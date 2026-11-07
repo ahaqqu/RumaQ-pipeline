@@ -9,9 +9,11 @@ import { Effect } from 'effect'
 
 import {
   captureCardShots,
+  cardImagesComplete,
   CAPTURE_CONTENT_TYPE,
   createBrowserFetcher,
   DEFAULT_CAPTURE_MAX_CARDS,
+  DEFAULT_PRIME_IMAGES_MS,
   type BrowserLauncher,
   type BrowserPage,
   type BrowserSession,
@@ -502,29 +504,135 @@ describe('captureCardShots (issue #29)', () => {
     count?: () => Promise<number>
     bytes?: (index: number) => Promise<Uint8Array>
     key?: (index: number) => Promise<string | null>
-  }): CardCaptureTarget & { scrolled: number[] } {
+    scroll?: (index: number) => Promise<void>
+    waitForImages?: (timeoutMs: number) => Promise<void>
+  }): CardCaptureTarget & { scrolled: number[]; events: string[] } {
     const scrolled: number[] = []
-    return {
+    const events: string[] = []
+    const target: CardCaptureTarget & { scrolled: number[]; events: string[] } = {
       scrolled,
+      events,
       count: cards.count ?? (async () => 3),
       async scrollIntoView(index: number) {
+        events.push(`scroll:${index}`)
+        // Recorded before the injected scroll runs: a card that cannot be
+        // scrolled was still visited by the pass.
         scrolled.push(index)
+        if (cards.scroll) await cards.scroll(index)
       },
-      screenshot: cards.bytes ?? (async (index: number) => new Uint8Array([index, 1, 2])),
-      key: cards.key ?? (async (index: number) => `/p/card-${index}`),
+      async screenshot(index: number) {
+        events.push(`shot:${index}`)
+        return (cards.bytes ?? (async (i: number) => new Uint8Array([i, 1, 2])))(index)
+      },
+      async key(index: number) {
+        events.push(`key:${index}`)
+        return (cards.key ?? (async (i: number) => `/p/card-${i}`))(index)
+      },
     }
+    if (cards.waitForImages) {
+      target.waitForImages = async (timeoutMs: number) => {
+        events.push('wait:images')
+        await cards.waitForImages!(timeoutMs)
+      }
+    }
+    return target
   }
 
   it('crops every card within the bounds, scrolling each into view first', async () => {
     const target = fakeTarget({})
     const cards = await captureCardShots(target, BOUNDS)
     expect(cards).toHaveLength(3)
-    expect(target.scrolled).toEqual([0, 1, 2])
+    // Two walks: the prime pass (issue #33) scrolls every subject before the
+    // first crop, then the crop loop scrolls each card again right before it
+    // is screenshotted.
+    expect(target.scrolled).toEqual([0, 1, 2, 0, 1, 2])
+    expect(target.events.slice(0, 3)).toEqual(['scroll:0', 'scroll:1', 'scroll:2'])
+    expect(target.events.indexOf('shot:0')).toBeGreaterThan(target.events.indexOf('scroll:2'))
     expect(cards[0]).toEqual({
       key: '/p/card-0',
       bytes: new Uint8Array([0, 1, 2]),
       contentType: CAPTURE_CONTENT_TYPE,
     })
+  })
+
+  it('settles lazy images once, after the prime pass and before any crop (issue #33)', async () => {
+    // The live run's blank crops: a card was screenshotted before its product
+    // photo had loaded. The prime pass starts the loads, one settle wait lets
+    // them finish, and only then does the first screenshot happen.
+    const waits: number[] = []
+    const target = fakeTarget({
+      waitForImages: async (timeoutMs) => {
+        waits.push(timeoutMs)
+      },
+    })
+    const cards = await captureCardShots(target, BOUNDS)
+    expect(cards).toHaveLength(3)
+    expect(waits).toEqual([DEFAULT_PRIME_IMAGES_MS])
+    expect(target.events).toEqual([
+      'scroll:0',
+      'scroll:1',
+      'scroll:2',
+      'wait:images',
+      'key:0',
+      'scroll:0',
+      'shot:0',
+      'key:1',
+      'scroll:1',
+      'shot:1',
+      'key:2',
+      'scroll:2',
+      'shot:2',
+    ])
+  })
+
+  it('a hanging image never stalls the crops — the settle wait is bounded (issue #33)', async () => {
+    // A page wedged on a stalled image request must still release the capture
+    // loop: the wait is raced against its own timer, never trusted to the
+    // target's promise.
+    const target = fakeTarget({ waitForImages: () => new Promise<void>(() => {}) })
+    const startedAt = Date.now()
+    const cards = await captureCardShots(target, { ...BOUNDS, primeWaitMs: 25 })
+    expect(cards).toHaveLength(3)
+    expect(Date.now() - startedAt).toBeLessThan(2_000)
+  })
+
+  it('charges the prime pass to the page budget (issue #33)', async () => {
+    // The prime walk is capture work: a page that spends its budget scrolling
+    // gets no crops (its items fall back to the page URL), exactly as a page
+    // that spent it cropping does.
+    let clock = 0
+    const target = fakeTarget({
+      count: async () => 5,
+      scroll: async () => {
+        clock += 60_000 // each primed card eats a minute of the fake clock
+      },
+    })
+    const cards = await captureCardShots(target, {
+      maxCards: 5,
+      maxBytes: 8,
+      budgetMs: 120_000,
+      now: () => clock,
+    })
+    // 0 -> scroll, 60 -> scroll, 120 -> out of budget: the crop loop never runs.
+    expect(cards).toEqual([])
+    expect(target.scrolled).toEqual([0, 1])
+  })
+
+  it('a card that cannot be primed does not cost the others their crops (issue #33)', async () => {
+    // Per-card failure tolerance carries over to the prime pass: one
+    // unscrollable card (a detached element mid-scroll) is swallowed, and the
+    // crop loop still reports that card on its own terms.
+    const calls = new Map<number, number>()
+    const target = fakeTarget({
+      scroll: async (index) => {
+        const seen = (calls.get(index) ?? 0) + 1
+        calls.set(index, seen)
+        if (index === 1 && seen === 1) throw new Error('element detached mid-scroll')
+      },
+    })
+    const cards = await captureCardShots(target, BOUNDS)
+    expect(cards.map((card) => card.skipped)).toEqual([undefined, undefined, undefined])
+    expect(cards.map((card) => card.key)).toEqual(['/p/card-0', '/p/card-1', '/p/card-2'])
   })
 
   it('skips a crop past the byte cap (oversize) — never truncates it', async () => {
@@ -560,10 +668,11 @@ describe('captureCardShots (issue #29)', () => {
       budgetMs: 120_000,
       now: () => clock,
     })
-    // Deadline is checked BEFORE each card: 0 -> shot, 40 -> shot, 80 -> shot,
-    // 120 -> stop.
+    // The prime pass walks every subject first (scrolling costs no clock in
+    // this fake), then the crop loop checks the deadline BEFORE each card:
+    // 0 -> shot, 40 -> shot, 80 -> shot, 120 -> stop.
     expect(cards).toHaveLength(3)
-    expect(target.scrolled).toEqual([0, 1, 2])
+    expect(target.scrolled).toEqual([0, 1, 2, 3, 4, 0, 1, 2])
     // No budget = no time bound (the pre-existing behaviour).
     const unbounded = await captureCardShots(fakeTarget({ count: async () => 4 }), {
       maxCards: 4,
@@ -616,6 +725,92 @@ describe('captureCardShots (issue #29)', () => {
       BOUNDS
     )
     expect(none).toEqual([])
+  })
+})
+
+// The predicate the lazy-image settle polls inside the page (issue #33). It
+// runs in the browser, so the test stands a fake `document` in for the page's.
+describe('cardImagesComplete (issue #33)', () => {
+  interface FakeImage {
+    complete: boolean
+    naturalWidth: number
+    src?: string | null
+    srcset?: string | null
+  }
+
+  /** Run `read` with a fake page document in place of the browser's. */
+  function withCards<T>(cards: FakeImage[][], read: () => T): T {
+    const scope = globalThis as unknown as { document?: unknown }
+    const previous = scope.document
+    scope.document = {
+      querySelectorAll: (selector: string) =>
+        selector !== 'a[href^="/p/"]'
+          ? []
+          : cards.map((images) => ({
+              querySelectorAll: (imageSelector: string) =>
+                imageSelector !== 'img'
+                  ? []
+                  : images.map((image) => ({
+                      complete: image.complete,
+                      naturalWidth: image.naturalWidth,
+                      getAttribute: (name: string) =>
+                        name === 'src'
+                          ? (image.src ?? null)
+                          : name === 'srcset'
+                            ? (image.srcset ?? null)
+                            : null,
+                    })),
+            })),
+    }
+    try {
+      return read()
+    } finally {
+      if (previous === undefined) delete scope.document
+      else scope.document = previous
+    }
+  }
+
+  it('settles once every card image has finished loading', () => {
+    expect(
+      withCards([[{ complete: true, naturalWidth: 300, src: '/a.jpg' }]], () =>
+        cardImagesComplete('a[href^="/p/"]')
+      )
+    ).toBe(true)
+    // No card carries an image at all: nothing to wait for.
+    expect(withCards([[]], () => cardImagesComplete('a[href^="/p/"]'))).toBe(true)
+    expect(withCards([], () => cardImagesComplete('a[href^="/p/"]'))).toBe(true)
+  })
+
+  it('keeps waiting while an image is still loading', () => {
+    expect(
+      withCards(
+        [
+          [{ complete: true, naturalWidth: 300, src: '/a.jpg' }],
+          [{ complete: false, naturalWidth: 0, src: '/b.jpg' }],
+        ],
+        () => cardImagesComplete('a[href^="/p/"]')
+      )
+    ).toBe(false)
+  })
+
+  it('keeps waiting for a lazy placeholder that has no source yet', () => {
+    // The blank-crop case: the card is in the DOM with its photo still to be
+    // swapped in by the site's lazy loader.
+    expect(
+      withCards([[{ complete: true, naturalWidth: 0, src: null, srcset: null }]], () =>
+        cardImagesComplete('a[href^="/p/"]')
+      )
+    ).toBe(false)
+  })
+
+  it('settles a broken image rather than burning the settle window on it', () => {
+    // A source that finished with zero pixels cannot be painted by waiting:
+    // one dead product photo must not cost every page its full window.
+    expect(
+      withCards([[{ complete: true, naturalWidth: 0, src: '/gone.jpg' }]], () =>
+        cardImagesComplete('a[href^="/p/"]')
+      )
+    ).toBe(true)
   })
 })
 

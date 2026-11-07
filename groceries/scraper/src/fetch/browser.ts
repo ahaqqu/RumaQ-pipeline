@@ -44,6 +44,16 @@ export const DEFAULT_CAPTURE_QUALITY = 80
  */
 export const DEFAULT_CAPTURE_BUDGET_MS = 120_000
 
+/**
+ * Bound on the lazy-image settle wait that follows the prime pass (issue
+ * #33). The first live run lost 1 of 5 sampled crops to a product image that
+ * had not loaded when the card was screenshotted; scrolling every subject
+ * into view first starts the lazy loads, and this window lets them finish.
+ * It is a TOTAL per page, never a per-card wait: 250 cards × even 100 ms
+ * would add 25 s to every page for a handful of blank crops.
+ */
+export const DEFAULT_PRIME_IMAGES_MS = 3_000
+
 /** Per-card timeouts: a stuck card must not hold the page open. */
 const CAPTURE_SCROLL_TIMEOUT_MS = 5_000
 const CAPTURE_SCREENSHOT_TIMEOUT_MS = 10_000
@@ -115,6 +125,101 @@ export interface CardCaptureTarget {
   scrollIntoView(index: number): Promise<void>
   screenshot(index: number): Promise<Uint8Array>
   key(index: number): Promise<string | null>
+  /**
+   * Resolve once this page's card images have decoded (issue #33), or after
+   * `timeoutMs`. Optional: a target that cannot observe image state (a fake,
+   * a page without `<img>`s) simply skips the settle wait, exactly as the
+   * capture leg behaved before the prime pass existed.
+   */
+  waitForImages?(timeoutMs: number): Promise<void>
+}
+
+/**
+ * Scroll every card subject into view once, then give the page's lazy images
+ * a bounded window to finish (issue #33) — no screenshots, so the prime pass
+ * cannot produce a bad crop of its own. The crop loop that follows still
+ * scrolls each card into view: the prime pass only warms the loads.
+ *
+ * Bounded three ways, because the first live run's problem is quality, not
+ * permission to add minutes: the scroll walk stops at `maxCards` and at the
+ * page deadline (the prime pass counts toward the capture budget), a failing
+ * scroll is swallowed per card (a detached element is not a page failure),
+ * and the settle wait can never exceed `waitMs` — not even when the target's
+ * own promise hangs, which is why it races a timer.
+ */
+async function primeCardImages(
+  target: CardCaptureTarget,
+  options: {
+    /** Cards whose images are to be primed (caller's bounded count). */
+    cards: number
+    /** Deadline of the page's whole capture leg (shared with the crop loop). */
+    deadline: number
+    now: () => number
+    /** Total settle wait after the scroll pass (default: DEFAULT_PRIME_IMAGES_MS). */
+    waitMs?: number
+  }
+): Promise<void> {
+  const { cards, deadline, now } = options
+  for (let index = 0; index < cards; index++) {
+    if (now() >= deadline) return
+    try {
+      await target.scrollIntoView(index)
+    } catch {
+      // One unreachable card (detached, zero-size) never costs the others
+      // their loads, and the crop loop reports that card on its own.
+    }
+  }
+  if (!target.waitForImages) return
+  const remaining = Math.min(options.waitMs ?? DEFAULT_PRIME_IMAGES_MS, deadline - now())
+  if (remaining <= 0) return
+  // The race is the guarantee, not the target's timeout: a wait that never
+  // settles (a page wedged on a stalled image request) must still release
+  // the capture loop, which then crops what painted.
+  await Promise.race([
+    target.waitForImages(remaining).catch(() => undefined),
+    new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, remaining)
+      // A settled race must not hold the process open for the leftover wait.
+      timer.unref?.()
+    }),
+  ])
+}
+
+/**
+ * The page-side predicate `waitForImages` polls (issue #33): every card
+ * subject's `<img>` has finished loading. It runs INSIDE the browser
+ * (Playwright serialises the function source), so it stays closure-free — the
+ * selector arrives as the call argument — and reaches `document` through a
+ * narrow cast because this package compiles with Node's types only. Exported
+ * so the wait's contract is pinned without a browser.
+ *
+ * "Finished" is deliberately not "painted": an image that is still loading
+ * (`complete === false`) keeps the window open, and an image with no source
+ * at all is a lazy placeholder that has not even started — the blank-crop
+ * case. But an image WITH a source that finished with zero pixels is broken,
+ * and waiting out the window cannot paint it; settling on it keeps one dead
+ * image from costing every page its full settle time.
+ */
+export function cardImagesComplete(selector: string): boolean {
+  const scope = globalThis as unknown as {
+    document: {
+      querySelectorAll(selector: string): Iterable<{
+        querySelectorAll(selector: string): Iterable<{
+          complete: boolean
+          naturalWidth: number
+          getAttribute(name: string): string | null
+        }>
+      }>
+    }
+  }
+  for (const card of Array.from(scope.document.querySelectorAll(selector))) {
+    for (const image of Array.from(card.querySelectorAll('img'))) {
+      if (!image.complete) return false
+      const sourced = image.getAttribute('src') !== null || image.getAttribute('srcset') !== null
+      if (image.naturalWidth === 0 && !sourced) return false
+    }
+  }
+  return true
 }
 
 /**
@@ -122,17 +227,21 @@ export interface CardCaptureTarget {
  * most `maxBytes` per crop (`oversize` skip), and every per-card failure
  * degrades that ONE card to a `screenshot-error` skip — capture must never
  * fail the run, and the caller turns the tally into a warning. Read-only in
- * effect: the page is scrolled, the DOM is untouched.
+ * effect: the page is scrolled, the DOM is untouched. Since issue #33 one
+ * prime pass (scroll every subject, bounded lazy-image settle) runs first, so
+ * a card is not screenshotted before its product photo has loaded.
  */
 export async function captureCardShots(
   target: CardCaptureTarget,
   options: {
     maxCards: number
     maxBytes: number
-    /** Wall-clock budget for the whole loop; unset = no time bound. */
+    /** Wall-clock budget for the whole leg (prime pass + crops); unset = no bound. */
     budgetMs?: number
     /** Clock seam so the budget is testable without waiting it out. */
     now?: () => number
+    /** Settle wait after the prime pass; default DEFAULT_PRIME_IMAGES_MS. */
+    primeWaitMs?: number
   }
 ): Promise<CardCapture[]> {
   const cards: CardCapture[] = []
@@ -147,6 +256,14 @@ export async function captureCardShots(
   const bounded = Math.min(Math.max(0, count), options.maxCards)
   const now = options.now ?? Date.now
   const deadline = options.budgetMs === undefined ? Infinity : now() + options.budgetMs
+  // Prime before the first crop (issue #33): the deadline above is shared, so
+  // the warm-up is charged to this page's budget, not to a second one.
+  await primeCardImages(target, {
+    cards: bounded,
+    deadline,
+    now,
+    waitMs: options.primeWaitMs,
+  })
   for (let index = 0; index < bounded; index++) {
     // Out of budget: stop reaching for cards instead of paying a per-card
     // timeout for each one. The unreached cards are simply absent, so the
@@ -354,6 +471,19 @@ export function playwrightLauncher(
                       ? subject.nth(index).locator(options.keySelector).first()
                       : subject.nth(index)
                     return carrier.getAttribute(keyAttribute)
+                  },
+                  /**
+                   * Lazy-image settle (issue #33): the prime pass scrolled
+                   * every subject into view, so this waits until each card's
+                   * `<img>` has finished loading (see cardImagesComplete). A
+                   * card without an `<img>` is already as good as it gets
+                   * and does not hold the wait open.
+                   */
+                  async waitForImages(timeoutMs: number): Promise<void> {
+                    await page.waitForFunction(cardImagesComplete, options.selector, {
+                      timeout: timeoutMs,
+                      polling: 100,
+                    })
                   },
                 },
                 {

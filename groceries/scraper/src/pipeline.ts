@@ -946,9 +946,22 @@ function captureCapability(fetcher: StoreFetcher): FetchContext['captureCards'] 
  * 404) would otherwise pay a retry ladder per item — ~1,000 PUTs on an
  * alfamart night. Three is already ~12 failed requests with the upload's own
  * retries; past that the store keeps today's page-URL evidence and the
- * warning names the cause.
+ * warning names the cause. Exported with the pool size below so the bound the
+ * tests pin is the bound the code ships.
  */
-const EVIDENCE_UPLOAD_BREAKER = 3
+export const EVIDENCE_UPLOAD_BREAKER = 3
+
+/**
+ * How many evidence PUTs one page batch keeps in flight (issue #33). The
+ * first live run paid the evidence leg sequentially: 999 PUTs × ~0.69 s =
+ * 686 s, the dominant added cost of #29 (capture itself was ~37 s for 30
+ * pages), so the pool is what turns that leg into ~2 minutes at the same
+ * measured latency. Six is deliberately small — the brochures endpoint is
+ * shared by every store's page images, the VPS has one small uplink, and the
+ * breaker has to stay cheap: with N in flight, a systematic fault can waste
+ * at most EVIDENCE_UPLOAD_BREAKER + N - 1 PUTs before scheduling stops.
+ */
+export const EVIDENCE_UPLOAD_CONCURRENCY = 6
 
 /** Per-run state of the evidence-upload breaker (one per catalogue run). */
 interface EvidenceUploadCircuit {
@@ -963,6 +976,14 @@ interface EvidenceUploadCircuit {
  * caller falls back to the page URL). The upload rides publish/brochures.ts —
  * the same endpoint, bearer channel, retry engine and idempotent PUT as page
  * images — so evidence needs no new transport and no backend surface.
+ *
+ * Issue #33: the PUTs run in a bounded pool (EVIDENCE_UPLOAD_CONCURRENCY),
+ * index-aligned so completion order never decides which crop belongs to
+ * which item. The pool changes WHEN the breaker can stop the run, so the
+ * contract is explicit: the circuit is checked when an upload STARTS, which
+ * means up to N-1 PUTs may already be in flight when it trips — bounded, and
+ * each failure costs one request (the retry engine inside uploadBrochure is
+ * unchanged), never a fresh ladder for every remaining item.
  */
 function uploadItemEvidence(input: {
   store: StoreConfig
@@ -986,76 +1007,83 @@ function uploadItemEvidence(input: {
     log,
   }
   return Effect.gen(function* () {
-    const urls: (string | null)[] = []
+    // Index-aligned result: urls[i] is rawItems[i]'s object URL (or null).
+    // Filled in place, so the outbox line's positional item↔crop contract is
+    // independent of the order the pool's PUTs complete in.
+    const urls: (string | null)[] = rawItems.map(() => null)
     let attempted = 0
     let failures = 0
     let firstFailure: string | null = null
-    for (const raw of rawItems) {
-      const evidence = raw.evidence
-      if (!evidence || evidence.bytes.byteLength === 0) {
-        urls.push(null)
-        continue
-      }
-      // The breaker (see EVIDENCE_UPLOAD_BREAKER): once the run has proven
-      // uploads cannot succeed, stop attempting — every remaining item keeps
-      // the page URL, which is exactly the pre-#29 evidence.
-      if (circuit.disabled) {
-        urls.push(null)
-        continue
-      }
-      attempted++
-      const target: BrochureUploadTarget = {
-        storeSlug: store.slug,
-        date: compactDate,
-        // Deterministic per-item key: the same page + the item's own capture
-        // key always resolves to the same object, so a re-run (or a duplicate
-        // promo on a second campaign page) re-PUTs rather than accumulating
-        // objects. The identity is the card key, never the NAME (thermos A1,
-        // PR #30): names repeat on a page, so a name-keyed object let one
-        // product's crop overwrite another's.
-        filename: itemEvidenceFilename(
-          pageUrl,
-          itemEvidenceIdentity(evidence.key, String(raw.name ?? ''))
-        ),
-        contentType: evidence.contentType,
-      }
-      // The upload span (issue #409): item crops are R2 PUTs like any page
-      // image, so their time is uploadMs — dry-run still measures the call
-      // (it makes none) but never counts an upload.
-      clock.start('upload')
-      const outcome = yield* uploadBrochure(evidence.bytes, target, uploadOptions).pipe(
-        Effect.result
-      )
-      clock.stop('upload')
-      if (outcome._tag === 'Failure') {
-        failures++
-        firstFailure ??= String(outcome.failure)
-        circuit.consecutiveFailures++
-        if (!circuit.disabled && circuit.consecutiveFailures >= EVIDENCE_UPLOAD_BREAKER) {
-          circuit.disabled = true
-          warn(
-            `item evidence: disabling card-crop uploads for the rest of this run after ` +
-              `${circuit.consecutiveFailures} consecutive failures — the remaining items keep ` +
-              `the page URL (last failure: ${firstFailure})`
+    // The upload span (issue #409): item crops are R2 PUTs like any page
+    // image, so their time is uploadMs. ONE span wraps the page's whole pool —
+    // per-PUT open/close pairs would overwrite each other's start (the clock
+    // keeps one open span per label), and the pool's wall clock is the number
+    // the stage is for. Page batches run sequentially, so the spans never
+    // overlap.
+    clock.start('upload')
+    yield* Effect.forEach(
+      rawItems,
+      (raw, index) =>
+        Effect.gen(function* () {
+          const evidence = raw.evidence
+          if (!evidence || evidence.bytes.byteLength === 0) return
+          // The breaker (see EVIDENCE_UPLOAD_BREAKER): once the run has
+          // proven uploads cannot succeed, stop attempting — every remaining
+          // item keeps the page URL, which is exactly the pre-#29 evidence.
+          // Checked at scheduling time, so the pool's in-flight PUTs finish
+          // and nothing new starts.
+          if (circuit.disabled) return
+          const target: BrochureUploadTarget = {
+            storeSlug: store.slug,
+            date: compactDate,
+            // Deterministic per-item key: the same page + the item's own
+            // capture key always resolves to the same object, so a re-run (or
+            // a duplicate promo on a second campaign page) re-PUTs rather than
+            // accumulating objects. The identity is the card key, never the
+            // NAME (thermos A1, PR #30): names repeat on a page, so a
+            // name-keyed object let one product's crop overwrite another's.
+            filename: itemEvidenceFilename(
+              pageUrl,
+              itemEvidenceIdentity(evidence.key, String(raw.name ?? ''))
+            ),
+            contentType: evidence.contentType,
+          }
+          attempted++
+          // Always called: dry-run skips the PUT inside uploadBrochure but
+          // still WARNs on oversize bytes, so the guard cannot sit behind a
+          // call-site skip.
+          const outcome = yield* uploadBrochure(evidence.bytes, target, uploadOptions).pipe(
+            Effect.result
           )
-        }
-        urls.push(null)
-        continue
-      }
-      circuit.consecutiveFailures = 0
-      // A dry run makes no PUT (uploadBrochure skips it), so there is no object
-      // to point the observation at (thermos A3, PR #30). Staging the URL
-      // anyway left an outbox line referencing an object that was never
-      // created — and a dry-run line survives to the next LIVE run, which
-      // replays it and publishes a brochureUrl that 404s. Null keeps the item
-      // on the page URL, which is what this run would have published.
-      if (options.dryRun) {
-        urls.push(null)
-        continue
-      }
-      entry.brochuresUploaded = (entry.brochuresUploaded ?? 0) + 1
-      urls.push(brochureObjectUrl(target))
-    }
+          if (outcome._tag === 'Failure') {
+            failures++
+            firstFailure ??= String(outcome.failure)
+            circuit.consecutiveFailures++
+            if (!circuit.disabled && circuit.consecutiveFailures >= EVIDENCE_UPLOAD_BREAKER) {
+              circuit.disabled = true
+              warn(
+                `item evidence: disabling card-crop uploads for the rest of this run after ` +
+                  `${circuit.consecutiveFailures} consecutive failures — the remaining items keep ` +
+                  `the page URL (last failure: ${firstFailure})`
+              )
+            }
+            return
+          }
+          circuit.consecutiveFailures = 0
+          // A dry run makes no PUT (uploadBrochure skips it), so there is no
+          // object to point the observation at (thermos A3, PR #30). Staging
+          // the URL anyway left an outbox line referencing an object that was
+          // never created — and a dry-run line survives to the next LIVE run,
+          // which replays it and publishes a brochureUrl that 404s. Null keeps
+          // the item on the page URL, which is what this run would have
+          // published.
+          if (options.dryRun) return
+          entry.brochuresUploaded = (entry.brochuresUploaded ?? 0) + 1
+          urls[index] = brochureObjectUrl(target)
+        }),
+      { concurrency: EVIDENCE_UPLOAD_CONCURRENCY }
+    )
+    clock.stop('upload')
     if (failures > 0) {
       // One warning per page, never per item: a systematic failure (wrong
       // URL, credentials) is one operator-visible line, and every affected
