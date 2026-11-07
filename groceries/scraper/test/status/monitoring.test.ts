@@ -151,12 +151,42 @@ describe('buildAiConfig (issue #373 review item 1)', () => {
   })
 
   it('records the decision wire that classified the run (OpenRouter)', () => {
-    expect(AI.classifier).toEqual({
-      kind: 'questions',
-      url: 'https://openrouter.ai/api/alpha/decisions',
-      // The #48 benchmark default; DECISION_MODEL can switch it per run.
-      model: 'perplexity/pplx-decider-v1.2',
-    })
+    const previous = process.env.DECISION_MODEL
+    delete process.env.DECISION_MODEL
+    try {
+      const config = buildAiConfig({
+        ocrChain: ['gemini-3.8-flash'],
+        verifierChain: ['gemini-3.8-flash'],
+        ocrRetries: 0,
+        verifierRetries: 0,
+      })
+      expect(config.classifier).toEqual({
+        kind: 'questions',
+        url: 'https://openrouter.ai/api/alpha/decisions',
+        // The #48 benchmark default; DECISION_MODEL can switch it per run.
+        model: 'perplexity/pplx-decider-v1.2',
+      })
+    } finally {
+      if (previous === undefined) delete process.env.DECISION_MODEL
+      else process.env.DECISION_MODEL = previous
+    }
+  })
+
+  it('records the default when DECISION_MODEL is blank (empty env line)', () => {
+    const previous = process.env.DECISION_MODEL
+    process.env.DECISION_MODEL = ''
+    try {
+      const config = buildAiConfig({
+        ocrChain: ['gemini-3.8-flash'],
+        verifierChain: ['gemini-3.8-flash'],
+        ocrRetries: 0,
+        verifierRetries: 0,
+      })
+      expect(config.classifier.model).toBe('perplexity/pplx-decider-v1.2')
+    } finally {
+      if (previous === undefined) delete process.env.DECISION_MODEL
+      else process.env.DECISION_MODEL = previous
+    }
   })
 
   it('records the DECISION_MODEL override', () => {

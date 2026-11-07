@@ -36,9 +36,20 @@ export const DECISION_URL = 'https://openrouter.ai/api/alpha/decisions'
  */
 export const DECISION_MODEL = 'perplexity/pplx-decider-v1.2'
 
+/**
+ * A model id counts only when it has non-whitespace content. An empty
+ * `DECISION_MODEL=` line (systemd EnvironmentFile sets it to "") means
+ * "unset", not "send the empty model": the endpoint rejects that with a 400
+ * on every call, so a typo would silently degrade the whole run to rules.
+ */
+function nonBlankModel(value: string | undefined): string | undefined {
+  const trimmed = value?.trim()
+  return trimmed ? trimmed : undefined
+}
+
 /** The effective model: explicit override > `DECISION_MODEL` env > default. */
 export function resolveDecisionModel(override?: string): string {
-  return override ?? process.env.DECISION_MODEL ?? DECISION_MODEL
+  return nonBlankModel(override) ?? nonBlankModel(process.env.DECISION_MODEL) ?? DECISION_MODEL
 }
 
 /** Per-attempt timeout (#48 p50 934 ms, pplx arm — 10 s is generous slack). */

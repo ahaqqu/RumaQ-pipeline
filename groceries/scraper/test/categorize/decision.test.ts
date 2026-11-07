@@ -6,7 +6,7 @@
 // block publishing. The client is always injected; OPEN_ROUTER_KEY is never
 // read here.
 
-import { describe, expect, it } from 'vite-plus/test'
+import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test'
 import { Effect, Exit } from 'effect'
 
 import {
@@ -18,6 +18,17 @@ import {
 import { BUCKETS, CRITERIA } from '../../src/categorize/taxonomy.js'
 
 const noSleep = async () => {}
+
+// The default-model assertions must not depend on a developer's shell: an
+// exported DECISION_MODEL would silently change what these tests expect.
+const ambientDecisionModel = process.env.DECISION_MODEL
+beforeAll(() => {
+  delete process.env.DECISION_MODEL
+})
+afterAll(() => {
+  if (ambientDecisionModel === undefined) delete process.env.DECISION_MODEL
+  else process.env.DECISION_MODEL = ambientDecisionModel
+})
 
 /**
  * A real OpenRouter decisions envelope: `usage`, `model`, `provider`, `id`
@@ -111,6 +122,40 @@ describe('createDecisionClient (OpenRouter decisions wire)', () => {
       if (previous === undefined) delete process.env.DECISION_MODEL
       else process.env.DECISION_MODEL = previous
     }
+  })
+
+  it('a blank DECISION_MODEL (or blank override) falls back to the default, never ""', async () => {
+    // An uncommented `DECISION_MODEL=` in the box's env file sets an empty
+    // string; sending model:"" would get a 400 on every call.
+    const previous = process.env.DECISION_MODEL
+    const models: string[] = []
+    const record = async (_url: string, init?: RequestInit) => {
+      models.push((JSON.parse(String(init?.body)) as { model: string }).model)
+      return new Response(okBody('beras', 1), { status: 200 })
+    }
+    try {
+      for (const blank of ['', '   ']) {
+        process.env.DECISION_MODEL = blank
+        await run(
+          'Beras Ramos 5kg',
+          createDecisionClient({ apiKey: 'k', fetch: record as FetchLike, sleep: noSleep })
+        )
+      }
+      delete process.env.DECISION_MODEL
+      await run(
+        'Beras Ramos 5kg',
+        createDecisionClient({
+          apiKey: 'k',
+          model: '  ',
+          fetch: record as FetchLike,
+          sleep: noSleep,
+        })
+      )
+    } finally {
+      if (previous === undefined) delete process.env.DECISION_MODEL
+      else process.env.DECISION_MODEL = previous
+    }
+    expect(models).toEqual([DECISION_MODEL, DECISION_MODEL, DECISION_MODEL])
   })
 
   it('retries a 429 exactly once and succeeds on the second attempt', async () => {
