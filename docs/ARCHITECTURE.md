@@ -200,8 +200,10 @@ page whose scrolling is slow loses the warm-up, never every crop.
   §6.4: 2 L == 2000 ml, ranges compare against `quantityMin`/`quantityMax`,
   and `packCount` is part of the identity). A size-stripped name resolves only
   when it is unique across the index and the item's size does not contradict
-  the candidate; anything still ambiguous is dropped to the local matcher, and
-  a size-mismatched candidate never resolves. Otherwise deterministic brand,
+  the candidate at the gates' unit tolerance (range bounds are exact on the
+  exact-size tier and tolerance-widened on the stripped tier); anything still
+  ambiguous is dropped to the local matcher, and a size-mismatched candidate
+  never resolves. Otherwise deterministic brand,
   unit and name checks, then name similarity, then unit and price
   plausibility. Only confident candidates match automatically.
 - `needs_review` index products are visible but not matchable. Provisional

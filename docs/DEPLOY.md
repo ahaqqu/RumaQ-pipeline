@@ -146,12 +146,18 @@ the vendored schema + fixtures are in `contract/`).
   ranges compare against `quantityMin`/`quantityMax`, and `packCount` stays
   part of the identity — a 6 × 200 ml item never matches a 200 ml product).
   A size-stripped name resolves only when it is unique across the index and
-  the item's size does not contradict the candidate; anything still ambiguous
-  is dropped to the local matcher, never guessed. The `[index]` log line and
-  the `status.json` `canonicalIndex` block report the honest split
-  (`matchable`, `exactSizeKeys`, `rangeNames`, `uniqueNames`,
-  `ambiguousKeys`), and `match.indexMatches` reports how many items the index
-  actually resolved this run.
+  the item's size does not contradict the candidate — the exact-size tier
+  compares range bounds exactly, while the stripped-name tier applies the
+  configured unit tolerance to them (the same unit-tolerance rule the local
+  gates use — 15% by default — so a size within tolerance is not a
+  contradiction). Item size evidence is the structured `unit` field only: a
+  size that appears only in the raw name, or a fractional size (`1/2 kg`),
+  never confirms a family. Anything still ambiguous is dropped to the local
+  matcher, never guessed. The `[index]` log line and the `status.json`
+  `canonicalIndex` block report the honest split (`matchable`,
+  `exactSizeKeys`, `rangeNames`, `uniqueNames`, `ambiguousKeys`), and
+  `match.indexMatches` reports how many items the index actually resolved
+  this run.
 - **Chunking ceiling.** The backend refuses a payload above its per-invocation
   query budget: 649 items cold (the first run after the operator reset — every
   product new) and 900 warm both cost exactly the 50-query budget, so 650+ is
