@@ -8,6 +8,7 @@ import {
   bucketOf,
   buildReport,
   CONFIDENCE_BUCKETS,
+  CONFIDENCE_FLOOR,
   formatUsd,
   percentile,
   renderMarkdown,
@@ -210,6 +211,74 @@ describe('buildReport — agreement', () => {
     ]
     const pair = report(records, null).pairs[0]!
     expect(pair.disagreements.map((row) => row.name)).toEqual(['high', 'low'])
+  })
+})
+
+describe('buildReport — measurement guards', () => {
+  it('keeps unpriced answers out of the measured cost mean and says so', () => {
+    const built = report(
+      [record({ name: 'A', cost_usd: 0.001 }), record({ name: 'B', cost_usd: null })],
+      null
+    )
+    const jev = built.arms[0]!
+    expect(jev.answered).toBe(2)
+    expect(jev.unpricedAnswered).toBe(1)
+    expect(jev.totalCostUsd).toBeCloseTo(0.001, 12)
+    // Only the priced call enters the denominator: $0.001/call, not $0.0005.
+    expect(jev.meanCostUsd).toBeCloseTo(0.001, 12)
+    expect(jev.costPerThousandUsd).toBeCloseTo(1, 12)
+    expect(renderMarkdown(built)).toContain('returned no `usage.cost`')
+  })
+
+  it('counts duplicate (name, arm) cells instead of collapsing them silently', () => {
+    const built = report(
+      [
+        record({ name: 'A', choice: 'snack', cost_usd: 0.001 }),
+        record({ name: 'A', choice: 'minyak-goreng', cost_usd: 0.001 }),
+        pplx({ name: 'A', choice: 'snack' }),
+      ],
+      null
+    )
+    expect(built.duplicateCells).toBe(1)
+    expect(built.arms[0]!.attempted).toBe(2)
+    expect(built.pairs[0]!.bothAnswered).toBe(1)
+    expect(renderMarkdown(built)).toContain('appeared more than once')
+  })
+})
+
+describe('confident agreement boundary', () => {
+  const pairFor = (left: number, right: number) =>
+    report(
+      [
+        record({ name: 'X', choice: 'snack', confidence: left }),
+        pplx({ name: 'X', choice: 'snack', confidence: right }),
+      ],
+      null
+    ).pairs[0]!
+
+  it('counts a row where both arms answered exactly 0.60', () => {
+    expect(CONFIDENCE_FLOOR).toBe(0.6)
+    const pair = pairFor(0.6, 0.6)
+    expect(pair.confidentBoth).toBe(1)
+    expect(pair.confidentAgree).toBe(1)
+    // The rendered table names the floor it actually uses.
+    expect(
+      renderMarkdown(
+        report(
+          [
+            record({ name: 'X', choice: 'snack', confidence: 0.6 }),
+            pplx({ name: 'X', choice: 'snack', confidence: 0.6 }),
+          ],
+          null
+        )
+      )
+    ).toContain('Both ≥ 0.60')
+  })
+
+  it('excludes a row that is just under the floor', () => {
+    const pair = pairFor(0.599, 0.9)
+    expect(pair.confidentBoth).toBe(0)
+    expect(pair.confidentAgreementPct).toBeNull()
   })
 })
 

@@ -75,8 +75,12 @@ function armReport(records: readonly CallRecord[], arm: Arm): ArmReport {
   )
   const confidences = answered.map((record) => record.confidence)
   const latencies = answered.map((record) => record.latency_ms)
+  const priced = answered.filter((record) => record.cost_usd !== null)
   const totalCostUsd = sumCost(rows)
-  const meanCostUsd = answered.length > 0 ? totalCostUsd / answered.length : null
+  // Divide by the calls that actually carry `usage.cost`: an unpriced answer is
+  // unknown cost, not free, and counting it in the denominator would understate
+  // the headline cost per 1,000.
+  const meanCostUsd = priced.length > 0 ? totalCostUsd / priced.length : null
 
   const failures = new Map<string, number>()
   for (const record of rows) {
@@ -110,6 +114,7 @@ function armReport(records: readonly CallRecord[], arm: Arm): ArmReport {
     coveragePct: rows.length > 0 ? (answered.length / rows.length) * 100 : 0,
     failures: [...failures.entries()].map(([code, count]) => ({ code, count })),
     totalCostUsd,
+    unpricedAnswered: answered.length - priced.length,
     meanCostUsd,
     costPerThousandUsd: meanCostUsd === null ? null : meanCostUsd * 1000,
     meanConfidence: mean(confidences),
@@ -142,6 +147,11 @@ function isString(value: string | null): value is string {
  * confident view only counts rows where BOTH arms answered at or above
  * CONFIDENCE_FLOOR — a low-confidence abstention is not a disagreement worth
  * scoring.
+ *
+ * A cell is one (name, arm) pair. If the JSONL holds more than one record for
+ * the same cell (a duplicate product name in the sample, or concatenated
+ * runs), the LAST record wins here while coverage and cost still count every
+ * call; `buildReport` surfaces the duplicate count rather than hiding it.
  */
 function pairReport(records: readonly CallRecord[], left: string, right: string): PairReport {
   const byName = new Map<string, Map<string, CallRecord>>()
@@ -244,6 +254,15 @@ export function buildReport(input: ReportInput): BenchReport {
       : null
 
   const names = new Set(records.map((record) => record.name))
+  const cells = new Map<string, number>()
+  for (const record of records) {
+    const key = `${record.name}\u0000${record.arm}`
+    cells.set(key, (cells.get(key) ?? 0) + 1)
+  }
+  let duplicateCells = 0
+  for (const count of cells.values()) {
+    if (count > 1) duplicateCells += 1
+  }
   return {
     runDir,
     generatedAt,
@@ -257,6 +276,7 @@ export function buildReport(input: ReportInput): BenchReport {
     totalCalls: records.length,
     totalAnswered: arms.reduce((total, arm) => total + arm.answered, 0),
     totalCostUsd: records.reduce((total, record) => total + (record.cost_usd ?? 0), 0),
+    duplicateCells,
     cheapest,
     costSpread,
   }
@@ -333,6 +353,14 @@ export function renderMarkdown(report: BenchReport): string {
     )
     lines.push('')
   }
+  const unpriced = report.arms.reduce((total, arm) => total + arm.unpricedAnswered, 0)
+  if (unpriced > 0) {
+    lines.push(
+      `**Unpriced calls:** ${unpriced} answered call(s) returned no \`usage.cost\`; ` +
+        `the means and cost per 1,000 exclude them.`
+    )
+    lines.push('')
+  }
 
   lines.push('## Arms')
   lines.push('')
@@ -405,6 +433,13 @@ export function renderMarkdown(report: BenchReport): string {
       `confident columns restrict to rows where both arms answered with confidence ≥ ${CONFIDENCE_FLOOR.toFixed(2)}.`
   )
   lines.push('')
+  if (report.duplicateCells > 0) {
+    lines.push(
+      `**Duplicate rows:** ${report.duplicateCells} (name, arm) cell(s) appeared more than once; ` +
+        `agreement uses the last record for that cell, while coverage and cost count every call.`
+    )
+    lines.push('')
+  }
 
   lines.push('## Confidence distribution (answered calls)')
   lines.push('')

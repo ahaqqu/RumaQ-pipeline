@@ -122,9 +122,11 @@ export interface ArmReport {
   coveragePct: number
   failures: Array<{ code: string; count: number }>
   totalCostUsd: number
-  /** Measured mean `usage.cost` of an answered call, USD. */
+  /** Answered calls whose response carried no `usage.cost`. */
+  unpricedAnswered: number
+  /** Measured mean `usage.cost` of a PRICED answered call, USD. */
   meanCostUsd: number | null
-  /** Measured cost of 1,000 answered decisions, USD. */
+  /** Measured cost of 1,000 priced answered decisions, USD. */
   costPerThousandUsd: number | null
   meanConfidence: number | null
   medianConfidence: number | null
@@ -172,6 +174,8 @@ export interface BenchReport {
   totalCalls: number
   totalAnswered: number
   totalCostUsd: number
+  /** (name, arm) cells that appear more than once in the JSONL. */
+  duplicateCells: number
   /** The cheapest arm by measured cost per 1,000 decisions, when computable. */
   cheapest: { id: string; label: string; costPerThousandUsd: number } | null
   /** Cost ratio between the most and least expensive arm per 1,000 decisions. */
