@@ -174,9 +174,14 @@ the vendored schema + fixtures are in `contract/`).
   alias collision is dropped, never guessed. Candidate aliases never leave the
   backend, so the pipeline only ever sees approved ones.
 - **Classification.** Every run classifies every distinct product name with
-  OpenRouter's decisions API (`POST /api/alpha/decisions`, the pinned
-  `~typesafe/jev-latest` alias, `OPEN_ROUTER_KEY`) — one paid call per name per
-  taxonomy version, cached by name hash in `category-cache.json` — and
+  OpenRouter's decisions API (`POST /api/alpha/decisions`, `OPEN_ROUTER_KEY`)
+  using the benchmark default `perplexity/pplx-decider-v1.2`;
+  `DECISION_MODEL` switches it (`~typesafe/jev-latest` is the documented
+  alternative). The #48 benchmark (200 real catalogue names, 3 arms, 600
+  calls) picked pplx-decider-v1.2 on the owner's "similar quality → cheaper"
+  rule: 2.9x cheaper per 1,000 decisions ($0.0371 vs $0.1085) at 97.5%
+  agreement when both models are confident (89.5% raw). One paid call per name
+  per taxonomy version, cached by name hash in `category-cache.json`, and
   publishes `category` + `taxoVersion` on every item (the owner accepted this
   standing per-run cost on 2026-11-07). There is no env gate: a leftover
   `RUMAQ_CATEGORY` changes nothing. The wire sends the product name as a

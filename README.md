@@ -46,8 +46,9 @@ shows the item even after the campaign page changes.
 ### Which models are used, and why
 
 All price extraction and matching intelligence is Gemini; product categories
-come from OpenRouter's decisions API (the `~typesafe/jev-latest` model) and
-degrade to sealed rules when it is unavailable.
+come from OpenRouter's decisions API (`perplexity/pplx-decider-v1.2` by default,
+`~typesafe/jev-latest` selectable with `DECISION_MODEL`) and degrade to sealed
+rules when it is unavailable.
 
 - **Gemini 3.8 Flash (vision)** extracts product rows from brochure pages. It
   is the primary model in a fallback chain (3.8 → 3.7 → 3.6 → 3.5 Flash →
@@ -59,10 +60,14 @@ degrade to sealed rules when it is unavailable.
   to match automatically but not confident enough to accept, preventing a wrong
   cross-store link. If the verifier is unavailable, the pair goes to review
   instead of being guessed.
-- **OpenRouter decisions** (`~typesafe/jev-latest`, our pinned alias) assigns a
-  product category to every run's items. If it is unavailable, the pipeline
-  falls back to fixed rules; low-confidence answers and disagreements are
-  flagged for review. Category labelling never blocks publishing.
+- **OpenRouter decisions** (`perplexity/pplx-decider-v1.2` by default) assigns a
+  product category to every run's items. The #48 benchmark over 200 real
+  catalogue names picked this arm on the owner's "similar quality → cheaper"
+  rule: 2.9x cheaper than `~typesafe/jev-latest` (the documented alternative,
+  selectable with `DECISION_MODEL`) at 97.5% agreement when both models are
+  confident. If the provider is unavailable, the pipeline falls back to fixed
+  rules; low-confidence answers and disagreements are flagged for review.
+  Category labelling never blocks publishing.
 
 ### How accuracy is protected
 

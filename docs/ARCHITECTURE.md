@@ -232,7 +232,7 @@ page whose scrolling is slow loses the warm-up, never every crop.
   provider). The effective config — model chain, temperature, seed, prompt
   id/hash, response-schema flag, retries — is recorded in status.json's `ai`
   block, together with the decision wire that classified the run (OpenRouter's
-  endpoint and the pinned model alias), so a run is reproducible on paper even
+  endpoint and the effective model), so a run is reproducible on paper even
   when the wire is not bit-for-bit repeatable. Prompts themselves are frozen until the live lab
   clears a change.
 - Catalogue sources skip OCR and feed the same validation path from structured

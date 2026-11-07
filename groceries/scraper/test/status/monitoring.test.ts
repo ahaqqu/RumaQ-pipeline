@@ -151,8 +151,26 @@ describe('buildAiConfig (issue #373 review item 1)', () => {
     expect(AI.classifier).toEqual({
       kind: 'questions',
       url: 'https://openrouter.ai/api/alpha/decisions',
-      model: '~typesafe/jev-latest',
+      // The #48 benchmark default; DECISION_MODEL can switch it per run.
+      model: 'perplexity/pplx-decider-v1.2',
     })
+  })
+
+  it('records the DECISION_MODEL override', () => {
+    const previous = process.env.DECISION_MODEL
+    process.env.DECISION_MODEL = '~typesafe/jev-latest'
+    try {
+      const config = buildAiConfig({
+        ocrChain: ['gemini-3.8-flash'],
+        verifierChain: ['gemini-3.8-flash'],
+        ocrRetries: 0,
+        verifierRetries: 0,
+      })
+      expect(config.classifier.model).toBe('~typesafe/jev-latest')
+    } finally {
+      if (previous === undefined) delete process.env.DECISION_MODEL
+      else process.env.DECISION_MODEL = previous
+    }
   })
 })
 

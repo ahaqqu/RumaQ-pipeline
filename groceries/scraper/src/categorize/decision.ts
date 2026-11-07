@@ -6,6 +6,14 @@
 // injected). Failures are TYPED and the client never throws: the categorizer
 // degrades to the sealed rules head, publishing never blocks.
 //
+// The default model is `perplexity/pplx-decider-v1.2`, chosen on the owner's
+// rule "if quality is similar, choose the cheaper" after the #48 benchmark
+// (200 real catalog names, 3 arms, 600 calls): 2.9x cheaper than
+// `~typesafe/jev-latest` ($0.0371 vs $0.1085 per 1,000 decisions), mean
+// confidence 0.838 vs 0.867, p50 934 ms vs 651 ms, and 97.5% agreement at the
+// operating point (both confidence >= 0.60). `~typesafe/jev-latest` stays the
+// documented alternative; either is selectable at run time with DECISION_MODEL.
+//
 // The wire differs from the retired direct-typesafe contract in two ways:
 // `state` is an ARRAY of strings, and `criteria` is a RECORD keyed by the
 // allowed choice (the taxonomy's slug → sealed text) instead of the old
@@ -20,7 +28,18 @@ import { kategoriQuestion } from './taxonomy.js'
 import { isPermanentClientStatus, withRetries } from '../util/retry.js'
 
 export const DECISION_URL = 'https://openrouter.ai/api/alpha/decisions'
-export const DECISION_MODEL = '~typesafe/jev-latest'
+
+/**
+ * The default model (RumaQ-pipeline#48 benchmark). `~typesafe/jev-latest` is
+ * the documented alternative — both are one OpenRouter model id, selectable
+ * with the `DECISION_MODEL` env var or `options.model`.
+ */
+export const DECISION_MODEL = 'perplexity/pplx-decider-v1.2'
+
+/** The effective model: explicit override > `DECISION_MODEL` env > default. */
+export function resolveDecisionModel(override?: string): string {
+  return override ?? process.env.DECISION_MODEL ?? DECISION_MODEL
+}
 
 /** Per-attempt timeout (probe median 367 ms / max 758 ms — 10 s is slack). */
 export const DEFAULT_DECISION_TIMEOUT_MS = 10_000
@@ -88,7 +107,7 @@ function parseAnswer(body: unknown): DecisionAnswer {
 export function createDecisionClient(options: DecisionOptions = {}): DecisionClient {
   const fetchFn = options.fetch ?? fetch
   const url = options.url ?? DECISION_URL
-  const model = options.model ?? DECISION_MODEL
+  const model = resolveDecisionModel(options.model)
   const timeoutMs = options.timeoutMs ?? DEFAULT_DECISION_TIMEOUT_MS
   const retries = options.retries ?? 1
   const backoffMs = options.backoffMs ?? 1000

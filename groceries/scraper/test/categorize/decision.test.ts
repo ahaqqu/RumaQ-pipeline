@@ -26,7 +26,7 @@ const noSleep = async () => {}
  */
 function okBody(choice: string, confidence: number): string {
   return JSON.stringify({
-    model: 'typesafe/jev-1.14-20261014',
+    model: 'perplexity/pplx-decider-v1.2',
     provider: 'TypeSafe',
     id: 'gen-dec-test',
     answers: {
@@ -71,13 +71,46 @@ describe('createDecisionClient (OpenRouter decisions wire)', () => {
     // taxonomy IS the answer vocabulary.
     expect(body.state).toEqual(['Kopi Kapal Api Special Mix'])
     expect(body.model).toBe(DECISION_MODEL)
-    expect(body.model).toBe('~typesafe/jev-latest')
+    expect(body.model).toBe('perplexity/pplx-decider-v1.2')
     expect(body.questions.kategori.type).toBe('choice')
     expect(body.questions.kategori.instructions).toMatch(/slug kategori/)
     expect(Object.keys(body.questions.kategori.criteria)).toEqual([...BUCKETS])
     expect(body.questions.kategori.criteria['teh-kopi']).toBe(CRITERIA['teh-kopi'])
     expect(body.questions.kategori.criteria['teh-kopi']).not.toMatch(/^- teh-kopi:/)
     expect(BUCKETS).toHaveLength(48)
+  })
+
+  it('DECISION_MODEL switches the model, and an explicit override wins over it', async () => {
+    const previous = process.env.DECISION_MODEL
+    process.env.DECISION_MODEL = '~typesafe/jev-latest'
+    try {
+      const models: string[] = []
+      const client = createDecisionClient({
+        apiKey: 'k',
+        fetch: (async (_url: string, init?: RequestInit) => {
+          models.push((JSON.parse(String(init?.body)) as { model: string }).model)
+          return new Response(okBody('teh-kopi', 0.9), { status: 200 })
+        }) as FetchLike,
+        sleep: noSleep,
+      })
+      await run('Kopi Kapal Api', client)
+      expect(models).toEqual(['~typesafe/jev-latest'])
+
+      const overridden = createDecisionClient({
+        apiKey: 'k',
+        model: 'perplexity/pplx-decider-v1.2',
+        fetch: (async (_url: string, init?: RequestInit) => {
+          models.push((JSON.parse(String(init?.body)) as { model: string }).model)
+          return new Response(okBody('teh-kopi', 0.9), { status: 200 })
+        }) as FetchLike,
+        sleep: noSleep,
+      })
+      await run('Kopi Kapal Api', overridden)
+      expect(models).toEqual(['~typesafe/jev-latest', 'perplexity/pplx-decider-v1.2'])
+    } finally {
+      if (previous === undefined) delete process.env.DECISION_MODEL
+      else process.env.DECISION_MODEL = previous
+    }
   })
 
   it('retries a 429 exactly once and succeeds on the second attempt', async () => {

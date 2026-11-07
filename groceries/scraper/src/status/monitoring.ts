@@ -13,7 +13,7 @@
 //   - audit health (sampled / failed / diffs) instead of silence;
 //   - the failure code, and the items-published-per-successful-run scalar.
 
-import { DECISION_MODEL, DECISION_URL } from '../categorize/decision.js'
+import { DECISION_URL, resolveDecisionModel } from '../categorize/decision.js'
 import { normalizeName } from '../match/normalize.js'
 import type { AuditHealth } from '../ocr/audit.js'
 import { OCR_PROMPT_HASH, OCR_PROMPT_ID } from '../ocr/gemini.js'
@@ -154,7 +154,7 @@ export function buildAiConfig(input: {
       responseSchema: RESPONSE_SCHEMA_USED,
       retries: input.verifierRetries,
     },
-    classifier: { kind: 'questions', url: DECISION_URL, model: DECISION_MODEL },
+    classifier: { kind: 'questions', url: DECISION_URL, model: resolveDecisionModel() },
   }
 }
 
