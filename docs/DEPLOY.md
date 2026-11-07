@@ -174,15 +174,28 @@ the vendored schema + fixtures are in `contract/`).
   alias collision is dropped, never guessed. Candidate aliases never leave the
   backend, so the pipeline only ever sees approved ones.
 - **Classification.** Every run classifies every distinct product name with
-  Jev — one paid call per name per taxonomy version, cached by name hash in
-  `category-cache.json` — and publishes `category` + `taxoVersion` on every
-  item (the owner accepted this standing per-run cost on 2026-11-07). There is
-  no env gate: a leftover `RUMAQ_CATEGORY` changes nothing. A Jev failure
+  OpenRouter's decisions API (`POST /api/alpha/decisions`, `OPEN_ROUTER_KEY`)
+  using the benchmark default `perplexity/pplx-decider-v1.2`;
+  `DECISION_MODEL` switches it (`~typesafe/jev-latest` is the documented
+  alternative). The #48 benchmark (200 real catalogue names, 3 arms, 600
+  calls) picked pplx-decider-v1.2 on the owner's "similar quality → cheaper"
+  rule: 2.9x cheaper per 1,000 decisions ($0.0371 vs $0.1085) at 97.5%
+  agreement when both models are confident (89.5% raw). One paid call per name
+  per taxonomy version, cached by name hash in `category-cache.json`, and
+  publishes `category` + `taxoVersion` on every item (the owner accepted this
+  standing per-run cost on 2026-11-07). The cache source tag moved `'jev'` →
+  `'model'`; entries written by the previous classifier fail the load guard and
+  re-classify once, so the first run after this deploy pays one extra call per
+  cached name. There is no env gate: a leftover
+  `RUMAQ_CATEGORY` changes nothing. The wire sends the product name as a
+  one-element `state` array and the sealed taxonomy as the choice-keyed
+  `criteria` record (the slug list IS the answer vocabulary). A failed call
   degrades to the sealed rules head; `category` is null when the name has no
-  answer (never a guessed bucket). A run-level breaker stops calling Jev
-  after 5 consecutive failures, so an outage costs a bounded wait instead of
-  a serial timeout per name; the rest of that run answers from rules and the
-  names upgrade once Jev is reachable again.
+  answer (never a guessed bucket). A run-level breaker stops calling the
+  decision model after 5 consecutive failures, so an outage costs a bounded
+  wait instead of a serial timeout per name; the rest of that run answers from
+  rules and the names upgrade once the endpoint is reachable again. `status.json`
+  records the classifier wire in `monitoring.ai.classifier`.
 - **Provisional products.** A match to a provisional backend product is
   matchable but visibly flagged: `status.json` carries
   `match.provisionalMatches` and per-store counts, and the run report carries

@@ -32,7 +32,7 @@ describe('category cache (#373)', () => {
       category: 'beras',
       taxoVersion: 'v0.2',
       confidence: 1,
-      source: 'jev',
+      source: 'model',
     }
     await Effect.runPromise(saveCategoryCache(cache, file))
     // The save is atomic-compact JSON + newline.
@@ -43,7 +43,7 @@ describe('category cache (#373)', () => {
       category: 'beras',
       taxoVersion: 'v0.2',
       confidence: 1,
-      source: 'jev',
+      source: 'model',
     })
   })
 
@@ -55,7 +55,7 @@ describe('category cache (#373)', () => {
       category: 'beras',
       taxoVersion: 'v0.2',
       confidence: 1,
-      source: 'jev',
+      source: 'model',
     }
     await Effect.runPromise(saveCategoryCache(cache, file))
 
@@ -85,13 +85,13 @@ describe('category cache (#373)', () => {
             category: 'beras',
             taxoVersion: 'v0.2',
             confidence: 1,
-            source: 'jev',
+            source: 'model',
           },
           [nameHash('bad-cat')]: {
             category: '',
             taxoVersion: 'v0.2',
             confidence: 1,
-            source: 'jev',
+            source: 'model',
           },
           [nameHash('bad-src')]: {
             category: 'snack',
@@ -106,7 +106,7 @@ describe('category cache (#373)', () => {
             category: 'not-a-bucket',
             taxoVersion: 'v0.2',
             confidence: 1,
-            source: 'jev',
+            source: 'model',
           },
           'garbage-key': 'garbage',
         },

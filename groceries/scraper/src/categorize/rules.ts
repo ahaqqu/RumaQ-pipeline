@@ -1,8 +1,8 @@
 // Fallback rules head v0.2 (issue #373, sealed): ordered, FIRST HIT WINS.
-// Used only when Jev is unavailable, plus as the disagreement guard. The
+// Used only when the decision model is unavailable, plus as the disagreement guard. The
 // patterns and their order are the sealed week-0-bugfix state — do not
 // reorder or "improve": the frozen-output test pins the sealed behavior and
-// the eval numbers (71.8% coverage, 81.2% rules↔Jev agreement) describe THIS
+// the eval numbers (71.8% coverage, 81.2% rules↔model agreement) describe THIS
 // table.
 
 import { BUCKETS } from './taxonomy.js'

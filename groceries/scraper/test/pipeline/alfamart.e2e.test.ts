@@ -26,7 +26,7 @@ import {
   serveIndomaret,
   silentIndomaretRender,
   stubEmbedClient,
-  stubJevClient,
+  stubDecisionClient,
   stubVerifyClient,
 } from './stubs.js'
 
@@ -82,7 +82,7 @@ describe('alfamart catalog E2E (issue #322)', () => {
         launcher: alfamartBrowser.launcher,
         embedClient: stubEmbedClient,
         verifyClient: stubVerifyClient,
-        jevClient: stubJevClient,
+        decisionClient: stubDecisionClient,
         stateDir,
         dryRun: false,
         fetch: async (url: string) =>
@@ -170,7 +170,7 @@ describe('alfamart catalog E2E (issue #322)', () => {
         launcher: teaserBrowser.launcher,
         embedClient: stubEmbedClient,
         verifyClient: stubVerifyClient,
-        jevClient: stubJevClient,
+        decisionClient: stubDecisionClient,
         stateDir,
         stores: ['alfamart'],
         dryRun: false,
@@ -227,7 +227,7 @@ describe('alfamart catalog E2E (issue #322)', () => {
         launcher: gatedBrowser.launcher,
         embedClient: stubEmbedClient,
         verifyClient: stubVerifyClient,
-        jevClient: stubJevClient,
+        decisionClient: stubDecisionClient,
         stateDir,
         stores: ['alfamart'],
         dryRun: false,

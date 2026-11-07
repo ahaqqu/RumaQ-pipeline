@@ -23,14 +23,16 @@ const NAME = 'Filma Minyak Goreng 2 L pch'
 
 describe('criteriaRecord', () => {
   it('turns the sealed "- slug: text" string into an ordered 48-key record', () => {
-    const question = kategoriQuestion()
-    const record = criteriaRecord(question.kategori.criteria)
+    // The string form is what older builders emitted; derive it from the sealed
+    // record so this parser test survives the migration and stays verbatim.
+    const sealed = serializeCriteria({ ...CRITERIA })
+    const record = criteriaRecord(sealed)
 
     expect(Object.keys(record)).toEqual([...BUCKETS])
     expect(record).toEqual({ ...CRITERIA })
     expect(Object.keys(record)).toHaveLength(48)
     // Round-trip proves no wording was touched in the string → record rewrite.
-    expect(serializeCriteria(record)).toBe(question.kategori.criteria)
+    expect(serializeCriteria(record)).toBe(sealed)
   })
 
   it('accepts the record shape a migrated builder returns, preserving order', () => {

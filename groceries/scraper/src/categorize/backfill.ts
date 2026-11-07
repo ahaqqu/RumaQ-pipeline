@@ -2,8 +2,8 @@
 // IDEMPOTENT — classifies historical price_observations by product name and
 // writes the derived answers back to the Worker. Derived layer only: it
 // reads names from the backfill queue, classifies them with the same
-// name-hash cache + Jev-primary + rules-fallback machinery the nightly uses,
-// and POSTs the answers. It NEVER re-scrapes and never touches the OCR
+// name-hash cache + decision-model-primary + rules-fallback machinery the
+// nightly uses, and POSTs the answers. It NEVER re-scrapes and never touches the OCR
 // outbox. Safe to re-run at any point: the Worker's writes are IS NULL
 // guarded (RumaQ backend lib/taxonomy-backfill.ts) and the queue drains as
 // products get classified.
@@ -12,7 +12,7 @@
 //   bun groceries/scraper/src/backfill-cli.ts [--state-dir=DIR]
 //
 // Environment: RUMAQ_INGEST_URL + RUMAQ_INGEST_SECRET (the nightly's
-// existing values), JEV_API_KEY. Flags (low confidence / rules↔Jev
+// existing values), OPEN_ROUTER_KEY. Flags (low confidence / rules↔model
 // disagreement) are logged and counted — the offline job carries no run
 // report, so they do not ride the review queue from here; the nightly's
 // guard covers live traffic.
@@ -21,7 +21,7 @@ import { Effect } from 'effect'
 
 import { loadCategoryCache, saveCategoryCache, type CategoryCache } from './cache.js'
 import { classifyItems, type ClassifyItem } from './classify.js'
-import { createJevClient, type FetchLike, type JevClient } from './jev.js'
+import { createDecisionClient, type FetchLike, type DecisionClient } from './decision.js'
 import { TAXO_VERSION } from './taxonomy.js'
 
 export class BackfillError extends Error {}
@@ -34,7 +34,7 @@ export interface BackfillSummary {
   disagreements: number
   batchesPosted: number
   unknownProducts: number
-  /** Names left unclassified (no rules hit and no Jev answer). */
+  /** Names left unclassified (no rules hit and no decision-model answer). */
   unclassified: number
 }
 
@@ -43,7 +43,7 @@ export interface BackfillOptions {
   ingestUrl?: string
   ingestSecret?: string
   fetch?: FetchLike
-  jevClient?: JevClient
+  decisionClient?: DecisionClient
   sleep?: (ms: number) => Promise<void>
   log?: (message: string) => void
   /** Queue page size — the Worker clamps to its own 200 ceiling. */
@@ -115,7 +115,7 @@ export function runBackfill(
 
   const onePass = (
     endpoint: { base: string; secret: string },
-    jev: JevClient,
+    decision: DecisionClient,
     cache: CategoryCache,
     summary: BackfillSummary
   ): Effect.Effect<boolean, BackfillError> =>
@@ -141,7 +141,7 @@ export function runBackfill(
 
       const items = page.products.map(queuedItem)
       const outcome = yield* classifyItems(items, {
-        jev,
+        decision,
         cache,
         cacheFile,
         log,
@@ -204,12 +204,13 @@ export function runBackfill(
       }
       if (answers.length === 0) {
         // Nothing can leave the queue this pass: the next pass would read
-        // the identical page and re-attempt every name — paid Jev calls for
-        // zero progress, up to maxPasses. Stop; the job is idempotent, so a
-        // re-run (next night, Jev healthy) resumes where this one stopped.
+        // the identical page and re-attempt every name — paid decision calls
+        // for zero progress, up to maxPasses. Stop; the job is idempotent, so
+        // a re-run (next night, decision model healthy) resumes where this one
+        // stopped.
         log(
           `[backfill] ${page.products.length} name(s) unclassifiable this pass ` +
-            '(no rules hit, Jev unavailable/failed) — stopping; re-run when the classifier is healthy'
+            '(no rules hit, decision model unavailable/failed) — stopping; re-run when the classifier is healthy'
         )
         return false
       }
@@ -218,7 +219,7 @@ export function runBackfill(
 
   return Effect.gen(function* () {
     const { base, secret } = yield* endpoint
-    const jev = options.jevClient ?? createJevClient({ sleep: options.sleep, log })
+    const decision = options.decisionClient ?? createDecisionClient({ sleep: options.sleep, log })
     const cache = yield* cacheLoad
     const summary: BackfillSummary = {
       classified: 0,
@@ -231,7 +232,7 @@ export function runBackfill(
       unclassified: 0,
     }
     for (let pass = 0; pass < maxPasses; pass++) {
-      const more = yield* onePass({ base, secret }, jev, cache, summary)
+      const more = yield* onePass({ base, secret }, decision, cache, summary)
       if (!more) break
     }
     const saved = yield* saveCategoryCache(cache, cacheFile).pipe(

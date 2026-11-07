@@ -13,6 +13,7 @@
 //   - audit health (sampled / failed / diffs) instead of silence;
 //   - the failure code, and the items-published-per-successful-run scalar.
 
+import { DECISION_URL, resolveDecisionModel } from '../categorize/decision.js'
 import { normalizeName } from '../match/normalize.js'
 import type { AuditHealth } from '../ocr/audit.js'
 import { OCR_PROMPT_HASH, OCR_PROMPT_ID } from '../ocr/gemini.js'
@@ -103,9 +104,22 @@ export interface AiStageConfig {
   retries: number
 }
 
+/**
+ * The decision wire that classified this run (issue #373): OpenRouter's typed
+ * choice endpoint and the alias model the client sent. Recorded so a status
+ * file answers "which classifier answered" without reading code — the model is
+ * the alias the pipeline pins, not the concrete build the provider resolved.
+ */
+export interface AiClassifierConfig {
+  kind: 'questions'
+  url: string
+  model: string
+}
+
 export interface AiConfig {
   ocr: AiStageConfig & { promptId: string; promptHash: string }
   verifier: AiStageConfig
+  classifier: AiClassifierConfig
 }
 
 /**
@@ -140,6 +154,7 @@ export function buildAiConfig(input: {
       responseSchema: RESPONSE_SCHEMA_USED,
       retries: input.verifierRetries,
     },
+    classifier: { kind: 'questions', url: DECISION_URL, model: resolveDecisionModel() },
   }
 }
 

@@ -192,7 +192,7 @@ export interface ReviewItemRecord {
    */
   provisional?: boolean
   // Issue #373: 'taxonomy' rides the same record/queue — a classification
-  // flag (low confidence / rules↔Jev disagreement) frozen as a self-pair.
+  // flag (low confidence / rules↔model disagreement) frozen as a self-pair.
   reason: 'price_ratio' | 'verifier_unresolved' | 'taxonomy'
 }
 

@@ -16,8 +16,8 @@ import {
   type RunReport,
 } from '@rumaq/contract'
 
-import type { JevClient } from '../../src/categorize/jev.js'
-import { JevError } from '../../src/categorize/jev.js'
+import type { DecisionClient } from '../../src/categorize/decision.js'
+import { DecisionError } from '../../src/categorize/decision.js'
 import type { EmbeddingClient } from '../../src/match/embedding.js'
 import type { GeminiClient } from '../../src/ocr/gemini.js'
 import { fakeBrowserLauncher } from '../helpers.js'
@@ -99,15 +99,17 @@ export const stubVerifyClient: GeminiClient = {
 }
 
 /**
- * A Jev client that always fails, so classification degrades to the sealed
+ * A decision client that always fails, so classification degrades to the sealed
  * rules head exactly like a missing key in production. Every pipeline
  * scenario injects it: categorization is unconditional now, and an ambient
- * JEV_API_KEY on a dev machine must never make the suite call the real API
+ * OPEN_ROUTER_KEY on a dev machine must never make the suite call the real API
  * (the same rule the Gemini stubs follow).
  */
-export const stubJevClient: JevClient = {
+export const stubDecisionClient: DecisionClient = {
   classify: () =>
-    Effect.fail(new JevError({ message: 'test stub: Jev unavailable (rules fallback)' })),
+    Effect.fail(
+      new DecisionError({ message: 'test stub: decision model unavailable (rules fallback)' })
+    ),
 }
 
 export const ocrItems = [

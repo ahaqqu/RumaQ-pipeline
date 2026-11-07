@@ -29,7 +29,7 @@ import {
   serveIndomaret,
   silentIndomaretRender,
   stubEmbedClient,
-  stubJevClient,
+  stubDecisionClient,
   stubVerifyClient,
 } from './stubs.js'
 
@@ -76,7 +76,7 @@ function baseOptions(stateDir: string, overrides: Partial<PipelineOptions>): Pip
     launcher: emptyLotte.launcher,
     embedClient: stubEmbedClient,
     verifyClient: stubVerifyClient,
-    jevClient: stubJevClient,
+    decisionClient: stubDecisionClient,
     stateDir,
     stores: ['superindo', 'astro'],
     dryRun: false,

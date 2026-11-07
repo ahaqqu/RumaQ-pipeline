@@ -4,12 +4,13 @@
 // stub → 2 items) and prove:
 //   - with no feature env set, the canonical-index lookup consults approved
 //     aliases and the run state reports the alias hit (aliasMatches);
-//   - with no feature env set, every run classifies with Jev and publishes
-//     category + taxoVersion (the owner accepted the per-run Jev cost);
+//   - with no feature env set, every run classifies with the decision model
+//     and publishes category + taxoVersion (the owner accepted the per-run
+//     decision cost);
 //   - a stale RUMAQ_CATEGORY=off / RUMAQ_ALIAS_MATCHING=false in the
 //     environment changes nothing — the run is byte-identical to no env;
 //   - the name-hash cache still holds across runs (the second run makes zero
-//     Jev calls).
+//     decision calls).
 
 import { mkdtemp, readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -22,7 +23,7 @@ import type { CanonicalIndex } from '@rumaq/contract'
 
 import { runPipeline } from '../../src/pipeline.js'
 import type { GeminiClient } from '../../src/ocr/gemini.js'
-import type { JevClient } from '../../src/categorize/jev.js'
+import type { DecisionClient } from '../../src/categorize/decision.js'
 import {
   canonicalIndexFixture,
   makeReportCapture,
@@ -49,17 +50,17 @@ const OCR_ITEMS = [
   { name: 'Zing Zang Anyer', brand: null, unit: null, price: 12000, promo: null, period: null },
 ]
 
-const JEV_ANSWERS: Record<string, { choice: string; confidence: number }> = {
+const DECISION_ANSWERS: Record<string, { choice: string; confidence: number }> = {
   'Gula Pasir 1kg': { choice: 'teh-kopi', confidence: 0.97 },
   'Zing Zang Anyer': { choice: 'lainnya', confidence: 0.3 },
 }
 
-function jevStub() {
+function decisionStub() {
   const calls: string[] = []
-  const client: JevClient = {
+  const client: DecisionClient = {
     classify(name) {
       calls.push(name)
-      const answer = JEV_ANSWERS[name]!
+      const answer = DECISION_ANSWERS[name]!
       return Effect.succeed({ choice: answer.choice, confidence: answer.confidence })
     },
   }
@@ -160,7 +161,7 @@ interface RunOptions {
 
 async function runOnce(options: RunOptions = {}) {
   const stateDir = options.stateDir ?? (await mkdtemp(path.join(tmpdir(), 'rumaq-uncond-')))
-  const jev = jevStub()
+  const decision = decisionStub()
   const capture = makeReportCapture({ canonicalIndex: options.canonicalIndex })
   const logs: string[] = []
   const ocrClient: GeminiClient = {
@@ -176,7 +177,7 @@ async function runOnce(options: RunOptions = {}) {
       runPipeline({
         embedClient: stubEmbedClient,
         verifyClient: stubVerifyClient,
-        jevClient: jev.client,
+        decisionClient: decision.client,
         stateDir,
         stores: ['indomaret'],
         dryRun: false,
@@ -201,7 +202,7 @@ async function runOnce(options: RunOptions = {}) {
         log: (message) => logs.push(message),
       })
     )
-    return { status, jev, capture, stateDir, logs }
+    return { status, decision, capture, stateDir, logs }
   } finally {
     restore()
   }
@@ -240,9 +241,9 @@ describe('unconditional features over the real pipeline (#373, #489)', () => {
   })
 
   it('no env: classification runs and category + taxoVersion are published', async () => {
-    const { status, jev, capture } = await runOnce()
+    const { status, decision, capture } = await runOnce()
     expect(status.stage).toBe('done')
-    expect(jev.calls.sort()).toEqual(['Gula Pasir 1kg', 'Zing Zang Anyer'])
+    expect(decision.calls.sort()).toEqual(['Gula Pasir 1kg', 'Zing Zang Anyer'])
 
     const payload = capture.posted[0]!
     const byName = Object.fromEntries(payload.items.map((item) => [item.rawName, item]))
@@ -277,7 +278,7 @@ describe('unconditional features over the real pipeline (#373, #489)', () => {
       env: { RUMAQ_CATEGORY: 'off', RUMAQ_ALIAS_MATCHING: 'false' },
     })
 
-    expect(stale.jev.calls.sort()).toEqual(['Gula Pasir 1kg', 'Zing Zang Anyer'])
+    expect(stale.decision.calls.sort()).toEqual(['Gula Pasir 1kg', 'Zing Zang Anyer'])
     expect(stale.status.match).toMatchObject({ indexMatches: 1, aliasMatches: 1 })
     expect(JSON.stringify(stale.capture.posted)).toBe(JSON.stringify(baseline.capture.posted))
     expect(JSON.stringify(stale.capture.reported)).toBe(JSON.stringify(baseline.capture.reported))
@@ -291,18 +292,18 @@ describe('unconditional features over the real pipeline (#373, #489)', () => {
     expect(JSON.stringify(shadow.capture.reported)).toBe(JSON.stringify(baseline.capture.reported))
   })
 
-  it('the name-hash cache holds across runs — the second run makes zero Jev calls', async () => {
+  it('the name-hash cache holds across runs — the second run makes zero decision calls', async () => {
     // Run twice over THE SAME state dir: the second run's fresh image
     // re-scrapes (a new render each run), so the names reclassify — from the
-    // cache, not from Jev.
+    // cache, not from the decision model.
     const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-uncond-cache-'))
     const first = await runOnce({ stateDir, salt: 1 })
-    expect(first.jev.calls.length).toBe(2)
+    expect(first.decision.calls.length).toBe(2)
     const second = await runOnce({ stateDir, salt: 2 })
-    expect(second.jev.calls).toEqual([])
+    expect(second.decision.calls).toEqual([])
     const taxonomy = second.capture.reported[0]!.perStore['indomaret']!.taxonomy!
     // A cache hit keeps the review flag: a doubtful answer must not go quiet
-    // just because the nightly stopped asking Jev for it.
+    // just because the nightly stopped asking the decision model for it.
     expect(taxonomy).toMatchObject({ classified: 2, cacheHits: 2, lowConfidence: 1 })
     const taxonomyPairs = (second.capture.reported[0]!.match?.reviewItemPairs ?? []).filter(
       (pair) => pair.reason === 'taxonomy'

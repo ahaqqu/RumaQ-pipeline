@@ -1,9 +1,10 @@
 // Taxonomy v0.2 — the FROZEN, owner-approved 48-bucket production taxonomy
 // (issue #373, sealed 2026-11-01). The criteria text below is the canonical
-// string sent AS-IS to Jev's `questions.kategori.criteria` — no creative
-// edits, no rewording, no bucket renames. Any change here is a taxonomy
-// version bump (v0.3+) with a replay-backfill, never an in-place edit; the
-// verbatim-suite pins this text by hash so drift fails CI.
+// text sent AS-IS as the decision wire's `questions.kategori.criteria` record
+// (slug → description; OpenRouter keys the criteria BY the allowed choice) —
+// no creative edits, no rewording, no bucket renames. Any change here is a
+// taxonomy version bump (v0.3+) with a replay-backfill, never an in-place
+// edit; the verbatim-suite pins this text by hash so drift fails CI.
 
 /** The sealed taxonomy version — stamped on observations and the run report. */
 export const TAXO_VERSION = 'v0.2'
@@ -88,25 +89,22 @@ export const CRITERIA: Readonly<Record<string, string>> = {
 export const BUCKETS: readonly string[] = Object.keys(CRITERIA)
 
 /**
- * The exact Jev question for one product name (#368 probe shape): a single
- * choice-type question keyed `kategori`. The `criteria` string carries the
- * sealed criteria VERBATIM — one `- slug: text` line per bucket, in the
- * sealed declaration order (a deterministic serialization of the dict; no
- * wording is touched). The caller wraps this in the /v1/systemone envelope
- * with the product name as `state`.
+ * The exact decision question for one product name: a single choice-type
+ * question keyed `kategori`. OpenRouter's decisions wire takes `criteria` as a
+ * RECORD keyed by the allowed choice — so the sealed CRITERIA map IS the
+ * answer vocabulary, values verbatim (slug → sealed text, declaration order;
+ * no wording is touched). The caller wraps this in the decisions envelope with
+ * the product name in `state` (an array).
  */
 export function kategoriQuestion(): {
-  kategori: { type: 'choice'; instructions: string; criteria: string }
+  kategori: { type: 'choice'; instructions: string; criteria: Record<string, string> }
 } {
-  const criteria = Object.entries(CRITERIA)
-    .map(([slug, text]) => `- ${slug}: ${text}`)
-    .join('\n')
   return {
     kategori: {
       type: 'choice',
       instructions:
         'Klasifikasikan nama produk berikut ke dalam tepat satu kategori dari daftar. Jawab dengan slug kategori.',
-      criteria,
+      criteria: { ...CRITERIA },
     },
   }
 }
