@@ -554,6 +554,12 @@ describe('item-card evidence (issue #29)', () => {
     expect(status.stage).toBe('done')
     // Every crop uploaded exactly once, through no more than the pool bound.
     expect(putKeys).toHaveLength(cardCount)
+    // The measured design point (issue #33: 0.69 s/PUT → ~2 min at 6) is a
+    // contract, not a free knob: comparing maxInFlight against the exported
+    // constant alone certifies itself, and a "6 → 1" edit — which reverts the
+    // whole point of the PR — would keep this suite green (thermos B1, PR
+    // #34). Changing the pool size must change this line deliberately.
+    expect(EVIDENCE_UPLOAD_CONCURRENCY).toBe(6)
     expect(maxInFlight).toBe(EVIDENCE_UPLOAD_CONCURRENCY)
     expect(status.stores['alfamart']!.brochuresUploaded).toBe(cardCount)
 
