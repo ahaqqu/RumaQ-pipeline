@@ -1,8 +1,9 @@
 // Pipeline-level provisional visibility (§6.2): a match resolving to a
 // provisional canonical-index product must be visible — on the match outcome
 // counters, status.json, and the run report — not silently published as if
-// canonical. Also pins where the v2 receipt's identity map / indexVersion land
-// (status.json) and why the strict run-report schema cannot carry them yet.
+// canonical. Also pins the issue #463 split: the report carries the bounded
+// receipt outcome (per-store provisional count, canonical indexVersion,
+// {created, existing} summary) while the identity map stays in status.json.
 
 import { mkdtemp, readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -232,21 +233,31 @@ describe('provisional canonical-index matches are visible (§6.2)', () => {
       status: 'created',
     })
 
-    // The admin report carries the provisional count as a per-store warning
-    // (its strict schema has no per-match provisional field yet) …
+    // Issue #463: the admin report carries the provisional count as its own
+    // per-store field, plus the human sentence naming why it matters …
     const report = capture.reported[0]!
+    expect(report.perStore['indomaret']!.provisionalMatches).toBe(1)
     expect(report.perStore['indomaret']!.warnings).toEqual(
       expect.arrayContaining([expect.stringContaining('1 provisional canonical-index match(es)')])
     )
-    // … while the status-only fields never leak into the strict report.
-    expect(report.perStore['indomaret']).not.toHaveProperty('provisionalMatches')
+    // … and the receipt's bounded outcome rides the report's top-level fields:
+    // the canonical index version, and the created/existing split of the SAME
+    // receipt products (counts only — created + existing IS the map's size).
+    expect(report.indexVersion).toBe(42)
+    expect(report.products).toEqual({ created: 2, existing: 0 })
+    expect(report.products!.created + report.products!.existing).toBe(
+      status.publish!.products!.length
+    )
+    // The identity map and the publish block's shape stay where they were.
     expect(report.publish).not.toHaveProperty('products')
     expect(report.publish).not.toHaveProperty('indexVersion')
+    expect(report.publish).toMatchObject({ mode: 'published', accepted: 2, skipped: 0 })
     for (const pair of report.match?.reviewItemPairs ?? []) {
       expect(pair).not.toHaveProperty('provisional')
     }
 
-    // status.json keeps the same evidence after the run.
+    // status.json keeps the same evidence after the run — including the full
+    // identity map, which never rides the report.
     const statusFile = JSON.parse(await readFile(path.join(stateDir, 'status.json'), 'utf8'))
     expect(statusFile.stores['indomaret'].provisionalMatches).toBe(1)
     expect(statusFile.publish.products).toHaveLength(2)

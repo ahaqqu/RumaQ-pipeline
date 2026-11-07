@@ -174,13 +174,14 @@ the vendored schema + fixtures are in `contract/`).
   the same size rules and can never override a canonical name.
 - **Provisional products.** A match to a provisional backend product is
   matchable but visibly flagged: `status.json` carries
-  `match.provisionalMatches` and per-store counts, and the run report carries a
-  per-store warning. The same deferral applies to the index counters and the
-  receipt map: the strict run-report schema does not yet carry per-match
-  provisional flags, `match.indexMatches`/`aliasMatches` (and the fact that
-  `match.exact` now includes index hits), or the receipt's
-  `products`/`indexVersion` — those live in `status.json` until a RumaQ-first
-  contract change adds them.
+  `match.provisionalMatches` and per-store counts, and the run report carries
+  the per-store `provisionalMatches` count next to the human warning. The
+  report also carries the v2 receipt's canonical `indexVersion` and a bounded
+  `products {created, existing}` summary (issue #463) — counts only, never the
+  productKey → productId map, which stays in `status.json`. Still deferred:
+  per-match provisional flags, `match.indexMatches`/`aliasMatches` (nor the
+  fact that `match.exact` now includes index hits), and the receipt's identity
+  map.
 
 Failure signatures to know: `canonical index unavailable — no cached snapshot
 exists` (endpoint down + no fresh cache), `canonical index version regression`

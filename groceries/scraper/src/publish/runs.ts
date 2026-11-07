@@ -4,7 +4,7 @@
 // a monitor outage must never affect the pipeline's own exit code, so every
 // failure here is logged and swallowed by the caller (Effect.ignore).
 
-import type { RunReport } from '@rumaq/contract'
+import type { IngestReceiptProduct, RunReport } from '@rumaq/contract'
 import { Data, Effect } from 'effect'
 
 import { withRetries } from '../util/retry.js'
@@ -36,6 +36,44 @@ export const DEFAULT_RUN_REPORT_TIMEOUT_MS = 15_000
 /** /api/internal/ingest/prices → /api/internal/ingest/runs */
 export function deriveRunsUrl(ingestUrl: string): string {
   return ingestUrl.replace(/\/prices$/, '/runs')
+}
+
+/** The publish outcome the report's receipt fields are derived from (§5). */
+export interface PublishedReceipt {
+  products?: readonly IngestReceiptProduct[]
+  indexVersion?: number
+}
+
+/**
+ * Issue #463: the run report's top-level receipt fields — the canonical index
+ * version the run published at and the bounded `{created, existing}` product
+ * summary. Counts only: the productKey → productId map stays in status.json
+ * (§5), the monitor needs the shape of the outcome, not the identities. Both
+ * counts are read off the same statuses the receipt carries, so
+ * created + existing === receipt.products.length by construction.
+ *
+ * A v1/legacy publish has no receipt — a dry-run, or a POST that never
+ * reached the backend — and then the fields are OMITTED, never sent as
+ * null/zero: the contract's fields are additive-nullish (#463) and the
+ * monitor reads absence as "no receipt". Spread the result into the report
+ * literal; absent keys never reach the JSON body.
+ */
+export function receiptReportFields(
+  publish: PublishedReceipt | null | undefined
+): Pick<RunReport, 'indexVersion' | 'products'> {
+  if (!publish) return {}
+  const fields: Pick<RunReport, 'indexVersion' | 'products'> = {}
+  if (publish.indexVersion !== undefined) fields.indexVersion = publish.indexVersion
+  if (publish.products) {
+    let created = 0
+    let existing = 0
+    for (const product of publish.products) {
+      if (product.status === 'created') created += 1
+      else existing += 1
+    }
+    fields.products = { created, existing }
+  }
+  return fields
 }
 
 function resolveConfig(options: RunReportOptions): { url: string; secret: string } | null {
