@@ -54,6 +54,17 @@ export const DEFAULT_CAPTURE_BUDGET_MS = 120_000
  */
 export const DEFAULT_PRIME_IMAGES_MS = 3_000
 
+/**
+ * Cap on the prime pass's SCROLL WALK (thermos A2, PR #34). The walk is a
+ * warm-up, so it must never own the page's whole capture budget: a page whose
+ * scrolls are slow-but-successful (250 cards at ~500 ms is 125 s) would
+ * otherwise return ZERO crops, where the crop loop alone would have taken
+ * every card it reached. The walk is still charged to the page's 120 s — it
+ * just cannot be all of it; with the settle window above, priming costs a
+ * page at most 23 s and the crops keep the rest.
+ */
+export const DEFAULT_PRIME_WALK_MS = 20_000
+
 /** Per-card timeouts: a stuck card must not hold the page open. */
 const CAPTURE_SCROLL_TIMEOUT_MS = 5_000
 const CAPTURE_SCREENSHOT_TIMEOUT_MS = 10_000
@@ -140,10 +151,12 @@ export interface CardCaptureTarget {
  * cannot produce a bad crop of its own. The crop loop that follows still
  * scrolls each card into view: the prime pass only warms the loads.
  *
- * Bounded three ways, because the first live run's problem is quality, not
- * permission to add minutes: the scroll walk stops at `maxCards` and at the
- * page deadline (the prime pass counts toward the capture budget), a failing
- * scroll is swallowed per card (a detached element is not a page failure),
+ * Bounded four ways, because the first live run's problem is quality, not
+ * permission to add minutes: the scroll walk stops at `maxCards`, at the
+ * page deadline (the prime pass counts toward the capture budget) and at its
+ * OWN cap (`walkDeadline`, DEFAULT_PRIME_WALK_MS) — a slow page loses the
+ * warm-up, never every crop on the page (thermos A2, PR #34); a failing
+ * scroll is swallowed per card (a detached element is not a page failure);
  * and the settle wait can never exceed `waitMs` — not even when the target's
  * own promise hangs, which is why it races a timer.
  */
@@ -152,6 +165,8 @@ async function primeCardImages(
   options: {
     /** Cards whose images are to be primed (caller's bounded count). */
     cards: number
+    /** Cap on the scroll walk alone — a warm-up never owns the whole budget. */
+    walkDeadline: number
     /** Deadline of the page's whole capture leg (shared with the crop loop). */
     deadline: number
     now: () => number
@@ -159,9 +174,14 @@ async function primeCardImages(
     waitMs?: number
   }
 ): Promise<void> {
-  const { cards, deadline, now } = options
+  const { cards, walkDeadline, deadline, now } = options
   for (let index = 0; index < cards; index++) {
+    // The page's budget is gone: no crop will run, so the warm-up is moot.
     if (now() >= deadline) return
+    // The walk's own share is gone: stop warming and let the settle — and
+    // then the crops — use what is left. `break`, not `return`: the cards
+    // already scrolled still need their loads finished.
+    if (now() >= walkDeadline) break
     try {
       await target.scrollIntoView(index)
     } catch {
@@ -267,11 +287,15 @@ export async function captureCardShots(
   }
   const bounded = Math.min(Math.max(0, count), options.maxCards)
   const now = options.now ?? Date.now
-  const deadline = options.budgetMs === undefined ? Infinity : now() + options.budgetMs
+  const startedAt = now()
+  const deadline = options.budgetMs === undefined ? Infinity : startedAt + options.budgetMs
   // Prime before the first crop (issue #33): the deadline above is shared, so
-  // the warm-up is charged to this page's budget, not to a second one.
+  // the warm-up is charged to this page's budget, not to a second one — but
+  // only its OWN share of it (thermos A2, PR #34): a page whose scrolls are
+  // slow must lose the warm-up, never every crop on the page.
   await primeCardImages(target, {
     cards: bounded,
+    walkDeadline: Math.min(deadline, startedAt + DEFAULT_PRIME_WALK_MS),
     deadline,
     now,
     waitMs: options.primeWaitMs,

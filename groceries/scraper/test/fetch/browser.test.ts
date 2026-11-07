@@ -596,15 +596,18 @@ describe('captureCardShots (issue #29)', () => {
     expect(Date.now() - startedAt).toBeLessThan(2_000)
   })
 
-  it('charges the prime pass to the page budget (issue #33)', async () => {
-    // The prime walk is capture work: a page that spends its budget scrolling
-    // gets no crops (its items fall back to the page URL), exactly as a page
-    // that spent it cropping does.
+  it('caps the prime walk so a slow page still crops (thermos A2)', async () => {
+    // The prime walk is capture work, so it is charged to the page budget —
+    // but a warm-up must never own the WHOLE budget: a page whose scrolls are
+    // slow (250 cards × 500 ms = 125 s) spent every second walking and
+    // returned no crops at all, where the crop loop alone had taken every
+    // card it reached. The walk stops at its own cap; the crops keep the
+    // rest of the shared deadline.
     let clock = 0
     const target = fakeTarget({
       count: async () => 5,
       scroll: async () => {
-        clock += 60_000 // each primed card eats a minute of the fake clock
+        clock += 60_000 // each scroll eats a minute of the fake clock
       },
     })
     const cards = await captureCardShots(target, {
@@ -613,9 +616,11 @@ describe('captureCardShots (issue #29)', () => {
       budgetMs: 120_000,
       now: () => clock,
     })
-    // 0 -> scroll, 60 -> scroll, 120 -> out of budget: the crop loop never runs.
-    expect(cards).toEqual([])
-    expect(target.scrolled).toEqual([0, 1])
+    // Walk: card 0 at 0 s, then 60 s past the 20 s walk cap -> break. Crops:
+    // card 0 at 60 s (its own scroll takes the clock to 120 s), then out of
+    // budget. The crop the walk would otherwise have cost is still taken.
+    expect(cards.map((card) => card.key)).toEqual(['/p/card-0'])
+    expect(target.scrolled).toEqual([0, 0])
   })
 
   it('a card that cannot be primed does not cost the others their crops (issue #33)', async () => {

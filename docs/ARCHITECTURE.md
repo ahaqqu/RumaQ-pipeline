@@ -160,9 +160,11 @@ Capture is bounded three ways: at most 250 crops per page, at most 256 KB per
 crop, and at most 120 s of wall clock per page. A page that hits a bound stops
 cropping and warns once for the page, and its unreached items fall back to the
 campaign URL — capture never fails a run or the page's price data. Before the
-first crop the leg walks every card once and then waits — 3 s at most, inside
-the same 120 s — for the cards' lazy product images to decode, so a card is
-not screenshotted before its photo has painted.
+first crop the leg walks every card once and then waits — the walk 20 s at
+most, the wait 3 s at most in total — for the cards' lazy product images to
+finish loading, so a card is not screenshotted before its photo has painted.
+Both are charged to the same 120 s, and the walk can never be all of it: a
+page whose scrolling is slow loses the warm-up, never every crop.
 
 ## Fetch and access
 
