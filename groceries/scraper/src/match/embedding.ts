@@ -7,7 +7,12 @@
 import { Data, Effect } from 'effect'
 
 import { lazyGeminiClient } from '../util/gemini.js'
-import { classifyQuotaError, withQuotaPolicy, type QuotaExhausted } from '../util/retry.js'
+import {
+  classifyQuotaError,
+  errorStatus,
+  withQuotaPolicy,
+  type QuotaExhausted,
+} from '../util/retry.js'
 
 /** Structural slice of @google/genai's client — the real thing satisfies it. */
 export interface EmbeddingClient {
@@ -66,12 +71,30 @@ export interface EmbedOptions {
 const BATCH_SIZE = 100
 
 /**
+ * Wrap a batch failure, preserving the SDK's numeric status in the message.
+ * The retry ladder classifies on message text, and an ApiError body is not
+ * guaranteed to spell "429" — without the status a persistent throttle would
+ * surface as a generic embedding error (exit 1) instead of quota exhaustion.
+ */
+function batchFailureMessage(batch: string[], cause: unknown): string {
+  const detail = cause instanceof Error ? cause.message : String(cause)
+  const status = errorStatus(cause)
+  return (
+    `Embedding batch failed (${batch.length} texts, first "${batch[0]!.slice(0, 60)}"): ${detail}` +
+    (status === undefined ? '' : ` (status ${status})`)
+  )
+}
+
+/**
  * Embed `texts`, filling cache misses through the Gemini batch embedding
  * API. Cached texts are never re-requested; misses ride batched calls (a
  * cold cache — model bump or fresh box — costs O(catalog/100) round trips,
- * not O(catalog)). Failures are typed errors the caller degrades from
- * (exact-only matching) — embedding trouble must not kill a run whose OCR
- * is already paid for.
+ * not O(catalog)). Embeddings are a HARD dependency of matching: a provider
+ * quota/insufficient-quota response — or a 429 that outlives the bounded
+ * retry — fails with `QuotaExhausted`, and any other embedding failure with
+ * `EmbeddingError`. The caller must abort the run on both; there is no
+ * exact-only fallback (owner directive 2026-11-07: fail the night, re-ingest
+ * later — a wrong published row is harder to repair than a missing run).
  */
 export function embedNames(
   texts: string[],
@@ -102,17 +125,16 @@ export function embedNames(
             }),
           catch: (cause: unknown) =>
             classifyQuotaError(cause) ??
-            new EmbeddingError({
-              message: `Embedding batch failed (${batch.length} texts, first "${batch[0]!.slice(0, 60)}"): ${
-                cause instanceof Error ? cause.message : String(cause)
-              }`,
-            }),
+            new EmbeddingError({ message: batchFailureMessage(batch, cause) }),
         }),
         {
           retries: options.retries ?? 2,
           context: 'gemini_embedding',
           sleep: options.sleep,
           log: options.log,
+          // A 429 that survives the bounded retry is exhaustion, not a
+          // transient throttle: matching must not proceed without vectors.
+          exhaustOnPersistentRateLimit: true,
         }
       )
       const vectors = response.embeddings ?? []

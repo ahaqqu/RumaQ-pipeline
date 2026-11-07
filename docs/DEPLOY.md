@@ -193,10 +193,37 @@ the vendored schema + fixtures are in `contract/`).
   per-match provisional flags, `match.indexMatches`/`aliasMatches` (nor the
   fact that `match.exact` now includes index hits), and the receipt's identity
   map.
+- **Embedding-quota failure (fail closed).** Matching cannot run without
+  embeddings. A provider quota/insufficient-quota response, or a 429 that
+  persists through the bounded retry, aborts the run at the match stage before
+  publish; a single 429 that succeeds on retry is an ordinary transient and
+  the run continues — only a persistent throttle counts as exhaustion. On
+  exhaustion the run:
+  - publishes nothing (no ingest POST, no staged-item retirement);
+  - leaves `catalog.json` and `embeddings.json` at the previous run's state —
+    their checkpoints sit after a successful sweep — so the next run retries
+    matching from a clean state on the replay of the staged outbox;
+  - writes `status.json` with `stage: "match"` and
+    `failure.code: "embedding_quota"`, and posts a failed run report
+    (`status: "failed"`, `exitCode: 2`, `stage: "match"`, error prefixed
+    `embedding_quota:`) that RumaQ's Scraper Monitor shows;
+  - exits 2 on a scoped run (the scrape agent finishes the command failed with
+    that reason). The nightly keeps the long-standing soft exit 0 so the
+    systemd unit stays green and tomorrow's timer retries; the freshness gate
+    after seven consecutive failed nights is the service-down signal.
+
+Recovery is automatic: the next nightly or manual run replays the staged
+items and retries the embeddings. Re-ingest is the intended repair path —
+never publish rows matched without vectors or hand-merge degraded rows. The
+trade-off is deliberate (owner directive 2026-11-07): a failed night is
+better than wrong price rows, which are hard to fix after ingest.
 
 Failure signatures to know: `canonical index unavailable — no cached snapshot
 exists` (endpoint down + no fresh cache), `canonical index version regression`
-(backend rolled back), `invalid ingest receipt` (malformed 200),
+(backend rolled back), `embedding_quota:` / `embedding_unavailable:` (the
+match stage aborted before publish — nothing was published and the staged
+items replay next run; see the fail-closed section above), `invalid ingest
+receipt` (malformed 200),
 `ingest receipt reported skipped=…` (backend bug — the run deliberately does
 not trust the IDs), `ingest receipt does not map the payload's productKeys`
 (a valid-shaped receipt that omits or invents a key — the run keeps the

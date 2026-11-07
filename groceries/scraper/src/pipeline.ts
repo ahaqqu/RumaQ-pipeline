@@ -18,7 +18,7 @@ import {
   saveEmbeddingCache,
   type CatalogIo,
 } from './match/catalog-store.js'
-import type { EmbeddingClient } from './match/embedding.js'
+import type { EmbeddingClient, EmbeddingError } from './match/embedding.js'
 import { buildIndexLookup } from './match/index-match.js'
 import {
   runMatch,
@@ -125,7 +125,21 @@ import {
 export class PipelineFailure extends Data.TaggedError('PipelineFailure')<{
   message: string
   exitCode: number
+  /**
+   * Stable machine-readable reason for status.json and the run report's
+   * free-text `error` (the strict report schema has no failure object, so
+   * `exitCode` + `status` + `stage` + an `error` prefixed with this code are
+   * the schema's equivalent). Unset for generic failures.
+   */
+  code?: PipelineFailureCode
 }> {}
+
+/**
+ * Failure codes whose reason must survive to the monitor. `embedding_quota`
+ * is exit 2 (the contract's quota code) and `embedding_unavailable` is exit 1;
+ * both abort before publish (owner directive 2026-11-07).
+ */
+export type PipelineFailureCode = 'embedding_quota' | 'embedding_unavailable'
 
 export type PipelineStage = 'scrape' | 'match' | 'publish' | 'done'
 
@@ -146,6 +160,14 @@ const REJECTED_ITEMS_CAP = 10
 export interface PipelineStatus {
   runStartedAt: string
   stage: PipelineStage
+  /**
+   * Machine-readable failure recorded on the error path (status.json only —
+   * the strict run-report schema has no such block). `code` is the same
+   * reason the report's free-text `error` opens with (`embedding_quota` /
+   * `embedding_unavailable`), so an operator can answer "why did the night
+   * fail" from either surface.
+   */
+  failure?: { code?: PipelineFailureCode; message: string }
   match?: MatchStats
   /**
    * Pairs the matcher flagged for human review (issue #294), frozen at flag
@@ -1533,6 +1555,28 @@ function processHybridStore(
   }).pipe(Effect.onExit(() => Effect.promise(() => fetcher.close())))
 }
 
+/**
+ * Owner directive 2026-11-07: embeddings are a hard dependency of matching.
+ * The matcher aborts on an exhausted embedding quota (exit 2, the contract's
+ * quota code) or on any other embedding unavailability (exit 1). Both fail
+ * BEFORE the catalog/cache checkpoints and before publish, so the run leaves
+ * no partial store data: the staged items stay in the outbox and the next
+ * run replays them. The error opens with the stable code because the strict
+ * run-report schema has no failure object — `exitCode`/`status`/`stage` plus
+ * this `error` string are its equivalent, and RumaQ's monitor renders them.
+ */
+function matchFailure(error: EmbeddingError | QuotaExhausted): PipelineFailure {
+  const quota = error instanceof QuotaExhausted
+  const code: PipelineFailureCode = quota ? 'embedding_quota' : 'embedding_unavailable'
+  return new PipelineFailure({
+    code,
+    exitCode: quota ? 2 : 1,
+    message:
+      `${code}: ${error.message} — run aborted before publish; nothing was published. ` +
+      'Staged items stay in the outbox and the next scheduled/manual run re-ingests them.',
+  })
+}
+
 function toPipelineFailure(error: unknown): PipelineFailure {
   if (error instanceof PipelineFailure) return error
   if (error instanceof QuotaExhausted) {
@@ -1841,6 +1885,12 @@ export function runPipeline(
             log,
           },
           scrapedAt
+        ).pipe(
+          // Hard dependency: embedding unavailability/quota aborts the run
+          // HERE, before saveCatalog/saveEmbeddingCache and before any
+          // taxonomy/publish work. The typed failure carries the code the
+          // report and status.json open with.
+          Effect.mapError(matchFailure)
         )
         status.match = matched.stats
         status.reviewItems = matched.reviewItems
@@ -1859,12 +1909,13 @@ export function runPipeline(
             `${matched.stats.indexMatches} index (${matched.stats.aliasMatches} alias), ` +
             `${matched.stats.provisionalMatches} provisional, ` +
             `${matched.stats.reviewItems} flagged for review` +
-            (matched.stats.embeddingsDegraded ? ' (embeddings degraded: exact-only)' : '') +
             (verifierDegraded ? ` (verifier degraded: ${verifierDegraded})` : '')
         )
+        // The match sweep finished WITH embeddings, so these checkpoints are
+        // the only place the catalog/cache can be written. An embedding abort
+        // above never reaches them — the previous run's state stays
+        // authoritative and the next run retries from it.
         yield* saveCatalog(matched.catalog, catalogFile)
-        // The cache is only mutated on embedding success; a failed sweep
-        // persists whatever earlier runs accrued.
         yield* saveEmbeddingCache(matched.cache, embeddingsFile)
         // §6.2 provisional visibility: count per store for status.json AND the
         // report's additive `provisionalMatches` field (issue #463, next to the
@@ -2185,7 +2236,12 @@ export function runPipeline(
             ai: match.ai,
             solo: match.solo,
             reviewItems: match.reviewItems,
-            embeddingsDegraded: match.embeddingsDegraded,
+            // Contract-required field, frozen false: matching has no
+            // exact-only fallback any more (owner directive 2026-11-07) — an
+            // unavailable embedding stage aborts the run before publish, so
+            // no report can ever describe a degraded sweep. Kept because the
+            // strict vendored schema still requires it.
+            embeddingsDegraded: false,
             // Issue #418: verifier resilience telemetry — pairs/calls/the
             // 503 count plus the degradation flags (quota / budget /
             // breaker), so the monitor sees a degraded verifier instead of
@@ -2234,7 +2290,18 @@ export function runPipeline(
     Effect.mapError(toPipelineFailure),
     Effect.tap((finalStatus) => reportRun(finalStatus, options, log, 0)),
     Effect.tapError((failure) =>
-      reportRun(status, options, log, failure.exitCode as 0 | 1 | 2, failure.message)
+      Effect.sync(() => {
+        // status.json carries the same reason the report's error opens with;
+        // the journal gets one clear line for the operator.
+        status.failure = { code: failure.code, message: failure.message }
+        log(
+          `[pipeline] run failed at stage ${status.stage} (exit ${failure.exitCode}): ${failure.message}`
+        )
+      }).pipe(
+        Effect.flatMap(() =>
+          reportRun(status, options, log, failure.exitCode as 0 | 1 | 2, failure.message)
+        )
+      )
     ),
     Effect.onExit(() => writeStatus(options.stateDir, status))
   )

@@ -1,6 +1,6 @@
 // Embedding client + cache tests — no network, injected client only.
 
-import { describe, expect, it } from 'vite-plus/test'
+import { describe, expect, it, vi } from 'vite-plus/test'
 import { Effect } from 'effect'
 
 import { embedNames, emptyCache, type EmbeddingClient } from '../../src/match/embedding.js'
@@ -11,6 +11,7 @@ import {
   saveEmbeddingCache,
 } from '../../src/match/catalog-store.js'
 import { emptyCatalog, type Catalog, type CatalogEntry } from '../../src/match/matcher.js'
+import { QuotaExhausted } from '../../src/util/retry.js'
 import { mkdtemp, readdir, writeFile, rm } from 'node:fs/promises'
 import path from 'node:path'
 import os from 'node:os'
@@ -63,6 +64,66 @@ describe('embedNames', () => {
       embedNames(['X'], emptyCache('m'), { model: 'm', client: c })
     )
     expect(exit._tag).toBe('Failure')
+  })
+
+  it('fails immediately with QuotaExhausted on a provider hard-quota response', async () => {
+    let calls = 0
+    const c: EmbeddingClient = {
+      models: {
+        embedContent: async () => {
+          calls++
+          throw new Error('429 RESOURCE_EXHAUSTED: insufficient quota')
+        },
+      },
+    }
+    const sleep = vi.fn(async () => {})
+    await expect(
+      Effect.runPromise(embedNames(['X'], emptyCache('m'), { model: 'm', client: c, sleep }))
+    ).rejects.toBeInstanceOf(QuotaExhausted)
+    expect(calls).toBe(1)
+    expect(sleep).not.toHaveBeenCalled()
+  })
+
+  it('treats a 429 that survives the bounded retry as exhaustion', async () => {
+    let calls = 0
+    const c: EmbeddingClient = {
+      models: {
+        embedContent: async () => {
+          calls++
+          throw new Error('429 RESOURCE_EXHAUSTED: retry in 30s')
+        },
+      },
+    }
+    const sleep = vi.fn(async () => {})
+    await expect(
+      Effect.runPromise(
+        embedNames(['X'], emptyCache('m'), { model: 'm', client: c, sleep, retries: 1 })
+      )
+    ).rejects.toBeInstanceOf(QuotaExhausted)
+    expect(calls).toBe(2) // first attempt + one retry, then the run aborts
+    expect(sleep).toHaveBeenCalledTimes(1)
+  })
+
+  it('detects a persistent SDK 429 from the status field even without "429" in the body', async () => {
+    let calls = 0
+    const throttled = Object.assign(new Error('Resource has been exhausted (e.g. check quota).'), {
+      status: 429,
+    })
+    const c: EmbeddingClient = {
+      models: {
+        embedContent: async () => {
+          calls++
+          throw throttled
+        },
+      },
+    }
+    const sleep = vi.fn(async () => {})
+    await expect(
+      Effect.runPromise(
+        embedNames(['X'], emptyCache('m'), { model: 'm', client: c, sleep, retries: 1 })
+      )
+    ).rejects.toBeInstanceOf(QuotaExhausted)
+    expect(calls).toBe(2)
   })
 })
 

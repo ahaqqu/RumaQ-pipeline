@@ -297,6 +297,17 @@ function deps(indexLookup?: MatchDeps['indexLookup']): MatchDeps {
     verifierChain: createModelChain(['test-verifier']),
     verifierRetries: 1,
     storeNames: { superindo: 'Superindo' },
+    // Matching requires embeddings for any item the index does not resolve
+    // (there is no exact-only fallback). These scenarios either resolve via
+    // the index or found new entries against an empty catalog, so a stable
+    // parallel vector is enough.
+    embedClient: {
+      models: {
+        embedContent: async ({ contents }: { contents: string[] }) => ({
+          embeddings: contents.map(() => ({ values: [1, 0] })),
+        }),
+      },
+    },
     indexLookup,
     log: () => {},
   }

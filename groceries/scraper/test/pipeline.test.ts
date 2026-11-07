@@ -868,6 +868,158 @@ describe('runPipeline', () => {
     expect(parsed).not.toHaveProperty('products')
   })
 
+  it('embedding quota exhaustion aborts before publish and leaves clean state', async () => {
+    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const katalogHtml = await readFile(
+      path.join(__dirname, 'fixtures/superindo/katalog-super-hemat.html'),
+      'utf8'
+    )
+    const koranHtml = await readFile(
+      path.join(__dirname, 'fixtures/superindo/promo-koran.html'),
+      'utf8'
+    )
+    const jpeg = fakeJpegBytes()
+    const fetchMock = makeFetchMock(katalogHtml, koranHtml, jpeg)
+    const ocrClient: GeminiClient = {
+      models: { generateContent: async () => ({ text: JSON.stringify(ocrItems) }) },
+    }
+    let embedCalls = 0
+    // The provider's hard quota response: retrying cannot help, so the run
+    // must abort rather than match without embeddings.
+    const quotaExhausted: EmbeddingClient = {
+      models: {
+        embedContent: async () => {
+          embedCalls++
+          throw new Error(
+            '429 RESOURCE_EXHAUSTED: You exceeded your current quota, please check your plan and billing details.'
+          )
+        },
+      },
+    }
+    const { reported, posted, publishFetch } = makeReportCapture()
+    const runOnce = async (when: string) => {
+      const exit = await Effect.runPromiseExit(
+        runPipeline(
+          scopedOptions(stateDir, ['superindo'], {
+            dryRun: false,
+            fetch: fetchMock,
+            ocrClient,
+            embedClient: quotaExhausted,
+            publishFetch,
+            ingestUrl: 'https://api.example.com/api/internal/ingest/prices',
+            ingestSecret: 's3cret',
+            now: () => new Date(when),
+          })
+        )
+      )
+      const failure = exitError(exit)
+      if (!failure) throw new Error('expected the run to fail on embedding quota')
+      return failure as Error & { exitCode?: number; code?: string }
+    }
+
+    const first = await runOnce('2026-10-24T23:00:05Z')
+    expect(first.exitCode).toBe(2)
+    expect(first.message).toContain('embedding_quota')
+    expect(first.message).toMatch(/nothing was published/i)
+    expect(embedCalls).toBe(1) // hard quota fails on the first call, no retry
+    // ZERO publishes: no ingest/prices POST. (The canonical-index GET and the
+    // run-report POST are not publishes.)
+    expect(posted).toHaveLength(0)
+    // The run report carries the schema's equivalent of failure{code}:
+    // exitCode 2 + failed + stage match + an error opening with the code.
+    expect(reported).toHaveLength(1)
+    expect(reported[0]).toMatchObject({ status: 'failed', exitCode: 2, stage: 'match' })
+    expect(reported[0]!.error).toContain('embedding_quota')
+    expect(reported[0]!.match).toBeNull()
+    expect(reported[0]!.publish).toBeNull()
+    expect(reported[0]!.perStore['superindo']!.itemsExtracted).toBeGreaterThan(0)
+    // status.json names the stage and the machine-readable code.
+    const statusFile = JSON.parse(await readFile(path.join(stateDir, 'status.json'), 'utf8'))
+    expect(statusFile.stage).toBe('match')
+    expect(statusFile.failure).toMatchObject({ code: 'embedding_quota' })
+    // No match state was written: the catalog/cache checkpoints sit AFTER a
+    // successful sweep, so the failed run leaves neither file behind.
+    expect(existsSync(path.join(stateDir, 'catalog.json'))).toBe(false)
+    expect(existsSync(path.join(stateDir, 'embeddings.json'))).toBe(false)
+    // The paid-for OCR is staged for replay — the repair path is re-ingest,
+    // never a manual merge of degraded rows.
+    expect(
+      (await readdir(path.join(stateDir, 'superindo'))).filter((name) => name.startsWith('run-'))
+    ).toHaveLength(1)
+
+    // Recovery: the next run behaves like the first — same staged input,
+    // same quota failure, still zero publishes (state was not poisoned).
+    const second = await runOnce('2026-10-25T23:00:05Z')
+    expect(second.exitCode).toBe(2)
+    expect(second.message).toContain('embedding_quota')
+    expect(embedCalls).toBe(2)
+    expect(posted).toHaveLength(0)
+    expect(reported).toHaveLength(2)
+    expect(reported[1]).toMatchObject({ status: 'failed', exitCode: 2, stage: 'match' })
+    expect(reported[1]!.error).toContain('embedding_quota')
+    // Replayed from the outbox, not re-OCR'd: novelty state already marked
+    // the page processed, and the staged batch supplied the same items.
+    expect(reported[1]!.perStore['superindo']!.itemsExtracted).toBe(0)
+    expect(existsSync(path.join(stateDir, 'catalog.json'))).toBe(false)
+    expect(existsSync(path.join(stateDir, 'embeddings.json'))).toBe(false)
+  })
+
+  it('a single 429 that succeeds on retry is transient — the run completes and publishes', async () => {
+    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const katalogHtml = await readFile(
+      path.join(__dirname, 'fixtures/superindo/katalog-super-hemat.html'),
+      'utf8'
+    )
+    const koranHtml = await readFile(
+      path.join(__dirname, 'fixtures/superindo/promo-koran.html'),
+      'utf8'
+    )
+    const jpeg = fakeJpegBytes()
+    const fetchMock = makeFetchMock(katalogHtml, koranHtml, jpeg)
+    const ocrClient: GeminiClient = {
+      models: { generateContent: async () => ({ text: JSON.stringify(ocrItems) }) },
+    }
+    let embedCalls = 0
+    const flaky: EmbeddingClient = {
+      models: {
+        embedContent: async ({ contents }) => {
+          embedCalls++
+          // One throttled attempt, then success: a retryable rate limit, NOT
+          // exhaustion. The embedding policy must absorb it and continue.
+          if (embedCalls === 1) {
+            throw new Error('429 RESOURCE_EXHAUSTED: retry in 30s')
+          }
+          return { embeddings: contents.map(() => ({ values: [1, 0] })) }
+        },
+      },
+    }
+    const { reported, posted, publishFetch } = makeReportCapture()
+    const status = await Effect.runPromise(
+      runPipeline(
+        scopedOptions(stateDir, ['superindo'], {
+          dryRun: false,
+          fetch: fetchMock,
+          ocrClient,
+          embedClient: flaky,
+          publishFetch,
+          ingestUrl: 'https://api.example.com/api/internal/ingest/prices',
+          ingestSecret: 's3cret',
+        })
+      )
+    )
+    expect(status.stage).toBe('done')
+    expect(embedCalls).toBe(2)
+    expect(posted).toHaveLength(1)
+    expect(reported).toHaveLength(1)
+    expect(reported[0]!.status).toBe('success')
+    expect(reported[0]!.exitCode).toBe(0)
+    // The legacy degradation flag can never flip: matching completed WITH
+    // embeddings.
+    expect(reported[0]!.match?.embeddingsDegraded).toBe(false)
+    expect(existsSync(path.join(stateDir, 'catalog.json'))).toBe(true)
+    expect(existsSync(path.join(stateDir, 'embeddings.json'))).toBe(true)
+  })
+
   it('reports a needs-proxy skip as a successful run with the store marker (§7.1)', async () => {
     const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
     const harness = await setupChallengedLotte()

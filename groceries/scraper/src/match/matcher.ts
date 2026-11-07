@@ -12,10 +12,13 @@
 //   3. verifier YES/unparseable attaches (haqita kept unverifiable pairs
 //      matched too), NO founds a new entry.
 //
-// Failure posture: embedding or verifier trouble (including quota) degrades
-// the run to fewer matches — never fails it — because the OCR that produced
-// these items is already paid for. Quota aborts (exit 2) stay an OCR-stage
-// behavior.
+// Failure posture: embeddings are a HARD dependency of matching. An
+// embedding failure or exhausted quota aborts the run here — before the gate
+// sweep, before any catalog/cache write, and therefore before publish. There
+// is no exact-only fallback (owner directive 2026-11-07: a failed night is
+// retried by the next run, while wrong published rows are hard to repair).
+// Verifier trouble is different: it degrades ambiguous pairs to
+// flagged-for-review, never to a guessed match, so it does not fail the run.
 
 import { Effect } from 'effect'
 
@@ -23,6 +26,7 @@ import { makeProductKey } from '../publish/payload.js'
 import type { ValidatedProduct } from '../ocr/parse.js'
 import type { GeminiClient } from '../ocr/gemini.js'
 import type { ModelChainState } from '../util/model-chain.js'
+import type { QuotaExhausted } from '../util/retry.js'
 import {
   emptyVerifierMetrics,
   verifyPairs,
@@ -34,6 +38,7 @@ import {
   embedNames,
   type EmbeddingCache,
   type EmbeddingClient,
+  type EmbeddingError,
 } from './embedding.js'
 import { matchIndexProduct, type IndexLookup } from './index-match.js'
 import {
@@ -136,7 +141,10 @@ export interface MatchStats {
   verifierCalls: number
   /** Issue #418: 503 UNAVAILABLE responses seen across all verifier attempts. */
   verifierSaturationErrors: number
-  embeddingsDegraded: boolean
+  // There is deliberately no embedding-degradation flag: matching has no
+  // exact-only fallback. An unavailable embedding model aborts the run
+  // before publish (see runMatch's failure posture); the legacy run-report
+  // field stays a contract-required literal `false`.
   verifierQuotaExhausted: boolean
   /** Issue #418: the per-run call or wall-clock budget stopped the sweep. */
   verifierBudgetExhausted: boolean
@@ -323,8 +331,11 @@ function attach(entry: CatalogEntry, item: MatchInputItem, now: string): void {
 
 /**
  * Match all items against the catalog, mutating it as the sweep proceeds.
- * Never fails: embedding/verifier outages degrade matching (logged) so a
- * run's paid-for OCR always publishes.
+ * FAILS on embedding unavailability or quota exhaustion: the run must not
+ * publish a sweep computed without vectors (owner directive 2026-11-07).
+ * Nothing here writes state; the caller persists the catalog/cache only on
+ * success, so an abort leaves the previous run's state authoritative and the
+ * staged items replay next run.
  */
 export function runMatch(
   items: MatchInputItem[],
@@ -332,13 +343,16 @@ export function runMatch(
   cache: EmbeddingCache,
   deps: MatchDeps,
   now: string
-): Effect.Effect<{
-  outcomes: MatchOutcome[]
-  catalog: Catalog
-  cache: EmbeddingCache
-  reviewItems: ReviewItemRecord[]
-  stats: MatchStats
-}> {
+): Effect.Effect<
+  {
+    outcomes: MatchOutcome[]
+    catalog: Catalog
+    cache: EmbeddingCache
+    reviewItems: ReviewItemRecord[]
+    stats: MatchStats
+  },
+  EmbeddingError | QuotaExhausted
+> {
   const log = deps.log ?? (() => {})
   // Running counters; reviewItems is deliberately absent — it is derived
   // from the emitted records at return time, so counter and records can
@@ -354,7 +368,6 @@ export function runMatch(
     verifierPairs: 0,
     verifierCalls: 0,
     verifierSaturationErrors: 0,
-    embeddingsDegraded: false,
     verifierQuotaExhausted: false,
     verifierBudgetExhausted: false,
     verifierBreakerTripped: false,
@@ -411,41 +424,33 @@ export function runMatch(
     })
 
     // --- Embedding pass (gate 4 fuel) --------------------------------------
-    // Raw names, like haqita's model.encode(names). Any failure — no key,
-    // network, quota — degrades the whole run to exact-only matching.
+    // Raw names, like haqita's model.encode(names). This is a hard dependency
+    // of matching, NOT a best-effort fuel: an EmbeddingError or a
+    // QuotaExhausted aborts the run here — before the gate sweep and before
+    // the caller writes the catalog or cache — so nothing is published and
+    // the next run replays the staged items. There is no exact-only fallback.
+    //
+    // Only unresolved items need vectors, so a run whose items the canonical
+    // index resolved entirely makes no embedding calls at all. (The gate-4
+    // config flag is an explicit "this deployment's gates do not include
+    // embeddings" capability; production's allGates() always enables it, and
+    // no env var can turn it off — it is not a runtime failure fallback.)
+    //
     // Index-resolved items need no vector; their canonical entries do (the
     // unresolved items may cross-match them).
     let vectors: Record<string, number[]> | undefined
-    if (
-      deps.cfg.gates.gate4Embedding &&
-      unresolved.length + Object.keys(catalog.entries).length > 0
-    ) {
+    if (deps.cfg.gates.gate4Embedding && unresolved.length > 0) {
       const names = [
         ...unresolved.map(({ item }) => item.product.name),
         ...Object.values(catalog.entries).map((e) => e.name),
       ]
-      const embedded = yield* embedNames(names, cache, {
+      vectors = yield* embedNames(names, cache, {
         apiKey: deps.apiKey,
         model: deps.embeddingModel,
         client: deps.embedClient,
         sleep: deps.sleep,
         log,
-      }).pipe(
-        // Matching must never fail the run — the OCR that produced these
-        // items is already paid for. Any embedding trouble degrades the
-        // sweep to exact-only matching.
-        Effect.catchTag('EmbeddingError', (error) => {
-          counters.embeddingsDegraded = true
-          log(`[match] Embeddings unavailable — degrading to exact-only: ${error.message}`)
-          return Effect.succeed(undefined)
-        }),
-        Effect.catchTag('QuotaExhausted', (error) => {
-          counters.embeddingsDegraded = true
-          log(`[match] Embedding quota exhausted — degrading to exact-only: ${error.message}`)
-          return Effect.succeed(undefined)
-        })
-      )
-      if (embedded) vectors = embedded
+      })
     }
 
     // --- Gate sweep ---------------------------------------------------------

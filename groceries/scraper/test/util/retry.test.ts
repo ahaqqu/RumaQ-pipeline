@@ -3,7 +3,7 @@
 // injected no-op sleep).
 
 import { describe, expect, it, vi } from 'vite-plus/test'
-import { Data, Effect } from 'effect'
+import { Cause, Data, Effect } from 'effect'
 
 import {
   classifyQuotaError,
@@ -22,6 +22,12 @@ const DAILY_QUOTA_ERRORS = [
   '429 RESOURCE_EXHAUSTED: quota metric per day limit exceeded',
   '429 Quota exceeded for quota metric GenerateRequests per day',
   'RESOURCE_EXHAUSTED: Quota exceeded for GenerateRequestsPerDayPerProjectPerModel',
+  // Provider quota/insufficient-quota responses (owner directive 2026-11-07):
+  // they cannot succeed on retry even without the words "per day".
+  '429 RESOURCE_EXHAUSTED: You exceeded your current quota, please check your plan and billing details.',
+  '429 RESOURCE_EXHAUSTED: insufficient quota',
+  '429 Your project has exceeded its monthly spending limit.',
+  'Quota exceeded for GenerateRequestsPerMonthPerProjectPerModel',
 ]
 
 const RATE_LIMIT_ERRORS = [
@@ -42,10 +48,10 @@ describe('parseRetryDelay', () => {
 })
 
 describe('classifyQuotaError', () => {
-  it.each(DAILY_QUOTA_ERRORS)('classifies daily quota messages: %s', (message) => {
+  it.each(DAILY_QUOTA_ERRORS)('classifies hard quota messages: %s', (message) => {
     const error = classifyQuotaError(new Error(message))
     expect(error).toBeInstanceOf(QuotaExhausted)
-    expect(error!.message).toContain('Daily quota exhausted')
+    expect(error!.message).toMatch(/^(Daily )?quota exhausted/i)
   })
 
   it.each(RATE_LIMIT_ERRORS)('does not classify per-minute limits as fatal: %s', (message) => {
@@ -217,6 +223,64 @@ describe('withQuotaPolicy', () => {
     // attempt 0 sleeps the parsed delay; attempt 1 is final → no second sleep.
     expect(sleep).toHaveBeenCalledTimes(1)
     expect(sleep).toHaveBeenCalledWith(45_000)
+  })
+
+  it('treats a 429 that outlives the bounded retry as quota exhaustion when opted in', async () => {
+    const sleep = vi.fn(async () => {})
+    let attempts = 0
+    const effect = Effect.suspend(() => {
+      attempts++
+      return Effect.fail(new Transient({ message: '429 RESOURCE_EXHAUSTED: retry in 30s' }))
+    })
+    const exit = await Effect.runPromiseExit(
+      withQuotaPolicy(effect, { retries: 1, sleep, exhaustOnPersistentRateLimit: true })
+    )
+    expect(exit._tag).toBe('Failure')
+    if (exit._tag === 'Failure') {
+      const error = Cause.squash(exit.cause)
+      expect(error).toBeInstanceOf(QuotaExhausted)
+      expect((error as Error).message).toMatch(/persisted through 2 attempt\(s\)/)
+    }
+    expect(attempts).toBe(2)
+    expect(sleep).toHaveBeenCalledTimes(1)
+  })
+
+  it('does NOT treat a 429 that succeeds on retry as exhaustion (opted in)', async () => {
+    const sleep = vi.fn(async () => {})
+    let attempts = 0
+    const effect = Effect.suspend(() => {
+      attempts++
+      return attempts === 1
+        ? Effect.fail(new Transient({ message: '429 RESOURCE_EXHAUSTED: retry in 30s' }))
+        : Effect.succeed('ok')
+    })
+    await expect(
+      Effect.runPromise(
+        withQuotaPolicy(effect, { retries: 2, sleep, exhaustOnPersistentRateLimit: true })
+      )
+    ).resolves.toBe('ok')
+    expect(attempts).toBe(2)
+    expect(sleep).toHaveBeenCalledTimes(1)
+  })
+
+  it('reads the SDK numeric status when the error body omits the 429 code', async () => {
+    const sleep = vi.fn(async () => {})
+    let attempts = 0
+    const throttled = Object.assign(new Error('Resource has been exhausted (e.g. check quota).'), {
+      status: 429,
+    })
+    const effect = Effect.suspend(() => {
+      attempts++
+      return Effect.fail(throttled)
+    })
+    const exit = await Effect.runPromiseExit(
+      withQuotaPolicy(effect, { retries: 1, sleep, exhaustOnPersistentRateLimit: true })
+    )
+    expect(exit._tag).toBe('Failure')
+    if (exit._tag === 'Failure') {
+      expect(Cause.squash(exit.cause)).toBeInstanceOf(QuotaExhausted)
+    }
+    expect(attempts).toBe(2)
   })
 
   it('retries transient errors with exponential backoff, then re-fails', async () => {

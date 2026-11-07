@@ -40,6 +40,11 @@ matching. Host configuration is operator-managed in
   rather than a red run.
 - **Accuracy over coverage.** Prefer rejecting an item, creating a new product
   entry, or flagging a pair for human review over publishing a guess.
+- **Fail closed on degraded matching.** Embeddings are a hard dependency of
+  matching. If the embedding model is unavailable or its quota is exhausted,
+  the run aborts before publishing anything; exact-only matching is not a
+  fallback. A failed night is retried from the staged items, while wrong
+  published rows are hard to repair after the fact.
 - **At-least-once delivery.** Extracted items are staged before publishing and
   replayed after a failure; the ingest side is idempotent, so replay cannot
   duplicate an observation.
@@ -48,7 +53,10 @@ matching. Host configuration is operator-managed in
 - **Separated responsibilities.** Host configuration, contract ownership and
   the public product stay in their own repositories.
 - **Observable runs.** Every run leaves a durable outcome and a per-store
-  report; failures are visible without reading logs first.
+  report; failures are visible without reading logs first. A failed run records
+  its stage, exit code and a stable reason (`embedding_quota`,
+  `embedding_unavailable`, or the generic message) in status.json and the run
+  report.
 
 ## Components
 
@@ -67,6 +75,8 @@ matching. Host configuration is operator-managed in
 - **Matcher** — resolves items against the canonical index first by normalized
   name and size (§6.4), then against the persistent local catalogue using
   deterministic checks, embeddings and an AI verifier for ambiguous pairs.
+  Embeddings are required for any item the index did not resolve: quota
+  exhaustion aborts the run before publish rather than degrading to exact-only.
 - **Publisher** — builds and validates the contract payload, splits it into
   bounded chunks, publishes or dry-runs, retires staged data and posts the run
   report.
@@ -98,9 +108,12 @@ matching. Host configuration is operator-managed in
 7. **Match.** All items — fresh and replayed — are resolved against the
    canonical index first, by normalized name and size (canonical and
    provisional products only; §6.4), then against the local catalogue for
-   names the index does not own or leaves ambiguous. A category pass follows:
-   every item is classified (Jev, sealed-rules fallback) and its category
-   proposal rides the payload.
+   names the index does not own or leaves ambiguous. If the embedding quota is
+   exhausted (or a 429 persists past the bounded retry), matching aborts here:
+   nothing is published, the catalogue/embedding cache is left untouched, and
+   the staged items stay for the next run. A category pass follows every
+   successful match: every item is classified (Jev, sealed-rules fallback) and
+   its category proposal rides the payload.
 8. **Publish.** One normalized snapshot is validated, split into bounded
    chunks that each declare only the stores they use, and sent to RumaQ. After
    every chunk succeeds, staged items are retired and old page images pruned.
@@ -218,6 +231,14 @@ page whose scrolling is slow loses the warm-up, never every crop.
   never resolves. Otherwise deterministic brand,
   unit and name checks, then name similarity, then unit and price
   plausibility. Only confident candidates match automatically.
+- Embeddings are a hard dependency of the local matcher, not a best-effort
+  fallback. A provider quota/insufficient-quota response, or a 429 that
+  survives the bounded retry, aborts the run before the gate sweep and before
+  any catalogue/embedding-cache write; a single 429 that succeeds on retry is
+  absorbed normally and is not exhaustion. Items the canonical index resolved
+  need no vector at all (and a run where every item resolved makes no
+  embedding calls); the gate-4 config flag is an explicit capability, never a
+  runtime failure path.
 - `needs_review` index products are visible but not matchable. Provisional
   products are matchable and their results are flagged visibly in the run
   state and report until an admin makes them canonical. Approved aliases are
@@ -231,8 +252,10 @@ page whose scrolling is slow loses the warm-up, never every crop.
   records agreement. A category pass uses Jev with a fixed-rule fallback;
   low-confidence answers and disagreements go to review.
 - Vision, embeddings and the verifier all use Gemini. A fallback chain of
-  vision models absorbs quota, capacity and model-retirement failures. LLM
-  output is always bounded by deterministic validation and review paths.
+  vision models absorbs quota, capacity and model-retirement failures; the
+  embedding model is a single model with no fallback, so its quota exhaustion
+  aborts the run instead of degrading the matches. LLM output is always
+  bounded by deterministic validation and review paths.
 
 ## Delivery and consistency
 
@@ -241,6 +264,13 @@ page whose scrolling is slow loses the warm-up, never every crop.
   already-paid-for items.
 - Staged items are replayed into the next run after a failure. They carry the
   original observation date, so replay preserves the historical snapshot.
+- An embedding-quota abort publishes nothing and leaves the previous
+  catalogue and embedding cache untouched: those checkpoints sit after a
+  successful match sweep, and the run report/status.json record the failure
+  (`stage: match`, exit code 2, reason `embedding_quota`). The staged items
+  replay on the next nightly or manual run from a clean matching state;
+  re-ingest is the intended repair path, never a manual merge of rows produced
+  without embeddings.
 - The ingest contract is validated on the producer side before any network
   call; the receipt is validated before any of it is trusted.
 - The canonical index snapshot is cached atomically and is usable only while
