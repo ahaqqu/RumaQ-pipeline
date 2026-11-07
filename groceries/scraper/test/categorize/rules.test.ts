@@ -36,14 +36,17 @@ describe('taxonomy v0.2 — the sealed 48 buckets (#373)', () => {
     expect(CRITERIA.lainnya).toBe('Tidak cocok dengan kategori mana pun di atas')
   })
 
-  it('the Jev question carries the sealed criteria, one line per bucket', () => {
+  it('the decision question carries the sealed criteria as a choice-keyed record', () => {
     const question = kategoriQuestion()
     expect(question.kategori.type).toBe('choice')
     expect(question.kategori.instructions).toMatch(/kategori/)
-    const lines = question.kategori.criteria.split('\n')
-    expect(lines).toHaveLength(48)
+    // The decisions wire takes `criteria` as a record keyed by the allowed
+    // choice — the taxonomy map verbatim, no `- slug:` string serialization.
+    expect(question.kategori.criteria).toEqual({ ...CRITERIA })
+    expect(Object.keys(question.kategori.criteria)).toEqual([...BUCKETS])
+    expect(Object.values(question.kategori.criteria)).toHaveLength(48)
     for (const slug of BUCKETS) {
-      expect(question.kategori.criteria).toContain(`- ${slug}: ${CRITERIA[slug]}`)
+      expect(question.kategori.criteria[slug]).toBe(CRITERIA[slug])
     }
   })
 })
@@ -112,7 +115,7 @@ describe('fallback rules head v0.2 — sealed behavior', () => {
       ['Butter Margarine Palmia 200gr', 'keju-yogurt'],
       // Sealed order: the sapi rule (17) sits before snack (30), so a beef-
       // flavored chip rides sapi-beef in the head — exactly the class of
-      // answers the rules↔Jev disagreement guard exists for.
+      // answers the rules↔model disagreement guard exists for.
       ['Chitato Sapi Panggang 68g', 'sapi-beef'],
       ['Oreo Vanilla 133gr', 'snack'],
       ['Kacang Telur Aroma 200gr', 'snack'],
@@ -174,7 +177,7 @@ describe('fallback rules head v0.2 — sealed behavior', () => {
       ['Susu Bebelac Step 1 800gr', 'susu-formula'],
       // Sealed head: dancow rides the susu-formula rule (8) even though the
       // CRITERIA text files it under susu-uht — exactly the divergence the
-      // rules↔Jev disagreement guard surfaces to the review queue.
+      // rules↔model disagreement guard surfaces to the review queue.
       ['Susu Dancow Full Cream 800gr', 'susu-formula'],
       ['Susu Kental Manis Golda 545gr', 'susu-uht'],
       ['Cerelac Rice 400gr', 'makanan-bayi'],
@@ -190,7 +193,7 @@ describe('fallback rules head v0.2 — sealed behavior', () => {
       ['Hot Wheels Diecast 1:64', 'mainan'],
       // The sealed mainan rule knows only mainan|matchbox|hot wheels|diecast
       // — 'puzzle' (a CRITERIA example, not a rule token) falls through to
-      // null, and Jev carries it.
+      // null, and the decision model carries it.
       ['Puzzle Anak 100 pcs', null],
     ]
     for (const [name, expected] of table) {

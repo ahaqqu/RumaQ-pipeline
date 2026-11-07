@@ -1,30 +1,30 @@
-// The categorizer (issue #373): Jev primary over a name-hash cache — each
-// unique product name classifies ONCE per taxonomy version — with the sealed
-// rules head as the offline fallback (Jev unavailable/failed) and the
-// low-confidence / rules↔Jev-disagreement guard. Failures NEVER block
-// publishing: a Jev failure degrades to rules (or a null category), a cache
-// write failure degrades to an in-run memo, and every flag routes to the
-// existing match-review queue (reason 'taxonomy') instead of silently
-// publishing a doubtful answer.
+// The categorizer (issue #373): decision-model primary over a name-hash
+// cache — each unique product name classifies ONCE per taxonomy version — with
+// the sealed rules head as the offline fallback (decision model
+// unavailable/failed) and the low-confidence / rules↔model-disagreement guard.
+// Failures NEVER block publishing: a decision-model failure degrades to rules
+// (or a null category), a cache write failure degrades to an in-run memo, and
+// every flag routes to the existing match-review queue (reason 'taxonomy')
+// instead of silently publishing a doubtful answer.
 
 import { Effect } from 'effect'
 
 import type { RunTaxonomy } from '@rumaq/contract'
 
 import { nameHash, saveCategoryCache, type CategoryCache } from './cache.js'
-import type { JevClient } from './jev.js'
+import type { DecisionClient } from './decision.js'
 import { classifyByRules } from './rules.js'
 import { BUCKETS, TAXO_VERSION } from './taxonomy.js'
 import { parsePromo } from '../match/promo.js'
 import { makeProductKey } from '../publish/payload.js'
 import type { ValidatedProduct } from '../ocr/parse.js'
 
-/** Checklist item 2/6: below this Jev confidence the answer goes to review. */
+/** Checklist item 2/6: below this decision-model confidence the answer goes to review. */
 export const TAXONOMY_LOW_CONFIDENCE = 0.5
 
 /**
- * After this many consecutive Jev failures, stop calling Jev for the rest of
- * the run and answer from the sealed rules head (the #418 verifier-breaker
+ * After this many consecutive decision-model failures, stop calling it for
+ * the rest of the run and answer from the sealed rules head (the #418 verifier-breaker
  * pattern). Every failed attempt can burn its full 10 s timeout plus the
  * sealed 1 s retry backoff — serialized once per distinct name, an endpoint
  * that hangs would otherwise stall the taxonomy stage for hours on a
@@ -36,9 +36,9 @@ export const TAXONOMY_BREAKER_THRESHOLD = 5
 /** Where one name's answer came from this run. */
 export interface NameClassification {
   category: string | null
-  /** Jev confidence; null for rules-head answers (they carry none). */
+  /** Decision-model confidence; null for rules-head answers (they carry none). */
   confidence: number | null
-  source: 'jev' | 'rules' | 'cache'
+  source: 'model' | 'rules' | 'cache'
   flagged: 'low_confidence' | 'disagreement' | null
 }
 
@@ -87,11 +87,11 @@ export interface TaxonomyFlag {
 
 export interface ClassifyDeps {
   /**
-   * The Jev client. Always present: "Jev unavailable" is a failed call (a
-   * missing key fails as a JevError too), handled by the rules fallback — not
-   * an absent dependency.
+   * The decision client. Always present: "the decision model unavailable" is a
+   * failed call (a missing key fails as a DecisionError too), handled by the
+   * rules fallback — not an absent dependency.
    */
-  jev: JevClient
+  decision: DecisionClient
   cache: CategoryCache
   cacheFile: string | null
   log?: (message: string) => void
@@ -126,7 +126,7 @@ function entryProductKey(item: ClassifyItem): string {
 
 /**
  * Classify every distinct product name across the run's items. Names are
- * answered once (cache → Jev → rules); per-store stats and flags are
+ * answered once (cache → decision → rules); per-store stats and flags are
  * computed per observation so the run report's per-store taxonomy object
  * describes that store's items honestly.
  */
@@ -154,10 +154,11 @@ export function classifyItems(
       if (!seen.has(name)) seen.set(name, item)
     }
 
-    // Run-level breaker: consecutive Jev failures trip it, and the rest of
-    // the run answers from rules instead of paying a serial timeout per name.
-    let jevFailures = 0
-    let jevBreakerTripped = false
+    // Run-level breaker: consecutive decision-model failures trip it, and the
+    // rest of the run answers from rules instead of paying a serial timeout per
+    // name.
+    let decisionFailures = 0
+    let decisionBreakerTripped = false
 
     for (const [name, firstItem] of seen) {
       const key = nameHash(name)
@@ -169,15 +170,15 @@ export function classifyItems(
         flagged: null,
       }
 
-      // A rules-sourced cache entry is an upgrade candidate: when Jev is
-      // reachable the name re-classifies once properly (the canon's "each
-      // unique product name classified once [by Jev]"). A jev-sourced entry
-      // is final.
-      if (cached && cached.source === 'jev') {
+      // A rules-sourced cache entry is an upgrade candidate: when the decision
+      // model is reachable the name re-classifies once properly (the canon's
+      // "each unique product name classified once"). A model-sourced entry is
+      // final.
+      if (cached && cached.source === 'model') {
         // The cache stores the answer, not the review flag: recompute it so a
         // doubtful category keeps riding the queue on every run, not just the
-        // run that first asked Jev. Same precedence as the Jev path above —
-        // a rules disagreement outranks low confidence.
+        // run that first asked the decision model. Same precedence as the
+        // path above — a rules disagreement outranks low confidence.
         const rulesCategory = classifyByRules(name)
         let flagged: NameClassification['flagged'] = null
         if (rulesCategory !== null && rulesCategory !== cached.category) {
@@ -194,23 +195,23 @@ export function classifyItems(
         stats.cacheHits++
       } else {
         const rulesCategory = classifyByRules(name)
-        let jevFailed = true
-        if (!jevBreakerTripped) {
-          const answered = yield* deps.jev.classify(name).pipe(
+        let decisionFailed = true
+        if (!decisionBreakerTripped) {
+          const answered = yield* deps.decision.classify(name).pipe(
             Effect.map((answer) => ({ ok: true as const, answer })),
             Effect.catch(() => Effect.succeed({ ok: false as const }))
           )
           if (!answered.ok) {
-            jevFailures++
-            if (jevFailures >= TAXONOMY_BREAKER_THRESHOLD) {
-              jevBreakerTripped = true
+            decisionFailures++
+            if (decisionFailures >= TAXONOMY_BREAKER_THRESHOLD) {
+              decisionBreakerTripped = true
               log(
-                `[taxonomy] Jev failed ${jevFailures} times in a row — the rules head answers the rest of this run`
+                `[taxonomy] decision calls failed ${decisionFailures} times in a row — the rules head answers the rest of this run`
               )
             }
           } else {
             // Any answer proves the endpoint is reachable: reset the counter.
-            jevFailures = 0
+            decisionFailures = 0
           }
           // Domain guard (issue #373): a choice outside the sealed 48
           // buckets is not an answer — it must never ride the payload, the
@@ -221,32 +222,32 @@ export function classifyItems(
           const inDomain = answered.ok && BUCKETS.includes(answered.answer.choice)
           if (answered.ok && !inDomain) {
             log(
-              `[taxonomy] Jev answered '${answered.answer.choice}' for "${name}" — ` +
+              `[taxonomy] decision model answered '${answered.answer.choice}' for "${name}" — ` +
                 'not a sealed bucket; falling back to rules'
             )
           }
           if (answered.ok && inDomain) {
-            jevFailed = false
+            decisionFailed = false
             const { choice, confidence } = answered.answer
-            // The disagreement guard (sealed rules head vs Jev): a rules
-            // hit that disagrees routes to review, never silently wins —
-            // the Jev answer still publishes.
+            // The disagreement guard (sealed rules head vs the decision
+            // model): a rules hit that disagrees routes to review, never
+            // silently wins — the model's answer still publishes.
             let flagged: NameClassification['flagged'] = null
             if (rulesCategory !== null && rulesCategory !== choice) {
               flagged = 'disagreement'
             } else if (confidence < TAXONOMY_LOW_CONFIDENCE) {
               flagged = 'low_confidence'
             }
-            classification = { category: choice, confidence, source: 'jev', flagged }
+            classification = { category: choice, confidence, source: 'model', flagged }
             cache.entries[key] = {
               category: choice,
               taxoVersion: TAXO_VERSION,
               confidence,
-              source: 'jev',
+              source: 'model',
             }
           }
         }
-        if (jevFailed) {
+        if (decisionFailed) {
           // Offline fallback (checklist item 7): the rules head answers; a
           // no-hit name stays null — a guessed bucket is worse than none.
           stats.fallbackRules++

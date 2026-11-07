@@ -64,7 +64,7 @@ import {
   type AuditPlan,
 } from './ocr/audit.js'
 import { classifyItems, storeTaxonomy, type ClassifyItem } from './categorize/classify.js'
-import { createJevClient, type JevClient } from './categorize/jev.js'
+import { createDecisionClient, type DecisionClient } from './categorize/decision.js'
 import { loadCategoryCache } from './categorize/cache.js'
 import { TAXO_VERSION } from './categorize/taxonomy.js'
 import {
@@ -413,10 +413,10 @@ export interface PipelineOptions {
   ocrClient?: GeminiClient
   embedClient?: EmbeddingClient
   verifyClient?: GeminiClient
-  /** Jev classifier override (issue #373; tests inject a stub). Default:
-   * createJevClient() — resolved lazily, JEV_API_KEY read at classify time,
-   * and a missing key degrades to the rules head instead of failing. */
-  jevClient?: JevClient
+  /** Decision-client override (issue #373; tests inject a stub). Default:
+   * createDecisionClient() — resolved lazily, OPEN_ROUTER_KEY read at classify
+   * time, and a missing key degrades to the rules head instead of failing. */
+  decisionClient?: DecisionClient
   /** Gemini API key override; defaults to GEMINI_API_KEY. */
   geminiApiKey?: string
   publishFetch?: PublishFetch
@@ -1703,7 +1703,7 @@ export function runPipeline(
   // (store loop below) forward their sleeps here too, so run-level sleepMs is
   // every requested wait across all scopes while each store keeps its own
   // share; the match/taxonomy/publish spans and their components' sleeps
-  // (verifier backoffs, Jev waits, ingest retry backoffs) land only here.
+  // (verifier backoffs, decision waits, ingest retry backoffs) land only here.
   const runClock = new StageClock(() => now().getTime())
   const runSleep = timedSleep([runClock], options.sleep)
   // Per-run chain state (issue #347): one OCR chain + one verifier chain over
@@ -1734,12 +1734,14 @@ export function runPipeline(
     )
   }
   // Taxonomy (issue #373): unconditional since the 2026-11-07 owner directive
-  // — every run classifies its items with Jev and publishes category +
-  // taxoVersion (the owner accepted the per-run Jev cost). There is no gate
-  // and no env read: a stray RUMAQ_CATEGORY in the environment changes
-  // nothing. A missing key or a Jev failure degrades to the sealed rules head
-  // (or a null category), so classification never blocks publishing.
-  const jev: JevClient = options.jevClient ?? createJevClient({ sleep: runSleep, log })
+  // — every run classifies its items with the decision model and publishes
+  // category + taxoVersion (the owner accepted the per-run decision cost).
+  // There is no gate and no env read: a stray RUMAQ_CATEGORY in the
+  // environment changes nothing. A missing key or a decision-model failure
+  // degrades to the sealed rules head (or a null category), so classification
+  // never blocks publishing.
+  const decision: DecisionClient =
+    options.decisionClient ?? createDecisionClient({ sleep: runSleep, log })
   // scopedPlugins (→ activePlugins) is the single source of truth for which
   // stores run: both the work list and the status map come from it, so they
   // cannot drift. A scope that matches nothing fails before any IO.
@@ -2094,17 +2096,17 @@ export function runPipeline(
       // the cache write would both be empty work.
       if (classifyInput.length > 0) {
         // Issue #409: the taxonomy pass is a run-level stage like match (one
-        // classification sweep over all items). Jev's rate-limit waits ride
-        // runSleep → sleepMs.
+        // classification sweep over all items). Decision rate-limit waits
+        // ride runSleep → sleepMs.
         runClock.start('taxonomy')
         const catCacheFile = path.join(options.stateDir, 'category-cache.json')
         // A cache IO failure degrades to a fresh in-run cache — a lost cache
-        // costs Jev calls, never the run.
+        // costs decision calls, never the run.
         const cache = yield* loadCategoryCache(catCacheFile, TAXO_VERSION).pipe(
           Effect.catch(() => Effect.succeed({ taxoVersion: TAXO_VERSION, entries: {} }))
         )
         const taxonomy = yield* classifyItems(classifyInput, {
-          jev,
+          decision,
           cache,
           cacheFile: catCacheFile,
           log,

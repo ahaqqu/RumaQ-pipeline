@@ -18,7 +18,7 @@ repository owns runtime configuration.
 flowchart TD
     sources[Retailer sources] --> pipeline[Groceries pipeline]
     gemini[Gemini API] --> pipeline
-    jev[Jev API] --> pipeline
+    openrouter[OpenRouter decisions API] --> pipeline
     host[Host configuration] -.-> pipeline
     pipeline --> rumaq[RumaQ app + ingest backend]
 ```
@@ -116,8 +116,8 @@ matching. Host configuration is operator-managed in
    exhausted (or a 429 persists past the bounded retry), matching aborts here:
    nothing is published, the catalogue/embedding cache is left untouched, and
    the staged items stay for the next run. A category pass follows every
-   successful match: every item is classified (Jev, sealed-rules fallback) and
-   its category proposal rides the payload.
+   successful match: every item is classified (OpenRouter decisions, sealed-
+   rules fallback) and its category proposal rides the payload.
 8. **Publish.** One normalized snapshot is validated, split into bounded
    chunks that each declare only the stores they use, and sent to RumaQ. After
    every chunk succeeds, staged items are retired and old page images pruned.
@@ -142,8 +142,8 @@ matching. Host configuration is operator-managed in
 - **Run state.** Per-store novelty history, staged batches, recent status,
   counters, timings and review items.
 - **Category.** A product category and taxonomy revision from the run's
-  classification pass (Jev with a sealed-rules fallback), published as a
-  proposal and null when the name has no answer.
+  classification pass (OpenRouter decisions with a sealed-rules fallback),
+  published as a proposal and null when the name has no answer.
 
 Published prices live in RumaQ's price store; brochure images live in RumaQ's
 page archive. Identity and observation keys are stable, so a retried publish
@@ -231,8 +231,9 @@ page whose scrolling is slow loses the warm-up, never every crop.
   generation config: temperature 0 and a fixed seed (best-effort at the
   provider). The effective config — model chain, temperature, seed, prompt
   id/hash, response-schema flag, retries — is recorded in status.json's `ai`
-  block, so a run is reproducible on paper even when the wire is not
-  bit-for-bit repeatable. Prompts themselves are frozen until the live lab
+  block, together with the decision wire that classified the run (OpenRouter's
+  endpoint and the pinned model alias), so a run is reproducible on paper even
+  when the wire is not bit-for-bit repeatable. Prompts themselves are frozen until the live lab
   clears a change.
 - Catalogue sources skip OCR and feed the same validation path from structured
   data.
@@ -269,8 +270,9 @@ page whose scrolling is slow loses the warm-up, never every crop.
   run-level sample budget re-derived per store from what is left (so one store's
   page list cannot consume the night's audit, and the last store in scope still
   gets its slot), and `audit { sampled, failed, diffs }` in status.json — a
-  blind audit is visible instead of silent. A category pass uses Jev with a
-  fixed-rule fallback; low-confidence answers and disagreements go to review.
+  blind audit is visible instead of silent. A category pass uses OpenRouter's
+  decisions API with a fixed-rule fallback; low-confidence answers and
+  disagreements go to review.
 - Vision, embeddings and the verifier all use Gemini. A fallback chain of
   vision models absorbs quota, capacity and model-retirement failures; the
   embedding model is a single model with no fallback, so its quota exhaustion

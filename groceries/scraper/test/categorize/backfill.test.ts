@@ -1,5 +1,5 @@
 // The offline replay-backfill job (issue #373, checklist item 5): queue →
-// classify (Jev primary, rules fallback) → write-back, idempotent by the
+// classify (decision-model primary, rules fallback) → write-back, idempotent by the
 // Worker's IS NULL guards. The Worker side here is a scripted fake fetch; the
 // job never touches OCR, the outbox, or any store.
 
@@ -9,14 +9,14 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 
 import { runBackfill } from '../../src/categorize/backfill.js'
-import type { JevClient } from '../../src/categorize/jev.js'
+import type { DecisionClient } from '../../src/categorize/decision.js'
 import { Effect } from 'effect'
 
 const BASE = 'https://api.example.com'
 
-function jevAllConfident() {
+function decisionAllConfident() {
   const calls: string[] = []
-  const client: JevClient = {
+  const client: DecisionClient = {
     classify(name) {
       calls.push(name)
       return Effect.succeed({ choice: 'beras', confidence: 1 })
@@ -44,13 +44,13 @@ describe('runBackfill (#373)', () => {
     ]
     let pageIndex = 0
     const bodies: unknown[] = []
-    const jev = jevAllConfident()
+    const decision = decisionAllConfident()
     const summary = await Effect.runPromise(
       runBackfill({
         stateDir: dir,
         ingestUrl: `${BASE}/api/internal/ingest/prices`,
         ingestSecret: 's3cret',
-        jevClient: jev.client,
+        decisionClient: decision.client,
         fetch: async (url, init) => {
           if (url.includes('/api/internal/prices/backfill/queue')) {
             return new Response(
@@ -72,7 +72,7 @@ describe('runBackfill (#373)', () => {
         log: () => {},
       })
     )
-    expect(jev.calls.length).toBe(3)
+    expect(decision.calls.length).toBe(3)
     expect(bodies).toHaveLength(2)
     type WriteBack = {
       schemaVersion: 1
@@ -89,10 +89,10 @@ describe('runBackfill (#373)', () => {
     expect(summary).toMatchObject({ classified: 3, batchesPosted: 2, unclassified: 0 })
   })
 
-  it('a rules-only answer posts too (Jev failing); a no-hit name stays unposted', async () => {
+  it('a rules-only answer posts too (the decision model failing); a no-hit name stays unposted', async () => {
     const dir = await mkdtemp(path.join(tmpdir(), 'rumaq-backfill-'))
-    const jevFailing: JevClient = {
-      classify: () => Effect.fail({ _tag: 'JevError', message: 'down' } as never),
+    const decisionFailing: DecisionClient = {
+      classify: () => Effect.fail({ _tag: 'DecisionError', message: 'down' } as never),
     }
     const bodies: unknown[] = []
     const summary = await Effect.runPromise(
@@ -100,7 +100,7 @@ describe('runBackfill (#373)', () => {
         stateDir: dir,
         ingestUrl: `${BASE}/api/internal/ingest/prices`,
         ingestSecret: 's3cret',
-        jevClient: jevFailing,
+        decisionClient: decisionFailing,
         fetch: async (url, init) => {
           if (url.includes('/api/internal/prices/backfill/queue')) {
             return new Response(
@@ -136,13 +136,13 @@ describe('runBackfill (#373)', () => {
 
   it('a failing write-back ends the job with a typed error (never spins)', async () => {
     const dir = await mkdtemp(path.join(tmpdir(), 'rumaq-backfill-'))
-    const jev = jevAllConfident()
+    const decision = decisionAllConfident()
     const result = await Effect.runPromiseExit(
       runBackfill({
         stateDir: dir,
         ingestUrl: `${BASE}/api/internal/ingest/prices`,
         ingestSecret: 's3cret',
-        jevClient: jev.client,
+        decisionClient: decision.client,
         maxPasses: 50,
         fetch: async (url) => {
           if (url.includes('/backfill/queue')) {
@@ -184,11 +184,11 @@ describe('runBackfill — no-progress guard (thermos A1, #373)', () => {
     const dir = await mkdtemp(path.join(tmpdir(), 'rumaq-backfill-'))
     let queueReads = 0
     let writeBacks = 0
-    // Jev down for every name; the rules head has no hit for either — the
+    // the decision model down for every name; the rules head has no hit for either — the
     // terminal no-progress state (~28% of a 932 catalog is rules-null, so a
-    // full 200-page of these is reachable with Jev down).
-    const jevFailing: JevClient = {
-      classify: () => Effect.fail({ _tag: 'JevError', message: 'down' } as never),
+    // full 200-page of these is reachable with the decision model down).
+    const decisionFailing: DecisionClient = {
+      classify: () => Effect.fail({ _tag: 'DecisionError', message: 'down' } as never),
     }
     const summary = await Effect.runPromise(
       runBackfill({
@@ -196,7 +196,7 @@ describe('runBackfill — no-progress guard (thermos A1, #373)', () => {
         ingestUrl: `${BASE}/api/internal/ingest/prices`,
         ingestSecret: 's3cret',
         pageSize: 2,
-        jevClient: jevFailing,
+        decisionClient: decisionFailing,
         fetch: async (url) => {
           if (url.includes('/api/internal/prices/backfill/queue')) {
             queueReads++

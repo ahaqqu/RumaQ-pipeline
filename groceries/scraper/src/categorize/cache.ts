@@ -1,10 +1,10 @@
-// Name-hash category cache (issue #373, "Jev primary — each unique product
-// name classified once"): the categorizer's durable state in the state dir
-// (category-cache.json), mirroring catalog.json / embeddings.json — typed IO
-// errors, ENOENT (or a corrupt file) is a fresh start, atomic saves. Keys are
-// sha-256 of the product name; a taxoVersion bump invalidates wholesale (a
-// v0.3 answer must never masquerade as a v0.2 one), the same way the
-// embedding cache keys on its model.
+// Name-hash category cache (issue #373, "decision-model primary — each
+// unique product name classified once"): the categorizer's durable state in
+// the state dir (category-cache.json), mirroring catalog.json /
+// embeddings.json — typed IO errors, ENOENT (or a corrupt file) is a fresh
+// start, atomic saves. Keys are sha-256 of the product name; a taxoVersion
+// bump invalidates wholesale (a v0.3 answer must never masquerade as a v0.2
+// one), the same way the embedding cache keys on its model.
 
 import { createHash } from 'node:crypto'
 import { mkdir, readFile } from 'node:fs/promises'
@@ -24,8 +24,13 @@ export class CategoryCacheIo extends Data.TaggedError('CategoryCacheIo')<{
 
 const io = wrapIo(CategoryCacheIo)
 
-/** Where the name was answered: Jev (primary) or the sealed rules head. */
-export type CategorySource = 'jev' | 'rules'
+/**
+ * Where the name was answered: the decision model (primary) or the sealed rules
+ * head. The tag used to be `'jev'`; an entry carrying the old tag fails
+ * `isEntry` and recomputes once (fail-safe by design — a stale label never
+ * masquerades as a fresh answer).
+ */
+export type CategorySource = 'model' | 'rules'
 
 export interface CategoryCacheEntry {
   category: string
@@ -53,13 +58,13 @@ function isEntry(value: unknown): value is CategoryCacheEntry {
   const entry = value as Partial<CategoryCacheEntry>
   return (
     // The category must be a SEALED bucket slug (issue #373): a hand-edited
-    // or drifted cache entry must fail safe — the name recomputes (Jev /
+    // or drifted cache entry must fail safe — the name recomputes (decision /
     // rules) instead of propagating a non-bucket string into the payload
     // and the explorer's filter domain.
     typeof entry.category === 'string' &&
     BUCKETS.includes(entry.category) &&
     typeof entry.taxoVersion === 'string' &&
-    (entry.source === 'jev' || entry.source === 'rules') &&
+    (entry.source === 'model' || entry.source === 'rules') &&
     (entry.confidence === null || typeof entry.confidence === 'number')
   )
 }

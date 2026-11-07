@@ -1,28 +1,54 @@
-// Jev client tests (issue #373): the #368 probe contract (POST /v1/systemone,
-// model jev-latest, choice question, answers.kategori.{choice,confidence})
-// with the sealed transport contract — timeout, exactly 1 retry on 429/5xx,
-// typed failures that never block publishing. The client is always injected;
-// JEV_API_KEY is never read here.
+// Decision client tests (issue #373; wire moved to OpenRouter's decisions API):
+// POST {state:[name], model, questions:{kategori:{type,instructions,criteria}}}
+// to the alpha decisions endpoint; the answer rides
+// answers.kategori.{choice,confidence}. The sealed transport contract is
+// unchanged — timeout, exactly 1 retry on 429/5xx, typed failures that never
+// block publishing. The client is always injected; OPEN_ROUTER_KEY is never
+// read here.
 
 import { describe, expect, it } from 'vite-plus/test'
 import { Effect, Exit } from 'effect'
 
-import { createJevClient, JEV_MODEL, JEV_URL, type FetchLike } from '../../src/categorize/jev.js'
+import {
+  createDecisionClient,
+  DECISION_MODEL,
+  DECISION_URL,
+  type FetchLike,
+} from '../../src/categorize/decision.js'
+import { BUCKETS, CRITERIA } from '../../src/categorize/taxonomy.js'
 
 const noSleep = async () => {}
 
+/**
+ * A real OpenRouter decisions envelope: `usage`, `model`, `provider`, `id`
+ * and `probabilities` are superset keys the client must ignore; the answer is
+ * `answers.kategori.{choice,confidence}`.
+ */
 function okBody(choice: string, confidence: number): string {
-  return JSON.stringify({ answers: { kategori: { choice, confidence } } })
+  return JSON.stringify({
+    model: 'typesafe/jev-1.14-20261014',
+    provider: 'TypeSafe',
+    id: 'gen-dec-test',
+    answers: {
+      kategori: {
+        type: 'choice',
+        choice,
+        confidence,
+        probabilities: { [choice]: confidence },
+      },
+    },
+    usage: { input_tokens: 348, output_tokens: 40, cost: 0.000014616 },
+  })
 }
 
-function run(name: string, client: ReturnType<typeof createJevClient>) {
+function run(name: string, client: ReturnType<typeof createDecisionClient>) {
   return Effect.runPromise(client.classify(name))
 }
 
-describe('createJevClient (#373, #368 probe shape)', () => {
-  it('POSTs the systemone envelope with the sealed question and parses the answer', async () => {
+describe('createDecisionClient (OpenRouter decisions wire)', () => {
+  it('POSTs the decisions envelope with array state and a criteria record', async () => {
     const requests: Array<{ url: string; init?: RequestInit }> = []
-    const client = createJevClient({
+    const client = createDecisionClient({
       apiKey: 'test-key',
       fetch: async (url, init) => {
         requests.push({ url, init })
@@ -34,19 +60,29 @@ describe('createJevClient (#373, #368 probe shape)', () => {
     expect(answer).toEqual({ choice: 'teh-kopi', confidence: 0.97 })
 
     expect(requests).toHaveLength(1)
-    expect(requests[0]!.url).toBe(JEV_URL)
+    expect(requests[0]!.url).toBe(DECISION_URL)
+    expect(DECISION_URL).toBe('https://openrouter.ai/api/alpha/decisions')
     expect(requests[0]!.init?.method).toBe('POST')
     expect(new Headers(requests[0]!.init?.headers).get('Authorization')).toBe('Bearer test-key')
+
     const body = JSON.parse(requests[0]!.init?.body as string)
-    expect(body.state).toBe('Kopi Kapal Api Special Mix')
-    expect(body.model).toBe(JEV_MODEL)
+    // OpenRouter's contract (a live probe pinned it): `state` is an ARRAY and
+    // `criteria` is a RECORD keyed by the allowed choice — the sealed
+    // taxonomy IS the answer vocabulary.
+    expect(body.state).toEqual(['Kopi Kapal Api Special Mix'])
+    expect(body.model).toBe(DECISION_MODEL)
+    expect(body.model).toBe('~typesafe/jev-latest')
     expect(body.questions.kategori.type).toBe('choice')
-    expect(body.questions.kategori.criteria).toMatch(/- teh-kopi: /)
+    expect(body.questions.kategori.instructions).toMatch(/slug kategori/)
+    expect(Object.keys(body.questions.kategori.criteria)).toEqual([...BUCKETS])
+    expect(body.questions.kategori.criteria['teh-kopi']).toBe(CRITERIA['teh-kopi'])
+    expect(body.questions.kategori.criteria['teh-kopi']).not.toMatch(/^- teh-kopi:/)
+    expect(BUCKETS).toHaveLength(48)
   })
 
   it('retries a 429 exactly once and succeeds on the second attempt', async () => {
     let seen = 0
-    const client = createJevClient({
+    const client = createDecisionClient({
       apiKey: 'k',
       fetch: async () => {
         seen++
@@ -61,9 +97,9 @@ describe('createJevClient (#373, #368 probe shape)', () => {
     expect(seen).toBe(2)
   })
 
-  it('a 5xx retry that fails again resolves to a typed JevError (never throws)', async () => {
+  it('a 5xx retry that fails again resolves to a typed DecisionError (never throws)', async () => {
     let calls = 0
-    const client = createJevClient({
+    const client = createDecisionClient({
       apiKey: 'k',
       fetch: async () => {
         calls++
@@ -81,7 +117,7 @@ describe('createJevClient (#373, #368 probe shape)', () => {
 
   it('a 4xx (401) is fatal — zero retries, typed failure', async () => {
     let calls = 0
-    const client = createJevClient({
+    const client = createDecisionClient({
       apiKey: 'k',
       fetch: async () => {
         calls++
@@ -94,8 +130,23 @@ describe('createJevClient (#373, #368 probe shape)', () => {
     expect(calls).toBe(1)
   })
 
+  it('a 400 (bad envelope) is fatal — zero retries, typed failure', async () => {
+    let calls = 0
+    const client = createDecisionClient({
+      apiKey: 'k',
+      fetch: async () => {
+        calls++
+        return new Response('{"error":{"message":"invalid criteria"}}', { status: 400 })
+      },
+      sleep: noSleep,
+    })
+    const result = await Effect.runPromiseExit(client.classify('Teh Sariwangi'))
+    expect(Exit.isFailure(result)).toBe(true)
+    expect(calls).toBe(1)
+  })
+
   it('a transport/timeout failure is typed, not thrown', async () => {
-    const client = createJevClient({
+    const client = createDecisionClient({
       apiKey: 'k',
       fetch: (async () => {
         throw new DOMException('The operation timed out.', 'TimeoutError')
@@ -107,11 +158,11 @@ describe('createJevClient (#373, #368 probe shape)', () => {
   })
 
   it('a missing API key fails typed with zero network calls', async () => {
-    const previous = process.env.JEV_API_KEY
-    delete process.env.JEV_API_KEY
+    const previous = process.env.OPEN_ROUTER_KEY
+    delete process.env.OPEN_ROUTER_KEY
     try {
       let calls = 0
-      const client = createJevClient({
+      const client = createDecisionClient({
         fetch: (async () => {
           calls++
           return new Response(okBody('beras', 1), { status: 200 })
@@ -120,14 +171,17 @@ describe('createJevClient (#373, #368 probe shape)', () => {
       })
       const result = await Effect.runPromiseExit(client.classify('Beras Ramos'))
       expect(Exit.isFailure(result)).toBe(true)
+      if (Exit.isFailure(result)) {
+        expect(String(result.cause)).toMatch(/OPEN_ROUTER_KEY/)
+      }
       expect(calls).toBe(0)
     } finally {
-      if (previous !== undefined) process.env.JEV_API_KEY = previous
+      if (previous !== undefined) process.env.OPEN_ROUTER_KEY = previous
     }
   })
 
   it('a malformed answer body (missing choice/confidence) fails typed', async () => {
-    const client = createJevClient({
+    const client = createDecisionClient({
       apiKey: 'k',
       fetch: (async () =>
         new Response(JSON.stringify({ answers: { kategori: { choice: 'beras' } } }), {
@@ -139,8 +193,21 @@ describe('createJevClient (#373, #368 probe shape)', () => {
     expect(Exit.isFailure(result)).toBe(true)
   })
 
+  it('a response with no answers at all fails typed', async () => {
+    const client = createDecisionClient({
+      apiKey: 'k',
+      fetch: (async () =>
+        new Response(JSON.stringify({ usage: { input_tokens: 1, output_tokens: 1 } }), {
+          status: 200,
+        })) as FetchLike,
+      sleep: noSleep,
+    })
+    const result = await Effect.runPromiseExit(client.classify('Beras Ramos'))
+    expect(Exit.isFailure(result)).toBe(true)
+  })
+
   it('an unknown-bucket choice still resolves (the taxonomy gate is the caller\u2019s)', async () => {
-    const client = createJevClient({
+    const client = createDecisionClient({
       apiKey: 'k',
       fetch: (async () => new Response(okBody('bukan-bucket', 0.8), { status: 200 })) as FetchLike,
       sleep: noSleep,

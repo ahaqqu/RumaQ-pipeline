@@ -146,6 +146,14 @@ describe('buildAiConfig (issue #373 review item 1)', () => {
     expect(AI.ocr.retries).toBe(2)
     expect(AI.verifier.retries).toBe(3)
   })
+
+  it('records the decision wire that classified the run (OpenRouter)', () => {
+    expect(AI.classifier).toEqual({
+      kind: 'questions',
+      url: 'https://openrouter.ai/api/alpha/decisions',
+      model: '~typesafe/jev-latest',
+    })
+  })
 })
 
 describe('buildMonitoring (issue #373 review items 3 + 4)', () => {

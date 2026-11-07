@@ -22,7 +22,7 @@ import {
   makeReportCapture,
   noSleep,
   stubEmbedClient,
-  stubJevClient,
+  stubDecisionClient,
   stubVerifyClient,
 } from './stubs.js'
 
@@ -185,7 +185,7 @@ async function runWithIndex(
       runPipeline({
         embedClient: stubEmbedClient,
         verifyClient: stubVerifyClient,
-        jevClient: stubJevClient,
+        decisionClient: stubDecisionClient,
         stateDir,
         launcher: challengedLotte.launcher,
         stores: ['indomaret', 'lotte-mart'],
