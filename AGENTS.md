@@ -4,6 +4,7 @@
 - Never ask user to run CLI commands, except shell scripts under `scripts/`.
 - Do not read or display the contents of `.env` files. Env values live only in operator-owned files (on the box: root-only `/etc/rumaq/scraper.env`); repositories carry variable names only (`groceries/scraper/env.example`).
 - `scripts/deploy.sh` is the single entrypoint for all deployments. Deploy the groceries scraper to the VPS via `./scripts/deploy.sh groceries vps` (run the `--dry-run` variant first when anything in the deploy path changed).
+- When an AI or matching input is degraded such that published rows would be approximated (e.g. the embedding quota is exhausted), fail the run before publish instead of degrading — a failed night is retried, while wrong rows are harder to repair than a re-ingest.
 - `scripts/test.sh` is the single entrypoint for all tests. Run `./scripts/test.sh unit groceries-scraper` (or `./scripts/test.sh deploy-artifact` for the artifact-invariant test).
 - `scripts/style.sh` is the style entrypoint (`vp check`).
 - When adding a pipeline, create `groceries/<name>/` (or `<domain>/<name>/`), add its test project to `vite.config.ts`, and never reach into another pipeline's folder.
