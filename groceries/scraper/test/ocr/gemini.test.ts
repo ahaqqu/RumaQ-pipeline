@@ -336,4 +336,13 @@ describe('createOcr — deterministic generation config (issue #373 review item 
     expect(OCR_PROMPT_HASH).toMatch(/^sha256:[0-9a-f]{16}$/)
     expect(OCR_PROMPT_HASH).not.toBe('sha256:0000000000000000')
   })
+
+  it('pins the prompt body: an edit is a deliberate, reviewable diff', () => {
+    // The whole point of recording the hash is that prompt text is frozen
+    // until the manual live lab (I2 in docs/AI-PROMPT-REVIEW.md) clears a
+    // change. A format-only assertion would let a prompt edit ride a
+    // parameter PR unnoticed, so the literal is pinned: changing PROMPT_BODY
+    // must update this line, in a PR that names the lab run that cleared it.
+    expect(OCR_PROMPT_HASH).toBe('sha256:9e3d461558727eb8')
+  })
 })

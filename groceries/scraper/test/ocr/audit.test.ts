@@ -11,6 +11,7 @@ import {
   createShadowOcr,
   diffOcrItems,
   newAuditAccumulator,
+  openStoreShare,
   parseAuditGate,
   recordSample,
   resolveShadowModel,
@@ -457,12 +458,12 @@ describe('createAuditPlan / takeSample — the run budget (issue #373 review ite
     const created = plan()
     expect(created.maxSamples).toBe(12)
     // 12 over 4 stores = 3 each; a 40-page store cannot crowd the rest.
-    expect(created.perStoreCap).toBe(3)
+    expect(created.share).toBe(3)
     expect(created.consumed).toBe(0)
   })
 
   it('still gives every store one chance when the cap is below the store count', () => {
-    expect(plan({ maxSamples: 2, storeCount: 4 }).perStoreCap).toBe(1)
+    expect(plan({ maxSamples: 2, storeCount: 4 }).share).toBe(1)
   })
 
   it('never samples with the gate off, however much budget remains', () => {
@@ -475,6 +476,7 @@ describe('createAuditPlan / takeSample — the run budget (issue #373 review ite
 
   it('caps an all-mode store at its even share — the Indomaret-36 case', () => {
     const created = plan()
+    openStoreShare(created)
     let storeOne = 0
     for (let page = 0; page < 36; page++) {
       if (takeSample(created, page, storeOne)) storeOne += 1
@@ -488,6 +490,7 @@ describe('createAuditPlan / takeSample — the run budget (issue #373 review ite
     const created = plan()
     const perStore: number[] = []
     for (let store = 0; store < 4; store++) {
+      openStoreShare(created)
       let sampled = 0
       for (let page = 0; page < 36; page++) {
         if (takeSample(created, page, sampled)) sampled += 1
@@ -499,6 +502,49 @@ describe('createAuditPlan / takeSample — the run budget (issue #373 review ite
     // Every one of the four stores was measured — the 36-page store did not
     // consume the night's audit on its own.
     expect(perStore.every((count) => count > 0)).toBe(true)
+  })
+
+  // The ceiling-only share (the first cut of this fix) summed ABOVE the run
+  // cap whenever maxSamples did not divide the store count: 12 samples over 9
+  // stores allowed ceil(12/9) = 2 each = 18, so the run total starved the tail
+  // — stores 7-9 sampled NOTHING and their `audit {0,0,0}` read exactly like
+  // "the audit was off", the blindness this PR exists to remove.
+  it.each([
+    [5, [2, 2, 2, 3, 3]],
+    [9, [1, 1, 1, 1, 1, 1, 2, 2, 2]],
+  ])('measures EVERY one of %s stores, not just the first few', (storeCount, expected) => {
+    const created = plan({ storeCount })
+    const perStore: number[] = []
+    for (let store = 0; store < storeCount; store++) {
+      openStoreShare(created)
+      let sampled = 0
+      for (let page = 0; page < 36; page++) {
+        if (takeSample(created, page, sampled)) sampled += 1
+      }
+      perStore.push(sampled)
+    }
+    expect(perStore).toEqual(expected)
+    // Every store measured, and the run never overspends its cap.
+    expect(perStore.every((count) => count > 0)).toBe(true)
+    expect(created.consumed).toBe(12)
+  })
+
+  it('leaves the budget to the stores that actually open a share', () => {
+    // A catalog store in scope never runs the brochure flow, so it never calls
+    // openStoreShare — the shares re-derived for the three real samplers must
+    // stay 3 each (the phantom store is simply never sampled).
+    const created = plan({ storeCount: 4 })
+    const perStore: number[] = []
+    for (let store = 0; store < 3; store++) {
+      openStoreShare(created)
+      let sampled = 0
+      for (let page = 0; page < 36; page++) {
+        if (takeSample(created, page, sampled)) sampled += 1
+      }
+      perStore.push(sampled)
+    }
+    expect(perStore).toEqual([3, 3, 3])
+    expect(created.consumed).toBe(9)
   })
 
   it('spends a slot on a FAILED sample, not just a successful one', () => {

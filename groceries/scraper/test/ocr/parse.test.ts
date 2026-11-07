@@ -362,6 +362,13 @@ describe('banner_like guard (issue #373 review item 3)', () => {
     // demands.
     ['Beras Pandan Wangi, Premium, 5 kg', '5 kg', 78000],
     ['Beng Beng, 20 g, 10 pcs', '200 g', 12000],
+    // …and the same pack note welded to its number. `380gr` in the banner below
+    // still carries "Vanilla", so treating a bare size token as a pack note in
+    // either spelling keeps the banner bite AND stops a real product being
+    // dropped for printing "68g" instead of "68 g".
+    ['Chitato, Sapi Panggang, 68g', '68 g', 11000],
+    ['Pepsodent, Herbal, 190g', '190 g', 12000],
+    ['Beras Pandan Wangi, Premium, 5kg', '5 kg', 78000],
   ])('keeps the real product %s', (name, unit, price) => {
     const [product, reason] = validateProduct({ name, unit, price }, 'page.jpg')
     expect(reason).toBeNull()

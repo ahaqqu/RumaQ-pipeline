@@ -79,8 +79,16 @@ export interface AuditPlan {
   shadowModel: string
   /** Run-level cap on shadow samples, all stores together (≥ 1). */
   maxSamples: number
-  /** Even per-store share: `ceil(maxSamples / storeCount)`, never 0. */
-  perStoreCap: number
+  /** Stores in scope — the divisor for the share re-derived per store. */
+  storeCount: number
+  /**
+   * The running store's allowance, re-derived by `openStoreShare` from what is
+   * LEFT and how many stores are left, and seeded at creation with the even
+   * floor so a caller that never opens a share cannot exceed it either.
+   */
+  share: number
+  /** Stores that have opened their share so far (they run sequentially). */
+  storesStarted: number
   /** Samples already spent this run — mutated by takeSample. */
   consumed: number
 }
@@ -97,17 +105,49 @@ export function createAuditPlan(input: {
     gate: input.gate,
     shadowModel: input.shadowModel,
     maxSamples,
-    // ceil, so a cap smaller than the store count still gives every store one
-    // chance; the run total (consumed) is the real bound.
-    perStoreCap: Math.max(1, Math.ceil(maxSamples / storeCount)),
+    storeCount,
+    // Floor, not ceil: ceil shares sum ABOVE the cap (12 samples over 9
+    // stores → ceil 2 each = 18), so the tail stores were starved by the
+    // run total instead of measured (issue #373 review: the "spread evenly"
+    // promise only held when maxSamples divided storeCount exactly).
+    share: evenShare(maxSamples, storeCount),
+    storesStarted: 0,
     consumed: 0,
   }
 }
 
 /**
+ * The even floor of one store's share, never 0: a cap smaller than the store
+ * count still gives every store one chance, and `takeSample`'s run-total check
+ * is what keeps the sum bounded.
+ */
+function evenShare(remaining: number, storesLeft: number): number {
+  return Math.max(1, Math.floor(remaining / Math.max(1, storesLeft)))
+}
+
+/**
+ * Claim the running store's fair share of what is left, and make it the plan's
+ * current share. Called ONCE per store flow when its sampling site comes up
+ * (stores run sequentially, so the plan's single `share` slot is the current
+ * store's — the same reasoning as `consumed`).
+ *
+ * Re-deriving from the remaining budget is what makes "spread evenly" true for
+ * every store count: a store's share is the floor of what no earlier store
+ * spent, so the tail stores keep their slot instead of being starved by the
+ * run total (12 samples over 9 stores: 1,1,1,1,1,1,2,2,2 — every store sampled,
+ * still 12 spent).
+ */
+export function openStoreShare(plan: AuditPlan): number {
+  plan.storesStarted += 1
+  const storesLeft = Math.max(1, plan.storeCount - plan.storesStarted + 1)
+  plan.share = evenShare(plan.maxSamples - plan.consumed, storesLeft)
+  return plan.share
+}
+
+/**
  * Decide whether the fresh page at `freshPageIndex` gets a shadow call, and
  * spend the budget when it does: the gate's positional rule AND this store's
- * even share AND the run total. `sampledThisStore` counts ATTEMPTS (a failed
+ * share AND the run total. `sampledThisStore` counts ATTEMPTS (a failed
  * sample spends a slot — it cost a call, and the #367 failure storm must not
  * look free). Mutation is deliberate: the plan is the run's one shared
  * counter, and stores run sequentially.
@@ -118,7 +158,7 @@ export function takeSample(
   sampledThisStore: number
 ): boolean {
   if (!shouldSamplePage(plan.gate, freshPageIndex)) return false
-  if (sampledThisStore >= plan.perStoreCap) return false
+  if (sampledThisStore >= plan.share) return false
   if (plan.consumed >= plan.maxSamples) return false
   plan.consumed += 1
   return true

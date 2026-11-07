@@ -244,7 +244,7 @@ a store**.
 | ----------------------------- | ------------------- | ---------------------------------------------------------------------- |
 | `RUMAQ_OCR_AUDIT`             | `off`               | `off` · `all` · `sample:N` (1-in-N fresh pages). Unrecognised = `off`. |
 | `RUMAQ_OCR_AUDIT_MODEL`       | chain's second rung | the shadow model (a different model is the point).                     |
-| `RUMAQ_OCR_AUDIT_MAX_SAMPLES` | `12`                | **per run**, spread evenly across the stores in scope.                 |
+| `RUMAQ_OCR_AUDIT_MAX_SAMPLES` | `12`                | **per run**, spread across the stores in scope.                        |
 
 The run cap is the point of the #367 repair: the old audit could spend every
 sample in one store (36 of its 42 lifetime samples were Indomaret pages from a
@@ -252,6 +252,12 @@ single run, all 503-failed). A failed sample now spends its slot and is counted
 — one transient retry per sample — and `status.json` carries the honest
 `monitoring.audit = { sampled, failed, diffs }` (run total and per store)
 instead of silently omitting `audit`.
+
+Each store re-derives its share from what is **left** when it starts, so the
+spread holds for any store count: 12 samples over 9 stores is 1,1,1,1,1,1,2,2,2
+— every store measured, never more than 12 calls. A store in scope that does
+not OCR (a catalog store) opens no share and simply leaves the budget to the
+stores that do.
 
 **Host change, not a repo change.** This repository ships no unit, timer or env
 file. To enable the audit on the box, set the variables in the systemd unit /

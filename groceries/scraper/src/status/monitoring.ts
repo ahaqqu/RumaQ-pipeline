@@ -228,14 +228,12 @@ export function buildMonitoring(input: MonitoringInput): RunMonitoring {
   }
   const stores: Record<string, StoreMonitoring> = {}
   const auditTotals: AuditHealth = { ...ZERO_AUDIT }
-  let staged = 0
   for (const [slug, entry] of Object.entries(input.stores)) {
     const products = productsByStore.get(slug) ?? []
     const audit = entry.auditHealth ?? ZERO_AUDIT
     auditTotals.sampled += audit.sampled
     auditTotals.failed += audit.failed
     auditTotals.diffs += audit.diffs
-    staged += products.length
     const extracted = entry.itemsExtracted + entry.itemsRejected
     stores[slug] = {
       pages: {
@@ -269,7 +267,11 @@ export function buildMonitoring(input: MonitoringInput): RunMonitoring {
     audit: auditTotals,
     publish: {
       accepted,
-      staged,
+      // ONE definition of "staged": the per-store publishable counts summed,
+      // not a second accumulator walking the same batches — two counters over
+      // one fact can disagree, and a batch for a store outside `stores` would
+      // then be counted in the total but invisible in every row.
+      staged: Object.values(stores).reduce((total, store) => total + store.publishable, 0),
       perSuccess: input.exitCode === 0 && accepted !== null ? accepted : null,
     },
     stores,

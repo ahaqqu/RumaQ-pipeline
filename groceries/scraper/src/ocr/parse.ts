@@ -207,39 +207,51 @@ const VARIANT_LIST_MIN_PARTS = 3
 const VARIANT_PART_MAX_WORDS = 2
 
 /**
- * Tokens that carry no product identity: units, pack words and filler. A part
- * made only of these ("20 g", "3 pcs") is a size/pack note, not a variant
- * alternate — which is what keeps "Beras Pandan Wangi, Premium, 5 kg" and
- * "Beng Beng, 20 g, 10 pcs" out of the banner rule.
+ * Size and pack words: a part made only of these ("20 g", "3 pcs") is a
+ * size/pack note, not a variant alternate — which is what keeps "Beras Pandan
+ * Wangi, Premium, 5 kg" and "Beng Beng, 20 g, 10 pcs" out of the banner rule.
  */
-const NON_IDENTITY_TOKENS = new Set([
-  'g',
-  'gr',
+const SIZE_UNITS = [
   'gram',
+  'liter',
+  'bungkus',
+  'sachet',
+  'kaleng',
+  'botol',
+  'pack',
+  'pcs',
+  'gr',
   'kg',
   'ml',
-  'l',
   'lt',
-  'liter',
-  'pcs',
   'pc',
-  'pack',
   'pck',
   'pch',
-  'sachet',
-  'bungkus',
   'bks',
   'box',
-  'botol',
-  'kaleng',
   'tub',
   'bag',
   'set',
   'unit',
   'buah',
-  'dan',
-  'the',
-])
+  'g',
+  'l',
+].sort((a, b) => b.length - a.length)
+
+/** Tokens that carry no product identity: the size units above plus filler. */
+const NON_IDENTITY_TOKENS = new Set([...SIZE_UNITS, 'dan', 'the'])
+
+/**
+ * A size/pack token welded to its number ("380gr", "1kg", "250ml", "10x20g") —
+ * the no-space twin of a SIZE_UNITS token. It carries no identity the way
+ * "Vanilla 380gr" still carries "vanilla", so a part whose ONLY word is a size
+ * is a pack note in either spelling — without this, a real product named
+ * `Chitato, Sapi Panggang, 68g` read as three "variant alternates" and was
+ * dropped, while the same product with `68 g` published.
+ */
+const WELDED_SIZE = new RegExp(
+  `^\\d+(?:[.,]\\d+)?(?:x\\d+(?:[.,]\\d+)?)?(?:${SIZE_UNITS.join('|')})$`
+)
 
 /**
  * The name with banner typography (asterisks, bullets, leading dashes) and
@@ -271,7 +283,13 @@ function hasIdentityWord(part: string): boolean {
   return part
     .toLowerCase()
     .split(/[^a-z0-9%+]+/)
-    .some((token) => token.length >= 3 && /[a-z]/.test(token) && !NON_IDENTITY_TOKENS.has(token))
+    .some(
+      (token) =>
+        token.length >= 3 &&
+        /[a-z]/.test(token) &&
+        !NON_IDENTITY_TOKENS.has(token) &&
+        !WELDED_SIZE.test(token)
+    )
 }
 
 /**

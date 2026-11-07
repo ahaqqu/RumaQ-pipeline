@@ -266,10 +266,11 @@ page whose scrolling is slow loses the warm-up, never every crop.
   same run can match against them.
 - An optional audit re-extracts a sample of fresh pages with a second model and
   records agreement. It counts what it spent: one transient retry per sample, a
-  run-level sample budget spread evenly across stores (so one store's page list
-  cannot consume the night's audit), and `audit { sampled, failed, diffs }` in
-  status.json — a blind audit is visible instead of silent. A category pass uses Jev with a fixed-rule fallback;
-  low-confidence answers and disagreements go to review.
+  run-level sample budget re-derived per store from what is left (so one store's
+  page list cannot consume the night's audit, and the last store in scope still
+  gets its slot), and `audit { sampled, failed, diffs }` in status.json — a
+  blind audit is visible instead of silent. A category pass uses Jev with a
+  fixed-rule fallback; low-confidence answers and disagreements go to review.
 - Vision, embeddings and the verifier all use Gemini. A fallback chain of
   vision models absorbs quota, capacity and model-retirement failures; the
   embedding model is a single model with no fallback, so its quota exhaustion

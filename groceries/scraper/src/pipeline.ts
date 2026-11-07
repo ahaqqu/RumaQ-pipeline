@@ -52,6 +52,7 @@ import {
   createAuditPlan,
   createShadowOcr,
   newAuditAccumulator,
+  openStoreShare,
   parseAuditGate,
   recordSample,
   resolveShadowModel,
@@ -588,6 +589,12 @@ function runBrochureFlow(input: BrochureFlowInput): Effect.Effect<ImageProducts[
   // The store's running audit state (issue #367), folded into entry.audit
   // after each sampled page so a later failure keeps what was measured.
   const auditAcc = newAuditAccumulator()
+  // Issue #373 review: claim this store's share of the run budget ONCE, before
+  // the page loop — the share is the floor of what no earlier store spent over
+  // the stores left, so the tail stores keep their slot instead of being
+  // starved by the run total. An off gate builds no shadow OCR and never
+  // touches the plan.
+  if (shadowOcr) openStoreShare(audit)
   let freshPageIndex = 0
 
   return Effect.gen(function* () {
@@ -1739,8 +1746,10 @@ export function runPipeline(
   }))
   // Issue #373 review item 3: the run's shadow-audit budget. One plan per run,
   // shared by every store (they run sequentially), so the cap is the run's and
-  // the per-store share is even — the #367 audit spent 36 of its 42 lifetime
-  // samples in one Indomaret run and all 36 failed. Off by default, unchanged.
+  // the share is even — the #367 audit spent 36 of its 42 lifetime samples in
+  // one Indomaret run and all 36 failed. Each store re-derives its share from
+  // what is LEFT when it starts (openStoreShare), so the last store keeps its
+  // slot instead of being starved. Off by default, unchanged.
   const audit: AuditPlan = createAuditPlan({
     gate: auditGate,
     shadowModel: resolveShadowModel(ocrChain.chain, process.env.RUMAQ_OCR_AUDIT_MODEL),
@@ -1750,7 +1759,7 @@ export function runPipeline(
   if (audit.gate.mode !== 'off') {
     log(
       `[audit] run budget: ${audit.maxSamples} sample(s) across ${runs.length} store(s) ` +
-        `(≤${audit.perStoreCap}/store), shadow model ${audit.shadowModel}`
+        `(≥${audit.share}/store, re-derived per store), shadow model ${audit.shadowModel}`
     )
   }
   const status: PipelineStatus = {
