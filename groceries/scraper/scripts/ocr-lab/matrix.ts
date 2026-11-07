@@ -44,11 +44,25 @@ function evenPick<T>(list: readonly T[], count: number): T[] {
   return out
 }
 
+/** Defensive hard stop: a plan may never exceed the operator's call cap. */
+export function assertWithinCallBudget(totalCalls: number, maxCalls: number): void {
+  if (!Number.isInteger(totalCalls) || totalCalls < 0) {
+    throw new Error(`invalid planned call count: ${totalCalls}`)
+  }
+  if (!Number.isInteger(maxCalls) || maxCalls < 1) {
+    throw new Error(`invalid --max-calls value: ${maxCalls}`)
+  }
+  if (totalCalls > maxCalls) {
+    throw new Error(`planned ${totalCalls} call(s) exceeds the hard cap of ${maxCalls}`)
+  }
+}
+
 /**
  * Build the matrix and trim it to the budget. Trimming order is deliberate:
  * the repeated current-prompt calls are the consistency baseline and are kept
- * first; then the pinned probe; then the candidate prompt. Every trim is
- * reported in `dropped` so a run is never silently smaller than requested.
+ * first; then the candidate prompt (the review's primary question); then the
+ * secondary pinned probe. Every trim is reported in `dropped` so a run is
+ * never silently smaller than requested.
  */
 export function planMatrix(options: MatrixOptions): MatrixPlan {
   const pageCount = options.pages.length
@@ -64,6 +78,8 @@ export function planMatrix(options: MatrixOptions): MatrixPlan {
   const dropped: string[] = []
   let budget = maxCalls - fixed
 
+  // Candidate before pinned: at a squeezed budget the prompt-diff probe is
+  // worth more to this review than the determinism probe, which is secondary.
   let candidatePages = options.candidateAvailable
     ? Math.max(0, Math.min(options.candidatePages, pageCount))
     : 0

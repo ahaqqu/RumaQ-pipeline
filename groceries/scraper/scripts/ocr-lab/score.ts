@@ -18,7 +18,7 @@ import {
   type ValidatedProduct,
 } from '../../src/ocr/parse.js'
 import { parseUnit } from '../../src/units/parse.js'
-import type { Agreement, PageScore, RejectCounts, ScoredItem, VariantRef } from './types.js'
+import type { Agreement, PageScore, RejectCounts, ScoredItem } from './types.js'
 
 /**
  * Section-header vocabulary the prompt currently lets through as products:
@@ -46,6 +46,17 @@ function reasonBucket(reason: string): keyof RejectCounts {
 
 function rawPriceOf(raw: RawOcrItem): string {
   return raw.price === null || raw.price === undefined ? '' : String(raw.price).trim()
+}
+
+/** The candidate prompt's grounding field; the pipeline parser ignores it. */
+interface LabRawOcrItem extends RawOcrItem {
+  priceText?: unknown
+}
+
+function rawPriceTextOf(raw: LabRawOcrItem): string {
+  if (typeof raw.priceText === 'string') return raw.priceText.trim()
+  if (typeof raw.priceText === 'number') return String(raw.priceText)
+  return ''
 }
 
 function median(values: readonly number[]): number | null {
@@ -91,11 +102,40 @@ export function scoreResponse(
   const items: ScoredItem[] = []
   const valid: ValidatedProduct[] = []
 
-  for (const entry of raw) {
+  for (const rawEntry of raw as unknown[]) {
+    // JSON arrays can contain scalars even though the SDK type says
+    // RawOcrItem[]. Score a non-object element as a reject instead of
+    // dereferencing it. (`[null]` is already caught earlier by parseOcrJson's
+    // priceFromDom cleanup and recorded as invalid JSON, which is also safe.)
+    if (rawEntry === null || typeof rawEntry !== 'object') {
+      rejects.other += 1
+      items.push({
+        name: '',
+        brand: null,
+        unit: null,
+        price: null,
+        originalPrice: null,
+        promo: null,
+        rawPrice: '',
+        priceText: '',
+        valid: false,
+        reason: 'invalid_item',
+        flags: [],
+      })
+      continue
+    }
+    const entry = rawEntry as LabRawOcrItem
     const [product, reason] = validateProduct(entry, meta.filename)
     const name = String(entry.name ?? '').trim()
+    const priceText = rawPriceTextOf(entry)
     if (product) {
       valid.push(product)
+      const flags = toItemFlags(product)
+      // Recommendation 6 (grounding): the printed Rupiah string must agree
+      // with the parsed price. The current prompt emits no priceText, so this
+      // is 0-coverage for the baseline and a measurable candidate gain.
+      if (priceText.length === 0) flags.push('price_text_missing')
+      else if (parseIdrValue(priceText) !== product.price) flags.push('price_text_mismatch')
       items.push({
         name: product.name,
         brand: product.brand,
@@ -104,8 +144,9 @@ export function scoreResponse(
         originalPrice: product.originalPrice,
         promo: product.promo,
         rawPrice: product.ocrRawPrice,
+        priceText,
         valid: true,
-        flags: toItemFlags(product),
+        flags,
       })
       continue
     }
@@ -124,6 +165,7 @@ export function scoreResponse(
       originalPrice: null,
       promo: null,
       rawPrice: rawPriceOf(entry),
+      priceText,
       valid: false,
       reason,
       flags,
@@ -169,7 +211,11 @@ export function scoreResponse(
     unitMissing: items.filter((i) => i.valid && i.flags.includes('unit_missing')).length,
     brandMissing: items.filter((i) => i.valid && i.flags.includes('brand_missing')).length,
     promoMissing: items.filter((i) => i.valid && i.flags.includes('promo_missing')).length,
-    bannerLike: items.filter((i) => i.flags.includes('banner_like')).length,
+    bannerLike: items.filter((i) => i.valid && i.flags.includes('banner_like')).length,
+    bannerLikeRejected: items.filter((i) => !i.valid && i.flags.includes('banner_like')).length,
+    priceTextMissing: items.filter((i) => i.valid && i.flags.includes('price_text_missing')).length,
+    priceTextMismatch: items.filter((i) => i.valid && i.flags.includes('price_text_mismatch'))
+      .length,
     duplicateNames,
     unitUnparsable: items.filter((i) => i.valid && i.flags.includes('unit_unparsable')).length,
     priceOutliers: items.filter((i) => i.flags.includes('price_outlier')).length,
@@ -190,6 +236,9 @@ export interface VariantAggregate {
   brandMissing: number
   promoMissing: number
   bannerLike: number
+  bannerLikeRejected: number
+  priceTextMissing: number
+  priceTextMismatch: number
   duplicateNames: number
   unitUnparsable: number
   priceOutliers: number
@@ -211,7 +260,12 @@ export function aggregateVariant(scores: readonly PageScore[]): VariantAggregate
   const rejects = scores.reduce((acc, score) => addRejects(acc, score.rejects), emptyRejects())
   const validItems = sum(scores.map((s) => s.validCount))
   const rejected = sum(Object.values(rejects))
-  const candidates = scores.map((s) => s.medianPrice).filter((p): p is number => p !== null)
+  // Item-level median, matching the report's per-store median — NOT the median
+  // of page medians (those are different statistics and made the summary
+  // incomparable to §3.1).
+  const itemPrices = scores.flatMap((s) =>
+    s.items.filter((i) => i.valid && i.price !== null).map((i) => i.price as number)
+  )
   return {
     variantId: scores[0]?.variantId ?? 'n/a',
     pages: scores.length,
@@ -224,10 +278,13 @@ export function aggregateVariant(scores: readonly PageScore[]): VariantAggregate
     brandMissing: sum(scores.map((s) => s.brandMissing)),
     promoMissing: sum(scores.map((s) => s.promoMissing)),
     bannerLike: sum(scores.map((s) => s.bannerLike)),
+    bannerLikeRejected: sum(scores.map((s) => s.bannerLikeRejected)),
+    priceTextMissing: sum(scores.map((s) => s.priceTextMissing)),
+    priceTextMismatch: sum(scores.map((s) => s.priceTextMismatch)),
     duplicateNames: sum(scores.map((s) => s.duplicateNames)),
     unitUnparsable: sum(scores.map((s) => s.unitUnparsable)),
     priceOutliers: sum(scores.map((s) => s.priceOutliers)),
-    medianPrice: median(candidates),
+    medianPrice: median(itemPrices),
   }
 }
 
@@ -354,13 +411,21 @@ export function compareScores(
       countDelta += 1
     }
   }
+  // Field agreement only over pairs the validator accepted on BOTH sides.
+  // Comparing two rejected items (null price, null originalPrice, null promo)
+  // would agree on every field and inflate the percentages; the #367 audit
+  // never has a rejected primary, so this is also the comparable denominator.
+  const usable = pairs.filter((pair) => pair.left.valid && pair.right.valid)
   const agreement = (fn: (a: ScoredItem, b: ScoredItem) => boolean): number =>
-    pairs.length === 0 ? 0 : pairs.filter((pair) => fn(pair.left, pair.right)).length / pairs.length
+    usable.length === 0
+      ? 0
+      : usable.filter((pair) => fn(pair.left, pair.right)).length / usable.length
   return {
     left: labels.left,
     right: labels.right,
     pages,
-    matchedPairs: pairs.length,
+    matchedPairs: usable.length,
+    namePairs: pairs.length,
     leftItems,
     rightItems,
     countDelta: pages === 0 ? 0 : countDelta / pages,
@@ -372,16 +437,6 @@ export function compareScores(
   }
 }
 
-/** Variant ids present in a score set, in first-seen order. */
-export function variantIds(scores: readonly PageScore[]): string[] {
-  return [...new Set(scores.map((s) => s.variantId))]
-}
-
 export function variantOf(scores: readonly PageScore[], variantId: string): PageScore[] {
   return scores.filter((s) => s.variantId === variantId)
-}
-
-/** Variant labels the run matrix builds (kept here so labels cannot drift). */
-export function variantId(variant: VariantRef): string {
-  return variant.id
 }

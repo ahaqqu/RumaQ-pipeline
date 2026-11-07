@@ -10,4 +10,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-exec bun "$ROOT_DIR/groceries/scraper/scripts/ocr-lab/main.ts" "$@"
+# --no-env-file is deliberate: Bun would otherwise auto-load .env and could
+# turn a dry-run inspection into a live call. Only the caller's exported
+# environment is trusted.
+exec bun --no-env-file "$ROOT_DIR/groceries/scraper/scripts/ocr-lab/main.ts" "$@"

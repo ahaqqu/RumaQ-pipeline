@@ -3,11 +3,12 @@
 
 import { describe, expect, it } from 'vite-plus/test'
 
-import { planMatrix } from '../../scripts/ocr-lab/matrix.js'
+import { assertWithinCallBudget, planMatrix } from '../../scripts/ocr-lab/matrix.js'
 import {
   buildMetricsReport,
   classifyFailure,
   parseRejectedLog,
+  renderMetricsMarkdown,
 } from '../../scripts/ocr-lab/report.js'
 import { evenPick, filterPeriod, samplePages } from '../../scripts/ocr-lab/sample.js'
 import { aggregateVariant, compareScores, scoreResponse } from '../../scripts/ocr-lab/score.js'
@@ -87,6 +88,9 @@ describe('scoreResponse', () => {
     expect(result.rawCount).toBe(3)
     expect(result.validCount).toBe(3)
     expect(result.bannerLike).toBe(2)
+    expect(result.bannerLikeRejected).toBe(0)
+    expect(result.priceTextMissing).toBe(3)
+    expect(result.priceTextMismatch).toBe(0)
     expect(result.duplicateNames).toBe(2)
     expect(result.rejects).toEqual({
       price_missing: 0,
@@ -119,6 +123,37 @@ describe('scoreResponse', () => {
     expect(result.jsonError).toContain('No JSON array found')
   })
 
+  it('scores a non-object array element as a reject instead of crashing', () => {
+    const result = score('current-r1', '[1, {"name":"Still Fine 1 L","unit":"1 L","price":1000}]')
+    expect(result.jsonOk).toBe(true)
+    expect(result.rawCount).toBe(2)
+    expect(result.validCount).toBe(1)
+    expect(result.rejects.other).toBe(1)
+  })
+
+  it('separates published banner names from rejected ones', () => {
+    const result = score(
+      'current-r1',
+      JSON.stringify([{ name: 'All Variant 380g', unit: '380 g', price: 0 }])
+    )
+    expect(result.validCount).toBe(0)
+    expect(result.bannerLike).toBe(0)
+    expect(result.bannerLikeRejected).toBe(1)
+  })
+
+  it('scores priceText grounding coverage and mismatch (recommendation 6)', () => {
+    const text = JSON.stringify([
+      { name: 'A 1 L', unit: '1 L', price: 15000, priceText: 'Rp 15.000' },
+      { name: 'B 1 L', unit: '1 L', price: 15000, priceText: 'Rp 16.000' },
+      { name: 'C 1 L', unit: '1 L', price: 15000 },
+    ])
+    const result = score('candidate', text)
+    expect(result.validCount).toBe(3)
+    expect(result.priceTextMissing).toBe(1)
+    expect(result.priceTextMismatch).toBe(1)
+    expect(result.items.find((i) => i.name === 'A 1 L')!.flags).not.toContain('price_text_mismatch')
+  })
+
   it('flags a page-internal price outlier (digit-error smell)', () => {
     const text = JSON.stringify([
       { name: 'Oil A 1 L', unit: '1 L', price: 15000 },
@@ -140,6 +175,25 @@ describe('scoreResponse', () => {
     expect(aggregate.rejects.price_invalid).toBe(1)
     expect(aggregate.rejectRate).toBeCloseTo(1 / 4)
   })
+
+  it('uses an item-level median, not the median of page medians', () => {
+    const cheap = score(
+      'current-r1',
+      JSON.stringify([
+        { name: 'Cheap A 1 L', unit: '1 L', price: 1000 },
+        { name: 'Cheap B 1 L', unit: '1 L', price: 1000 },
+        { name: 'Cheap C 1 L', unit: '1 L', price: 1000 },
+      ])
+    )
+    const dear = score(
+      'current-r1',
+      JSON.stringify([
+        { name: 'Dear A 1 L', unit: '1 L', price: 9000 },
+        { name: 'Dear B 1 L', unit: '1 L', price: 9000 },
+      ])
+    )
+    expect(aggregateVariant([cheap, dear]).medianPrice).toBe(1000)
+  })
 })
 
 describe('compareScores', () => {
@@ -150,6 +204,7 @@ describe('compareScores', () => {
     })
     expect(agreement.pages).toBe(1)
     expect(agreement.matchedPairs).toBe(3)
+    expect(agreement.namePairs).toBe(3)
     expect(agreement.countDelta).toBe(0)
     expect(agreement.nameJaccard).toBe(1)
     expect(agreement.priceAgree).toBe(1)
@@ -170,6 +225,40 @@ describe('compareScores', () => {
     })
     expect(agreement.priceAgree).toBeCloseTo(2 / 3)
     expect(agreement.unitAgree).toBe(1)
+  })
+
+  it('matches a near-identical name using the Jaccard fallback', () => {
+    const left = JSON.stringify([{ name: 'Indomie Mi Goreng 85 g', unit: '85 g', price: 3500 }])
+    const right = JSON.stringify([
+      { name: 'Indomie Mi Goreng Spesial 85 g', unit: '85 g', price: 3500 },
+    ])
+    const agreement = compareScores([score('a', left)], [score('b', right)], {
+      left: 'a',
+      right: 'b',
+    })
+    expect(agreement.matchedPairs).toBe(1)
+    expect(agreement.namePairs).toBe(1)
+    expect(agreement.priceAgree).toBe(1)
+  })
+
+  it('excludes rejected pairs from field agreement so nulls cannot inflate it', () => {
+    const left = JSON.stringify([
+      { name: 'Indomie Mi Goreng 85 g', unit: '85 g', price: 3500 },
+      { name: 'Frisian Flag 1+ All Variant', unit: '900 g', price: 42000 },
+      { name: 'Zero Price 500 g', unit: '500 g', price: 0 },
+    ])
+    const right = JSON.stringify([
+      { name: 'Indomie Mi Goreng 85 g', unit: '85 g', price: 5300 },
+      { name: 'Frisian Flag 1+ All Variant', unit: '900 g', price: 42000 },
+      { name: 'Zero Price 500 g', unit: '500 g', price: 0 },
+    ])
+    const agreement = compareScores([score('a', left)], [score('b', right)], {
+      left: 'a',
+      right: 'b',
+    })
+    expect(agreement.matchedPairs).toBe(2)
+    expect(agreement.namePairs).toBe(3)
+    expect(agreement.priceAgree).toBeCloseTo(1 / 2)
   })
 
   it('counts a page missing from one side as a full count mismatch', () => {
@@ -209,7 +298,7 @@ describe('planMatrix', () => {
     expect(plan.dropped).toEqual([])
   })
 
-  it('trims the candidate probes first, then pinned, never repeats', () => {
+  it('keeps the candidate probe and trims the secondary pinned probe first', () => {
     const plan = planMatrix({
       pages: base,
       repeats: 2,
@@ -239,6 +328,23 @@ describe('planMatrix', () => {
     ).toThrow(/cannot cover/)
   })
 
+  it('never plans past the hard cap across a budget grid', () => {
+    for (let maxCalls = 40; maxCalls <= 60; maxCalls++) {
+      const plan = planMatrix({
+        pages: base,
+        repeats: 2,
+        maxCalls,
+        pinnedPages: 10,
+        candidatePages: 10,
+        candidateAvailable: true,
+        candidateSchema: false,
+      })
+      expect(plan.totalCalls).toBeLessThanOrEqual(maxCalls)
+      expect(() => assertWithinCallBudget(plan.totalCalls, maxCalls)).not.toThrow()
+    }
+    expect(() => assertWithinCallBudget(61, 60)).toThrow(/hard cap/)
+  })
+
   it('skips the candidate variant when no candidate file is available', () => {
     const plan = planMatrix({
       pages: base,
@@ -260,10 +366,20 @@ describe('report classification', () => {
     ['BrowserTierRequired: Incapsula challenge', 'browser_tier'],
     ['Daily quota exhausted for gemini-3.8-flash', 'ocr_quota'],
     ['ChainExhausted: all 5 chain rungs exhausted', 'ocr_chain_exhausted'],
+    ['OcrError: Gemini OCR timed out after 120000ms', 'ocr_timeout'],
+    ['PublishRejected: payload schema invalid', 'publish_rejected'],
     ['something unknown', 'store_failure'],
   ])('classifies %s as %s', (message, code) => {
     expect(classifyFailure(message)?.code).toBe(code)
     expect(classifyFailure(null)).toBeNull()
+  })
+
+  it('redacts credential-shaped strings from the failure message', () => {
+    const key = `AIza${'a'.repeat(35)}`
+    const failure = classifyFailure(`PublishHttpStatus: HTTP 500 at https://x?key=${key}`)
+    expect(failure?.code).toBe('publish_http')
+    expect(failure?.message).not.toContain(key)
+    expect(failure?.message).toContain('key=[redacted]')
   })
 
   it('parses the rejection log histogram', () => {
@@ -321,6 +437,9 @@ describe('report classification', () => {
         thinkingBudget: null,
         retries: 2,
       },
+      // The status run started on 11-07, so the R4 log window must be explicit;
+      // without it the new default window correctly excludes the older lines.
+      since: '2026-11-06T21:00:00.000Z',
       rejectedLogText: [
         '2026-11-06T21:33:50.038Z\thypermart\tJAWA-10.jpg\tItem A\tprice_missing',
         '2026-11-06T21:33:51.000Z\thypermart\tJAWA-10.jpg\tItem B\tprice_invalid: 0',
@@ -361,7 +480,114 @@ describe('report classification', () => {
     expect(store.quality.unitMissing).toBe(1)
     expect(store.quality.medianPrice).toBe(3000)
     expect(store.failure?.code).toBe('publish_auth')
+    expect(store.rejectsSampled).toBe(2)
     expect(report.run.match?.provisional).toBe(3)
     expect(report.run.failure?.code).toBe('publish_auth')
+    expect(renderMetricsMarkdown(report)).toContain('2/75')
+  })
+
+  it('filters report rows when --stores is supplied', () => {
+    const report = buildMetricsReport({
+      status: {
+        runStartedAt: '2026-11-07T04:30:32.373Z',
+        stage: 'done',
+        stores: { hypermart: { itemsExtracted: 1 }, yogya: { itemsExtracted: 2 } },
+      },
+      prompt: {
+        model: 'gemini-3.8-flash',
+        promptHash: 'sha256:test',
+        temperature: null,
+        topP: null,
+        seed: null,
+        responseSchema: false,
+        thinkingBudget: null,
+        retries: 2,
+      },
+      stores: ['yogya'],
+    })
+    expect(report.stores.map((store) => store.store)).toEqual(['yogya'])
+  })
+
+  it('computes duplicateNameRate on the unit-agnostic normalized name', () => {
+    const report = buildMetricsReport({
+      status: {
+        runStartedAt: '2026-11-07T04:30:32.373Z',
+        stage: 'done',
+        stores: { hypermart: { itemsExtracted: 3, itemsRejected: 0 } },
+      },
+      prompt: {
+        model: 'gemini-3.8-flash',
+        promptHash: 'sha256:test',
+        temperature: null,
+        topP: null,
+        seed: null,
+        responseSchema: false,
+        thinkingBudget: null,
+        retries: 2,
+      },
+      catalog: {
+        entries: {
+          a: { lastStoreSlug: 'hypermart', name: 'Dup 500 g', unit: '500 g', lastPrice: 1000 },
+          b: { lastStoreSlug: 'hypermart', name: 'Dup 1 kg', unit: '1 kg', lastPrice: 2000 },
+          c: { lastStoreSlug: 'hypermart', name: 'Solo 500 g', unit: '500 g', lastPrice: 3000 },
+        },
+      },
+      now: new Date('2026-11-07T00:00:00.000Z'),
+    })
+    expect(report.stores[0]!.quality.items).toBe(3)
+    expect(report.stores[0]!.quality.duplicateNameRate).toBeCloseTo(2 / 3)
+  })
+
+  it('ignores log lines older than the status run unless --since overrides', () => {
+    const status = {
+      runStartedAt: '2026-11-07T04:30:32.373Z',
+      stage: 'done',
+      stores: { hypermart: { itemsExtracted: 10, itemsRejected: 0 } },
+    }
+    const rejectedLogText = [
+      '2026-11-06T21:33:50.038Z\thypermart\tJAWA-10.jpg\tItem A\tprice_missing',
+    ].join('\n')
+    const report = buildMetricsReport({
+      status,
+      prompt: {
+        model: 'gemini-3.8-flash',
+        promptHash: 'sha256:test',
+        temperature: null,
+        topP: null,
+        seed: null,
+        responseSchema: false,
+        thinkingBudget: null,
+        retries: 2,
+      },
+      rejectedLogText,
+      rejectedLogPath: 'rejected-items.log',
+      now: new Date('2026-11-07T00:00:00.000Z'),
+    })
+    expect(report.rejectedLog.lines).toBe(0)
+    expect(report.stores[0]!.rejects).toEqual({
+      price_missing: 0,
+      price_invalid: 0,
+      name_too_short: 0,
+      other: 0,
+    })
+
+    const backfilled = buildMetricsReport({
+      status,
+      prompt: {
+        model: 'gemini-3.8-flash',
+        promptHash: 'sha256:test',
+        temperature: null,
+        topP: null,
+        seed: null,
+        responseSchema: false,
+        thinkingBudget: null,
+        retries: 2,
+      },
+      since: '2026-11-06T21:00:00.000Z',
+      rejectedLogText,
+      rejectedLogPath: 'rejected-items.log',
+      now: new Date('2026-11-07T00:00:00.000Z'),
+    })
+    expect(backfilled.rejectedLog.lines).toBe(1)
   })
 })

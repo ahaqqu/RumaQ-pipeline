@@ -17,7 +17,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync, appendFileSync } fr
 import path from 'node:path'
 
 import { DEFAULT_VISION_MODEL_CHAIN } from '../../src/config.js'
-import { planMatrix, type PlannedVariant } from './matrix.js'
+import { assertWithinCallBudget, planMatrix, type PlannedVariant } from './matrix.js'
 import { candidatePrompt, currentPrompt, ITEM_JSON_SCHEMA, promptHash } from './prompt.js'
 import { buildMetricsReport, renderMetricsMarkdown } from './report.js'
 import {
@@ -177,7 +177,8 @@ function cmdSample(args: Args): void {
 // fetch — read-only copy of the sample pages off the box
 // ---------------------------------------------------------------------------
 
-const SAFE_HOST_RE = /^[A-Za-z0-9._-]+$/
+// Reject a leading '-' as well: ssh would parse it as an option.
+const SAFE_HOST_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
 const SAFE_REMOTE_ROOT_RE = /^\/[A-Za-z0-9._/-]+$/
 
 function remotePageList(host: string, remoteRoot: string): PageRef[] {
@@ -277,7 +278,10 @@ function mimeTypeOf(file: string): string {
 
 function sanitizeError(cause: unknown): string {
   const message = cause instanceof Error ? cause.message : String(cause)
-  return message.replace(/([?&](?:key|api_key|token)=)[^&\s]+/gi, '$1[redacted]').slice(0, 1000)
+  return message
+    .replace(/([?&](?:key|api_key|token)=)[^&\s]+/gi, '$1[redacted]')
+    .replace(/\bAIza[0-9A-Za-z_-]{35}\b/g, '[redacted]')
+    .slice(0, 1000)
 }
 
 function planRunMatrix(args: Args, plan: RunPlan) {
@@ -388,16 +392,21 @@ async function cmdRun(args: Args): Promise<void> {
     throw new Error(`candidate prompt not found: ${candidateFile}`)
   }
   const model = flagString(args, 'model', DEFAULT_VISION_MODEL_CHAIN[0])!
+  const maxCalls = flagNumber(args, 'max-calls', DEFAULT_MAX_CALLS)
   const matrix = planRunMatrix(args, plan)
   const { variants, dropped, totalCalls } = matrix
+  // The matrix is the planning guard; this is the defensive hard stop that
+  // keeps a future matrix bug from spending one call past the operator's cap.
+  assertWithinCallBudget(totalCalls, maxCalls)
   const out = flagString(args, 'out', path.join('.ocr-lab', `run-${timestampSlug()}`))!
   ensureDir(out)
   writeJson(path.join(out, 'plan.json'), plan)
   writeJson(path.join(out, 'matrix.json'), {
     generatedAt: new Date().toISOString(),
     model,
-    maxCalls: flagNumber(args, 'max-calls', DEFAULT_MAX_CALLS),
+    maxCalls,
     totalCalls,
+    candidate: candidateFile ?? null,
     candidatePages: variants.find((v) => v.id === 'candidate')?.pages.length ?? 0,
     pinnedPages: variants.find((v) => v.id === 'current-pinned')?.pages.length ?? 0,
     dropped,
@@ -412,7 +421,7 @@ async function cmdRun(args: Args): Promise<void> {
   console.log(`model: ${model}`)
   console.log(
     `matrix: ${variants.map((v) => `${v.id}=${v.pages.length}`).join(', ')} ` +
-      `→ ${totalCalls} call(s) (cap ${flagNumber(args, 'max-calls', DEFAULT_MAX_CALLS)})`
+      `→ ${totalCalls} call(s) (cap ${maxCalls})`
   )
   for (const note of dropped) console.log(`budget: ${note}`)
   if (!candidateFile) {
@@ -434,12 +443,18 @@ async function cmdRun(args: Args): Promise<void> {
   const rawDir = path.join(out, 'raw')
   ensureDir(rawDir)
   const callsFile = path.join(out, 'calls.jsonl')
+  // A run owns its output directory: appending to a pre-existing calls.jsonl
+  // would mix two runs in one score pass and double the apparent call count.
+  writeFileSync(callsFile, '', 'utf8')
   const scores: PageScore[] = []
   let made = 0
   let failed = 0
   const startedAt = new Date().toISOString()
   for (const variant of variants) {
     for (const page of variant.pages) {
+      if (made >= maxCalls) {
+        throw new Error(`call cap reached (${maxCalls}); refusing to send another request`)
+      }
       made += 1
       const { text: prompt, hash } = promptFor(variant, page.store, candidateFile)
       const { generation, sdk } = generationConfigFor(args, variant.config)
@@ -557,6 +572,7 @@ function cmdScore(args: Args): void {
   }
   const matrix = readJson(path.join(runDir, 'matrix.json')) as {
     model: string
+    candidate?: string | null
     variants: { id: string; prompt: string; config: string; pages: number }[]
   }
   const variants: VariantSummary[] = matrix.variants.map((v) => ({ id: v.id, pages: v.pages }))
@@ -575,9 +591,16 @@ function cmdScore(args: Args): void {
     failed,
     model: matrix.model,
     out: runDir,
-    candidateFile: undefined,
+    candidateFile: matrix.candidate ?? undefined,
   })
   writeFileSync(path.join(runDir, 'summary.md'), summary, 'utf8')
+  // Re-score must leave the same artifacts the summary points at; otherwise
+  // `summary.md` references a spot-check.csv that was never written.
+  writeFileSync(
+    path.join(runDir, 'spot-check.csv'),
+    renderSpotCheck({ args, plan, scores: variantOf(scores, 'current-r1') }),
+    'utf8'
+  )
   console.log(summary)
 }
 
@@ -622,10 +645,10 @@ function renderRunSummary(input: {
   lines.push('## Intrinsic scores')
   lines.push('')
   lines.push(
-    '| variant | pages | JSON ok | raw items | valid | rejected | price_missing | price_invalid | name_short | unit_missing | banner_like | dup names | unit unparsable | price outliers | median price |'
+    '| variant | pages | JSON ok | raw items | valid | rejected | price_missing | price_invalid | name_short | unit_missing | banner_like | banner_like_rej | priceText missing | priceText bad | dup names | unit unparsable | price outliers | median price |'
   )
   lines.push(
-    '| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |'
+    '| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |'
   )
   for (const id of ids) {
     const aggregate = aggregateVariant(variantOf(input.scores, id))
@@ -633,7 +656,8 @@ function renderRunSummary(input: {
       `| ${id} | ${aggregate.pages} | ${aggregate.jsonOk} | ${aggregate.rawItems} | ` +
         `${aggregate.validItems} | ${aggregate.rejects.price_missing + aggregate.rejects.price_invalid + aggregate.rejects.name_too_short + aggregate.rejects.other} | ` +
         `${aggregate.rejects.price_missing} | ${aggregate.rejects.price_invalid} | ${aggregate.rejects.name_too_short} | ` +
-        `${aggregate.unitMissing} | ${aggregate.bannerLike} | ${aggregate.duplicateNames} | ` +
+        `${aggregate.unitMissing} | ${aggregate.bannerLike} | ${aggregate.bannerLikeRejected} | ` +
+        `${aggregate.priceTextMissing} | ${aggregate.priceTextMismatch} | ${aggregate.duplicateNames} | ` +
         `${aggregate.unitUnparsable} | ${aggregate.priceOutliers} | ${aggregate.medianPrice ?? 'n/a'} |`
     )
   }
@@ -641,9 +665,9 @@ function renderRunSummary(input: {
   lines.push('## Agreement (same pages, different runs)')
   lines.push('')
   lines.push(
-    '| left | right | pairs | count delta | name Jaccard | price agree | unit agree | originalPrice agree | promo agree |'
+    '| left | right | valid pairs | name pairs | count delta | name Jaccard | price agree | unit agree | originalPrice agree | promo agree |'
   )
-  lines.push('| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |')
+  lines.push('| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |')
   const pairs: { left: string; right: string }[] = []
   if (ids.includes('current-r1') && ids.includes('current-r2')) {
     pairs.push({ left: 'current-r1', right: 'current-r2' })
@@ -661,14 +685,18 @@ function renderRunSummary(input: {
       pair
     )
     lines.push(
-      `| ${pair.left} | ${pair.right} | ${agreement.matchedPairs} | ${pct(agreement.countDelta)} | ` +
-        `${pct(agreement.nameJaccard)} | ${pct(agreement.priceAgree)} | ${pct(agreement.unitAgree)} | ` +
-        `${pct(agreement.originalAgree)} | ${pct(agreement.promoAgree)} |`
+      `| ${pair.left} | ${pair.right} | ${agreement.matchedPairs} | ${agreement.namePairs} | ` +
+        `${pct(agreement.countDelta)} | ${pct(agreement.nameJaccard)} | ${pct(agreement.priceAgree)} | ` +
+        `${pct(agreement.unitAgree)} | ${pct(agreement.originalAgree)} | ${pct(agreement.promoAgree)} |`
     )
   }
   lines.push('')
   lines.push('`current-r1` vs `current-r2` is pure repeat variance (production config);')
   lines.push('`current-pinned` is temperature 0 + seed; `candidate` is the proposed prompt.')
+  lines.push(
+    'Field agreement uses valid pairs on both sides; `name pairs` also counts pairs the validator rejected. ' +
+      'The candidate is one production-config sample, so compare its delta against the repeat-variance row.'
+  )
   lines.push('')
   lines.push('## Files')
   lines.push('')
@@ -679,7 +707,10 @@ function renderRunSummary(input: {
 }
 
 function csvCell(value: string): string {
-  return /[",\n]/.test(value) ? `"${value.replaceAll('"', '""')}"` : value
+  // Model/brochure text can start with a spreadsheet formula leader. Prefix an
+  // apostrophe so opening spot-check.csv in Excel/Sheets cannot execute it.
+  const safe = /^[=+@-]/.test(value) ? `'${value}` : value
+  return /[",\n\r\t]/.test(safe) ? `"${safe.replaceAll('"', '""')}"` : safe
 }
 
 function renderSpotCheck(input: { args: Args; plan: RunPlan; scores: PageScore[] }): string {
@@ -754,6 +785,7 @@ function renderSpotCheck(input: { args: Args; plan: RunPlan; scores: PageScore[]
       name: item.name,
       unit: item.unit ?? '',
       price: item.rawPrice || (item.price === null ? '' : String(item.price)),
+      priceText: item.priceText,
       originalPrice: item.originalPrice === null ? '' : String(item.originalPrice),
       promo: item.promo?.join('; ') ?? '',
       autoFlags: item.flags.join('; '),
@@ -771,6 +803,7 @@ function renderSpotCheck(input: { args: Args; plan: RunPlan; scores: PageScore[]
     'name',
     'unit',
     'price',
+    'price_text',
     'original_price',
     'promo',
     'auto_flags',
@@ -790,6 +823,7 @@ function renderSpotCheck(input: { args: Args; plan: RunPlan; scores: PageScore[]
         row.name,
         row.unit,
         row.price,
+        row.priceText,
         row.originalPrice,
         row.promo,
         row.autoFlags,
@@ -814,8 +848,11 @@ function cmdReport(args: Args): void {
   const rejectedLogFile = flagString(args, 'rejected-log')
   const catalogFile = flagString(args, 'catalog')
   const model = flagString(args, 'model', DEFAULT_VISION_MODEL_CHAIN[0])!
-  const stores = flagList(args, 'stores', DEFAULT_STORES)
-  const promptText = stores.map((store) => currentPrompt(store)).join('\n\n')
+  const storeFilter = flagList(args, 'stores', [])
+  // status.json has no prompt identity. Hash the full current prompt table, not
+  // the filtered report rows, so the fingerprint is stable across --stores; it
+  // is still a current-config fingerprint, not a historical run record.
+  const promptText = DEFAULT_STORES.map((store) => currentPrompt(store)).join('\n\n')
   const temperature = flagString(args, 'temperature')
   const topP = flagString(args, 'top-p')
   const seed = flagString(args, 'seed')
@@ -832,6 +869,7 @@ function cmdReport(args: Args): void {
       thinkingBudget: thinking ? Number(thinking) : null,
       retries: flagNumber(args, 'retries', 2),
     },
+    stores: storeFilter.length > 0 ? storeFilter : undefined,
     rejectedLogText: rejectedLogFile ? readFileSync(rejectedLogFile, 'utf8') : null,
     rejectedLogPath: rejectedLogFile ?? null,
     catalog: catalogFile ? readJson(catalogFile) : null,
@@ -865,10 +903,12 @@ function usage(): string {
                             [--candidate-schema] [--max-calls 60] [--timeout-ms 120000]
                             [--spot 20] [--brochure-base-url <url>] [--brochure-date YYYYMMDD]
                             [--out <dir>] [--dry-run]
-  scripts/ocr-lab.sh score  --run <run-dir>
+  scripts/ocr-lab.sh score  --run <run-dir> [--spot 20] [--brochure-base-url <url>]
+                            [--brochure-date YYYYMMDD]
   scripts/ocr-lab.sh report --status <status.json> [--rejected-log <log>] [--catalog <json>]
-                            [--since ISO] [--until ISO] [--temperature 0] [--seed 42]
-                            [--response-schema] [--markdown] [--out <file>]
+                            [--stores a,b] [--since ISO] [--until ISO] [--model <id>]
+                            [--temperature 0] [--top-p N] [--seed 42] [--thinking-budget N]
+                            [--response-schema] [--retries 2] [--markdown] [--out <file>]
 
 The run reads GEMINI_API_KEY from the environment; it is never printed or
 written. Calls are capped by --max-calls before anything is sent.`

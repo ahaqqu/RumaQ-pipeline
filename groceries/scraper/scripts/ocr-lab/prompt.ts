@@ -65,6 +65,9 @@ export const ITEM_JSON_SCHEMA = {
       originalPrice: {
         anyOf: [{ type: 'integer' }, { type: 'null' }],
       },
+      priceQty: {
+        anyOf: [{ type: 'integer' }, { type: 'null' }],
+      },
       promo: {
         anyOf: [{ type: 'array', items: { type: 'string' } }, { type: 'null' }],
       },
@@ -72,7 +75,7 @@ export const ITEM_JSON_SCHEMA = {
         anyOf: [{ type: 'string' }, { type: 'null' }],
       },
     },
-    required: ['name', 'price', 'priceText'],
+    required: ['name', 'price', 'priceText', 'priceQty'],
     additionalProperties: false,
   },
 } as const

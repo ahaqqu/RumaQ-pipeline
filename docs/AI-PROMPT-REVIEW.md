@@ -16,34 +16,39 @@ scope; see §10). No prompt was changed; the candidate prompt in
 
 1. **The prompt is materially wrong in two places, not merely lossy.**
    - **Identity:** section headers / multi-variant banners are extracted as
-     products. In the one complete run we can reconstruct, **41 of 1,004
-     published OCR items (4.1%) carry a banner name** such as
-     `All Variant 380g`, `PediaSure All Variant`, `Thai Body wash all variants`.
-     One PediaSure banner became **three** catalog products at the same price.
-     Validation does not reject these — they publish.
+     products. In the one run we can reconstruct, **41 of 1,004 OCR-store
+     catalog rows (4.1%) match the banner-name regex** (a smell, not proof of a
+     wrong row) such as `All Variant 380g`, `PediaSure All Variant`, `Thai Body
+     wash all variants`. One PediaSure banner became **three** catalog products
+     at the same price. Validation does not reject these — they publish.
    - **Price contract:** the prompt demands an integer price for every item and
      has no legal way to say "this promo tile shows no Rupiah price". The model
      therefore emits `0` on some pages and `null` on others for the _same_
      structural situation. **28 of the 28 `price_invalid` rejects are literal
      zero**, all on three discount-only/`beli N gratis 1` pages.
-2. **We found no evidence of digit misreads in the OCR path.** The extreme
-   cross-store price ratios in the journal (e.g. Rp 552,000 for 2 L cooking oil)
-   belong to the **Alfamart DOM/catalog path**, not to OCR — verified by
-   `lastStoreSlug` in `catalog.json`. Do not blame the prompt for those.
+2. **We found no evidence of digit misreads in the OCR path.** The high side
+   of the journal's extreme price ratios (e.g. Rp 552,000 for 2 L cooking oil)
+   resolves to the **Alfamart DOM/catalog path**, not to OCR — verified by
+   `lastStoreSlug` in `catalog.json`. `catalog.json` keeps only the last
+   sighting, so the paired low-side values cannot always be re-derived. Do not
+   blame the prompt for those.
 3. **Most rejections are lossy, not wrong:** 171 of 200 rejects are
-   `price_missing` on tiles whose price is a **multi-buy total** ("beli 2
-   Rp13.300") or absent (discount-only). The model abstains; the promo parser
-   could have interpreted the total if the prompt/API had a field for it. On
-   one page alone that lost **25 real products**.
+   `price_missing`. The inspected page JAWA-4 (25 rejects) shows the
+   multi-buy/absent-price structure directly; the remaining price_missing
+   attribution is inferred from the log names and page mix, not checked page by
+   page. The model abstains; the promo parser could have interpreted a printed
+   total if the prompt/API had a field for it. On one page alone that lost
+   **25 real products**.
 4. **Monitoring cannot see any of this continuously.** The #367 shadow audit
    ran **42 samples in 14 days and all 42 failed** (503/timeout) → **zero
    diffs**. `status.json` holds only the last run and was overwritten five times
    by Alfamart-only runs after the evidence run. The run report carries only the
-   first 10 reject reasons and no prompt/config identity.
+   first 10 reject reasons and no prompt hash or generation config (the
+   per-store `modelsUsed` set is the only model identity).
 5. **The harness is shipped and ready**, but not run live here: deterministic
    20-page sample across 4 stores, 60-call matrix (2× current repeats, 10 pinned
-   `temperature 0`+`seed`, 10 candidate), label-free scoring and an optional
-   20-item owner sheet. One command for the owner (§6).
+   `temperature 0`+`seed`, 10 candidate — with `--candidate`; 50 calls without),
+   label-free scoring and an optional 20-item owner sheet. One command for the owner (§6).
 6. **Production sends no generation config at all.** SDK 1.52.0 supports
    `temperature`, `topP`, `topK`, `seed`, `responseMimeType`,
    `responseSchema`/`responseJsonSchema`, `thinkingConfig`; none is used. The
@@ -75,18 +80,23 @@ a finding (§5).
 
 ### 2.2 Reconstructing R4
 
-`status.json` was overwritten by R5, so R4's own status is gone. R4 is still
-fully reconstructible for the OCR stores because:
+`status.json` was overwritten by R5, so R4's own status is gone. R4 is
+reconstructible at catalog granularity (not as the run's `itemsExtracted`
+counter) for the OCR stores because:
 
 - all 1,004 OCR-store catalog entries have `firstSeenAt` on 2026-11-06 (the R4
-  run), and `lastStoreSlug` records the store;
+  run), and `lastStoreSlug` records the store — this is catalog granularity,
+  not the run's `itemsExtracted` counter;
 - `rejected-items.log` was **created at 21:33:50Z** (birth time) and contains
   exactly 200 lines through 21:54:26Z — the hypermart and yogya rejects of R4.
-  No superindo/indomaret rejects exist, and because the file did not exist
-  before its first line, that is the complete histogram for those stores in R4;
-- store order (superindo → lotte → astro → hypermart → indomaret → alfamart →
-  tip-top → hari-hari → yogya) means superindo/indomaret ran before/among the
-  logged stores with zero rejects.
+  No superindo/indomaret rejects are in it. This assumes the write path was
+  live and the file absent at run start; the birth time alone proves only that
+  no reject was written before 21:33:50, so the superindo 0 is an inference from
+  run order, not a logged count;
+- store order is superindo → lotte → astro → hypermart → indomaret → alfamart →
+  tip-top → hari-hari → yogya. The log records zero rejects for the two OCR
+  stores in that order, but indomaret ran after the log's birth time while
+  superindo ran before it; only indomaret's zero is positively logged.
 
 ### 2.3 What the sample pages actually show
 
@@ -110,7 +120,10 @@ same model family, same week, same prompt.
 
 ### 3.1 Per-store output (R4, OCR stores)
 
-"Accepted" = validated + published (`itemsExtracted`); "rejected" = the R4 log.
+"Accepted" = OCR-store catalog rows first seen in R4 (`catalog.json`
+last-sighting; R4's status is gone, so this is not the run's `itemsExtracted`
+counter); "rejected" = the R4 log. Reject rates are therefore catalog-row
+rates, not per-extracted-item rates.
 
 | store     |  accepted | rejected | reject rate | unit missing | brand missing | unit unparsable* | median price | banner-like accepted |
 | --------- | --------: | -------: | ----------: | -----------: | ------------: | ---------------: | -----------: | -------------------: |
@@ -126,8 +139,8 @@ accepted items only.
 
 Banner-like = name matches `All Variant(s)`, `selected item`, `diskon`, `gratis`
 or `beli N` (a smell detector, not proof: a real product can print "All
-Variant"). The 41 accepted are 34 yogya (`All Variant`), 3 hypermart
-(`All variants`), 4 hypermart (`selected item`).
+Variant"). The 41 banner-like catalog rows are 34 yogya (`All Variant`), 3
+hypermart (`All variants`), 4 hypermart (`selected item`).
 
 Duplicate names within a store are low (10 groups / 22 entries across the four
 stores, 2.2%), but they miss the banner case by construction: `PediaSure All
@@ -138,7 +151,7 @@ three catalogue rows for one banner.
 
 | reason           |   count | share | notes                                                                                                   |
 | ---------------- | ------: | ----: | ------------------------------------------------------------------------------------------------------- |
-| `price_missing`  |     171 | 85.5% | 29 pages; top page 25, then 18, 12, 10; mostly multi-buy/discount-only tiles and 24 `All Variant` names |
+| `price_missing`  |     171 | 85.5% | 29 pages; top page 25, then 18, 13, 12; mostly multi-buy/discount-only tiles and 24 `All Variant` names |
 | `price_invalid`  |      28 | 14.0% | **all literal `0`**; only 3 pages: JAWA-7 (7), JAWA-10 (13), NAT-16 (8)                                 |
 | `name_too_short` |       1 |  0.5% | `Sp`                                                                                                    |
 | **total**        | **200** |       | 33 distinct pages produced a reject; top 3 pages = 56 (28%)                                             |
@@ -166,9 +179,11 @@ pollutes the catalog and every downstream match.
 
 - **R5 match:** `914 exact, 0 embedding, 0 ai, 129 solo, 905 provisional, 0
   verifier calls, 2 review — embeddings degraded`. 905/1,043 = **86.8%
-  provisional**. Under the owner's new rule (embedding-quota exhaustion fails
-  the run) this run would not have published; the provisional count is
-  therefore a _degraded-mode artefact_, not a normal baseline.
+  provisional**. The status does not record why embeddings degraded. If the
+  cause was quota exhaustion — and once the owner-directed fail-closed change
+  lands (implementation tracked separately; it is not in this docs/harness PR)
+  — this run would not have published. Until then the provisional count is a
+  _degraded-mode artefact_, not a normal baseline.
 - **R3 match (embeddings healthy):** `1,642 exact, 683 embedding, 15 ai, 42 new,
   115 review`.
 - **Category:** no `taxonomy` block in any run read and `taxonomyMs: 0`; the
@@ -183,12 +198,17 @@ pollutes the catalog and every downstream match.
 
 ### 3.5 What the evidence does _not_ say
 
-- **No digit-misread evidence in OCR.** The journal's dramatic price ratios
-  (`Air Mineral 600 ml` 127,000 vs 2,500; `Tropical 2 L` 552,000 vs 41,700;
-  `S-26 Promise 400 g` 99,500 vs 312,000) all resolve to `alfamart` in
-  `catalog.json` — the DOM/catalog path, whose price comes from rendered card
-  text. The OCR stores show plausible medians (15.5k–19.9k); the lab's
-  page-internal 20× outlier check has not been run yet.
+- **No digit-misread evidence in OCR.** The high side of the journal's
+  dramatic readings (`Air Mineral 600 ml` 127,000; a 2 L cooking oil 552,000;
+  `S-26 Promise` 99,500) each resolves to an `alfamart` catalog row — the
+  DOM/catalog path, whose price comes from rendered card text. `catalog.json`
+  keeps only the last sighting, so the paired low-side values cannot be
+  re-derived from it; two pairs as originally quoted also differ in product or
+  size (the 552,000 row is Sunco, the 312,000 row is S-26 1.4 kg), so they are
+  not same-SKU ratios. The conclusion still holds: the outlier side is the DOM
+  path, not an OCR digit misread. The OCR stores show plausible medians
+  (15.5k–19.9k); the lab's page-internal 20× outlier check has not been run
+  yet.
 - **No measured non-determinism yet.** No page was OCR'd twice in the history
   we can read (`state.json` hashes are marked processed; the audit that was
   supposed to diff repeats never succeeded). §7 gives the static risk and §6 the
@@ -199,14 +219,14 @@ pollutes the catalog and every downstream match.
 
 ## 4. Verdict: wrong vs lossy
 
-| class                                     | evidence                                                                                                                          | wrong or lossy?                                                                                   |
-| ----------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
-| A. price field has no "no price" state    | 28 literal zeros, 3 pages visually confirmed discount/multi-buy-only                                                              | **Wrong value** (`0` is not a price) but caught by validation; the _published_ data is unaffected |
-| B. multi-buy / bundle price semantics     | 171 `price_missing`; 25 real products lost on JAWA-4; promo parser can divide a total but the prompt never emits one for "beli 2" | **Lossy** — real products dropped                                                                 |
-| C. headers/banners extracted as products  | 41 published banner names; one banner → 3 products; 34 rejected banner names                                                      | **Materially wrong published data**                                                               |
-| D. inconsistent encoding of the same tile | `0` on hypermart, `null` on yogya, for discount-only tiles                                                                        | **Inconsistent**; makes the two reject reasons incomparable and hides the real cause              |
-| E. unit/brand gaps                        | 11.3% unit missing, 24.9% unparsable, 8.2% brand missing                                                                          | **Lossy** for matching, not wrong prices                                                          |
-| F. digit misreads                         | none observed in OCR stores                                                                                                       | not evidenced                                                                                     |
+| class                                     | evidence                                                                                                                                                                        | wrong or lossy?                                                                                   |
+| ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| A. price field has no "no price" state    | 28 literal zeros, 3 pages visually confirmed discount/multi-buy-only                                                                                                            | **Wrong value** (`0` is not a price) but caught by validation; the _published_ data is unaffected |
+| B. multi-buy / bundle price semantics     | 171 `price_missing`; 25 visually confirmed on JAWA-4, the other 146 inferred from the log/page mix; promo parser can divide a total but the prompt never emits one for "beli 2" | **Lossy** — real products dropped                                                                 |
+| C. headers/banners extracted as products  | 41 banner-like catalog rows (regex); one banner → 3 products; 34 rejected banner names                                                                                          | **Materially wrong published data** (heuristic, not proof for every row)                          |
+| D. inconsistent encoding of the same tile | `0` on hypermart, `null` on yogya, for discount-only tiles                                                                                                                      | **Inconsistent**; makes the two reject reasons incomparable and hides the real cause              |
+| E. unit/brand gaps                        | 11.3% unit missing, 24.9% unparsable, 8.2% brand missing                                                                                                                        | **Lossy** for matching, not wrong prices                                                          |
+| F. digit misreads                         | none observed in OCR stores                                                                                                                                                     | not evidenced                                                                                     |
 
 **Bottom line:** the prompt is not "mostly fine, just strict". It is correct on
 clean price-bearing tiles (superindo/indomaret show 0 rejects) and breaks on
@@ -332,13 +352,16 @@ Derivation notes:
   (in memory at that point).
 - `failure.code`: stable enum — `embedding_quota`, `ocr_quota`,
   `ocr_chain_exhausted`, `ocr_timeout`, `browser_tier`, `publish_auth`,
-  `publish_http`, `publish_oversize`, `fetch_failure`, `run_incomplete`. This is
-  what makes the new fail-fast embedding policy visible as a failure instead of
-  a zero-item success.
+  `publish_http`, `publish_oversize`, `publish_rejected`, `fetch_failure`,
+  `run_incomplete`, `store_failure` (catch-all). This is what makes the
+  owner-directed fail-closed embedding policy visible as a failure instead of a
+  zero-item success once that policy lands.
 - `prompt.*`: set once from the config used to build the OCR client; `hash`
   from the prompt table (the lab already computes it); `modelsUsed` already
   exists per store. Per-page model attribution would be a `model` field on each
-  OCR call record, not on every item.
+  OCR call record, not on every item. The `report` command hashes the **current**
+  prompt table, so treat its hash as a config fingerprint, not as a historical
+  record of the run.
 
 **Contract order.** `runReportSchema` is `strictObject`, so these are additive
 only if the RumaQ contract ships first (Worker-first deploy). `status.json` is
@@ -357,7 +380,7 @@ same RumaQ PR that extends the contract.
   median price).
 - **Run list:** a failure badge with `failure.code`; a trend of **items
   published per successful run** (the metric that replaces the old
-  provisional-count baseline now that quota exhaustion fails the run).
+  provisional-count baseline once the fail-closed embedding change lands).
 - **Alerts:** `embedding_quota` / `publish_auth` → page the owner;
   `audit.sampled > 0 && audit.failed === audit.sampled` → "audit blind";
   `rejects.price_invalid > 0` or `quality.unitMissing / accepted > 0.15` → warn;
@@ -390,7 +413,8 @@ Sample: deterministic, evenly spaced per store, latest period; 20 pages =
 three of the pages that produced R4's rejects (JAWA-4, JAWA-7, JAWA-10), so the
 run is not a clean-pages-only test.
 
-Default matrix (printed and written to `matrix.json` **before** any call):
+Default matrix (printed and written to `matrix.json` **before** any call; the
+candidate row requires `--candidate`, otherwise the plan is 50 calls):
 
 | variant          | prompt        | generation config                                    | pages | calls |
 | ---------------- | ------------- | ---------------------------------------------------- | ----: | ----: |
@@ -400,19 +424,32 @@ Default matrix (printed and written to `matrix.json` **before** any call):
 | `candidate`      | proposal file | production, or JSON schema with `--candidate-schema` |    10 |    10 |
 
 Scores without labels: JSON validity; raw/valid counts; reject histogram using
-the pipeline's own `validateProduct`; unit/brand/promo missing; banner-like;
-duplicates; page-internal 20× price outliers; median price. Agreement between
-runs: item-count delta, name-set Jaccard, and price/unit/originalPrice/promo
-agreement on name-matched pairs (exact names first, then globally-best
-Jaccard ≥ 0.6 — the same assignment rule as the #367 audit). The optional
-`spot-check.csv` gives the owner 20 stratified items (rejects first, then
-banner-like, then unit problems) with `page_image` and a `page_url`; verdict and
-error type are blank columns.
+the pipeline's own `validateProduct`; unit/brand/promo missing; banner-like
+split into published vs rejected; duplicates; page-internal 20× price outliers;
+item-level median price; and `priceText` grounding coverage/mismatch for the
+candidate (the current prompt emits no `priceText`, so its coverage is 0%).
+Agreement between runs: item-count delta, name-set Jaccard, and
+price/unit/originalPrice/promo agreement on **valid** name-matched pairs (both
+sides accepted; exact names first, then globally-best Jaccard ≥ 0.6 — the same
+assignment rule as the #367 audit; rejected-pair nulls cannot inflate it). The
+candidate is one production-config sample, so read its delta against the
+`current-r1`/`current-r2` repeat-variance row. The pipeline validator still
+rejects a null price, so the candidate's nullable-price proposal shows those
+tiles as `price_missing` until recommendation 2's parser change lands; the
+candidate's measurable gains here are `priceText` grounding, banner handling
+and schema conformance. The optional `spot-check.csv`
+gives the owner 20 stratified items (rejects first, then banner-like, then unit
+problems) with `page_image`, `page_url`, and `price_text`; verdict and error
+type are blank columns.
 
-**Verified in this session (0 calls):** `help`; `fetch --dry-run` against
-`rumaq-vps` (real 20-page plan, 5 per store); local `sample` over a copied
-directory; `report` over the copied `status.json`/log/catalog; 24 unit tests
-for sampling, scoring, agreement, the budget matrix and failure classification.
+The wrapper runs Bun with `--no-env-file`, so a `.env` in the working
+directory cannot supply a key behind the operator's back; only an exported
+`GEMINI_API_KEY` is trusted. **Verified in this session (0 calls):** `help`;
+`fetch --dry-run` against `rumaq-vps` (real 20-page plan, 5 per store); local
+`sample` over a copied
+directory; `report` over the copied `status.json`/log/catalog; 37 unit tests
+for sampling, scoring, agreement, the budget matrix, priceText grounding and
+failure classification.
 The actual page **copy** is I/O-bound (~2 min for 20 pages over the box uplink);
 the local 120 s cap cut the first attempt at 17 pages — rerun with a larger
 timeout or run `run` on the box. No page was sent to a model.
@@ -468,20 +505,22 @@ temperature + a stable model choice, and the lab measures each separately.
 
 ## 8. Recommendations (ranked)
 
-Owner decision incorporated (2026-11-07): **embedding-quota exhaustion now fails
-the run** instead of degrading to exact-only. Consequences: (a) the "fix the
+Owner directive (2026-11-07): **embedding-quota exhaustion must fail the run**
+instead of degrading to exact-only. The code change is tracked separately from
+this docs/harness PR (the branch and `main` at review time still degrade, so the
+rule is not yet in effect here). Consequences once it lands: (a) the "fix the
 quota fallback" lever is off the table; (b) **items published per successful
 run** replaces provisional counts as the health metric, because a failed night
-publishes nothing; (c) prompt accuracy now matters _more_ per successful night —
-a bad extraction is no longer diluted by a degraded match on the same data; and
+publishes nothing; (c) prompt accuracy matters _more_ per successful night — a
+bad extraction is no longer diluted by a degraded match on the same data; and
 (d) `failure.code` must ride the report so a quota night is a visible failure,
 not a quiet zero.
 
 |   # | change                                                                                                                                                                                                                                                                           | expected gain                                                                                                                                                           | cost delta                                                                                       | effort                             | risk                                                                                                                               |
 | --: | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ | ---------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
-|   1 | **Structured output**: `responseMimeType: application/json` + `responseJsonSchema` (array of `{name, brand, unit, price, priceText, originalPrice, promo, period}`, nullable price). Keep the fence-stripping parse as a fallback.                                               | Kills prose/parse variance and the store-killing malformed-JSON class; makes `price: null` legal by construction. Consistency ↑↑.                                       | ~0 (same image tokens; output may get shorter)                                                   | S                                  | Low — SDK supports it; confirm the model accepts the schema on the first lab run                                                   |
+|   1 | **Structured output**: `responseMimeType: application/json` + `responseJsonSchema` (array of `{name, brand, unit, price, priceText, priceQty, originalPrice, promo, period}`, nullable price). Keep the fence-stripping parse as a fallback.                                     | Kills prose/parse variance and the store-killing malformed-JSON class; makes `price: null` legal by construction. Consistency ↑↑.                                       | ~0 (same image tokens; output may get shorter)                                                   | S                                  | Low — SDK supports it; confirm the model accepts the schema on the first lab run                                                   |
 |   2 | **Fix the price contract**: `price: null` + `priceText` for no-price tiles; for multi-buy tiles emit the **printed total** with a structured `priceQty` (or emit `priceQty`+`price` and let `parsePromo` divide). Extend `match/promo.ts` with a `beli N` (no "gratis") pattern. | Recovers most of the 171 rejects (a 25-item page is ~10% of that page); removes the `0` vs `null` inconsistency; makes "beli 2 Rp13.300" comparable instead of dropped. | 0                                                                                                | S–M (prompt + parser + tests)      | Medium — changes what publishes; gate on the lab + owner spot-check                                                                |
-|   3 | **Ban banner rows, then guard**: prompt rule ("headers/`All Variant`/`selected item`/`beli N gratis` are not products") + a validation-time `banner_like` flag that routes to review (do not silently publish).                                                                  | Removes the 41 published pseudo-products (4.1% of OCR output) and the 34 rejected banner names; stops fake catalog identities like `All Variant 380g`.                  | 0                                                                                                | S                                  | Low–Medium — a real product can print "All Variant"; review, don't drop                                                            |
+|   3 | **Ban banner rows, then guard**: prompt rule ("headers/`All Variant`/`selected item`/`beli N gratis` are not products") + a validation-time `banner_like` flag that routes to review (do not silently publish).                                                                  | Removes the 41 published pseudo-products (4.1% of OCR-store catalog rows) and the 34 rejected banner names; stops fake catalog identities like `All Variant 380g`.      | 0                                                                                                | S                                  | Low–Medium — a real product can print "All Variant"; review, don't drop                                                            |
 |   4 | **Validation + repair retry** instead of "parse failure kills the store": on invalid/empty JSON, one repair call ("return only the JSON array"), then fail the **page** (skip it), not the store.                                                                                | Bounds a page glitch to 1 page instead of up to 40 pages of a store; turns an observed failure mode (OCR timeout already did this once) into a recoverable one.         | +1 call per malformed page (0 observed in 14 days; ≤1%)                                          | S–M                                | Low — bounded attempts, page-level isolation                                                                                       |
 |   5 | **Determinism config**: temperature 0, seed, `thinkingBudget: 0` for extraction; record the model per page and the config in the report. Keep the fallback chain but log the rung.                                                                                               | Makes repeat variance measurable and reduces it; removes the 3.8/3.7/3.6 mix inside one run (or at least makes it attributable).                                        | 0                                                                                                | XS (one config object + telemetry) | Low–Medium — seed is best-effort; temp 0 can change recall slightly; a pinned model raises quota-failure exposure (keep the chain) |
 |   6 | **Price grounding**: require `priceText` (the quoted "Rp 6.550") and verify `parseIdrValue(priceText) === price`; mismatch → review, never silent.                                                                                                                               | Catches digit/parse errors before publish and builds an evidence trail; today there is no way to audit a published price back to the page string.                       | +a few output tokens                                                                             | S                                  | Low — ambiguous prints go to review                                                                                                |
@@ -520,14 +559,20 @@ spot-check. 8 and 9 follow only after the first lab run gives a baseline.
   the same computation on a live dashboard needs run-scoped counters (§5.3).
 - **Four pages were visually inspected**, not all 33 with rejects. The
   zero-price class was confirmed on all three pages that produced it; the
-  multi-buy/`price_missing` reading is confirmed on JAWA-4 and spot-read on the
-  yogya pages.
+  multi-buy/`price_missing` reading is confirmed on JAWA-4 (25 of the 171);
+  the only yogya page opened (NASIONAL-16) is the zero-price class, not
+  `price_missing`, so the other 146 `price_missing` rejects are not visually
+  attributed.
 - **Content-addressed duplicates:** the same page filename can appear under two
   period directories (re-downloaded, not re-OCR'd). The lab samples by filename,
   so replay is equivalent, but page counts per period are not a run count.
 - **Model capability:** `gemini-3.8-flash` structured-output support is asserted
   from the SDK, not verified against the provider in this session. The first
   `run --candidate-schema` is the check.
+- **Journal-derived counts are not in this PR's evidence bundle.** The 42 audit
+  failures, the 36 Indomaret pages and the 10 rung advances come from journald
+  in the review session; the catalog/log numbers above are independently
+  reproducible. Keep the journal excerpt with the review record.
 
 ---
 

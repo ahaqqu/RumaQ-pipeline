@@ -65,6 +65,8 @@ export interface ScoredItem {
   promo: string[] | null
   /** The raw price exactly as the model emitted it (before parsing). */
   rawPrice: string
+  /** The raw `priceText` grounding string ('' when the model emitted none). */
+  priceText: string
   valid: boolean
   /** Rejection reason when valid is false (parse.ts vocabulary). */
   reason?: string
@@ -95,7 +97,17 @@ export interface PageScore {
   unitMissing: number
   brandMissing: number
   promoMissing: number
+  /**
+   * Banner-like names split by publish outcome: `bannerLike` is the smell in
+   * *published* rows (the 4.1% figure in the review), `bannerLikeRejected` is
+   * the smell in rejected rows (the review's 34). Keeping them apart is what
+   * makes the harness number comparable to the report.
+   */
   bannerLike: number
+  bannerLikeRejected: number
+  /** Valid items whose `priceText` grounding string is missing or disagrees. */
+  priceTextMissing: number
+  priceTextMismatch: number
   duplicateNames: number
   unitUnparsable: number
   priceOutliers: number
@@ -108,7 +120,10 @@ export interface Agreement {
   left: string
   right: string
   pages: number
+  /** Name-matched pairs with a valid item on both sides — the field denominator. */
   matchedPairs: number
+  /** All name-matched pairs, including pairs the validator rejected. */
+  namePairs: number
   leftItems: number
   rightItems: number
   /** Mean |a−b| / max(a,b) over page item counts (0 = identical counts). */
@@ -135,6 +150,7 @@ export interface SpotCheckRow {
   name: string
   unit: string
   price: string
+  priceText: string
   originalPrice: string
   promo: string
   autoFlags: string
@@ -143,9 +159,24 @@ export interface SpotCheckRow {
   note: string
 }
 
+/** Stable monitor vocabulary for a run- or.store-level failure. */
+export type FailureCodeName =
+  | 'embedding_quota'
+  | 'ocr_quota'
+  | 'ocr_chain_exhausted'
+  | 'ocr_timeout'
+  | 'browser_tier'
+  | 'publish_auth'
+  | 'publish_http'
+  | 'publish_oversize'
+  | 'publish_rejected'
+  | 'fetch_failure'
+  | 'run_incomplete'
+  | 'store_failure'
+
 /** A run- or store-level failure, classified so the monitor never sees a quiet zero. */
 export interface FailureCode {
-  code: string
+  code: FailureCodeName
   message: string
 }
 
@@ -182,6 +213,8 @@ export interface StoreMetrics {
   pages: { found: number; failed: number; empty: number }
   items: { accepted: number; rejected: number; rejectRate: number }
   rejects: RejectCounts
+  /** Reject reasons actually in `rejects` (status caps at 10; the log may be complete). */
+  rejectsSampled: number
   quality: QualityMetrics
   /** Issue #463's per-store counter; absent on older runs. */
   provisionalMatches: number | null
