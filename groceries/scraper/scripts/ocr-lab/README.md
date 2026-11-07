@@ -10,8 +10,8 @@ scores the results without human labels.
 - It does **not** touch the pipeline, the state directory, or RumaQ. The
   `fetch` command copies pages off the box read-only; `run` only reads local
   files and calls Gemini.
-- It never prints, logs, or writes `GEMINI_API_KEY`. Every call is metered
-  against `--max-calls` **before** it is sent.
+- It never prints, logs, or writes `GEMINI_API_KEY`. Every send — retries
+  included — is metered against `--max-calls` **before** it is sent.
 
 ## Commands
 
@@ -29,6 +29,16 @@ GEMINI_API_KEY=... ./scripts/ocr-lab.sh run \
   --repeats 2 --pinned-pages 10 --candidate-pages 10 --max-calls 60 \
   --out /tmp/ocr-lab-run
 
+# 0 calls: see what a resume would send for the interrupted run (no key needed)
+./scripts/ocr-lab.sh run --resume --dry-run
+
+# fill only the gaps: successful cells are skipped, recorded failures retried
+GEMINI_API_KEY=... ./scripts/ocr-lab.sh run --resume --out /tmp/ocr-lab-run
+
+# same, restricted to one page-id group
+GEMINI_API_KEY=... ./scripts/ocr-lab.sh run --resume --out /tmp/ocr-lab-run \
+  --only hypermart/JAWA
+
 # 0 calls: re-score a saved run (no key needed)
 ./scripts/ocr-lab.sh score --run /tmp/ocr-lab-run
 
@@ -41,7 +51,8 @@ GEMINI_API_KEY=... ./scripts/ocr-lab.sh run \
 ```
 
 `run --dry-run` prints the exact call matrix and exits without a key or a
-call. If `GEMINI_API_KEY` is unset, `run` refuses and prints that hint. The
+call. If `GEMINI_API_KEY` is unset and there is at least one cell to send,
+`run` refuses and prints that hint (a resume with no gaps needs no key). The
 wrapper runs Bun with `--no-env-file`, so a `.env` in the working directory is
 never loaded; only an exported key is trusted.
 
@@ -69,6 +80,75 @@ The matrix is always printed before any call.
   tool never silently exceeds `--max-calls`. If the cap cannot cover the repeat
   baseline the run refuses before sending; after the baseline, the candidate
   probe keeps budget before the secondary pinned probe (both trims are printed).
+  The cap meters **sends**, retries included — the pre-run print shows the
+  worst case (`cells × (1 + --retries)`) and warns when that does not fit, so
+  raise `--max-calls` for full retry cover.
+
+## Retries, resume and targeted re-runs
+
+The first live 60-call matrix lost pages to `503 UNAVAILABLE` ("model
+experiencing high demand") and `The operation was aborted` at the old 120 s
+timeout. Provider flakiness is transport, not a prompt result, so the lab
+recovers it instead of losing the matrix:
+
+- **One retry by default** (`--retries 1`) after a 2 s + jitter backoff
+  (`--retry-backoff-ms`). Retried classes: `503 UNAVAILABLE`/high demand and
+  the other retryable `5xx` (`500`/`502`/`504`), `429` rate limit,
+  abort/timeout, and connection resets. **Never retried**: an invalid API
+  key/auth error (a dead key cannot recover mid-run), hard daily/billing
+  quota, and a deterministic `400` (a bad prompt/schema request).
+  `--retries 0` disables the ladder.
+- **`--timeout-ms`** (default `180000` = 180 s) is a **per-attempt** abort
+  timeout; each retry gets a fresh one. The default was raised from 120 s
+  because successful pages in the live run took 40–95 s and the 120 s ceiling
+  cut off calls that were still working.
+- **Hard quota and auth stop the run early.** A 429 that names a spent day or
+  billing cap (as the first live run hit: free tier, 20 requests/day) and an
+  invalid key are account-wide and non-retryable — every later send would fail
+  the same way. The lab records the failure, stops before spending the rest of
+  the matrix, and leaves the remaining cells as gaps for `--resume` once the
+  quota window resets or the key is fixed. The run then exits `1` and
+  `summary.md` records `stopped early: …` with the number of cells left, so the
+  reason outlives the terminal. A cell-specific 400 does not stop the run: the
+  next page may still be fine.
+- **Every send, retry included, counts against `--max-calls`.** The pre-run
+  print states the planned cells and the worst case:
+  `calls to send: 16 cell(s) → worst case 32 send(s)`. If the worst case
+  exceeds the cap, a warning says so: the cap is a hard stop, so retries
+  consume the budget and later cells stay unattempted. Pass a cap ≥ the worst
+  case for full retry cover, and rerun with `--resume` to fill anything the
+  cap cut off.
+
+  On a `--resume` the cap meters **sends only**: the matrix is reproduced from
+  `matrix.json`, so a cap below the pending cell count is allowed and simply
+  stops that invocation early (every unsent cell stays a gap). A cap below the
+  planned matrix is therefore not a trim on a resume — e.g. `--max-calls 20`
+  spends one free-tier day and leaves the rest for the next run.
+
+- **`--resume`** (alias `--skip-existing`) reads the run's `calls.jsonl` and
+  skips cells that already **succeeded** (work already paid for). Every
+  recorded **failure is re-attempted**: a transient one is the gap a resume
+  exists to fill, and a deterministic one (auth, hard quota, 400) is worth
+  another send after the key or request is fixed. That is why the failed
+  pages of the interrupted run are not lost.
+
+  The pre-run print states exactly how many cells are skipped and how many
+  will be sent, so nothing is spent blind. A bare `--resume` targets the
+  newest run under `.ocr-lab/` (by `calls.jsonl` mtime) and takes its plan,
+  model, candidate prompt and matrix shape from `plan.json`/`matrix.json`;
+  the original `--max-calls` is inherited unless you pass one (pass a smaller
+  one to bound one invocation's spend — see the cap rule above). Use
+  `--resume <dir>` (or `--out <dir>` with `--resume`) for a specific run. A
+  resumed matrix must use the same model and candidate prompt text — the lab
+  refuses a mismatch rather than mixing two runs. A fresh `run` pointed at a
+  directory that already has recorded calls refuses instead of truncating the
+  log.
+
+- **`--only <substr[,substr]>`** restricts the matrix to page ids containing
+  the substring (case-insensitive): `--only hypermart/JAWA` matches
+  `hypermart/JAWA-10.jpg`, and the full
+  `hypermart/20261106/JAWA-10.jpg` also works. Combine it with `--resume` for
+  a targeted fill without re-sending the healthy stores.
 
 ## What is scored (no labels)
 
@@ -99,6 +179,15 @@ candidate's nullable-price proposal will show those tiles as rejects until the
 rec-2 parser change lands. The candidate's measurable gains in this harness are
 `priceText` grounding, banner handling and schema conformance — not recovering
 price-less tiles by itself.
+
+`summary.md` separates **provider failures** (transient transport:
+503/UNAVAILABLE, 429, timeout/abort, connection reset), **configuration
+failures** (auth, hard quota, deterministic 400, dead model) and **content
+failures** (a returned response that is not the expected JSON array). A flaky
+provider therefore cannot masquerade as a bad prompt: provider-failed cells
+are missing, not zeros, and the per-variant table shows how many cells
+returned. Re-score a resumed run with `score --run <dir>` — the summary then
+reports the whole run across attempts (retries, gaps, resume counts).
 
 Across runs of the same pages: item-count delta, name-set Jaccard, and
 price/unit/originalPrice/promo agreement on **valid** name-matched pairs (both
