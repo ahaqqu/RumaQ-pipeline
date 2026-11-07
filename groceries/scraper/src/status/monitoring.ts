@@ -185,6 +185,8 @@ export interface MonitoringStoreInput {
   newImages: number
   /** Fresh pages whose OCR call raised (the store then failed). */
   pagesFailed?: number
+  /** Fresh pages that actually reached an OCR call (absent on a legacy run). */
+  pagesOcr?: number
   itemsExtracted: number
   itemsRejected: number
   /** The full reason histogram accumulated during validation. */
@@ -238,9 +240,11 @@ export function buildMonitoring(input: MonitoringInput): RunMonitoring {
     stores[slug] = {
       pages: {
         found: entry.pagesFound,
-        // Fresh pages that actually reached an OCR call — catalog stores have
-        // no pages to OCR, so this is 0 for them by construction.
-        ocr: entry.newImages,
+        // Fresh pages that actually reached an OCR call (the counted
+        // attempts) — catalog stores have no pages to OCR, so this is 0 for
+        // them by construction. Falls back to the discovered count only for a
+        // status entry that predates the counter.
+        ocr: entry.pagesOcr ?? entry.newImages,
         failed: entry.pagesFailed ?? 0,
       },
       items: {

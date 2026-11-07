@@ -289,6 +289,15 @@ export interface PipelineStatus {
        */
       pagesFailed?: number
       /**
+       * Issue #373 review item 4: fresh pages that actually reached an OCR
+       * call. `newImages` is the DISCOVERED fresh-page count, so on a store
+       * that dies mid-OCR (the first raised page ends the store) the two
+       * differ — reporting discovered pages as OCR'd would show a full bar on
+       * a failed night, the quiet-zero distortion this block exists to end.
+       * status.json only — reportRun strips it (the contract has no field).
+       */
+      pagesOcr?: number
+      /**
        * Issue #373 review item 3/4: the FULL reject histogram, bucketed by
        * stability (`price_invalid: 0` → `price_invalid`), accumulated during
        * validation. The 10-row `rejectedItems` sample stays the report's copy;
@@ -632,6 +641,10 @@ function runBrochureFlow(input: BrochureFlowInput): Effect.Effect<ImageProducts[
         Effect.map((buffer) => new Uint8Array(buffer))
       )
       clock.start('ocr')
+      // An ATTEMPT is a page this run actually put through OCR — the count
+      // monitoring reports, so a failed page lands in `ocr` AND `failed`
+      // instead of inflating `ocr` with pages never attempted.
+      entry.pagesOcr = (entry.pagesOcr ?? 0) + 1
       const rawItems = yield* ocr.ocrImage(bytes, image.contentType).pipe(
         // Issue #373 review item 4: a page that raises is a page-health number.
         // The error still fails the store (per-store isolation is unchanged),
@@ -2320,6 +2333,7 @@ export function runPipeline(
             // brochuresUploaded is stripped here), so they are dropped from
             // the report copy while the monitoring block keeps them.
             pagesFailed: _pagesFailed,
+            pagesOcr: _pagesOcr,
             rejects: _rejects,
             auditHealth: _auditHealth,
             ...store

@@ -660,6 +660,20 @@ describe('runPipeline', () => {
     expect(survivors).toHaveLength(1)
     expect(survivors[0]!.products[0]!.name).toBe('Gula Pasir')
 
+    // Issue #373 review item 4: the page-health counter counts ATTEMPTS, not
+    // discovered pages — the store OCR'd page 1, page 2 raised, and the run
+    // stopped there despite 12 discovered URLs. `ocr` must say 2, not 12, so a
+    // failed night cannot chart as a full bar.
+    const failedStatus = JSON.parse(await readFile(path.join(stateDir, 'status.json'), 'utf8'))
+    expect(failedStatus.stores['superindo'].newImages).toBe(2)
+    expect(failedStatus.stores['superindo'].pagesOcr).toBe(2)
+    expect(failedStatus.stores['superindo'].pagesFailed).toBe(1)
+    expect(failedStatus.monitoring.stores['superindo'].pages).toEqual({
+      found: 12,
+      ocr: 2,
+      failed: 1,
+    })
+
     // Next run (same pages, healthy OCR): the stranded image replays without
     // re-OCR, the publish covers it, and only then does its file retire.
     const healthyOcr: GeminiClient = {

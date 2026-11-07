@@ -279,6 +279,29 @@ describe('buildMonitoring (issue #373 review items 3 + 4)', () => {
     expect(success.publish.perSuccess).toBe(1)
   })
 
+  it('reports OCR ATTEMPTS, not discovered fresh pages, when a store dies mid-run', () => {
+    // Issue #373 review item 4: `newImages` is what the novelty gate found;
+    // `pagesOcr` is what actually reached a vision call. A store that dies on
+    // page 2 of 6 must not chart as six OCR'd pages.
+    const monitoring = buildMonitoring({
+      ai: AI,
+      exitCode: 1,
+      stores: {
+        superindo: store({
+          pagesFound: 9,
+          newImages: 6,
+          pagesOcr: 2,
+          pagesFailed: 1,
+          itemsExtracted: 0,
+          itemsRejected: 0,
+          error: 'ocr exploded',
+        }),
+      },
+      batches: [],
+    })
+    expect(monitoring.stores['superindo']!.pages).toEqual({ found: 9, ocr: 2, failed: 1 })
+  })
+
   it('a catalog store has no OCR pages but still reports found pages and quality', () => {
     const monitoring = buildMonitoring({
       ai: AI,
