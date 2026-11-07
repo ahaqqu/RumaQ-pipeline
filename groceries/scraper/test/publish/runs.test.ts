@@ -153,6 +153,16 @@ describe('receiptReportFields (issue #463)', () => {
     })
   })
 
+  it('carries a partial receipt field alone — the two guards are independent', () => {
+    // A receipt (or a status.json written by a version that knew one field)
+    // may carry only one of the two: the present one must ride, the absent
+    // one must stay absent. Coupling the guards would silently drop it.
+    expect(receiptReportFields({ indexVersion: 42 })).toEqual({ indexVersion: 42 })
+    expect(receiptReportFields({ products: receiptProducts })).toEqual({
+      products: { created: 1, existing: 2 },
+    })
+  })
+
   it('omits both fields for a v1/legacy publish with no receipt — never null/zero', () => {
     expect(receiptReportFields(undefined)).toEqual({})
     expect(receiptReportFields(null)).toEqual({})
