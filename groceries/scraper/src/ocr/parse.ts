@@ -1,8 +1,6 @@
 // Pure OCR-output processing — port of haqita scripts/ocr/ocr_processor.py.
 // No SDK imports here so parsing/validation is testable without Gemini.
 
-import type { ItemEvidence } from '../stores/types.js'
-
 export interface RawOcrItem {
   name?: string | null
   brand?: string | null
@@ -22,12 +20,6 @@ export interface RawOcrItem {
   priceFromDom?: boolean
   promo?: unknown
   period?: string | null
-  /**
-   * Catalogue item evidence (issue #29): the cropped card screenshot the
-   * plugin captured, carried to the pipeline's upload step. Validation never
-   * reads it, and the OCR path never sets it.
-   */
-  evidence?: ItemEvidence | null
 }
 
 export interface OcrItem {

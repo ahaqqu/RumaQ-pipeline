@@ -21,7 +21,8 @@ export function exitError<E>(exit: Exit.Exit<unknown, E>): E | null {
 /**
  * Completes a store-test FetchContext literal. The pipeline always hands
  * plugins every capability (fetchHtml, fetchRendered, fetchDocument,
- * renderPdf); tests for stores that never touch a capability leave it out,
+ * renderPdf — plus captureCards/uploadEvidence on the catalogue paths);
+ * tests for stores that never touch a capability leave it out,
  * and the dead defaults here die loudly if one ever does — a tripwire
  * against silent capability drift. The warn channel (issue #322, A4) is the
  * one non-dying default: it collects into the returned `warnings` array so
@@ -32,7 +33,13 @@ export function fullFetchContext(
     Partial<
       Pick<
         FetchContext,
-        'fetchHtml' | 'fetchRendered' | 'captureCards' | 'fetchDocument' | 'renderPdf' | 'warn'
+        | 'fetchHtml'
+        | 'fetchRendered'
+        | 'captureCards'
+        | 'uploadEvidence'
+        | 'fetchDocument'
+        | 'renderPdf'
+        | 'warn'
       >
     >
 ): FetchContext & { warnings: string[] } {
@@ -49,6 +56,10 @@ export function fullFetchContext(
     // (no capability → the plugin keeps the page URL); a test that fakes it
     // owns the bytes and the capture options it asserts on.
     ...(base.captureCards ? { captureCards: base.captureCards } : {}),
+    // Issue #31: a test that does not fake the settle gets the capture-only
+    // behaviour (items keep their bytes); a test that fakes it owns the
+    // URL↔item mapping it asserts on.
+    ...(base.uploadEvidence ? { uploadEvidence: base.uploadEvidence } : {}),
     fetchDocument:
       base.fetchDocument ??
       ((url) => Effect.die(new Error(`unexpected fetchDocument(${url}) in this store test`))),

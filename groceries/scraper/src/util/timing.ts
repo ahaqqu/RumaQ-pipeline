@@ -14,6 +14,7 @@ export type TimingLabel = 'fetch' | 'ocr' | 'upload' | 'match' | 'taxonomy' | 'p
 
 export class StageClock {
   private readonly open = new Map<TimingLabel, number>()
+  private readonly paused = new Set<TimingLabel>()
   private readonly accumulated = new Map<TimingLabel, number>()
   private sleepTotal = 0
 
@@ -21,11 +22,15 @@ export class StageClock {
 
   /** Open a span of `label`; a second open before its stop replaces it. */
   start(label: TimingLabel): void {
+    this.paused.delete(label)
     this.open.set(label, this.now())
   }
 
   /** Close a span opened earlier; a stop without a start is a no-op. */
   stop(label: TimingLabel): void {
+    // A direct stop also cancels a pause: the stage is over, so a later
+    // resume must not reopen it.
+    this.paused.delete(label)
     const startedAt = this.open.get(label)
     if (startedAt === undefined) return
     this.open.delete(label)
@@ -33,6 +38,25 @@ export class StageClock {
       label,
       (this.accumulated.get(label) ?? 0) + Math.max(0, this.now() - startedAt)
     )
+  }
+
+  /**
+   * Close a span without ending its stage, so a nested phase can be charged
+   * to its own label instead of double-counted (issue #31: a page's evidence
+   * PUTs happen inside that page's fetch leg, and must count as uploadMs,
+   * never as fetchMs too). Pausing a span that is not open is a no-op, and
+   * {@link resume} only reopens a span a pause closed.
+   */
+  pause(label: TimingLabel): void {
+    if (!this.open.has(label)) return
+    this.stop(label)
+    this.paused.add(label)
+  }
+
+  /** Reopen a span {@link pause} closed; a no-op otherwise. */
+  resume(label: TimingLabel): void {
+    if (!this.paused.delete(label)) return
+    this.open.set(label, this.now())
   }
 
   /** Attribute a requested wait (rate-limit/backoff/challenge-poll sleep). */

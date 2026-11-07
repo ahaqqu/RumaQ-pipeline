@@ -73,6 +73,37 @@ describe('StageClock (issue #409)', () => {
     expect(clock.ms('fetch')).toBe(1500)
   })
 
+  it('pause/resume charge a nested phase to its own label, never to both (issue #31)', () => {
+    const { now, advance } = fakeNow()
+    const clock = new StageClock(now)
+
+    clock.pause('fetch') // never opened: a no-op, and resume must not invent it
+    clock.resume('fetch')
+    expect(clock.ms('fetch')).toBe(0)
+
+    clock.start('fetch')
+    advance(100) // the page fetch itself
+    clock.pause('fetch')
+    clock.start('upload')
+    advance(250) // the page's evidence PUTs
+    clock.stop('upload')
+    clock.resume('fetch')
+    advance(40) // the rest of the page loop
+    clock.stop('fetch')
+
+    // The upload is uploadMs only; the interrupted fetch span loses nothing
+    // and is not charged for the PUTs (a run-level breakdown, not a sum that
+    // double-counts the same wall clock).
+    expect(clock.ms('upload')).toBe(250)
+    expect(clock.ms('fetch')).toBe(140)
+    // A direct stop ends the stage: a later resume must not reopen it.
+    clock.pause('fetch')
+    clock.stop('fetch')
+    advance(999)
+    clock.resume('fetch')
+    expect(clock.ms('fetch')).toBe(140)
+  })
+
   it('timedSleep attributes the requested wait to every clock and delegates', async () => {
     const { now } = fakeNow()
     const storeClock = new StageClock(now)

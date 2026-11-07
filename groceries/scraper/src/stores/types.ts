@@ -58,6 +58,26 @@ export interface FetchContext {
     opts?: RenderedFetchOptions & { capture: CardCaptureOptions }
   ): Effect.Effect<RenderedCards, FetchError>
   /**
+   * Settle ONE page's item crops while only that page's material is resident
+   * (issue #31): PUT each crop once through the private brochures endpoint,
+   * and return the same items carrying only the stored object URL
+   * (`evidenceUrl`) — the bytes are released here, not held until the whole
+   * store run has been scraped. The plugin calls it right after the page's
+   * items are known and BEFORE it appends them to the run's item list, so a
+   * store run's peak retained crop memory is one page.
+   *
+   * Best-effort by contract: an upload failure is a warning per page and the
+   * affected item simply has no `evidenceUrl` (its `brochureUrl` falls back
+   * to the page URL); it never fails the fetch or the store. Dry-run makes no
+   * PUT and returns items with no URL either, so nothing is staged that was
+   * never uploaded. The object key's page is each item's own `pageUrl`; an
+   * item without one is keyed on `pageUrl` (the page the plugin settled).
+   * Absent only in a context without an upload target (a plugin unit test that
+   * exercises capture alone); the pipeline always hands catalogue/hybrid
+   * plugins one.
+   */
+  uploadEvidence?(pageUrl: string, items: readonly CatalogItem[]): Effect.Effect<CatalogItem[]>
+  /**
    * Raw-byte fetch with no image content gate (issue #322): a document
    * fetch (Indomaret's brochure PDFs) is honest about being non-image.
    */
@@ -126,10 +146,13 @@ export interface HybridStorePlugin {
 
 /**
  * One item's visual evidence captured at scrape time (issue #29): a cropped
- * JPEG of the product card, taken while the card was in the live DOM. The
- * pipeline uploads it once through the private brochures endpoint and points
- * the item's `brochureUrl` at the stored object, so the review card shows
- * what the source showed even after the campaign page is gone.
+ * JPEG of the product card, taken while the card was in the live DOM.
+ *
+ * The bytes live only on the page that produced them (issue #31): the plugin
+ * hands them to `FetchContext.uploadEvidence` as soon as that page's items
+ * are known, and only the resulting object URL (`CatalogItem.evidenceUrl`)
+ * flows on. Nothing outside the page's own capture/parse window should hold
+ * an `ItemEvidence`.
  */
 export interface ItemEvidence {
   bytes: Uint8Array
@@ -176,9 +199,19 @@ export interface CatalogItem {
    * Cropped card screenshot for review evidence (issue #29). Optional and
    * best-effort: a plugin that cannot capture (no browser tier) or whose
    * capture failed leaves it unset/null, and the item keeps the page URL as
-   * its `brochureUrl` — exactly today's behaviour.
+   * its `brochureUrl` — exactly today's behaviour. Page-local: the plugin
+   * settles it through `FetchContext.uploadEvidence` before the item leaves
+   * the page, after which this is null (issue #31).
    */
   evidence?: ItemEvidence | null
+  /**
+   * The stored object URL for this item's crop, once its page settled it
+   * (issue #31). Null/absent when the item had no crop, its upload failed,
+   * the run's upload breaker was open, or the run is a dry run — in every
+   * case the item keeps the page URL as its evidence. This is the only
+   * evidence field that travels past the page.
+   */
+  evidenceUrl?: string | null
 }
 
 export type StorePlugin = BrochureStorePlugin | CatalogStorePlugin | HybridStorePlugin

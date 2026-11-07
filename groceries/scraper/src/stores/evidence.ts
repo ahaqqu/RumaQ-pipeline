@@ -5,6 +5,8 @@
 // live in fetch/browser.ts (captureCardShots); this module is the plugin-side
 // policy and stays plugin-agnostic so alfamart and hari-hari behave the same.
 
+import { Effect } from 'effect'
+
 import {
   DEFAULT_CAPTURE_BUDGET_MS,
   DEFAULT_CAPTURE_MAX_BYTES,
@@ -12,7 +14,7 @@ import {
   type CardCapture,
   type CardCaptureOptions,
 } from '../fetch/browser.js'
-import type { ItemEvidence } from './types.js'
+import type { CatalogItem, FetchContext, ItemEvidence } from './types.js'
 
 /** The per-crop byte cap a plugin accepts — the upload's bound, one definition. */
 export const ITEM_EVIDENCE_MAX_BYTES = DEFAULT_CAPTURE_MAX_BYTES
@@ -101,10 +103,33 @@ export function indexCaptures<K>(
  * card that never mapped to an item mask the shortfall of one that did, and a
  * capture can map to nothing at all — the capture selector is deliberately
  * broader than the parse grammar (`a[href^="/p/"]` also matches a `/p/` link
- * with no numeric id).
+ * with no numeric id). Both the page-local evidence bytes and the settled
+ * object URL count: the measure is "this item got a crop", independent of
+ * whether the page has already settled it (issue #31).
  */
-export function capturedItemCount(items: readonly { evidence?: ItemEvidence | null }[]): number {
-  return items.filter((item) => item.evidence).length
+export function capturedItemCount(
+  items: readonly { evidence?: ItemEvidence | null; evidenceUrl?: string | null }[]
+): number {
+  return items.filter((item) => item.evidence || item.evidenceUrl).length
+}
+
+/**
+ * Settle one page's crops through the pipeline's uploader (issue #31): PUT
+ * them while the page's material is the only thing resident, and keep the
+ * items carrying just the object URLs. Call it right after the page's items
+ * are known — after {@link warnCaptureGap}, whose shortfall measure reads the
+ * bytes — and before appending the items to the run's list.
+ *
+ * A context without the capability (a plugin unit test exercising capture
+ * alone, or a shape that never carries crops) returns the items untouched;
+ * production always injects it for catalogue/hybrid plugins.
+ */
+export function settlePageEvidence(
+  upload: FetchContext['uploadEvidence'],
+  pageUrl: string,
+  items: CatalogItem[]
+): Effect.Effect<CatalogItem[]> {
+  return upload === undefined ? Effect.succeed(items) : upload(pageUrl, items)
 }
 
 /**
@@ -119,7 +144,7 @@ export function capturedItemCount(items: readonly { evidence?: ItemEvidence | nu
 function captureShortfallWarning(
   storeName: string,
   pageUrl: string,
-  items: readonly { evidence?: ItemEvidence | null }[],
+  items: readonly { evidence?: ItemEvidence | null; evidenceUrl?: string | null }[],
   captures: readonly CardCapture[] | undefined
 ): string | null {
   const expected = items.length
@@ -168,7 +193,7 @@ export function warnCaptureGap(
   input: {
     storeName: string
     pageUrl: string
-    items: readonly { evidence?: ItemEvidence | null }[]
+    items: readonly { evidence?: ItemEvidence | null; evidenceUrl?: string | null }[]
     captures: readonly CardCapture[] | undefined
     captureAttempted: boolean | undefined
     captureNote: string | undefined

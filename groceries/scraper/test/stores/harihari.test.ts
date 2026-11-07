@@ -31,6 +31,7 @@ import {
 } from '../../src/stores/harihari.js'
 import { loadConfig, storeBySlug } from '../../src/config.js'
 import type { CardCapture } from '../../src/fetch/browser.js'
+import type { FetchContext } from '../../src/stores/types.js'
 import { fullFetchContext } from '../helpers.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
@@ -221,9 +222,11 @@ describe('hari-hari plugin', () => {
     fetchRendered?: (url: string) => string
     fetchHtml?: (url: string) => string
     captureCards?: (url: string) => CardCapture[]
+    uploadEvidence?: FetchContext['uploadEvidence']
   }) {
     return fullFetchContext({
       runStartedAt: '2026-11-03T00:00:00Z',
+      ...(overrides.uploadEvidence ? { uploadEvidence: overrides.uploadEvidence } : {}),
       ...(overrides.captureCards
         ? {
             captureCards: (url: string) =>
@@ -411,6 +414,66 @@ describe('hari-hari plugin', () => {
     // The 2 catalog-page tweets are OCR material — no item evidence involved.
     expect(result.pages).toHaveLength(6)
     expect(context.warnings.some((warning) => warning.includes('card crops'))).toBe(false)
+  })
+
+  it('settles the profile page before returning, so only object URLs leave the page (issue #31)', async () => {
+    const plugin = createHariHariPlugin(storeBySlug(loadConfig(), 'hari-hari')!)
+    const ids = parseStatusIds(loadFixture('profile.html'))
+    const settled: Array<{ pageUrl: string; itemCount: number; withBytes: number }> = []
+    const context = contextWith({
+      captureCards: () =>
+        ids.map((id) => ({
+          key: `/hariharips/status/${id}`,
+          bytes: new Uint8Array([0xff, 0xd8, 1]),
+          contentType: 'image/jpeg',
+        })),
+      uploadEvidence: (pageUrl, items) =>
+        Effect.sync(() => {
+          // Called once, for THIS page, after the shortfall measure has read
+          // the bytes — the whole profile page is the unit of retention.
+          settled.push({
+            pageUrl,
+            itemCount: items.length,
+            withBytes: items.filter((item) => item.evidence).length,
+          })
+          return items.map((item, index) => ({
+            ...item,
+            evidence: null,
+            evidenceUrl: `/api/brochures/hari-hari/20261103/item-${index}.jpg`,
+          }))
+        }),
+    })
+    const result = await Effect.runPromise(plugin.listHybrid(context))
+    // Three price tweets, all captured, handed over as ONE page.
+    expect(settled).toEqual([{ pageUrl: PROFILE_URL, itemCount: 3, withBytes: 3 }])
+    // And what left the page carries no bytes, only the object URL.
+    expect(result.items).toHaveLength(3)
+    for (const item of result.items) {
+      expect(item.evidence).toBeNull()
+      expect(item.evidenceUrl).toMatch(/^\/api\/brochures\/hari-hari\//)
+    }
+  })
+
+  it('measures the capture shortfall before the settle releases the bytes (issue #31)', async () => {
+    const plugin = createHariHariPlugin(storeBySlug(loadConfig(), 'hari-hari')!)
+    const ids = parseStatusIds(loadFixture('profile.html'))
+    // Every price tweet IS captured, but the settle brings back no object URL
+    // (the run's breaker is open, or this is a dry run). That is the upload
+    // warning's story, never a capture gap: measuring the shortfall after the
+    // settle would read 0/3 and blame the browser for an object-store problem
+    // (thermos A1).
+    const context = contextWith({
+      captureCards: () =>
+        ids.map((id) => ({
+          key: `/hariharips/status/${id}`,
+          bytes: new Uint8Array([0xff, 0xd8, 1]),
+          contentType: 'image/jpeg',
+        })),
+      uploadEvidence: (_pageUrl, items) =>
+        Effect.succeed(items.map((item) => ({ ...item, evidence: null, evidenceUrl: null }))),
+    })
+    await Effect.runPromise(plugin.listHybrid(context))
+    expect(context.warnings.some((warning) => warning.includes('Hari-Hari: captured '))).toBe(false)
   })
 
   it('warns once when a price tweet has no card crop and keeps the item (issue #29)', async () => {

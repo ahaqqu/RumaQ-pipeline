@@ -703,12 +703,42 @@ function catalogItemToRaw(item: CatalogItem): RawOcrItem {
     // Issue #375 (Tip Top): the source's own period text rides the payload's
     // parsePeriod — the same flow an OCR item's period takes.
     period: item.period ?? null,
-    // Issue #29: the cropped card screenshot (when the plugin captured one)
-    // rides the raw item to the catalogue flow's upload step. Validation
-    // never reads it; the upload happens per page batch before the batch is
-    // staged, so the outbox line only ever references an uploaded object.
-    evidence: item.evidence ?? null,
+    // Issue #31: item evidence does NOT ride the raw item. The plugin settled
+    // its page's crops before returning, so the run holds URLs (on the
+    // CatalogItem) and never bytes; validation has nothing to read here.
   }
+}
+
+/**
+ * The "settle was skipped" line for a store run (issue #31, thermos B1) —
+ * null when every captured crop came back settled.
+ *
+ * Capture is a plugin capability and the settle is the plugin's call, so the
+ * pipeline cannot make the handoff happen; it can only notice that it did not.
+ * An item still carrying `ItemEvidence` here came from a plugin that captured
+ * but never called `FetchContext.uploadEvidence`: the raw item never carries
+ * the bytes and the payload reads only `evidenceUrl`, so without this line the
+ * crops are dropped in silence (the shortfall measure already ran before the
+ * settle and found them captured, and `brochuresUploaded` just stays low).
+ * Evidence is best-effort by contract — this is a warning, never a run failure.
+ */
+export function unsettledEvidenceWarning(
+  storeSlug: string,
+  items: readonly CatalogItem[]
+): string | null {
+  const unsettled = items.filter((item) => item.evidence)
+  if (unsettled.length === 0) return null
+  // The pages whose crops were dropped, capped: one line names the problem
+  // without listing a thousand items.
+  const pageUrls = new Set<string>()
+  for (const item of unsettled) if (item.pageUrl) pageUrls.add(item.pageUrl)
+  const pages = [...pageUrls].slice(0, 2)
+  return (
+    `${storeSlug}: ${unsettled.length} of ${items.length} captured item crop(s) reached the ` +
+    'stage unsettled — the plugin never called FetchContext.uploadEvidence, so those crops are ' +
+    'dropped and their items keep the page URL' +
+    (pages.length > 0 ? ` (pages: ${pages.join(', ')})` : '')
+  )
 }
 
 /**
@@ -909,6 +939,9 @@ function processCatalogStore(
     launcher: options.launcher,
   })
 
+  // Compact scrape date — the R2 key's age segment for item evidence, the
+  // same segment the brochure flow uses (issue #29).
+  const compactDate = scrapedAt.slice(0, 10).replace(/-/g, '')
   // One warning channel for the whole store (the plugin's captures AND the
   // pipeline's item-evidence uploads write to it, issue #29).
   const warnChannel = warningChannel(store.slug, entry, log)
@@ -917,19 +950,33 @@ function processCatalogStore(
   const captureCards = captureCapability(fetcher)
 
   return Effect.gen(function* () {
+    // Issue #31: the plugin settles each page's crops through this uploader
+    // WHILE that page's items are the only ones resident, so the fetch leg
+    // (not a post-scrape stage) is where evidence PUTs happen. One uploader
+    // per store run keeps the breaker's per-run meaning.
+    const uploadEvidence = createItemEvidenceUploader({
+      store,
+      compactDate,
+      options,
+      entry,
+      log,
+      warn: warnChannel.warn,
+      clock,
+    })
     clock.start('fetch')
     const items = yield* plugin.listItems({
       fetchHtml: (url) => fetcher.fetchHtml(url),
       fetchRendered: (url, opts) => fetcher.fetchRendered(url, opts),
       captureCards,
+      uploadEvidence,
       fetchDocument: (url) => fetcher.fetchDocument(url),
       renderPdf: options.renderPdf ?? renderPdfPages,
       warn: warnChannel.warn,
       runStartedAt: scrapedAt,
     })
     clock.stop('fetch')
-    // The catalog flow is local validation + outbox appends, plus the
-    // item-evidence uploads (issue #29) that ride the upload span.
+    // The catalog flow is local validation + outbox appends; the crops were
+    // already uploaded per page (issue #31), so only their URLs reach it.
     return yield* runCatalogFlow({
       store,
       items,
@@ -938,7 +985,6 @@ function processCatalogStore(
       entry,
       log,
       warn: warnChannel.warn,
-      clock,
     })
   }).pipe(Effect.onExit(() => Effect.promise(() => fetcher.close())))
 }
@@ -992,41 +1038,47 @@ export const EVIDENCE_UPLOAD_BREAKER = 3
  */
 export const EVIDENCE_UPLOAD_CONCURRENCY = 6
 
-/** Per-run state of the evidence-upload breaker (one per catalogue run). */
+/** Per-run state of the evidence-upload breaker (one catalogue store run). */
 interface EvidenceUploadCircuit {
   consecutiveFailures: number
   disabled: boolean
 }
 
 /**
- * Issue #29: upload every captured card crop for one page batch and return
- * the per-raw-item object URLs (aligned with rawItems; null where the item
- * has no evidence, its upload failed, or the run's breaker is open, so the
- * caller falls back to the page URL). The upload rides publish/brochures.ts —
- * the same endpoint, bearer channel, retry engine and idempotent PUT as page
- * images — so evidence needs no new transport and no backend surface.
+ * Issue #29/#31: the pipeline half of catalogue item evidence — the
+ * capability a catalogue/hybrid plugin receives as
+ * `FetchContext.uploadEvidence` and calls once per page, while that page's
+ * items (and their crops) are the only thing resident.
  *
- * Issue #33: the PUTs run in a bounded pool (EVIDENCE_UPLOAD_CONCURRENCY),
- * index-aligned so completion order never decides which crop belongs to
- * which item. The pool changes WHEN the breaker can stop the run, so the
- * contract is explicit: the circuit is checked when an upload STARTS, which
- * means up to N-1 PUTs may already be in flight when it trips — bounded, and
- * each failure costs one request (the retry engine inside uploadBrochure is
- * unchanged), never a fresh ladder for every remaining item.
+ * The upload itself is unchanged since #29: each crop rides
+ * publish/brochures.ts (same endpoint, bearer channel, retry engine and
+ * idempotent PUT as page images) under the deterministic per-item key, the
+ * PUTs run in a bounded pool (EVIDENCE_UPLOAD_CONCURRENCY) with
+ * index-aligned results, and a failure is a per-page warning that leaves the
+ * item on the page URL — evidence never costs the price data.
+ *
+ * What #31 changes is WHEN, and therefore what memory the run retains. #29
+ * uploaded after the whole batch was staged, so every crop of every page was
+ * retained until the store run finished (maxPages × 250 × 256 KB worst case,
+ * ~2.5 GB at Alfamart's page count). This uploader runs per PAGE: the
+ * returned items carry only the stored object URL, and the bytes are dropped
+ * here, so the run's peak retained crop memory is one page's crops.
+ *
+ * The breaker keeps its per-RUN meaning: one circuit per store run, created
+ * with this uploader, so a dead object store still disables uploads for
+ * every following page instead of re-paying a retry ladder per page.
  */
-function uploadItemEvidence(input: {
+export function createItemEvidenceUploader(input: {
   store: StoreConfig
-  pageUrl: string
-  rawItems: readonly RawOcrItem[]
-  options: PipelineOptions
+  /** Compact scrape date (YYYYMMDD) — the object key's age segment. */
   compactDate: string
+  options: PipelineOptions
   entry: PipelineStatus['stores'][string]
   log: LogFn
   warn: (message: string) => void
   clock: StageClock
-  circuit: EvidenceUploadCircuit
-}): Effect.Effect<(string | null)[]> {
-  const { store, pageUrl, rawItems, options, compactDate, entry, log, warn, clock, circuit } = input
+}): (pageUrl: string, items: readonly CatalogItem[]) => Effect.Effect<CatalogItem[]> {
+  const { store, compactDate, options, entry, log, warn, clock } = input
   const uploadOptions: BrochureUploadOptions = {
     ingestUrl: options.ingestUrl,
     ingestSecret: options.ingestSecret,
@@ -1035,96 +1087,124 @@ function uploadItemEvidence(input: {
     sleep: options.sleep,
     log,
   }
-  return Effect.gen(function* () {
-    // Index-aligned result: urls[i] is rawItems[i]'s object URL (or null).
-    // Filled in place, so the outbox line's positional item↔crop contract is
-    // independent of the order the pool's PUTs complete in.
-    const urls: (string | null)[] = rawItems.map(() => null)
-    let attempted = 0
-    let failures = 0
-    let firstFailure: string | null = null
-    // The upload span (issue #409): item crops are R2 PUTs like any page
-    // image, so their time is uploadMs. ONE span wraps the page's whole pool —
-    // per-PUT open/close pairs would overwrite each other's start (the clock
-    // keeps one open span per label), and the pool's wall clock is the number
-    // the stage is for. Page batches run sequentially, so the spans never
-    // overlap.
-    clock.start('upload')
-    yield* Effect.forEach(
-      rawItems,
-      (raw, index) =>
-        Effect.gen(function* () {
-          const evidence = raw.evidence
-          if (!evidence || evidence.bytes.byteLength === 0) return
-          // The breaker (see EVIDENCE_UPLOAD_BREAKER): once the run has
-          // proven uploads cannot succeed, stop attempting — every remaining
-          // item keeps the page URL, which is exactly the pre-#29 evidence.
-          // Checked at scheduling time, so the pool's in-flight PUTs finish
-          // and nothing new starts.
-          if (circuit.disabled) return
-          const target: BrochureUploadTarget = {
-            storeSlug: store.slug,
-            date: compactDate,
-            // Deterministic per-item key: the same page + the item's own
-            // capture key always resolves to the same object, so a re-run (or
-            // a duplicate promo on a second campaign page) re-PUTs rather than
-            // accumulating objects. The identity is the card key, never the
-            // NAME (thermos A1, PR #30): names repeat on a page, so a
-            // name-keyed object let one product's crop overwrite another's.
-            filename: itemEvidenceFilename(
-              pageUrl,
-              itemEvidenceIdentity(evidence.key, String(raw.name ?? ''))
-            ),
-            contentType: evidence.contentType,
-          }
-          attempted++
-          // Always called: dry-run skips the PUT inside uploadBrochure but
-          // still WARNs on oversize bytes, so the guard cannot sit behind a
-          // call-site skip.
-          const outcome = yield* uploadBrochure(evidence.bytes, target, uploadOptions).pipe(
-            Effect.result
-          )
-          if (outcome._tag === 'Failure') {
-            failures++
-            firstFailure ??= String(outcome.failure)
-            circuit.consecutiveFailures++
-            if (!circuit.disabled && circuit.consecutiveFailures >= EVIDENCE_UPLOAD_BREAKER) {
-              circuit.disabled = true
-              warn(
-                `item evidence: disabling card-crop uploads for the rest of this run after ` +
-                  `${circuit.consecutiveFailures} consecutive failures — the remaining items keep ` +
-                  `the page URL (last failure: ${firstFailure})`
-              )
+  // One breaker for the whole store run (issue #29), not one per page.
+  const circuit: EvidenceUploadCircuit = { consecutiveFailures: 0, disabled: false }
+
+  return (pageUrl, items) =>
+    Effect.gen(function* () {
+      // Index-aligned result: urls[i] is items[i]'s object URL (or null).
+      // Filled in place, so the outbox line's positional item↔crop contract is
+      // independent of the order the pool's PUTs complete in.
+      const urls: (string | null)[] = items.map(() => null)
+      let attempted = 0
+      let failures = 0
+      let firstFailure: string | null = null
+      // Issue #31: the page's PUTs now happen INSIDE its fetch leg, so the
+      // fetch span pauses for them — the time is uploadMs, never counted in
+      // fetchMs as well (issue #409's spans stay a partition). ONE upload span
+      // wraps the page's whole pool: per-PUT open/close pairs would overwrite
+      // each other's start (the clock keeps one open span per label), and the
+      // pool's wall clock is the number the stage is for.
+      clock.pause('fetch')
+      clock.start('upload')
+      yield* Effect.forEach(
+        items,
+        (item, index) =>
+          Effect.gen(function* () {
+            const evidence = item.evidence
+            if (!evidence || evidence.bytes.byteLength === 0) return
+            // The breaker (see EVIDENCE_UPLOAD_BREAKER): once the run has
+            // proven uploads cannot succeed, stop attempting — every remaining
+            // item keeps the page URL, which is exactly the pre-#29 evidence.
+            // Checked at scheduling time, so the pool's in-flight PUTs finish
+            // and nothing new starts.
+            if (circuit.disabled) return
+            const target: BrochureUploadTarget = {
+              storeSlug: store.slug,
+              date: compactDate,
+              // Deterministic per-item key: the same page + the item's own
+              // capture key always resolves to the same object, so a re-run (or
+              // a duplicate promo on a second campaign page) re-PUTs rather than
+              // accumulating objects. The identity is the card key, never the
+              // NAME (thermos A1, PR #30): names repeat on a page, so a
+              // name-keyed object let one product's crop overwrite another's.
+              // The page in the key is the ITEM's own page URL when it has one
+              // (Hari-Hari's price items carry the tweet deep link) — the same
+              // input #29 hashed from its per-page batches, so moving the upload
+              // earlier renames no object a replay might already reference. An
+              // item with no page of its own is keyed on the page the plugin
+              // settled (thermos B2, PR #38): #29 hashed the empty group key for
+              // those, and no store produces one today.
+              filename: itemEvidenceFilename(
+                item.pageUrl ?? pageUrl,
+                itemEvidenceIdentity(evidence.key, String(item.name ?? ''))
+              ),
+              contentType: evidence.contentType,
             }
-            return
-          }
-          circuit.consecutiveFailures = 0
-          // A dry run makes no PUT (uploadBrochure skips it), so there is no
-          // object to point the observation at (thermos A3, PR #30). Staging
-          // the URL anyway left an outbox line referencing an object that was
-          // never created — and a dry-run line survives to the next LIVE run,
-          // which replays it and publishes a brochureUrl that 404s. Null keeps
-          // the item on the page URL, which is what this run would have
-          // published.
-          if (options.dryRun) return
-          entry.brochuresUploaded = (entry.brochuresUploaded ?? 0) + 1
-          urls[index] = brochureObjectUrl(target)
-        }),
-      { concurrency: EVIDENCE_UPLOAD_CONCURRENCY }
-    )
-    clock.stop('upload')
-    if (failures > 0) {
-      // One warning per page, never per item: a systematic failure (wrong
-      // URL, credentials) is one operator-visible line, and every affected
-      // item keeps the page URL — the price data still publishes.
-      warn(
-        `item evidence: ${failures}/${attempted} card crop upload(s) failed on ` +
-          `${pageUrl.length > 0 ? pageUrl : '(items without a page)'} — those items keep ` +
-          `the page URL (first failure: ${firstFailure})`
+            attempted++
+            // Always called: dry-run skips the PUT inside uploadBrochure but
+            // still WARNs on oversize bytes, so the guard cannot sit behind a
+            // call-site skip.
+            const outcome = yield* uploadBrochure(evidence.bytes, target, uploadOptions).pipe(
+              Effect.result
+            )
+            if (outcome._tag === 'Failure') {
+              failures++
+              firstFailure ??= String(outcome.failure)
+              circuit.consecutiveFailures++
+              if (!circuit.disabled && circuit.consecutiveFailures >= EVIDENCE_UPLOAD_BREAKER) {
+                circuit.disabled = true
+                warn(
+                  `item evidence: disabling card-crop uploads for the rest of this run after ` +
+                    `${circuit.consecutiveFailures} consecutive failures — the remaining items keep ` +
+                    `the page URL (last failure: ${firstFailure})`
+                )
+              }
+              return
+            }
+            circuit.consecutiveFailures = 0
+            // A dry run makes no PUT (uploadBrochure skips it), so there is no
+            // object to point the observation at (thermos A3, PR #30). Staging
+            // the URL anyway left an outbox line referencing an object that was
+            // never created — and a dry-run line survives to the next LIVE run,
+            // which replays it and publishes a brochureUrl that 404s. Null keeps
+            // the item on the page URL, which is what this run would have
+            // published.
+            if (options.dryRun) return
+            entry.brochuresUploaded = (entry.brochuresUploaded ?? 0) + 1
+            urls[index] = brochureObjectUrl(target)
+          }),
+        { concurrency: EVIDENCE_UPLOAD_CONCURRENCY }
+      ).pipe(
+        // Close the pair on every exit (a defect included) and hand the fetch
+        // span back: the plugin's page loop continues inside it.
+        Effect.ensuring(
+          Effect.sync(() => {
+            clock.stop('upload')
+            clock.resume('fetch')
+          })
+        )
       )
-    }
-    return urls
-  })
+      if (failures > 0) {
+        // One warning per page, never per item: a systematic failure (wrong
+        // URL, credentials) is one operator-visible line, and every affected
+        // item keeps the page URL — the price data still publishes.
+        warn(
+          `item evidence: ${failures}/${attempted} card crop upload(s) failed on ` +
+            `${pageUrl.length > 0 ? pageUrl : '(items without a page)'} — those items keep ` +
+            `the page URL (first failure: ${firstFailure})`
+        )
+      }
+      // Issue #31, the structural half: return the items WITHOUT the bytes.
+      // These returned items are what the plugin appends to the run's list, so
+      // no crop outlives its page — the peak resident set is one page's crops,
+      // and the only evidence that flows on is the object URL.
+      return items.map((item, index) => ({
+        ...item,
+        evidence: null,
+        evidenceUrl: urls[index] ?? null,
+      }))
+    })
 }
 
 /**
@@ -1142,13 +1222,17 @@ function runCatalogFlow(input: {
   log: LogFn
   /** The store's warning channel (status.json + run report). */
   warn: (message: string) => void
-  clock: StageClock
 }): Effect.Effect<ImageProducts[], StoreRunError> {
-  const { store, items, options, scrapedAt, entry, log, warn, clock } = input
-  // Compact scrape date — the R2 key's age segment for item evidence, the
-  // same segment the brochure flow uses (issue #29).
-  const compactDate = scrapedAt.slice(0, 10).replace(/-/g, '')
+  const { store, items, options, scrapedAt, entry, log, warn } = input
   return Effect.gen(function* () {
+    // Issue #31 (thermos B1): the pipeline no longer sees crop bytes — the
+    // plugin settles them through FetchContext.uploadEvidence while the page is
+    // the only material resident. An item that still carries them here skipped
+    // that handoff; say so once, because nothing downstream can (the raw item
+    // drops the bytes and the payload reads only evidenceUrl).
+    const unsettled = unsettledEvidenceWarning(store.slug, items)
+    if (unsettled !== null) warn(unsettled)
+
     // Pages that yielded at least one item; a page URL is optional on
     // CatalogItem, and an item without one has no page to count. (The
     // hybrid flow overwrites this afterwards with its tweet-page count.)
@@ -1176,9 +1260,6 @@ function runCatalogFlow(input: {
     )
 
     const imageProducts: ImageProducts[] = []
-    // One breaker for the whole store run (issue #29): a systematic upload
-    // failure must not cost a retry ladder per item on every page.
-    const evidenceUploads: EvidenceUploadCircuit = { consecutiveFailures: 0, disabled: false }
     for (const [pageUrl, pageItems] of byPage) {
       // A catalog item without a source page carries no deep-link rather
       // than an empty URL — the same value is the page's sourceUrl (#380).
@@ -1187,24 +1268,12 @@ function runCatalogFlow(input: {
       // every item.
       const sourceUrl = pageUrl.length > 0 ? pageUrl : null
       const rawItems = pageItems.map(catalogItemToRaw)
-      // Issue #29: upload each item's cropped card ONCE, BEFORE the batch is
-      // staged, so the outbox line (and therefore a replay) only ever
-      // references an object that was actually PUT. The object name is
-      // deterministic (page + name), so a re-run re-PUTs the same object;
-      // a failure is a warning and that item keeps the page URL — evidence
-      // must never cost the price data.
-      const itemBrochureUrls = yield* uploadItemEvidence({
-        store,
-        pageUrl,
-        rawItems,
-        options,
-        compactDate,
-        entry,
-        log,
-        warn,
-        clock,
-        circuit: evidenceUploads,
-      })
+      // Issue #31: the page settled its crops while it was live, so the
+      // plugin already handed back ONLY object URLs (or null) — the bytes
+      // never reach this flow. Index-aligned with rawItems, so a dry-run line
+      // still carries no URL it never uploaded (thermos A3, PR #30) and a
+      // replay still reuses exactly what was PUT.
+      const itemBrochureUrls = pageItems.map((item) => item.evidenceUrl ?? null)
       const { products, itemBrochureUrls: keptUrls } = yield* appendValidatedBatch(
         options,
         store.slug,
@@ -1317,6 +1386,19 @@ function processHybridStore(
     // day, the next run retries (issue #375 transport rules).
     yield* saveXState({ ...xState, lastFetchDate: today }, xStateFile)
 
+    // Issue #31: the profile page settles its tweet-card crops through this
+    // uploader right after its price items are known — the same per-page
+    // discipline as the catalog flow, one uploader (and breaker) per store
+    // run.
+    const uploadEvidence = createItemEvidenceUploader({
+      store,
+      compactDate,
+      options,
+      entry,
+      log,
+      warn: warnChannel.warn,
+      clock,
+    })
     clock.start('fetch')
     const result = yield* plugin
       .listHybrid({
@@ -1324,6 +1406,7 @@ function processHybridStore(
         fetchRendered: (url, opts) => fetcher.fetchRendered(url, opts),
         // Issue #29: the same one-profile page also crops each tweet card.
         captureCards: captureCapability(fetcher),
+        uploadEvidence,
         fetchDocument: (url) => fetcher.fetchDocument(url),
         renderPdf: options.renderPdf ?? renderPdfPages,
         warn: warnChannel.warn,
@@ -1416,7 +1499,6 @@ function processHybridStore(
       entry,
       log,
       warn: warnChannel.warn,
-      clock,
     })
     const brochureBatches = yield* runBrochureFlow({
       store,
