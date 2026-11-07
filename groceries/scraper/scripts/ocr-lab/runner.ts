@@ -7,8 +7,9 @@
 // live model call, an API key or a 40-second wait.
 //
 // Policy (manual action I's first live run hit provider flakiness):
-//   - retry ONLY the transient provider classes — 503 UNAVAILABLE/high demand,
-//     429 rate limits, the abort/timeout class and connection resets;
+//   - retry ONLY the transient provider classes — 503 UNAVAILABLE/high demand
+//     (and the other retryable 5xx: 500/502/504), 429 rate limits, the
+//     abort/timeout class and connection resets;
 //   - never retry an auth error (a dead key never recovers inside a run) or a
 //     deterministic 400 (a bad prompt/schema request), nor a hard quota;
 //   - ONE retry by default with a short 2 s + jitter backoff;
@@ -595,6 +596,15 @@ export interface LastRunInfo {
   resume: ResumeCounts | null
   sent: number
   retries: number
+  /**
+   * Set when the invocation stopped before covering the matrix because the
+   * account cannot continue (hard quota or a dead key). Persisted so the run
+   * directory can say WHY cells are missing long after the stderr line is
+   * gone; absent on older runs and on runs that simply finished.
+   */
+  stoppedByKind?: 'quota' | 'auth' | null
+  /** Cells this invocation left unsent (a stop or the --max-calls cap). */
+  notAttempted?: number
 }
 
 /** Recover the matrix-shaping flags of an earlier run so resume is reproducible. */

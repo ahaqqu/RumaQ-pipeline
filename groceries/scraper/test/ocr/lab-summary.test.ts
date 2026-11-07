@@ -180,6 +180,24 @@ describe('renderRunSummary — provider vs content', () => {
     )
   })
 
+  it('states why a run stopped early instead of a bare gap count', () => {
+    const stopped = summary({
+      totalCalls: 8,
+      lastRun: {
+        at: '2026-11-07T06:00:00.000Z',
+        only: [],
+        resume: null,
+        sent: 4,
+        retries: 0,
+        stoppedByKind: 'quota',
+        notAttempted: 2,
+      },
+    })
+    expect(stopped).toContain('- stopped early: hard provider quota exhausted')
+    expect(stopped).toContain('2 cell(s) left unsent as gaps')
+    expect(stopped).toContain('rerun with `--resume` after the quota window resets')
+  })
+
   it('reports what the last resume/only invocation did', () => {
     const resumed = summary({
       lastRun: {

@@ -92,11 +92,12 @@ timeout. Provider flakiness is transport, not a prompt result, so the lab
 recovers it instead of losing the matrix:
 
 - **One retry by default** (`--retries 1`) after a 2 s + jitter backoff
-  (`--retry-backoff-ms`). Retried classes: `503 UNAVAILABLE`/high demand,
-  `429` rate limit, abort/timeout, and connection resets. **Never retried**:
-  an invalid API key/auth error (a dead key cannot recover mid-run), hard
-  daily/billing quota, and a deterministic `400` (a bad prompt/schema
-  request). `--retries 0` disables the ladder.
+  (`--retry-backoff-ms`). Retried classes: `503 UNAVAILABLE`/high demand and
+  the other retryable `5xx` (`500`/`502`/`504`), `429` rate limit,
+  abort/timeout, and connection resets. **Never retried**: an invalid API
+  key/auth error (a dead key cannot recover mid-run), hard daily/billing
+  quota, and a deterministic `400` (a bad prompt/schema request).
+  `--retries 0` disables the ladder.
 - **`--timeout-ms`** (default `180000` = 180 s) is a **per-attempt** abort
   timeout; each retry gets a fresh one. The default was raised from 120 s
   because successful pages in the live run took 40–95 s and the 120 s ceiling
@@ -106,8 +107,10 @@ recovers it instead of losing the matrix:
   invalid key are account-wide and non-retryable — every later send would fail
   the same way. The lab records the failure, stops before spending the rest of
   the matrix, and leaves the remaining cells as gaps for `--resume` once the
-  quota window resets or the key is fixed. A cell-specific 400 does not stop
-  the run: the next page may still be fine.
+  quota window resets or the key is fixed. The run then exits `1` and
+  `summary.md` records `stopped early: …` with the number of cells left, so the
+  reason outlives the terminal. A cell-specific 400 does not stop the run: the
+  next page may still be fine.
 - **Every send, retry included, counts against `--max-calls`.** The pre-run
   print states the planned cells and the worst case:
   `calls to send: 16 cell(s) → worst case 32 send(s)`. If the worst case
@@ -115,6 +118,13 @@ recovers it instead of losing the matrix:
   consume the budget and later cells stay unattempted. Pass a cap ≥ the worst
   case for full retry cover, and rerun with `--resume` to fill anything the
   cap cut off.
+
+  On a `--resume` the cap meters **sends only**: the matrix is reproduced from
+  `matrix.json`, so a cap below the pending cell count is allowed and simply
+  stops that invocation early (every unsent cell stays a gap). A cap below the
+  planned matrix is therefore not a trim on a resume — e.g. `--max-calls 20`
+  spends one free-tier day and leaves the rest for the next run.
+
 - **`--resume`** (alias `--skip-existing`) reads the run's `calls.jsonl` and
   skips cells that already **succeeded** (work already paid for). Every
   recorded **failure is re-attempted**: a transient one is the gap a resume
@@ -126,7 +136,8 @@ recovers it instead of losing the matrix:
   will be sent, so nothing is spent blind. A bare `--resume` targets the
   newest run under `.ocr-lab/` (by `calls.jsonl` mtime) and takes its plan,
   model, candidate prompt and matrix shape from `plan.json`/`matrix.json`;
-  the original `--max-calls` is inherited unless you pass one. Use
+  the original `--max-calls` is inherited unless you pass one (pass a smaller
+  one to bound one invocation's spend — see the cap rule above). Use
   `--resume <dir>` (or `--out <dir>` with `--resume`) for a specific run. A
   resumed matrix must use the same model and candidate prompt text — the lab
   refuses a mismatch rather than mixing two runs. A fresh `run` pointed at a

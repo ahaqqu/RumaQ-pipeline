@@ -5,7 +5,7 @@
 // CLI entrypoint, so importing it would execute it).
 
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
@@ -22,11 +22,13 @@ afterAll(() => {
 })
 
 /** A run directory with one success, one recorded 503 and one never-attempted cell. */
-function fixture(): { runDir: string; pagesDir: string } {
-  const root = mkdtempSync(path.join(tmpdir(), 'ocr-lab-cli-'))
-  fixtureRoots.push(root)
+function fixture(
+  options: { root?: string; name?: string; matrix?: Record<string, unknown> } = {}
+): { runDir: string; pagesDir: string } {
+  const root = options.root ?? mkdtempSync(path.join(tmpdir(), 'ocr-lab-cli-'))
+  if (!options.root) fixtureRoots.push(root)
   const pagesDir = path.join(root, 'pages')
-  const runDir = path.join(root, 'run')
+  const runDir = path.join(root, options.name ?? 'run')
   mkdirSync(runDir, { recursive: true })
   const pages = [
     { store: 'hypermart', period: '20261106', filename: 'JAWA-01.jpg' },
@@ -92,6 +94,7 @@ function fixture(): { runDir: string; pagesDir: string } {
         pinnedPages: 0,
         dropped: [],
         variants: [{ id: 'current-r1', prompt: 'current', config: 'default', pages: 3 }],
+        ...options.matrix,
       },
       null,
       2
@@ -104,11 +107,14 @@ function fixture(): { runDir: string; pagesDir: string } {
   return { runDir, pagesDir }
 }
 
-function runCli(args: string[]): { status: number | null; stdout: string; stderr: string } {
+function runCli(
+  args: string[],
+  cwd = path.dirname(MAIN)
+): { status: number | null; stdout: string; stderr: string } {
   const env = { ...process.env }
   delete env.GEMINI_API_KEY
   const result = spawnSync('bun', ['--no-env-file', MAIN, ...args], {
-    cwd: path.dirname(MAIN),
+    cwd,
     encoding: 'utf8',
     env,
   })
@@ -152,5 +158,51 @@ describe.skipIf(!BUN_AVAILABLE)('ocr-lab CLI resume (dry run)', () => {
     const result = runCli(['run', '--out', runDir, '--plan', path.join(runDir, 'plan.json')])
     expect(result.status).toBe(1)
     expect(result.stderr).toContain('already has 2 recorded call(s); pass --resume')
+  })
+
+  it('refuses a resume with a different model', () => {
+    const { runDir } = fixture()
+    const result = runCli([
+      'run',
+      '--resume',
+      '--out',
+      runDir,
+      '--model',
+      'gemini-9-other',
+      '--dry-run',
+    ])
+    expect(result.status).toBe(1)
+    expect(result.stderr).toContain("differs from the run's model")
+  })
+
+  it('refuses a resume whose candidate prompt text changed since the run started', () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'ocr-lab-candidate-'))
+    fixtureRoots.push(root)
+    const candidatePath = path.join(root, 'candidate.md')
+    writeFileSync(candidatePath, '# candidate prompt v2\n')
+    const { runDir } = fixture({
+      root,
+      // Same path, but the recorded hash is from an older revision of the file.
+      matrix: { candidate: candidatePath, candidateHash: 'sha256:stale' },
+    })
+    const result = runCli(['run', '--resume', '--out', runDir, '--dry-run'])
+    expect(result.status).toBe(1)
+    expect(result.stderr).toContain('candidate prompt file changed since the run started')
+  })
+
+  it('bare --resume targets the newest run under .ocr-lab/', () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'ocr-lab-newest-'))
+    fixtureRoots.push(root)
+    const older = fixture({ root, name: '.ocr-lab/run-20260101-000000' })
+    const newer = fixture({ root, name: '.ocr-lab/run-20260202-000000' })
+    // Deterministic mtimes: calls.jsonl age is what "newest" means.
+    const old = new Date('2026-01-01T00:00:00.000Z')
+    const recent = new Date('2026-02-02T00:00:00.000Z')
+    utimesSync(path.join(older.runDir, 'calls.jsonl'), old, old)
+    utimesSync(path.join(newer.runDir, 'calls.jsonl'), recent, recent)
+    const result = runCli(['run', '--resume', '--dry-run'], root)
+    expect(result.status).toBe(0)
+    expect(result.stdout).toContain('resume: .ocr-lab/run-20260202-000000')
+    expect(result.stdout).toContain('resume: 1 succeeded skipped')
   })
 })

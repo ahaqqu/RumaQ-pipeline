@@ -292,6 +292,26 @@ describe('executeCells', () => {
     expect(sentTo).toEqual([first.id, first.id])
   })
 
+  it('never spends a retry past --max-calls', async () => {
+    // The failed primary attempt already spends the whole one-send cap, so the
+    // retry guard must not borrow a send the cap never granted.
+    let attempts = 0
+    const { sleeps, promise } = run(
+      async () => {
+        attempts += 1
+        throw unavailableError()
+      },
+      { maxCalls: 1, retries: 1 }
+    )
+    const result = await promise
+    expect(attempts).toBe(1)
+    expect(result.sent).toBe(1)
+    expect(result.retries).toBe(0)
+    expect(sleeps).toEqual([])
+    expect(result.outcomes[0]!.record.attempts).toBe(1)
+    expect(result.outcomes[0]!.record.errorClass).toBe('unavailable')
+  })
+
   it('stops the whole run on hard quota instead of spending one 429 per cell', async () => {
     const first = cell('current-r1', page('hypermart', 'JAWA-10.jpg'))
     const second = cell('current-r1', page('hypermart', 'JAWA-11.jpg'))
@@ -362,7 +382,7 @@ describe('resume state', () => {
   ]
   const cells = pages.map((ref) => cell('current-r1', ref))
 
-  it('skips successes and deterministic failures, re-attempts transient ones', () => {
+  it('skips successes and re-attempts every recorded failure (transient and deterministic)', () => {
     const records = [
       record({ cell: cells[0]!, ok: true }),
       // Failed transiently, then succeeded on a later resume: succeeded.

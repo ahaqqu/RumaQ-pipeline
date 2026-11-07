@@ -750,10 +750,18 @@ async function cmdRun(args: Args): Promise<void> {
     settings = resolveMatrixSettings(args)
   }
 
+  // --max-calls meters SENDS. A resume must reproduce the run's recorded cell
+  // set, so the cap may not reshape the matrix: planning against a smaller cap
+  // used to either refuse outright ("cannot cover 2 repeat(s) of 20 page(s)",
+  // which forbids the free tier's 20-request day) or silently drop pending
+  // gaps (pinned 10 → 6). Plan against the recorded run size instead and let
+  // the executor's hard stop meter what this invocation actually spends.
+  const planBudget =
+    resume && priorMatrix ? Math.max(maxCalls, priorMatrix.totalCalls ?? maxCalls) : maxCalls
   const matrix = planMatrix({
     pages: selectedPlan.pages,
     repeats: settings.repeats,
-    maxCalls,
+    maxCalls: planBudget,
     pinnedPages: settings.pinnedPages,
     candidatePages: settings.candidatePages,
     candidateAvailable: Boolean(candidateFile),
@@ -761,7 +769,7 @@ async function cmdRun(args: Args): Promise<void> {
   })
   // The matrix is the planning guard; this is the defensive hard stop that
   // keeps a future matrix bug from spending one call past the operator's cap.
-  assertWithinCallBudget(matrix.totalCalls, maxCalls)
+  assertWithinCallBudget(matrix.totalCalls, planBudget)
 
   const calls = buildCalls(args, matrix.variants, candidateFile, model)
   const payloads = new Map(calls.map((call) => [call.cell.id, call]))
@@ -832,10 +840,15 @@ async function cmdRun(args: Args): Promise<void> {
     )
   }
   if (worstCaseSends > maxCalls) {
+    const notEvenAttempted = Math.max(0, pending.length - maxCalls)
     console.error(
       `WARNING: worst case ${worstCaseSends} send(s) exceeds --max-calls ${maxCalls}. ` +
-        'The cap is a hard stop, so retries consume the budget and later cells will not be ' +
-        `attempted. Pass --max-calls ${worstCaseSends} or more to keep full retry coverage.`
+        'The cap is a hard stop on sends, so retries consume the budget' +
+        (notEvenAttempted > 0
+          ? ` and at least ${notEvenAttempted} of the ${pending.length} pending cell(s) will ` +
+            'not be attempted at all.'
+          : ' and later cells will not be attempted.') +
+        ` Pass --max-calls ${worstCaseSends} or more to keep full retry coverage.`
     )
   }
 
@@ -944,7 +957,8 @@ async function cmdRun(args: Args): Promise<void> {
         : 'authentication failed (check GEMINI_API_KEY)'
     console.error(
       `STOPPED: ${why} — ${result.notAttempted.length} remaining cell(s) were not attempted. ` +
-        'Rerun with --resume after the quota window resets / the key is fixed; successful cells are kept.'
+        'Rerun with --resume after the quota window resets / the key is fixed; successful cells are kept. ' +
+        'The stop is recorded in summary.md and this run exits 1.'
     )
   } else if (result.notAttempted.length > 0) {
     console.error(
@@ -959,6 +973,10 @@ async function cmdRun(args: Args): Promise<void> {
     resume: resume ? resumeCounts : null,
     sent: result.sent,
     retries: result.retries,
+    // Persist the account-side stop (and the cells it left) so `score` can
+    // still explain a gap after the stderr line is long gone.
+    stoppedByKind: result.stoppedByKind,
+    notAttempted: result.notAttempted.length,
   }
   writeJson(matrixFile, { ...baseMatrix, lastRun })
 
@@ -977,6 +995,10 @@ async function cmdRun(args: Args): Promise<void> {
     `model calls across the run: ${loaded.effective.sent} ` +
       `(cells: ${loaded.effective.records.length})`
   )
+  // A quota/auth stop means the matrix was NOT covered: the run must not look
+  // successful to a wrapper or CI. Every unsent cell stays resumable, so this
+  // is "rerun later", not a crash.
+  if (result.stoppedByKind) process.exitCode = 1
 }
 
 // ---------------------------------------------------------------------------
@@ -1076,11 +1098,14 @@ function usage(): string {
 
 Retries and resume
   A transient provider failure gets one retry by default with a 2 s + jitter
-  backoff: 503 UNAVAILABLE / high demand, 429 rate limit, abort/timeout, and
-  connection resets. Auth errors, hard quota and deterministic 400s fail
-  immediately. Every send, retries included, counts against --max-calls, so
-  the worst case printed before a run is cells x (1 + --retries); the cap is
-  a hard stop and can truncate the matrix, so raise it for full retry cover.
+  backoff: 503 UNAVAILABLE / high demand (also 500/502/504), 429 rate limit,
+  abort/timeout, and connection resets. Auth errors, hard quota and
+  deterministic 400s fail immediately. Every send, retries included, counts
+  against --max-calls, so the worst case printed before a run is
+  cells x (1 + --retries); the cap is a hard stop and can truncate the
+  matrix, so raise it for full retry cover.
+  On a resume the cap bounds sends only: the matrix is reproduced from
+  matrix.json, so a smaller cap just stops that invocation early.
 
   --resume (or --skip-existing) reads the run's calls.jsonl and skips cells
   that already succeeded (work already paid for). Every recorded FAILURE is

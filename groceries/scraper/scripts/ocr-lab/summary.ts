@@ -149,6 +149,18 @@ export function renderRunSummary(input: RunSummaryInput): string {
       ? `- not attempted: ${notAttempted} cell(s) — no recorded call (rerun with \`--resume\` to fill)`
       : '- not attempted: 0 cell(s)'
   )
+  if (lastRun?.stoppedByKind) {
+    // A gap count alone reads like a bug or a cap; name the account-side stop
+    // that caused it so the operator knows to wait or fix the key.
+    const why =
+      lastRun.stoppedByKind === 'quota'
+        ? 'hard provider quota exhausted'
+        : 'authentication failed (check the key)'
+    lines.push(
+      `- stopped early: ${why} — ${lastRun.notAttempted ?? notAttempted} cell(s) left unsent as ` +
+        'gaps; rerun with `--resume` after the quota window resets / the key is fixed'
+    )
+  }
   if (missingRaw > 0) {
     lines.push(`- missing raw text: ${missingRaw} successful response(s) could not be re-read`)
   }
