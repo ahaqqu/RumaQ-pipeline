@@ -343,3 +343,67 @@ describe('reviewItemPairSchema evidence fields (issue #380)', () => {
     expect(samplePair({ itemEvidence: 'nope' }).success).toBe(false)
   })
 })
+
+// Issue #463: the additive run-report receipt fields — top-level indexVersion
+// and the bounded products summary of the v2 receipt, plus the per-store
+// provisionalMatches count. Same no-drift proof as above: these parse against
+// the vendored strict schema, so a contract that lost a field fails here.
+describe('runReportSchema receipt fields (issue #463)', () => {
+  it('accepts a v2 report with indexVersion, the products summary and per-store provisional counts', () => {
+    const report = {
+      ...sampleReport({ superindo: { ...sampleStore(), provisionalMatches: 3 } }),
+      indexVersion: 42,
+      products: { created: 5, existing: 7 },
+    }
+    expect(safeParse(runReportSchema, report).success).toBe(true)
+    const parsed = parse(runReportSchema, report)
+    expect(parsed.indexVersion).toBe(42)
+    expect(parsed.products).toEqual({ created: 5, existing: 7 })
+    expect(parsed.perStore['superindo']!.provisionalMatches).toBe(3)
+  })
+
+  it('accepts a legacy report without them — additive, so schemaVersion stays 1', () => {
+    const report = sampleReport({ superindo: sampleStore() })
+    expect(safeParse(runReportSchema, report).success).toBe(true)
+    const parsed = parse(runReportSchema, report)
+    expect(parsed).not.toHaveProperty('indexVersion')
+    expect(parsed).not.toHaveProperty('products')
+    expect(parsed.perStore['superindo']).not.toHaveProperty('provisionalMatches')
+  })
+
+  it('accepts explicit nulls — nullish like every additive field', () => {
+    expect(
+      safeParse(runReportSchema, {
+        ...sampleReport({ superindo: sampleStore() }),
+        indexVersion: null,
+        products: null,
+      }).success
+    ).toBe(true)
+    expect(
+      safeParse(runReportSchema, {
+        ...sampleReport({ superindo: { ...sampleStore(), provisionalMatches: null } }),
+      }).success
+    ).toBe(true)
+  })
+
+  it('rejects negative or fractional counts', () => {
+    expect(
+      safeParse(runReportSchema, {
+        ...sampleReport({ superindo: sampleStore() }),
+        indexVersion: -1,
+      }).success
+    ).toBe(false)
+    expect(
+      safeParse(runReportSchema, {
+        ...sampleReport({ superindo: sampleStore() }),
+        products: { created: -1, existing: 0 },
+      }).success
+    ).toBe(false)
+    expect(
+      safeParse(
+        runReportSchema,
+        sampleReport({ superindo: { ...sampleStore(), provisionalMatches: 1.5 } })
+      ).success
+    ).toBe(false)
+  })
+})

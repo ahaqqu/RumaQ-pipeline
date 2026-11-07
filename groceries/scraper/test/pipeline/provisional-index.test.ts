@@ -1,8 +1,9 @@
 // Pipeline-level provisional visibility (§6.2): a match resolving to a
 // provisional canonical-index product must be visible — on the match outcome
 // counters, status.json, and the run report — not silently published as if
-// canonical. Also pins where the v2 receipt's identity map / indexVersion land
-// (status.json) and why the strict run-report schema cannot carry them yet.
+// canonical. Also pins the issue #463 split: the report carries the bounded
+// receipt outcome (per-store provisional count, canonical indexVersion,
+// {created, existing} summary) while the identity map stays in status.json.
 
 import { mkdtemp, readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -15,6 +16,7 @@ import type { CanonicalIndex, CanonicalProduct } from '@rumaq/contract'
 import { runPipeline } from '../../src/pipeline.js'
 import { makeProductKey } from '../../src/publish/payload.js'
 import type { GeminiClient } from '../../src/ocr/gemini.js'
+import { fakeBrowserLauncher } from '../helpers.js'
 import {
   canonicalIndexFixture,
   makeReportCapture,
@@ -152,6 +154,11 @@ async function runWithIndex(
   const capture = makeReportCapture({
     canonicalIndex: index,
     receipt: {
+      // Issue #463 (thermos A1): deliberately NOT the snapshot's 42. The
+      // backend bumps the index version when ingest creates product keys, so
+      // the receipt's version is the published-at one — the report must carry
+      // THIS number, never the read-side canonicalIndex it matched against.
+      indexVersion: 43,
       products: [
         { productKey: PROVISIONAL_KEY, productId: PROVISIONAL_ID, status: 'created' },
         { productKey: ZING_KEY, productId: ZING_ID, status: 'created' },
@@ -162,35 +169,51 @@ async function runWithIndex(
   const ocrClient: GeminiClient = {
     models: { generateContent: async () => ({ text: JSON.stringify(items) }) },
   }
-  const status = await Effect.runPromise(
-    runPipeline({
-      embedClient: stubEmbedClient,
-      verifyClient: stubVerifyClient,
-      stateDir,
-      stores: ['indomaret'],
-      dryRun: options.dryRun ?? false,
-      fetch: async (url) => {
-        if (url === HUB_URL) return new Response(hubHtml, { status: 200 })
-        if (url === PDF_URL) {
-          return new Response(pdfBytes, {
-            status: 200,
-            headers: { 'content-type': 'application/pdf' },
-          })
-        }
-        if (url.includes('indomaret.co.id')) return new Response(detailHtml, { status: 200 })
-        return new Response('<html><body></body></html>', { status: 200 })
-      },
-      renderPdf: () => fakeRender(),
-      ocrClient,
-      publishFetch: capture.publishFetch,
-      ingestUrl: 'https://api.example.com/api/internal/ingest/prices',
-      ingestSecret: 's3cret',
-      sleep: noSleep,
-      now: () => new Date('2026-11-01T23:00:05Z'),
-      log: () => {},
-    })
+  // Issue #463 (thermos A3): a SECOND store in the same run pins the per-store
+  // provenance of the report's provisional count — only the store that really
+  // hit a provisional product may carry a count, never the run total. Lotte
+  // rides the needs-proxy skip (an Incapsula interstitial with no proxy
+  // configured), so it stays green and contributes no items.
+  const challengedLotte = fakeBrowserLauncher(
+    '<html><script src="/_Incapsula_Resource?SWHDLEDF"></script></html>'
   )
-  return { status, capture, stateDir }
+  const previousLotteProxy = process.env.LOTTE_PROXY_URL
+  delete process.env.LOTTE_PROXY_URL
+  try {
+    const status = await Effect.runPromise(
+      runPipeline({
+        embedClient: stubEmbedClient,
+        verifyClient: stubVerifyClient,
+        stateDir,
+        launcher: challengedLotte.launcher,
+        stores: ['indomaret', 'lotte-mart'],
+        dryRun: options.dryRun ?? false,
+        fetch: async (url) => {
+          if (url === HUB_URL) return new Response(hubHtml, { status: 200 })
+          if (url === PDF_URL) {
+            return new Response(pdfBytes, {
+              status: 200,
+              headers: { 'content-type': 'application/pdf' },
+            })
+          }
+          if (url.includes('indomaret.co.id')) return new Response(detailHtml, { status: 200 })
+          return new Response('<html><body></body></html>', { status: 200 })
+        },
+        renderPdf: () => fakeRender(),
+        ocrClient,
+        publishFetch: capture.publishFetch,
+        ingestUrl: 'https://api.example.com/api/internal/ingest/prices',
+        ingestSecret: 's3cret',
+        sleep: noSleep,
+        now: () => new Date('2026-11-01T23:00:05Z'),
+        log: () => {},
+      })
+    )
+    return { status, capture, stateDir }
+  } finally {
+    if (previousLotteProxy !== undefined) process.env.LOTTE_PROXY_URL = previousLotteProxy
+    else delete process.env.LOTTE_PROXY_URL
+  }
 }
 
 describe('provisional canonical-index matches are visible (§6.2)', () => {
@@ -223,8 +246,10 @@ describe('provisional canonical-index matches are visible (§6.2)', () => {
     const zing = payload.items.find((entry) => entry.rawName === 'Zing Zang Anyer')!
     expect(zing.productKey).not.toBe(PROVISIONAL_KEY)
 
-    // The v2 receipt's identity map + indexVersion live in the run state.
-    expect(status.publish).toMatchObject({ mode: 'published', indexVersion: 42 })
+    // The v2 receipt's identity map + indexVersion live in the run state, and
+    // the receipt's version is the published-at one (43) — the read side
+    // matched against snapshot 42, so the two are distinguishable.
+    expect(status.publish).toMatchObject({ mode: 'published', indexVersion: 43 })
     expect(status.publish!.products).toHaveLength(2)
     expect(status.publish!.products).toContainEqual({
       productKey: PROVISIONAL_KEY,
@@ -232,21 +257,37 @@ describe('provisional canonical-index matches are visible (§6.2)', () => {
       status: 'created',
     })
 
-    // The admin report carries the provisional count as a per-store warning
-    // (its strict schema has no per-match provisional field yet) …
+    // Issue #463: the admin report carries the provisional count as its own
+    // per-store field, plus the human sentence naming why it matters …
     const report = capture.reported[0]!
+    expect(report.perStore['indomaret']!.provisionalMatches).toBe(1)
+    // … only for the store that really hit one: lotte-mart rode the same run
+    // without a provisional product, so its entry omits the field entirely
+    // (per-store provenance, never the run total and never a fabricated 0).
+    expect(report.perStore['lotte-mart']).not.toHaveProperty('provisionalMatches')
     expect(report.perStore['indomaret']!.warnings).toEqual(
       expect.arrayContaining([expect.stringContaining('1 provisional canonical-index match(es)')])
     )
-    // … while the status-only fields never leak into the strict report.
-    expect(report.perStore['indomaret']).not.toHaveProperty('provisionalMatches')
+    // … and the receipt's bounded outcome rides the report's top-level fields:
+    // the published-at canonical index version, and the created/existing split
+    // of the SAME receipt products (counts only — created + existing IS the
+    // map's size).
+    expect(report.indexVersion).toBe(43)
+    expect(report.indexVersion).not.toBe(status.canonicalIndex!.indexVersion)
+    expect(report.products).toEqual({ created: 2, existing: 0 })
+    expect(report.products!.created + report.products!.existing).toBe(
+      status.publish!.products!.length
+    )
+    // The identity map and the publish block's shape stay where they were.
     expect(report.publish).not.toHaveProperty('products')
     expect(report.publish).not.toHaveProperty('indexVersion')
+    expect(report.publish).toMatchObject({ mode: 'published', accepted: 2, skipped: 0 })
     for (const pair of report.match?.reviewItemPairs ?? []) {
       expect(pair).not.toHaveProperty('provisional')
     }
 
-    // status.json keeps the same evidence after the run.
+    // status.json keeps the same evidence after the run — including the full
+    // identity map, which never rides the report.
     const statusFile = JSON.parse(await readFile(path.join(stateDir, 'status.json'), 'utf8'))
     expect(statusFile.stores['indomaret'].provisionalMatches).toBe(1)
     expect(statusFile.publish.products).toHaveLength(2)

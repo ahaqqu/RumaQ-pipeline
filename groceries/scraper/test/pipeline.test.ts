@@ -20,7 +20,8 @@ import type { GeminiClient } from '../src/ocr/gemini.js'
 import type { EmbeddingClient } from '../src/match/embedding.js'
 import { md5Hash } from '../src/fetch/state.js'
 import { BROCHURE_UPLOAD_MAX_BYTES } from '../src/util/pdf.js'
-import type { IngestPayloadV2, RunReport } from '@rumaq/contract'
+import { runReportSchema, type IngestPayloadV2, type RunReport } from '@rumaq/contract'
+import { parse } from 'valibot'
 import {
   canonicalIndexFixture,
   emptyLotte,
@@ -838,6 +839,20 @@ describe('runPipeline', () => {
     expect(reported[0]!.stage).toBe('publish')
     expect(reported[0]!.error).toContain('HTTP 500')
     expect(reported[0]!.perStore['superindo']!.error).toContain('HTTP 500')
+    // Issue #463 backward compatibility: the publish never produced a receipt
+    // (the ingest POST 500'd), so the report OMITS the receipt fields — never
+    // null/zero placeholders — and the per-store provisional count is absent
+    // too (this store matched nothing).
+    const rawReport = reported[0]!
+    expect(rawReport.publish).toBeNull()
+    expect(rawReport).not.toHaveProperty('indexVersion')
+    expect(rawReport).not.toHaveProperty('products')
+    expect(rawReport.perStore['superindo']).not.toHaveProperty('provisionalMatches')
+    // The legacy-shaped report is still valid for the strict schema the
+    // Worker enforces, and parsing does not manufacture the fields.
+    const parsed = parse(runReportSchema, rawReport)
+    expect(parsed).not.toHaveProperty('indexVersion')
+    expect(parsed).not.toHaveProperty('products')
   })
 
   it('reports a needs-proxy skip as a successful run with the store marker (§7.1)', async () => {

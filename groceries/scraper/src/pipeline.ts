@@ -84,7 +84,7 @@ import {
 } from './publish/payload.js'
 import { loadCanonicalIndex, type CanonicalIndexError } from './publish/canonical-index.js'
 import { loadOutbox, retireOutbox, type OutboxIo } from './publish/outbox.js'
-import { postRunReport } from './publish/runs.js'
+import { postRunReport, receiptReportFields } from './publish/runs.js'
 import {
   brochureObjectUrl,
   itemEvidenceFilename,
@@ -198,10 +198,11 @@ export interface PipelineStatus {
     /**
      * Contract v2 §5: the merged receipt's product map (`productKey` →
      * backend `productId`) and the backend's canonical-index version after
-     * the write. Status.json only — the strict run-report schema's publish
-     * block carries no such fields (adding them needs a RumaQ-first contract
-     * change), so the admin report cannot show them yet; the local run state
-     * keeps them so an operator/script can.
+     * the write. The map is status.json-only; the report carries the
+     * canonical version as its top-level `indexVersion` and the bounded
+     * `{created, existing}` split of this map as its top-level `products`
+     * (issue #463) — never the identities. Undefined on a dry-run (no
+     * receipt), and then the report omits both fields.
      */
     products?: IngestReceiptProduct[]
     indexVersion?: number
@@ -288,9 +289,10 @@ export interface PipelineStatus {
       taxonomy?: RunTaxonomy
       /**
        * §6.2: this store's items whose match resolved to a provisional
-       * canonical-index product. Status.json only — reportRun strips the
-       * count and surfaces it as a warning (the strict report schema carries
-       * no per-match provisional field yet).
+       * canonical-index product. Rides status.json AND the run report as the
+       * store's additive `provisionalMatches` count (issue #463); reportRun
+       * additionally appends a human warning naming the count. Unset when the
+       * store had none, so the report omits the field rather than sending 0.
        */
       provisionalMatches?: number
       /**
@@ -1792,9 +1794,9 @@ export function runPipeline(
         // The cache is only mutated on embedding success; a failed sweep
         // persists whatever earlier runs accrued.
         yield* saveEmbeddingCache(matched.cache, embeddingsFile)
-        // §6.2 provisional visibility: count per store for status.json (the
-        // report surfaces it as a warning — its strict schema cannot carry a
-        // per-match flag yet).
+        // §6.2 provisional visibility: count per store for status.json AND the
+        // report's additive `provisionalMatches` field (issue #463, next to the
+        // human warning).
         const provisionalByStore = new Map<string, number>()
         matchInput.forEach((input, i) => {
           const outcome = matched.outcomes[i]!
@@ -2054,7 +2056,8 @@ export function runPipeline(
     const reviewPairs = status.reviewItems ?? []
     // The strict review-pair schema has no `provisional` field yet (a
     // RumaQ-first contract change owns that); the flag stays in status.json
-    // and the per-store provisional warning is the report's visible surface.
+    // and the per-store provisionalMatches count (issue #463) is the report's
+    // visible surface.
     const reviewItemPairs = reviewPairs
       .slice(0, REVIEW_ITEM_PAIRS_CAP)
       .map(({ provisional: _provisional, ...pair }) => pair)
@@ -2063,18 +2066,29 @@ export function runPipeline(
     // them here so whichever side deploys second stays compatible.
     const perStore = Object.fromEntries(
       Object.entries(status.stores).map(
-        ([slug, { brochuresUploaded: _brochuresUploaded, provisionalMatches, ...store }]) => {
-          // §6.2: provisional matches are visible data. The strict report
-          // schema has no per-match provisional field, so the run report
-          // carries the count as a per-store warning instead of going silent.
-          if (provisionalMatches !== undefined && provisionalMatches > 0) {
-            store.warnings = [
-              ...(store.warnings ?? []),
+        ([slug, { brochuresUploaded: _brochuresUploaded, provisionalMatches, ...store }]): [
+          string,
+          RunReport['perStore'][string],
+        ] => {
+          // §6.2 / issue #463: the count rides the report's own per-store field
+          // (the contract carries it additively-nullish), next to the human
+          // sentence naming WHY it matters — older monitors already render
+          // that line, so dropping it would lose surface. A store with no
+          // provisional hit has no count in status.json either, so the field
+          // is OMITTED rather than fabricated as 0, and a legacy report keeps
+          // validating. `store` is already a fresh rest-copy here, so the
+          // warning array lands on the copy — never on status.json (§357's
+          // rule, same reasoning).
+          if (provisionalMatches === undefined) return [slug, store]
+          const entry: RunReport['perStore'][string] = { ...store, provisionalMatches }
+          if (provisionalMatches > 0) {
+            entry.warnings = [
+              ...(entry.warnings ?? []),
               `${provisionalMatches} provisional canonical-index match(es) — ` +
                 'product(s) not yet canonical',
             ]
           }
-          return [slug, store]
+          return [slug, entry]
         }
       )
     ) as RunReport['perStore']
@@ -2122,9 +2136,8 @@ export function runPipeline(
           }
         : null,
       // The strict run-report publish block carries only mode/accepted/
-      // skipped/error. The v2 receipt identity map and indexVersion stay in
-      // status.json (adding them to the report needs a RumaQ-first contract
-      // change, same rule as every report shape here).
+      // skipped/error; the receipt's identity map and index version ride the
+      // additive top-level fields below (issue #463), not this block.
       publish: status.publish
         ? {
             mode: status.publish.mode,
@@ -2132,6 +2145,12 @@ export function runPipeline(
             skipped: status.publish.skipped,
           }
         : null,
+      // Issue #463: the v2 receipt's bounded outcome — which canonical index
+      // the run published at and the created/existing product split (counts
+      // only; the productKey → productId map stays in status.json). A
+      // v1/legacy run has no receipt, so the fields are omitted — never sent
+      // as null/zero — and the report still validates.
+      ...receiptReportFields(status.publish),
       timing: status.timing,
       error: error ?? null,
     }
