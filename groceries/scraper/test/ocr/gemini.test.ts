@@ -43,6 +43,40 @@ describe('getPrompt', () => {
     expect(prompt).toContain('"Rp 8.500" → 8500')
     expect(prompt).toContain('Extract EVERY product visible, including small items.')
   })
+
+  it('carries the priceText grounding field and its consistency rule (verdict §5.2)', () => {
+    const prompt = getPrompt('superindo')
+    expect(prompt).toContain('"priceText": "the printed Rupiah string exactly as printed')
+    expect(prompt).toContain(
+      '"price" MUST equal that string parsed as Indonesian rupiah (8.500 → 8500)'
+    )
+    // A self-inconsistent row is not published, not "reviewed later".
+    expect(prompt).toContain('If they disagree, the extraction is wrong: omit the item.')
+  })
+
+  it('carries the member/app-price rule (verdict §5.3)', () => {
+    const prompt = getPrompt('superindo')
+    expect(prompt).toContain('The shelf price is the NON-member price.')
+    expect(prompt).toContain('OVO')
+    expect(prompt).toContain('"harga member"')
+    // Both printed → shelf price wins; only a member price → no invented shelf.
+    expect(prompt).toContain('When a tile prints both a shelf price and a member/app price')
+    expect(prompt).toContain('do not invent a shelf price')
+  })
+
+  it('does NOT adopt the candidate prompt\'s priceQty or "package size only" unit rule', () => {
+    // The verdict rejected the candidate's priceQty as a verified wrong claim
+    // (Rp 27.900/pc stored as covering 2) and its unit wording as a confirmed
+    // regression (nine printed Pack/Pcs/Ekor units came back null). Both must
+    // stay out of the shipping prompt.
+    const prompt = getPrompt('superindo')
+    expect(prompt).not.toContain('priceQty')
+    expect(prompt).not.toContain('printed package size only')
+    // The existing unit wording is load-bearing and stays verbatim.
+    expect(prompt).toContain(
+      "\"unit\": \"size as shown (e.g. '85 g', '1.5 L', '6 x 45 ml'), else null\""
+    )
+  })
 })
 
 function stubClient(
@@ -343,6 +377,9 @@ describe('createOcr — deterministic generation config (issue #373 review item 
     // change. A format-only assertion would let a prompt edit ride a
     // parameter PR unnoticed, so the literal is pinned: changing PROMPT_BODY
     // must update this line, in a PR that names the lab run that cleared it.
-    expect(OCR_PROMPT_HASH).toBe('sha256:9e3d461558727eb8')
+    // Cleared by: OCR prompt lab verdict (docs/OCR-LAB-VERDICT.md, #46
+    // follow-up) — priceText grounding + member/app-price rules ported into
+    // the shipping prompt; candidate priceQty/unit wording deliberately not.
+    expect(OCR_PROMPT_HASH).toBe('sha256:c73bd42535ac33d8')
   })
 })

@@ -581,6 +581,8 @@ export interface RunMatrixFile {
   candidateHash?: string | null
   candidatePages?: number
   pinnedPages?: number
+  /** Pinned repeats planned by the run (>= 2 is what measures determinism). */
+  pinnedRepeats?: number
   dropped?: string[]
   variants: { id: string; prompt: string; config: string; pages: number }[]
   /** Retry/timeout policy of the latest invocation (absent on older runs). */
@@ -611,17 +613,29 @@ export interface LastRunInfo {
 export function matrixSettingsFrom(matrix: RunMatrixFile): {
   repeats: number
   pinnedPages: number
+  pinnedRepeats: number
   candidatePages: number
   candidateSchema: boolean
 } {
   let repeats = 0
+  let pinnedPages = 0
+  let pinnedRepeats = 0
   for (const variant of matrix.variants) {
     const match = /^current-r(\d+)$/.exec(variant.id)
     if (match) repeats = Math.max(repeats, Number.parseInt(match[1]!, 10))
+    // Pinned ids are `current-pinned` (one sample) or `current-pinned-r{n}`.
+    // The planned page count comes from the variants themselves, so a run
+    // whose pinned probe was budget-trimmed resumes at the trimmed size.
+    const pinned = /^current-pinned(?:-r(\d+))?$/.exec(variant.id)
+    if (pinned) {
+      pinnedRepeats = Math.max(pinnedRepeats, pinned[1] ? Number.parseInt(pinned[1], 10) : 1)
+      pinnedPages = Math.max(pinnedPages, variant.pages)
+    }
   }
   return {
     repeats: Math.max(1, repeats),
-    pinnedPages: matrix.pinnedPages ?? 0,
+    pinnedPages: pinnedPages > 0 ? pinnedPages : (matrix.pinnedPages ?? 0),
+    pinnedRepeats: Math.max(1, pinnedRepeats),
     candidatePages: matrix.candidatePages ?? 0,
     candidateSchema: matrix.variants.some(
       (variant) => variant.id === 'candidate' && variant.config === 'candidate'
@@ -635,4 +649,35 @@ export function planPageFingerprint(plan: Pick<LabRunPlan, 'pages'>): string {
     .map((page) => `${page.store}/${page.period}/${page.filename}`)
     .sort()
     .join('\n')
+}
+
+/**
+ * A generation config reduced to a comparable fingerprint: undefined values
+ * dropped and keys sorted, so the same config records identically however it
+ * was built. `{}` (the pre-fix `default` arm) and `{temperature: 0, seed: 42}`
+ * are deliberately different fingerprints.
+ */
+export function generationFingerprint(generation: CallRecord['generation'] | undefined): string {
+  const entries = Object.entries(generation ?? {})
+    .filter(([, value]) => value !== undefined)
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+  return JSON.stringify(Object.fromEntries(entries))
+}
+
+/**
+ * What each variant actually SENT, from the call log. A resume must reproduce
+ * the run's config, not only its cells: the OCR prompt lab verdict §2 changed
+ * the `default` arm from provider defaults to production's
+ * `deterministicConfig()`, so filling an old run's gaps would mix two sampling
+ * configs under one variant id and make every agreement number
+ * unattributable. Keyed by variantId (all cells of a variant share the config).
+ */
+export function recordedGenerations(records: readonly CallRecord[]): Map<string, string> {
+  const fingerprints = new Map<string, string>()
+  for (const record of records) {
+    if (!fingerprints.has(record.variantId)) {
+      fingerprints.set(record.variantId, generationFingerprint(record.generation))
+    }
+  }
+  return fingerprints
 }

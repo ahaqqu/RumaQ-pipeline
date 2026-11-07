@@ -3,10 +3,14 @@
 import { describe, expect, it } from 'vite-plus/test'
 
 import {
+  bumpReject,
   cleanUnit,
+  emptyRejectHistogram,
   normalizePromo,
   parseIdrValue,
   parseOcrJson,
+  REJECT_REASONS,
+  reasonBucket,
   validateProduct,
 } from '../../src/ocr/parse.js'
 
@@ -305,6 +309,97 @@ describe('originalPrice sanitize (issue #367)', () => {
       'test.jpg'
     )
     expect(product!.originalPrice).toBe(99_999_999)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// priceText consistency (OCR prompt lab verdict §5.2)
+// ---------------------------------------------------------------------------
+//
+// The prompt now asks the model to quote the printed Rupiah string. The check
+// is deliberately self-consistency only: parse(quote) === price. It is a cheap
+// reject path for digit/parse slips and the review trail that makes a stored
+// price auditable — NOT a correctness proof (a consistently misread tile
+// passes it, which is why the member/app-price prompt rule exists too).
+describe('priceText consistency (verdict §5.2)', () => {
+  it('accepts a row whose quote parses to the stored price', () => {
+    const [product, reason] = validateProduct(
+      { name: 'Indomie Mi Goreng 85 g', price: 3500, priceText: 'Rp 3.500' },
+      'page.jpg'
+    )
+    expect(reason).toBeNull()
+    expect(product!.price).toBe(3500)
+    // The quote is a review trail, never a published field.
+    expect(product).not.toHaveProperty('priceText')
+  })
+
+  it('accepts a bare quote with the Indonesian separator or a plain integer', () => {
+    expect(
+      validateProduct({ name: 'A 1 L', price: 8500, priceText: '8.500' }, 'p.jpg')[1]
+    ).toBeNull()
+    expect(
+      validateProduct({ name: 'A 1 L', price: 8500, priceText: '8500' }, 'p.jpg')[1]
+    ).toBeNull()
+    expect(
+      // A stray space inside the printed string is formatting, not a claim.
+      validateProduct({ name: 'A 1 L', price: 8500, priceText: 'Rp 8 500' }, 'p.jpg')[1]
+    ).toBeNull()
+  })
+
+  it('rejects a row whose quote disagrees with its price', () => {
+    const [product, reason] = validateProduct(
+      { name: 'Frisian Flag 1+ 900 g', price: 15000, priceText: 'Rp 16.000' },
+      'page.jpg'
+    )
+    expect(product).toBeNull()
+    expect(reason).toBe('price_text_mismatch: Rp 16.000')
+    // The offending quote is useful in the log, useless as a histogram key.
+    expect(reasonBucket(reason!)).toBe('price_text_mismatch')
+  })
+
+  it('rejects a digit-misread pair even when both numbers are plausible', () => {
+    // 42.000 typed as 420.000 on a 900 g milk powder tile: a parse-valid
+    // price, a quote that disagrees — exactly the silent digit slip the
+    // check exists to catch.
+    expect(
+      validateProduct(
+        { name: 'Frisian Flag 1+ 900 g', price: 420_000, priceText: 'Rp 42.000' },
+        'page.jpg'
+      )[1]
+    ).toBe('price_text_mismatch: Rp 42.000')
+  })
+
+  it('ignores an absent, null or blank quote (not measured, not a mismatch)', () => {
+    // Rows extracted before the field existed carry no quote at all.
+    expect(validateProduct({ name: 'A 1 L', price: 15000 }, 'p.jpg')[1]).toBeNull()
+    expect(validateProduct({ name: 'A 1 L', price: 15000, priceText: null }, 'p.jpg')[1]).toBeNull()
+    expect(
+      validateProduct({ name: 'A 1 L', price: 15000, priceText: '   ' }, 'p.jpg')[1]
+    ).toBeNull()
+  })
+
+  it('does not mask an earlier reason: the order of the checks is fixed', () => {
+    // A banner tile with a disagreeing quote is still an identity defect.
+    expect(
+      validateProduct(
+        { name: 'All Variant 380g', price: 169900, priceText: 'Rp 16.900' },
+        'p.jpg'
+      )[1]
+    ).toBe('banner_like')
+    // A missing price is price_missing even if a quote is present.
+    expect(
+      validateProduct({ name: 'A 1 L', price: null, priceText: 'Rp 15.000' }, 'p.jpg')[1]
+    ).toBe('price_missing')
+  })
+
+  it('is a first-class histogram bucket, not a silent `other`', () => {
+    // The one list feeds status.json, the run report and the lab.
+    expect(REJECT_REASONS).toContain('price_text_mismatch')
+    expect(emptyRejectHistogram().price_text_mismatch).toBe(0)
+    const histogram = emptyRejectHistogram()
+    bumpReject(histogram, 'price_text_mismatch: Rp 16.000')
+    expect(histogram.price_text_mismatch).toBe(1)
+    expect(histogram.other).toBe(0)
   })
 })
 

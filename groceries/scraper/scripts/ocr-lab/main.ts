@@ -15,7 +15,7 @@
 // abort/timeout, connection reset) gets one short-backoff retry; auth errors,
 // hard quota and deterministic 400s fail immediately.
 
-import { GoogleGenAI, type GenerateContentConfig } from '@google/genai'
+import { GoogleGenAI } from '@google/genai'
 import { execFileSync } from 'node:child_process'
 import {
   appendFileSync,
@@ -29,8 +29,9 @@ import {
 import path from 'node:path'
 
 import { DEFAULT_VISION_MODEL_CHAIN } from '../../src/config.js'
+import { generationConfigFor, type LabSdkConfig } from './generation.js'
 import { assertWithinCallBudget, planMatrix, type PlannedVariant } from './matrix.js'
-import { candidatePrompt, currentPrompt, ITEM_JSON_SCHEMA, promptHash } from './prompt.js'
+import { candidatePrompt, currentPrompt, promptHash } from './prompt.js'
 import { buildMetricsReport, renderMetricsMarkdown } from './report.js'
 import {
   buildResumeState,
@@ -41,11 +42,13 @@ import {
   effectiveRecords,
   executeCells,
   filterPagesByOnly,
+  generationFingerprint,
   MAX_RETRIES,
   matrixSettingsFrom,
   parseCallLog,
   planPageFingerprint,
   sanitizeError,
+  recordedGenerations,
   selectPendingCells,
   type EffectiveCalls,
   type ExecuteResult,
@@ -314,42 +317,25 @@ function promptFor(
   return { text, hash: promptHash(text) }
 }
 
-function generationConfigFor(
-  args: Args,
-  config: PlannedVariant['config']
-): { generation: RunCell['generation']; sdk: GenerateContentConfig | undefined } {
-  if (config === 'pinned') {
-    const temperature = Number.parseFloat(flagString(args, 'pinned-temperature', '0')!)
-    const seed = flagNumber(args, 'seed', 42)
-    const thinking = flagString(args, 'pinned-thinking-budget')
-    const generation: RunCell['generation'] = {
-      temperature,
-      seed,
-      ...(thinking ? { thinkingBudget: Number.parseInt(thinking, 10) } : {}),
-    }
-    const sdk: GenerateContentConfig = {
-      temperature,
-      seed,
-      ...(thinking ? { thinkingConfig: { thinkingBudget: Number.parseInt(thinking, 10) } } : {}),
-    }
-    return { generation, sdk }
+/** The pinned-arm flag overrides (unset means production's pinned values). */
+function generationOverrides(args: Args): {
+  temperature?: number
+  seed?: number
+  thinkingBudget?: number
+} {
+  const temperature = flagString(args, 'pinned-temperature')
+  const thinking = flagString(args, 'pinned-thinking-budget')
+  return {
+    ...(temperature !== undefined ? { temperature: Number.parseFloat(temperature) } : {}),
+    ...(flagGiven(args, 'seed') ? { seed: flagNumber(args, 'seed', 42) } : {}),
+    ...(thinking !== undefined ? { thinkingBudget: Number.parseInt(thinking, 10) } : {}),
   }
-  if (config === 'candidate') {
-    return {
-      generation: { responseMimeType: 'application/json', responseSchema: true },
-      sdk: {
-        responseMimeType: 'application/json',
-        responseJsonSchema: ITEM_JSON_SCHEMA,
-      },
-    }
-  }
-  return { generation: {}, sdk: undefined }
 }
 
 interface PlannedCall {
   cell: RunCell
   prompt: string
-  sdk: GenerateContentConfig | undefined
+  sdk: LabSdkConfig
 }
 
 function buildCalls(
@@ -362,7 +348,7 @@ function buildCalls(
   for (const variant of variants) {
     for (const page of variant.pages) {
       const { text, hash } = promptFor(variant, page.store, candidateFile)
-      const { generation, sdk } = generationConfigFor(args, variant.config)
+      const { generation, sdk } = generationConfigFor(variant.config, generationOverrides(args))
       calls.push({
         cell: {
           id: cellId(variant.id, page),
@@ -410,7 +396,7 @@ async function callOnce(
           ],
         },
       ],
-      config: { ...(call.sdk ?? {}), abortSignal: controller.signal },
+      config: { ...call.sdk, abortSignal: controller.signal },
     })
     return {
       text: response.text ?? '',
@@ -425,6 +411,7 @@ async function callOnce(
 interface MatrixSettings {
   repeats: number
   pinnedPages: number
+  pinnedRepeats: number
   candidatePages: number
   candidateSchema: boolean
 }
@@ -433,6 +420,7 @@ function resolveMatrixSettings(args: Args): MatrixSettings {
   return {
     repeats: flagNumber(args, 'repeats', 2),
     pinnedPages: flagNumber(args, 'pinned-pages', 10),
+    pinnedRepeats: flagNumber(args, 'pinned-repeats', 1),
     candidatePages: flagNumber(args, 'candidate-pages', 10),
     candidateSchema: flagBool(args, 'candidate-schema'),
   }
@@ -488,8 +476,10 @@ function matrixMeta(input: {
 }): RunMatrixFile {
   const candidatePages =
     input.current.variants.find((variant) => variant.id === 'candidate')?.pages.length ?? 0
-  const pinnedPages =
-    input.current.variants.find((variant) => variant.id === 'current-pinned')?.pages.length ?? 0
+  const pinnedVariants = input.current.variants.filter((variant) =>
+    /^current-pinned(?:-r\d+)?$/.test(variant.id)
+  )
+  const pinnedPages = pinnedVariants[0]?.pages.length ?? 0
   const matrix: RunMatrixFile = {
     generatedAt: input.prior?.generatedAt ?? new Date().toISOString(),
     model: input.model,
@@ -501,6 +491,7 @@ function matrixMeta(input: {
     candidateHash: input.candidateHash,
     candidatePages: input.prior?.candidatePages ?? candidatePages,
     pinnedPages: input.prior?.pinnedPages ?? pinnedPages,
+    pinnedRepeats: input.prior?.pinnedRepeats ?? Math.max(1, pinnedVariants.length),
     dropped: input.prior?.dropped ?? input.current.dropped,
     retries: input.retries,
     retryBackoffMs: input.retryBackoffMs,
@@ -727,6 +718,7 @@ async function cmdRun(args: Args): Promise<void> {
     const explicit: [string, number | boolean][] = [
       ['repeats', flagNumber(args, 'repeats', settings.repeats)],
       ['pinned-pages', flagNumber(args, 'pinned-pages', settings.pinnedPages)],
+      ['pinned-repeats', flagNumber(args, 'pinned-repeats', settings.pinnedRepeats)],
       ['candidate-pages', flagNumber(args, 'candidate-pages', settings.candidatePages)],
       ['candidate-schema', flagBool(args, 'candidate-schema')],
     ]
@@ -736,9 +728,11 @@ async function cmdRun(args: Args): Promise<void> {
           ? settings.repeats
           : flag === 'pinned-pages'
             ? settings.pinnedPages
-            : flag === 'candidate-pages'
-              ? settings.candidatePages
-              : settings.candidateSchema
+            : flag === 'pinned-repeats'
+              ? settings.pinnedRepeats
+              : flag === 'candidate-pages'
+                ? settings.candidatePages
+                : settings.candidateSchema
       if (flagGiven(args, flag) && value !== recorded) {
         throw new Error(
           `--${flag} differs from the run's matrix (${String(recorded)}); ` +
@@ -763,6 +757,7 @@ async function cmdRun(args: Args): Promise<void> {
     repeats: settings.repeats,
     maxCalls: planBudget,
     pinnedPages: settings.pinnedPages,
+    pinnedRepeats: settings.pinnedRepeats,
     candidatePages: settings.candidatePages,
     candidateAvailable: Boolean(candidateFile),
     candidateSchema: settings.candidateSchema,
@@ -772,6 +767,23 @@ async function cmdRun(args: Args): Promise<void> {
   assertWithinCallBudget(matrix.totalCalls, planBudget)
 
   const calls = buildCalls(args, matrix.variants, candidateFile, model)
+  // A resumed matrix must keep its generation config, not just its cells: the
+  // lab's `default` arm used to send provider defaults and now sends
+  // production's deterministicConfig(), so filling an OLD run's gaps would
+  // mix two sampling configs under one variant id.
+  if (resume) {
+    const recorded = recordedGenerations(priorLog.records)
+    for (const call of calls) {
+      const fingerprint = recorded.get(call.cell.variantId)
+      if (fingerprint === undefined) continue
+      if (fingerprint !== generationFingerprint(call.cell.generation)) {
+        throw new Error(
+          `the run's ${call.cell.variantId} generation config differs (${fingerprint}); ` +
+            'a resumed matrix must use the same config — use a new --out'
+        )
+      }
+    }
+  }
   const payloads = new Map(calls.map((call) => [call.cell.id, call]))
   const resumeState = buildResumeState(priorLog.records)
   const selection = selectPendingCells(
@@ -1075,7 +1087,8 @@ function usage(): string {
   scripts/ocr-lab.sh fetch  --dest <dir> [--host rumaq-vps] [--remote-root /var/lib/rumaq-scraper]
                             [--stores a,b] [--period latest] [--pages 20] [--dry-run]
   scripts/ocr-lab.sh run    --plan <plan.json> [--candidate <prompt.md>] [--model <id>]
-                            [--repeats 2] [--pinned-pages 10] [--candidate-pages 10]
+                            [--repeats 2] [--pinned-pages 10] [--pinned-repeats 1]
+                            [--candidate-pages 10]
                             [--pinned-temperature 0] [--seed 42] [--pinned-thinking-budget 0]
                             [--candidate-schema] [--only <substr[,substr]>]
                             [--max-calls 60] [--retries 1] [--retry-backoff-ms 2000]

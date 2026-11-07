@@ -23,7 +23,13 @@ afterAll(() => {
 
 /** A run directory with one success, one recorded 503 and one never-attempted cell. */
 function fixture(
-  options: { root?: string; name?: string; matrix?: Record<string, unknown> } = {}
+  options: {
+    root?: string
+    name?: string
+    matrix?: Record<string, unknown>
+    /** What the recorded cells claim they sent; a legacy run recorded `{}`. */
+    generation?: Record<string, unknown>
+  } = {}
 ): { runDir: string; pagesDir: string } {
   const root = options.root ?? mkdtempSync(path.join(tmpdir(), 'ocr-lab-cli-'))
   if (!options.root) fixtureRoots.push(root)
@@ -54,7 +60,7 @@ function fixture(
     variantId: 'current-r1',
     model: 'gemini-3.8-flash',
     promptHash: 'sha256:test',
-    generation: {},
+    generation: options.generation ?? { temperature: 0, seed: 42 },
     startedAt: '2026-11-07T04:30:00.000Z',
     latencyMs: 63000,
   }
@@ -173,6 +179,17 @@ describe.skipIf(!BUN_AVAILABLE)('ocr-lab CLI resume (dry run)', () => {
     ])
     expect(result.status).toBe(1)
     expect(result.stderr).toContain("differs from the run's model")
+  })
+
+  it('refuses a resume whose recorded generation config changed since the run started', () => {
+    // The lab's `default` arm used to send NO generation config; it now sends
+    // production's deterministicConfig(). Filling that old run's gaps would
+    // mix two sampling configs under one variant id.
+    const { runDir } = fixture({ generation: {} })
+    const result = runCli(['run', '--resume', '--out', runDir, '--dry-run'])
+    expect(result.status).toBe(1)
+    expect(result.stderr).toContain('current-r1 generation config differs (\u007b\u007d)')
+    expect(result.stderr).toContain('a resumed matrix must use the same config')
   })
 
   it('refuses a resume whose candidate prompt text changed since the run started', () => {

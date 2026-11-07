@@ -19,7 +19,15 @@ import { classifyQuotaError, QuotaExhausted, withQuotaPolicy } from '../util/ret
 
 // Ported verbatim from haqita scripts/ocr/prompts/gemini.py — the prompt is
 // load-bearing for extraction quality; change it deliberately, not casually.
-// Sole deliberate change (issue #367): one added originalPrice rule below.
+// Deliberate changes, each cleared by a lab verdict or an issue:
+//   - issue #367: one added originalPrice rule below;
+//   - OCR prompt lab verdict (docs/OCR-LAB-VERDICT.md §5.2–5.3): the priceText
+//     grounding field with its consistency rule, and the member/app-price rule
+//     (the one confirmed wrong price in the lab run was an OVO badge read as
+//     the shelf price). The candidate prompt's `priceQty` and its "package
+//     size only" unit wording were deliberately NOT adopted — one was a
+//     verified wrong claim (Rp 27.900/pc stored as covering 2) and the other
+//     nulled printed Pack/Pcs/Ekor units.
 const PROMPT_BODY = `Return ONLY a valid JSON array. No explanation. No markdown. Start with [ and end with ].
 
 Each item must follow this exact structure:
@@ -28,6 +36,7 @@ Each item must follow this exact structure:
   "brand": "brand name if visible, else null",
   "unit": "size as shown (e.g. '85 g', '1.5 L', '6 x 45 ml'), else null",
   "price": <integer in IDR, numbers only, as shown in brochure as per definition in rules below>,
+  "priceText": "the printed Rupiah string exactly as printed (e.g. 'Rp 6.550'), or null",
   "promo": <an array of promo texts if shown (e.g. 'MAX 1', 'LOTTE MART Point SPECIAL PRICE', 'Dapat 5 pcs', 'BUY 1 GET 1'), else null>,
   "period": "validity dates if shown, else null"
 }
@@ -41,6 +50,8 @@ Rules:
 - If an original (strikethrough) price is shown, also emit it as "originalPrice" (integer in IDR, same rule as "price"), else "originalPrice" is null.
 - DO NOT include both "original_price" and "discounted_price" in "promo"
 - Field "price" MUST be an integer. Indonesian '.' separator: "Rp 8.500" → 8500. Exactly as shown in brochure, do not convert to per-unit price or apply any discount calculation.
+- "priceText" MUST quote the printed Rupiah string, digits and separators unchanged. "price" MUST equal that string parsed as Indonesian rupiah (8.500 → 8500). If they disagree, the extraction is wrong: omit the item.
+- The shelf price is the NON-member price. A loyalty, app or membership badge (e.g. OVO, "harga member", "harga khusus", app-only price) is NOT the shelf price. When a tile prints both a shelf price and a member/app price, "price" is the shelf price; the member/app price, if shown, belongs in "promo". When only a member/app price is printed, use it as "price" — do not invent a shelf price.
 - Extract EVERY product visible, including small items.`
 
 const PROMPTS: Record<string, string> = {

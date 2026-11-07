@@ -39,14 +39,28 @@ function rawPriceOf(raw: RawOcrItem): string {
   return raw.price === null || raw.price === undefined ? '' : String(raw.price).trim()
 }
 
-/** The candidate prompt's grounding field; the pipeline parser ignores it. */
-interface LabRawOcrItem extends RawOcrItem {
-  priceText?: unknown
+/**
+ * `parseIdrValue(quote) !== parseIdrValue(price)` for a row that carries both.
+ * `validateProduct` now REJECTS such a row (price_text_mismatch), so counting
+ * only valid items would pin this metric at zero forever; the lab counts the
+ * inconsistency wherever it appears — rejected row included — because it is a
+ * measurement of grounding, not of publishability.
+ */
+function quoteDisagrees(rawPrice: number | string | null | undefined, priceText: string): boolean {
+  if (priceText.length === 0) return false
+  const parsed = parseIdrValue(rawPrice)
+  return parsed !== null && parseIdrValue(priceText) !== parsed
 }
 
-function rawPriceTextOf(raw: LabRawOcrItem): string {
-  if (typeof raw.priceText === 'string') return raw.priceText.trim()
-  if (typeof raw.priceText === 'number') return String(raw.priceText)
+/**
+ * The grounding field is part of `RawOcrItem` now (verdict §5.2), so the lab
+ * reads it directly. Model output is untrusted: only a string or number is a
+ * quote, anything else is "absent".
+ */
+function rawPriceTextOf(raw: RawOcrItem): string {
+  const value: unknown = raw.priceText
+  if (typeof value === 'string') return value.trim()
+  if (typeof value === 'number') return String(value)
   return ''
 }
 
@@ -115,7 +129,7 @@ export function scoreResponse(
       })
       continue
     }
-    const entry = rawEntry as LabRawOcrItem
+    const entry = rawEntry as RawOcrItem
     const [product, reason] = validateProduct(entry, meta.filename)
     const name = String(entry.name ?? '').trim()
     const priceText = rawPriceTextOf(entry)
@@ -123,10 +137,11 @@ export function scoreResponse(
       valid.push(product)
       const flags = toItemFlags(product)
       // Recommendation 6 (grounding): the printed Rupiah string must agree
-      // with the parsed price. The current prompt emits no priceText, so this
-      // is 0-coverage for the baseline and a measurable candidate gain.
+      // with the parsed price. The shipped prompt now asks for it, so a
+      // missing quote on a valid row is a real coverage gap (0 for the
+      // pre-verdict prompt, which had no such field).
       if (priceText.length === 0) flags.push('price_text_missing')
-      else if (parseIdrValue(priceText) !== product.price) flags.push('price_text_mismatch')
+      else if (quoteDisagrees(entry.price, priceText)) flags.push('price_text_mismatch')
       items.push({
         name: product.name,
         brand: product.brand,
@@ -148,6 +163,7 @@ export function scoreResponse(
     if (why.startsWith('price_invalid') && parseIdrValue(entry.price) === 0) {
       flags.push('price_zero')
     }
+    if (quoteDisagrees(entry.price, priceText)) flags.push('price_text_mismatch')
     items.push({
       name,
       brand: entry.brand ? String(entry.brand).trim() : null,
@@ -205,8 +221,9 @@ export function scoreResponse(
     bannerLike: items.filter((i) => i.valid && i.flags.includes('banner_like')).length,
     bannerLikeRejected: items.filter((i) => !i.valid && i.flags.includes('banner_like')).length,
     priceTextMissing: items.filter((i) => i.valid && i.flags.includes('price_text_missing')).length,
-    priceTextMismatch: items.filter((i) => i.valid && i.flags.includes('price_text_mismatch'))
-      .length,
+    // Every row with a price and a disagreeing quote, valid or rejected (see
+    // quoteDisagrees).
+    priceTextMismatch: items.filter((i) => i.flags.includes('price_text_mismatch')).length,
     duplicateNames,
     unitUnparsable: items.filter((i) => i.valid && i.flags.includes('unit_unparsable')).length,
     priceOutliers: items.filter((i) => i.flags.includes('price_outlier')).length,
@@ -427,6 +444,42 @@ export function compareScores(
     unitAgree: agreement(unitAgrees),
     originalAgree: agreement(originalAgrees),
     promoAgree: agreement(promoAgrees),
+  }
+}
+
+export interface ScopedAgreement extends Agreement {
+  /** Pages only the left arm ran — coverage, deliberately not scored. */
+  leftOnlyPages: number
+  /** Pages only the right arm ran — coverage, deliberately not scored. */
+  rightOnlyPages: number
+}
+
+/**
+ * Agreement over the pages BOTH arms actually ran (OCR prompt lab verdict §1).
+ *
+ * `compareScores` must keep its missing-call semantics: a page present on one
+ * side only is charged 100 % count delta and 0 Jaccard, so a dropped call
+ * stays visible. But when the two arms were never scheduled to run the same
+ * page count (20 vs 10), that penalty is a DENOMINATOR ARTIFACT, not a
+ * disagreement — it reported a fake 50 % "prompt difference". This second
+ * function intersects the page sets and reports the unshared pages as
+ * coverage; `compareScores` is not rewritten.
+ */
+export function compareScoresScoped(
+  left: readonly PageScore[],
+  right: readonly PageScore[],
+  labels: { left: string; right: string }
+): ScopedAgreement {
+  const key = (s: PageScore): string => `${s.store}/${s.period}/${s.filename}`
+  const leftKeys = new Set(left.map(key))
+  const rightKeys = new Set(right.map(key))
+  const sharedLeft = left.filter((score) => rightKeys.has(key(score)))
+  const sharedRight = right.filter((score) => leftKeys.has(key(score)))
+  const agreement = compareScores(sharedLeft, sharedRight, labels)
+  return {
+    ...agreement,
+    leftOnlyPages: left.filter((score) => !rightKeys.has(key(score))).length,
+    rightOnlyPages: right.filter((score) => !leftKeys.has(key(score))).length,
   }
 }
 
