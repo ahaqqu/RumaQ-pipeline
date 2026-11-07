@@ -454,6 +454,28 @@ describe('hari-hari plugin', () => {
     }
   })
 
+  it('measures the capture shortfall before the settle releases the bytes (issue #31)', async () => {
+    const plugin = createHariHariPlugin(storeBySlug(loadConfig(), 'hari-hari')!)
+    const ids = parseStatusIds(loadFixture('profile.html'))
+    // Every price tweet IS captured, but the settle brings back no object URL
+    // (the run's breaker is open, or this is a dry run). That is the upload
+    // warning's story, never a capture gap: measuring the shortfall after the
+    // settle would read 0/3 and blame the browser for an object-store problem
+    // (thermos A1).
+    const context = contextWith({
+      captureCards: () =>
+        ids.map((id) => ({
+          key: `/hariharips/status/${id}`,
+          bytes: new Uint8Array([0xff, 0xd8, 1]),
+          contentType: 'image/jpeg',
+        })),
+      uploadEvidence: (_pageUrl, items) =>
+        Effect.succeed(items.map((item) => ({ ...item, evidence: null, evidenceUrl: null }))),
+    })
+    await Effect.runPromise(plugin.listHybrid(context))
+    expect(context.warnings.some((warning) => warning.includes('Hari-Hari: captured '))).toBe(false)
+  })
+
   it('warns once when a price tweet has no card crop and keeps the item (issue #29)', async () => {
     const plugin = createHariHariPlugin(storeBySlug(loadConfig(), 'hari-hari')!)
     // Which tweets are price tweets is the plugin's own answer: a bare run

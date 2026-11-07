@@ -941,6 +941,13 @@ describe('item-card evidence memory bound (issue #31)', () => {
       )
     ).toBe(true)
     expect(status.stores['alfamart']!.error).toBeUndefined()
+    // The shortfall measure reads the page's BYTES, before the settle releases
+    // them (issue #31, thermos A1): page A's two crops were captured and only
+    // their PUTs were refused, so no capture-gap line may blame the capture
+    // leg. This is the ordering's only observable consequence — measuring
+    // after the settle sees items with neither bytes nor URL and warns
+    // "captured 0/2", re-attributing an object-store failure to the browser.
+    expect(warnings.some((warning) => warning.includes('Alfamart: captured '))).toBe(false)
 
     const items = posted[0]!.items.filter((item) => item.storeSlug === 'alfamart')
     expect(items).toHaveLength(4)
