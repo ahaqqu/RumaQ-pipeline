@@ -13,6 +13,12 @@ case "$SUITE" in
     fi
     cd "$ROOT_DIR" && exec bunx vp test --project groceries-scraper "$@"
     ;;
+  decision-bench)
+    # Offline unit tests for scripts/decision-bench/: the payload builder, the
+    # report math and the retry/call-cap runner. Fake fetch only — no live
+    # calls, no key required.
+    cd "$ROOT_DIR" && exec bunx vp test --project decision-bench "$@"
+    ;;
   deploy-artifact)
     # Builds the exact archive deploy/groceries-vps.sh uploads and drives its
     # verifier with handcrafted bad tars (symlinks, browsers/, missing
@@ -27,7 +33,7 @@ case "$SUITE" in
     exec bash "$ROOT_DIR/scripts/test/contract-sync.sh" "$@"
     ;;
   *)
-    echo "Usage: $0 [unit [groceries-scraper]|deploy-artifact|contract-sync]"
+    echo "Usage: $0 [unit [groceries-scraper]|decision-bench|deploy-artifact|contract-sync]"
     exit 1
     ;;
 esac
