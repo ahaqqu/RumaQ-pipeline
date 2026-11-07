@@ -153,6 +153,11 @@ async function runWithIndex(
   const capture = makeReportCapture({
     canonicalIndex: index,
     receipt: {
+      // Issue #463 (thermos A1): deliberately NOT the snapshot's 42. The
+      // backend bumps the index version when ingest creates product keys, so
+      // the receipt's version is the published-at one — the report must carry
+      // THIS number, never the read-side canonicalIndex it matched against.
+      indexVersion: 43,
       products: [
         { productKey: PROVISIONAL_KEY, productId: PROVISIONAL_ID, status: 'created' },
         { productKey: ZING_KEY, productId: ZING_ID, status: 'created' },
@@ -224,8 +229,10 @@ describe('provisional canonical-index matches are visible (§6.2)', () => {
     const zing = payload.items.find((entry) => entry.rawName === 'Zing Zang Anyer')!
     expect(zing.productKey).not.toBe(PROVISIONAL_KEY)
 
-    // The v2 receipt's identity map + indexVersion live in the run state.
-    expect(status.publish).toMatchObject({ mode: 'published', indexVersion: 42 })
+    // The v2 receipt's identity map + indexVersion live in the run state, and
+    // the receipt's version is the published-at one (43) — the read side
+    // matched against snapshot 42, so the two are distinguishable.
+    expect(status.publish).toMatchObject({ mode: 'published', indexVersion: 43 })
     expect(status.publish!.products).toHaveLength(2)
     expect(status.publish!.products).toContainEqual({
       productKey: PROVISIONAL_KEY,
@@ -241,9 +248,11 @@ describe('provisional canonical-index matches are visible (§6.2)', () => {
       expect.arrayContaining([expect.stringContaining('1 provisional canonical-index match(es)')])
     )
     // … and the receipt's bounded outcome rides the report's top-level fields:
-    // the canonical index version, and the created/existing split of the SAME
-    // receipt products (counts only — created + existing IS the map's size).
-    expect(report.indexVersion).toBe(42)
+    // the published-at canonical index version, and the created/existing split
+    // of the SAME receipt products (counts only — created + existing IS the
+    // map's size).
+    expect(report.indexVersion).toBe(43)
+    expect(report.indexVersion).not.toBe(status.canonicalIndex!.indexVersion)
     expect(report.products).toEqual({ created: 2, existing: 0 })
     expect(report.products!.created + report.products!.existing).toBe(
       status.publish!.products!.length
