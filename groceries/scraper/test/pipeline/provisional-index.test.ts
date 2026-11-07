@@ -16,6 +16,7 @@ import type { CanonicalIndex, CanonicalProduct } from '@rumaq/contract'
 import { runPipeline } from '../../src/pipeline.js'
 import { makeProductKey } from '../../src/publish/payload.js'
 import type { GeminiClient } from '../../src/ocr/gemini.js'
+import { fakeBrowserLauncher } from '../helpers.js'
 import {
   canonicalIndexFixture,
   makeReportCapture,
@@ -168,35 +169,51 @@ async function runWithIndex(
   const ocrClient: GeminiClient = {
     models: { generateContent: async () => ({ text: JSON.stringify(items) }) },
   }
-  const status = await Effect.runPromise(
-    runPipeline({
-      embedClient: stubEmbedClient,
-      verifyClient: stubVerifyClient,
-      stateDir,
-      stores: ['indomaret'],
-      dryRun: options.dryRun ?? false,
-      fetch: async (url) => {
-        if (url === HUB_URL) return new Response(hubHtml, { status: 200 })
-        if (url === PDF_URL) {
-          return new Response(pdfBytes, {
-            status: 200,
-            headers: { 'content-type': 'application/pdf' },
-          })
-        }
-        if (url.includes('indomaret.co.id')) return new Response(detailHtml, { status: 200 })
-        return new Response('<html><body></body></html>', { status: 200 })
-      },
-      renderPdf: () => fakeRender(),
-      ocrClient,
-      publishFetch: capture.publishFetch,
-      ingestUrl: 'https://api.example.com/api/internal/ingest/prices',
-      ingestSecret: 's3cret',
-      sleep: noSleep,
-      now: () => new Date('2026-11-01T23:00:05Z'),
-      log: () => {},
-    })
+  // Issue #463 (thermos A3): a SECOND store in the same run pins the per-store
+  // provenance of the report's provisional count — only the store that really
+  // hit a provisional product may carry a count, never the run total. Lotte
+  // rides the needs-proxy skip (an Incapsula interstitial with no proxy
+  // configured), so it stays green and contributes no items.
+  const challengedLotte = fakeBrowserLauncher(
+    '<html><script src="/_Incapsula_Resource?SWHDLEDF"></script></html>'
   )
-  return { status, capture, stateDir }
+  const previousLotteProxy = process.env.LOTTE_PROXY_URL
+  delete process.env.LOTTE_PROXY_URL
+  try {
+    const status = await Effect.runPromise(
+      runPipeline({
+        embedClient: stubEmbedClient,
+        verifyClient: stubVerifyClient,
+        stateDir,
+        launcher: challengedLotte.launcher,
+        stores: ['indomaret', 'lotte-mart'],
+        dryRun: options.dryRun ?? false,
+        fetch: async (url) => {
+          if (url === HUB_URL) return new Response(hubHtml, { status: 200 })
+          if (url === PDF_URL) {
+            return new Response(pdfBytes, {
+              status: 200,
+              headers: { 'content-type': 'application/pdf' },
+            })
+          }
+          if (url.includes('indomaret.co.id')) return new Response(detailHtml, { status: 200 })
+          return new Response('<html><body></body></html>', { status: 200 })
+        },
+        renderPdf: () => fakeRender(),
+        ocrClient,
+        publishFetch: capture.publishFetch,
+        ingestUrl: 'https://api.example.com/api/internal/ingest/prices',
+        ingestSecret: 's3cret',
+        sleep: noSleep,
+        now: () => new Date('2026-11-01T23:00:05Z'),
+        log: () => {},
+      })
+    )
+    return { status, capture, stateDir }
+  } finally {
+    if (previousLotteProxy !== undefined) process.env.LOTTE_PROXY_URL = previousLotteProxy
+    else delete process.env.LOTTE_PROXY_URL
+  }
 }
 
 describe('provisional canonical-index matches are visible (§6.2)', () => {
@@ -244,6 +261,10 @@ describe('provisional canonical-index matches are visible (§6.2)', () => {
     // per-store field, plus the human sentence naming why it matters …
     const report = capture.reported[0]!
     expect(report.perStore['indomaret']!.provisionalMatches).toBe(1)
+    // … only for the store that really hit one: lotte-mart rode the same run
+    // without a provisional product, so its entry omits the field entirely
+    // (per-store provenance, never the run total and never a fabricated 0).
+    expect(report.perStore['lotte-mart']).not.toHaveProperty('provisionalMatches')
     expect(report.perStore['indomaret']!.warnings).toEqual(
       expect.arrayContaining([expect.stringContaining('1 provisional canonical-index match(es)')])
     )
