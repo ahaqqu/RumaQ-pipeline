@@ -307,3 +307,85 @@ describe('originalPrice sanitize (issue #367)', () => {
     expect(product!.originalPrice).toBe(99_999_999)
   })
 })
+
+// ---------------------------------------------------------------------------
+// Banner guard (issue #373 review item 3)
+// ---------------------------------------------------------------------------
+//
+// Every rule must bite on the evidence shapes (41 of 1,004 published OCR rows
+// were banner rows: "All Variant", "selected item", discount/multi-buy tiles)
+// while a REAL product name that merely contains a promo word still publishes.
+describe('banner_like guard (issue #373 review item 3)', () => {
+  it.each([
+    ['All Variant 380g', 169900],
+    ['PediSure All Variant', 169900],
+    ['Thai Body wash all variants', 49900],
+    ['EVANGELINE EDP All Variant', 36500],
+    ['Lifebuoy Shampoo *selected item', 18900],
+  ])('rejects the variant/selection banner %s even with a real price', (name, price) => {
+    const [product, reason] = validateProduct({ name, price }, 'page.jpg')
+    expect(product).toBeNull()
+    expect(reason).toBe('banner_like')
+  })
+
+  it.each([
+    ['BELI 2 GRATIS 1', null],
+    ['beli 3', null],
+    ['diskon 20%', null],
+    ['Diskon 50%', 0],
+    ['GRATIS 1 PCS', null],
+    ['20% off', null],
+  ])('rejects the bare promo tile %s (no Rupiah price) as banner_like', (name, price) => {
+    const [, reason] = validateProduct({ name, price }, 'page.jpg')
+    expect(reason).toBe('banner_like')
+  })
+
+  it('rejects a repeated variant list as one banner, not three products', () => {
+    const [, reason] = validateProduct(
+      { name: 'PediaSure Coklat, Madu, Vanilla 380gr', price: 169900 },
+      'page.jpg'
+    )
+    expect(reason).toBe('banner_like')
+  })
+
+  it.each([
+    // A real product that merely CONTAINS a promo word still publishes: the
+    // tile patterns are anchored to the WHOLE name, so these never match.
+    ['Sabun Lifebuoy Diskon 20% 85g', '85 g', 4500],
+    ['Beli 2 Gratis 1 Minyak Goreng 2L', '2 L', 34000],
+    ['Gratis Sikat Gigi 1 Pcs', '1 pcs', 9000],
+    ['Promo Diskon Hemat Kopi Kapal Api 165g', '165 g', 12500],
+    // Two comma parts are a product name with a pack note, not a variant list.
+    ['Bango Kecap Manis Pouch 520ml, 2 pcs', '520 ml', 22000],
+    // Three parts, but the last is a size/pack note with no identity word —
+    // ambiguity resolved in the product's favour, as the conservative rule
+    // demands.
+    ['Beras Pandan Wangi, Premium, 5 kg', '5 kg', 78000],
+    ['Beng Beng, 20 g, 10 pcs', '200 g', 12000],
+  ])('keeps the real product %s', (name, unit, price) => {
+    const [product, reason] = validateProduct({ name, unit, price }, 'page.jpg')
+    expect(reason).toBeNull()
+    expect(product!.name).toBe(name)
+  })
+
+  it('runs BEFORE the price gates — a banner with no price reads banner_like, not price_missing', () => {
+    // The 34 rejected banner names were split between price_missing and
+    // price_invalid, hiding the real cause; the guard owns the reason now.
+    const [, reason] = validateProduct({ name: 'BIOKUL All variants', price: null }, 'page.jpg')
+    expect(reason).toBe('banner_like')
+  })
+
+  it('keeps name_too_short as the first gate', () => {
+    const [, reason] = validateProduct({ name: 'Al', price: null }, 'page.jpg')
+    expect(reason).toBe('name_too_short')
+  })
+
+  it('does not reject a promo word inside a normal product name on a priced tile', () => {
+    const [product, reason] = validateProduct(
+      { name: 'MIZONE Beli 2 Gratis 1 500ml', unit: '500 ml', price: 8000 },
+      'page.jpg'
+    )
+    expect(reason).toBeNull()
+    expect(product!.price).toBe(8000)
+  })
+})

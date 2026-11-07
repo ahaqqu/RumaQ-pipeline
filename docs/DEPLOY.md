@@ -232,6 +232,38 @@ canonical index moved backwards mid-run; the same posture as §6.3). A fatal
 4xx also carries the backend's own `{error, issues}` excerpt (≤400 chars), so
 the journal names the failing field path instead of only the status code.
 
+## Shadow-OCR audit (opt-in — enabling it is a HOST change)
+
+The shadow audit re-OCRs a sample of fresh brochure pages with a second model
+and diffs the extraction (issue #367; honest counting + a run cap in the #373
+review). It is **measurement only** — shadow results never enter products,
+matching, publishing or the run report's contract fields — and it **never fails
+a store**.
+
+| env var                       | default             | meaning                                                                |
+| ----------------------------- | ------------------- | ---------------------------------------------------------------------- |
+| `RUMAQ_OCR_AUDIT`             | `off`               | `off` · `all` · `sample:N` (1-in-N fresh pages). Unrecognised = `off`. |
+| `RUMAQ_OCR_AUDIT_MODEL`       | chain's second rung | the shadow model (a different model is the point).                     |
+| `RUMAQ_OCR_AUDIT_MAX_SAMPLES` | `12`                | **per run**, spread evenly across the stores in scope.                 |
+
+The run cap is the point of the #367 repair: the old audit could spend every
+sample in one store (36 of its 42 lifetime samples were Indomaret pages from a
+single run, all 503-failed). A failed sample now spends its slot and is counted
+— one transient retry per sample — and `status.json` carries the honest
+`monitoring.audit = { sampled, failed, diffs }` (run total and per store)
+instead of silently omitting `audit`.
+
+**Host change, not a repo change.** This repository ships no unit, timer or env
+file. To enable the audit on the box, set the variables in the systemd unit /
+environment for `rumaq-scraper` in [ahaqqu/vps](https://github.com/ahaqqu/vps)
+under `rumaq/` and re-run its root applier — never edit the box directly and do
+not add a second bootstrap path here. Until that lands, production runs with the
+audit off (zero extra calls, byte-for-byte the pre-audit behaviour).
+
+Cost: at most `RUMAQ_OCR_AUDIT_MAX_SAMPLES` extra vision calls per night when
+healthy (plus up to one retry per failed sample). 12 is the shipped default:
+enough to measure a ~1,000-row night without materially raising the Gemini bill.
+
 ## Box state dump (read-only diagnosis)
 
 ```sh

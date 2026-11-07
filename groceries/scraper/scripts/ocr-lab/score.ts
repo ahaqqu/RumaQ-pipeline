@@ -11,8 +11,10 @@
 
 import { tokenOverlap } from '../../src/match/normalize.js'
 import {
+  emptyRejectHistogram,
   parseIdrValue,
   parseOcrJson,
+  reasonBucket,
   validateProduct,
   type RawOcrItem,
   type ValidatedProduct,
@@ -32,17 +34,6 @@ const BANNER_LIKE_RE = /\ball variants?\b|\bselected items?\b|\bdiskon\b|\bgrati
 const PAGE_PRICE_OUTLIER_FACTOR = 20
 
 const MIN_PAGE_ITEMS_FOR_OUTLIER = 4
-
-function emptyRejects(): RejectCounts {
-  return { price_missing: 0, price_invalid: 0, name_too_short: 0, other: 0 }
-}
-
-function reasonBucket(reason: string): keyof RejectCounts {
-  if (reason.startsWith('price_invalid')) return 'price_invalid'
-  if (reason === 'price_missing') return 'price_missing'
-  if (reason === 'name_too_short') return 'name_too_short'
-  return 'other'
-}
 
 function rawPriceOf(raw: RawOcrItem): string {
   return raw.price === null || raw.price === undefined ? '' : String(raw.price).trim()
@@ -98,7 +89,7 @@ export function scoreResponse(
     jsonError = cause instanceof Error ? cause.message : String(cause)
   }
 
-  const rejects = emptyRejects()
+  const rejects = emptyRejectHistogram()
   const items: ScoredItem[] = []
   const valid: ValidatedProduct[] = []
 
@@ -248,16 +239,18 @@ export interface VariantAggregate {
 const sum = (values: readonly number[]): number => values.reduce((a, b) => a + b, 0)
 
 function addRejects(a: RejectCounts, b: RejectCounts): RejectCounts {
-  return {
-    price_missing: a.price_missing + b.price_missing,
-    price_invalid: a.price_invalid + b.price_invalid,
-    name_too_short: a.name_too_short + b.name_too_short,
-    other: a.other + b.other,
+  const total = emptyRejectHistogram()
+  for (const reason of Object.keys(total) as (keyof RejectCounts)[]) {
+    total[reason] = a[reason] + b[reason]
   }
+  return total
 }
 
 export function aggregateVariant(scores: readonly PageScore[]): VariantAggregate {
-  const rejects = scores.reduce((acc, score) => addRejects(acc, score.rejects), emptyRejects())
+  const rejects = scores.reduce(
+    (acc, score) => addRejects(acc, score.rejects),
+    emptyRejectHistogram()
+  )
   const validItems = sum(scores.map((s) => s.validCount))
   const rejected = sum(Object.values(rejects))
   // Item-level median, matching the report's per-store median — NOT the median

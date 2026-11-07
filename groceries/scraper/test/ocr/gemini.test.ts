@@ -8,7 +8,14 @@ import { fileURLToPath } from 'node:url'
 import { describe, expect, it, vi } from 'vite-plus/test'
 import { Effect } from 'effect'
 
-import { createOcr, getPrompt, type GeminiClient } from '../../src/ocr/gemini.js'
+import {
+  createOcr,
+  getPrompt,
+  OCR_PROMPT_HASH,
+  OCR_PROMPT_ID,
+  type GeminiClient,
+} from '../../src/ocr/gemini.js'
+import type { GenerationConfig } from '../../src/ocr/generation.js'
 import type { RawOcrItem } from '../../src/ocr/parse.js'
 import { createModelChain } from '../../src/util/model-chain.js'
 
@@ -274,5 +281,59 @@ describe('createOcr — model chain', () => {
       /all 2 chain rungs exhausted/
     )
     expect(client.calls).toHaveLength(2)
+  })
+})
+
+// Issue #373 review item 1: the generation config must be ON THE WIRE. The
+// recording fake captures exactly what the SDK received; `toEqual` is what
+// makes a dropped temperature or seed mutation fail.
+describe('createOcr — deterministic generation config (issue #373 review item 1)', () => {
+  it('sends temperature 0 and the fixed seed with every OCR call', async () => {
+    const configs: (GenerationConfig | undefined)[] = []
+    const client: GeminiClient = {
+      models: {
+        generateContent: async (args) => {
+          configs.push(args.config)
+          return { text: '[]' }
+        },
+      },
+    }
+    const ocr = createOcr({ model: 'gemini-3.8-flash', storeSlug: 'superindo', client })
+    await Effect.runPromise(ocr.ocrImage(new Uint8Array(4)))
+    expect(configs).toEqual([{ temperature: 0, seed: 42 }])
+  })
+
+  it('sends the config on every retry and every rung, not just the first call', async () => {
+    const configs: (GenerationConfig | undefined)[] = []
+    let calls = 0
+    const client: GeminiClient = {
+      models: {
+        generateContent: async (args) => {
+          calls++
+          configs.push(args.config)
+          if (calls === 1) throw new Error('500 backend error')
+          return { text: '[]' }
+        },
+      },
+    }
+    const ocr = createOcr({
+      model: createModelChain(['gemini-a', 'gemini-b']),
+      storeSlug: 'superindo',
+      client,
+      sleep: async () => {},
+    })
+    await Effect.runPromise(ocr.ocrImage(new Uint8Array(4)))
+    expect(configs).toHaveLength(2)
+    expect(configs).toEqual([
+      { temperature: 0, seed: 42 },
+      { temperature: 0, seed: 42 },
+    ])
+  })
+
+  it('records a prompt id and a hash of the prompt text actually sent', () => {
+    expect(OCR_PROMPT_ID).toBe('ocr-brochure-v1')
+    // Truncated SHA-256 of PROMPT_BODY — a real digest, not a placeholder.
+    expect(OCR_PROMPT_HASH).toMatch(/^sha256:[0-9a-f]{16}$/)
+    expect(OCR_PROMPT_HASH).not.toBe('sha256:0000000000000000')
   })
 })

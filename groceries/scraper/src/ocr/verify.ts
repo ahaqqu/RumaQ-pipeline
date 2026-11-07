@@ -15,6 +15,7 @@
 
 import { Data, Effect } from 'effect'
 
+import { deterministicConfig } from './generation.js'
 import type { GeminiClient } from './gemini.js'
 import { lazyGeminiClient } from '../util/gemini.js'
 import type { ModelChainState } from '../util/model-chain.js'
@@ -259,6 +260,10 @@ export function verifyPairs(
               client.models.generateContent({
                 model,
                 contents: [{ parts: [{ text: buildVerifyPrompt(pair) }] }],
+                // Issue #373 review item 1: the verifier is a binary YES/NO
+                // decision — the same explicit temperature/seed as the OCR
+                // stage (one builder, so the record cannot drift).
+                config: deterministicConfig(),
               }),
             catch: (cause: unknown) => {
               if (isSaturationError(cause)) budget.saturationErrors += 1

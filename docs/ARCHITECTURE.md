@@ -56,7 +56,11 @@ matching. Host configuration is operator-managed in
   report; failures are visible without reading logs first. A failed run records
   its stage and a stable reason (`embedding_quota`, `embedding_unavailable`, or
   the generic message) in status.json; the run report carries the same reason
-  as its `error` prefix next to the exit code and stage.
+  as its `error` prefix next to the exit code and stage. status.json also
+  carries the effective AI config (`ai`) and a per-store `monitoring` block —
+  pages, the full reject histogram, quality counters and audit health — so the
+  extraction-quality questions are answerable from one file. Both are
+  pipeline-private: the run-report contract is unchanged.
 
 ## Components
 
@@ -218,6 +222,18 @@ page whose scrolling is slow loses the warm-up, never every crop.
   are integer rupiah, and no discount math is applied.
 - Rows with a missing or invalid name or price are rejected and counted. Units
   are cleaned, and impossible promo dates are dropped rather than published.
+- Banner rows are not products. A conservative validation guard rejects the
+  unambiguous shapes — an "All Variant"/"selected item" marker, a bare
+  `beli N`/`diskon %`/`gratis` tile with no Rupiah price, and a repeated
+  variant list — with reason `banner_like`, counted, never published. A real
+  product name that merely contains a promo word still passes.
+- Every Gemini call (vision OCR and the match verifier) sends an explicit
+  generation config: temperature 0 and a fixed seed (best-effort at the
+  provider). The effective config — model chain, temperature, seed, prompt
+  id/hash, response-schema flag, retries — is recorded in status.json's `ai`
+  block, so a run is reproducible on paper even when the wire is not
+  bit-for-bit repeatable. Prompts themselves are frozen until the live lab
+  clears a change.
 - Catalogue sources skip OCR and feed the same validation path from structured
   data.
 - Matching is layered: the canonical index resolves first on a size-inclusive
@@ -249,7 +265,10 @@ page whose scrolling is slow loses the warm-up, never every crop.
 - Unmatched confident items start new catalogue entries, so later items in the
   same run can match against them.
 - An optional audit re-extracts a sample of fresh pages with a second model and
-  records agreement. A category pass uses Jev with a fixed-rule fallback;
+  records agreement. It counts what it spent: one transient retry per sample, a
+  run-level sample budget spread evenly across stores (so one store's page list
+  cannot consume the night's audit), and `audit { sampled, failed, diffs }` in
+  status.json — a blind audit is visible instead of silent. A category pass uses Jev with a fixed-rule fallback;
   low-confidence answers and disagreements go to review.
 - Vision, embeddings and the verifier all use Gemini. A fallback chain of
   vision models absorbs quota, capacity and model-retirement failures; the

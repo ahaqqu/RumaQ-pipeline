@@ -7,6 +7,7 @@
 // current state files, it is null — never guessed.
 
 import { normalizeName } from '../../src/match/normalize.js'
+import { emptyRejectHistogram, reasonBucket } from '../../src/ocr/parse.js'
 import type {
   FailureCode,
   FailureCodeName,
@@ -147,27 +148,23 @@ function qualityFromCatalog(catalog: unknown, store: string): QualityMetrics {
 }
 
 function rejectsFromStatusEntry(entry: Json): { rejects: RejectCounts; total: number } {
-  const rejects: RejectCounts = {
-    price_missing: 0,
-    price_invalid: 0,
-    name_too_short: 0,
-    other: 0,
-  }
+  const rejects: RejectCounts = emptyRejectHistogram()
   let total = asNumber(entry.itemsRejected) ?? 0
   const rejectedItems = asArray(entry.rejectedItems)
   for (const raw of rejectedItems) {
     const record = asRecord(raw)
     const reason = asString(record?.reason) ?? ''
-    if (reason.startsWith('price_invalid')) rejects.price_invalid += 1
-    else if (reason === 'price_missing') rejects.price_missing += 1
-    else if (reason === 'name_too_short') rejects.name_too_short += 1
-    else rejects.other += 1
+    rejects[reasonBucket(reason)] += 1
   }
   // status.json carries only the first REJECTED_ITEMS_CAP reasons; the true
   // count stays in itemsRejected. If the sample is short, leave the histogram
   // as the sampled floor and let the log fill it where available.
   const sampled =
-    rejects.price_missing + rejects.price_invalid + rejects.name_too_short + rejects.other
+    rejects.price_missing +
+    rejects.price_invalid +
+    rejects.name_too_short +
+    rejects.banner_like +
+    rejects.other
   if (total < sampled) total = sampled
   return { rejects, total }
 }
@@ -215,12 +212,7 @@ export function rejectsFromLog(
   store: string,
   options: { since?: string | null; until?: string | null } = {}
 ): { rejects: RejectCounts; total: number } {
-  const rejects: RejectCounts = {
-    price_missing: 0,
-    price_invalid: 0,
-    name_too_short: 0,
-    other: 0,
-  }
+  const rejects: RejectCounts = emptyRejectHistogram()
   let total = 0
   if (!text) return { rejects, total }
   for (const line of text.split('\n')) {
@@ -230,10 +222,7 @@ export function rejectsFromLog(
     if (options.since && timestamp < options.since) continue
     if (options.until && timestamp > options.until) continue
     total += 1
-    if (reason.startsWith('price_invalid')) rejects.price_invalid += 1
-    else if (reason === 'price_missing') rejects.price_missing += 1
-    else if (reason === 'name_too_short') rejects.name_too_short += 1
-    else rejects.other += 1
+    rejects[reasonBucket(reason)] += 1
   }
   return { rejects, total }
 }
@@ -295,6 +284,7 @@ export function buildMetricsReport(input: {
       fromStatus.rejects.price_missing +
       fromStatus.rejects.price_invalid +
       fromStatus.rejects.name_too_short +
+      fromStatus.rejects.banner_like +
       fromStatus.rejects.other
     const useLog = fromLog.total > statusSampled
     const rejects = useLog ? fromLog.rejects : fromStatus.rejects
@@ -379,16 +369,17 @@ export function renderMetricsMarkdown(report: MetricsReport): string {
   }
   lines.push('')
   lines.push(
-    '| store | pages | failed | empty | accepted | rejected | reject sample | price_missing | price_invalid | name_short | unit_missing* | dup_rate* | median_price* | provisional | failure |'
+    '| store | pages | failed | empty | accepted | rejected | reject sample | price_missing | price_invalid | name_short | banner_like | unit_missing* | dup_rate* | median_price* | provisional | failure |'
   )
   lines.push(
-    '| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |'
+    '| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |'
   )
   for (const store of report.stores) {
     lines.push(
       `| ${store.store} | ${store.pages.found} | ${store.pages.failed} | ${store.pages.empty} | ` +
         `${store.items.accepted} | ${store.items.rejected} | ${store.rejectsSampled}/${store.items.rejected} | ` +
         `${store.rejects.price_missing} | ${store.rejects.price_invalid} | ${store.rejects.name_too_short} | ` +
+        `${store.rejects.banner_like} | ` +
         `${store.quality.items === 0 ? 'n/a' : store.quality.unitMissing} | ` +
         `${store.quality.items === 0 ? 'n/a' : (100 * store.quality.duplicateNameRate).toFixed(1) + '%'} | ` +
         `${store.quality.medianPrice ?? 'n/a'} | ` +

@@ -74,6 +74,16 @@ export interface ScraperConfig {
     minImageSizeKb: number
     minDimensionPx: number
   }
+  /**
+   * Shadow-OCR audit (issue #367; honest counting + a run cap in the #373
+   * review). The gate itself is RUMAQ_OCR_AUDIT (off by default); this is the
+   * RUN-level sample cap the gate spends across all stores, so an all-mode
+   * night cannot burn the audit budget on one store's page list (the #367
+   * Indomaret-36 incident: 36 of 42 lifetime samples, all failed).
+   */
+  audit: {
+    maxSamples: number
+  }
   stores: StoreConfig[]
 }
 
@@ -143,6 +153,12 @@ export function loadConfig(): ScraperConfig {
     novelty: {
       minImageSizeKb: 50,
       minDimensionPx: 300,
+    },
+    audit: {
+      // 12 shadow calls/night over the stores in scope is enough to measure a
+      // 1,000-row night without doubling its vision-call cost; a 429/503 storm
+      // stops spending at the same bound (failures spend a slot too).
+      maxSamples: positiveIntEnv('RUMAQ_OCR_AUDIT_MAX_SAMPLES', 12),
     },
     stores: [
       {

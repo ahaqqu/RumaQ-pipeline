@@ -7,14 +7,18 @@ import { describe, expect, it } from 'vite-plus/test'
 import { Effect } from 'effect'
 
 import {
+  createAuditPlan,
   createShadowOcr,
   diffOcrItems,
   newAuditAccumulator,
   parseAuditGate,
+  recordSample,
   resolveShadowModel,
   runShadowAudit,
   shouldSamplePage,
   summarizeAudit,
+  summarizeAuditHealth,
+  takeSample,
 } from '../../src/ocr/audit.js'
 import { validateProduct, type ValidatedProduct } from '../../src/ocr/parse.js'
 import type { GeminiClient } from '../../src/ocr/gemini.js'
@@ -371,7 +375,7 @@ describe('runShadowAudit (issue #367)', () => {
     expect(failures.some((m) => m.includes('[audit] superindo: shadow OCR failed'))).toBe(true)
   })
 
-  it('is one-shot — a failing shadow call makes exactly one network attempt', async () => {
+  it('retries a transient shadow failure exactly once (issue #373 review item 3)', async () => {
     let calls = 0
     const client: GeminiClient = {
       models: {
@@ -381,11 +385,41 @@ describe('runShadowAudit (issue #367)', () => {
         },
       },
     }
-    const shadow = createShadowOcr({ model: 'gemini-3.7-flash', storeSlug: 'superindo', client })
+    const shadow = createShadowOcr({
+      model: 'gemini-3.7-flash',
+      storeSlug: 'superindo',
+      client,
+      sleep: async () => {},
+    })
     const items = await Effect.runPromise(
       runShadowAudit(shadow, 'superindo', new Uint8Array([1, 2, 3]), 'image/jpeg')
     )
     expect(items).toBeNull()
+    // Two attempts: the first failure, one retry — never an unbounded ladder.
+    expect(calls).toBe(2)
+  })
+
+  it('still fails a shadow sample fast on hard quota (no retry burns quota)', async () => {
+    let calls = 0
+    const client: GeminiClient = {
+      models: {
+        generateContent: async () => {
+          calls++
+          throw new Error('429 Quota exceeded for quota metric GenerateRequests per day')
+        },
+      },
+    }
+    const shadow = createShadowOcr({
+      model: 'gemini-3.7-flash',
+      storeSlug: 'superindo',
+      client,
+      sleep: async () => {},
+    })
+    const items = await Effect.runPromise(
+      runShadowAudit(shadow, 'superindo', new Uint8Array([1, 2, 3]), 'image/jpeg')
+    )
+    expect(items).toBeNull()
+    // QuotaExhausted is never retried by withQuotaPolicy: one call, then skip.
     expect(calls).toBe(1)
   })
 
@@ -398,5 +432,149 @@ describe('runShadowAudit (issue #367)', () => {
       runShadowAudit(shadow, 'superindo', new Uint8Array([1, 2, 3]), 'image/jpeg')
     )
     expect(items).toBeNull()
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Run budget + honest health (issue #373 review item 3)
+// ---------------------------------------------------------------------------
+//
+// The #367 audit's two visible defects: every sample could land in one store
+// (36 of 42 lifetime samples were Indomaret pages in one run, all failed), and
+// the failures were swallowed so the report looked like "audit off".
+
+describe('createAuditPlan / takeSample — the run budget (issue #373 review item 3)', () => {
+  const plan = (over: Partial<Parameters<typeof createAuditPlan>[0]> = {}) =>
+    createAuditPlan({
+      gate: { mode: 'all' },
+      shadowModel: 'shadow',
+      maxSamples: 12,
+      storeCount: 4,
+      ...over,
+    })
+
+  it('splits the run cap evenly across the stores in scope', () => {
+    const created = plan()
+    expect(created.maxSamples).toBe(12)
+    // 12 over 4 stores = 3 each; a 40-page store cannot crowd the rest.
+    expect(created.perStoreCap).toBe(3)
+    expect(created.consumed).toBe(0)
+  })
+
+  it('still gives every store one chance when the cap is below the store count', () => {
+    expect(plan({ maxSamples: 2, storeCount: 4 }).perStoreCap).toBe(1)
+  })
+
+  it('never samples with the gate off, however much budget remains', () => {
+    const created = plan({ gate: { mode: 'off' } })
+    for (let page = 0; page < 10; page++) {
+      expect(takeSample(created, page, 0)).toBe(false)
+    }
+    expect(created.consumed).toBe(0)
+  })
+
+  it('caps an all-mode store at its even share — the Indomaret-36 case', () => {
+    const created = plan()
+    let storeOne = 0
+    for (let page = 0; page < 36; page++) {
+      if (takeSample(created, page, storeOne)) storeOne += 1
+    }
+    // 36 fresh Indomaret pages now buy 3 samples, not 36.
+    expect(storeOne).toBe(3)
+    expect(created.consumed).toBe(3)
+  })
+
+  it('spreads the run total across all stores and stops at the cap', () => {
+    const created = plan()
+    const perStore: number[] = []
+    for (let store = 0; store < 4; store++) {
+      let sampled = 0
+      for (let page = 0; page < 36; page++) {
+        if (takeSample(created, page, sampled)) sampled += 1
+      }
+      perStore.push(sampled)
+    }
+    expect(perStore).toEqual([3, 3, 3, 3])
+    expect(created.consumed).toBe(12)
+    // Every one of the four stores was measured — the 36-page store did not
+    // consume the night's audit on its own.
+    expect(perStore.every((count) => count > 0)).toBe(true)
+  })
+
+  it('spends a slot on a FAILED sample, not just a successful one', () => {
+    // A failure cost a call; a storm must not look free. `sampledThisStore`
+    // counts attempts, so the caller passes the attempt count.
+    const created = plan({ maxSamples: 2, storeCount: 1 })
+    let attempts = 0
+    for (let page = 0; page < 5; page++) {
+      if (takeSample(created, page, attempts)) attempts += 1
+    }
+    expect(attempts).toBe(2)
+    expect(created.consumed).toBe(2)
+  })
+
+  it('honours the sample:N gate and the run cap together', () => {
+    const created = plan({ gate: { mode: 'sample', every: 2 }, maxSamples: 12, storeCount: 1 })
+    const sampled: number[] = []
+    for (let page = 0; page < 40; page++) {
+      if (takeSample(created, page, sampled.length)) sampled.push(page)
+    }
+    // Pages 0,2,4,6,8,10 (every 2nd) but only 12 slots.
+    expect(sampled).toEqual([0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22])
+  })
+})
+
+describe('audit health counting (issue #373 review item 3)', () => {
+  it('counts a successful sample: sampled +1, failed +0, diffs from the diff', () => {
+    const acc = newAuditAccumulator()
+    recordSample(acc, {
+      primary: [primary()],
+      shadowItems: [{ name: 'Teh Kotak 250ml', price: 5000 }],
+      imageFilename: 'page.jpg',
+    })
+    expect(summarizeAuditHealth(acc)).toEqual({ sampled: 1, failed: 0, diffs: 0 })
+    // The contract view still reports the diffed page.
+    expect(summarizeAudit(acc).sampledPages).toBe(1)
+  })
+
+  it('counts a failed sample as sampled AND failed — never as silence', () => {
+    const acc = newAuditAccumulator()
+    recordSample(acc, {
+      primary: [primary()],
+      shadowItems: null,
+      imageFilename: 'page.jpg',
+    })
+    expect(summarizeAuditHealth(acc)).toEqual({ sampled: 1, failed: 1, diffs: 0 })
+    // A failed sample is NOT a diffed page (the contract percentage must not
+    // divide by it) — but it is a counted attempt.
+    expect(summarizeAudit(acc).sampledPages).toBe(0)
+  })
+
+  it('reproduces the 42/42 shape: all samples failed reads as 42/42, not as zero', () => {
+    const acc = newAuditAccumulator()
+    for (let sample = 0; sample < 42; sample++) {
+      recordSample(acc, {
+        primary: [primary()],
+        shadowItems: null,
+        imageFilename: `page-${sample}.jpg`,
+      })
+    }
+    expect(summarizeAuditHealth(acc)).toEqual({ sampled: 42, failed: 42, diffs: 0 })
+  })
+
+  it('keeps the TOTAL diff count when the contract array is capped', () => {
+    const acc = newAuditAccumulator()
+    const primaries = Array.from({ length: 15 }, (_, i) => primary({ name: `Item ${i} 250ml` }))
+    recordSample(acc, {
+      // 15 unmatched shadow items → 15 name disagreements, array capped at 10.
+      primary: primaries,
+      shadowItems: Array.from({ length: 15 }, (_, i) => ({
+        name: `Different ${i} 500ml`,
+        price: 1,
+      })),
+      imageFilename: 'page.jpg',
+    })
+    expect(summarizeAudit(acc).disagreements).toHaveLength(10)
+    expect(summarizeAuditHealth(acc).diffs).toBe(15)
   })
 })
