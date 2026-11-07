@@ -3,7 +3,12 @@
 
 import { describe, expect, it } from 'vite-plus/test'
 
-import { assertWithinCallBudget, planMatrix } from '../../scripts/ocr-lab/matrix.js'
+import {
+  assertWithinCallBudget,
+  pinnedRepeatOf,
+  pinnedVariantId,
+  planMatrix,
+} from '../../scripts/ocr-lab/matrix.js'
 import {
   buildMetricsReport,
   classifyFailure,
@@ -11,7 +16,12 @@ import {
   renderMetricsMarkdown,
 } from '../../scripts/ocr-lab/report.js'
 import { evenPick, filterPeriod, samplePages } from '../../scripts/ocr-lab/sample.js'
-import { aggregateVariant, compareScores, scoreResponse } from '../../scripts/ocr-lab/score.js'
+import {
+  aggregateVariant,
+  compareScores,
+  compareScoresScoped,
+  scoreResponse,
+} from '../../scripts/ocr-lab/score.js'
 import type { PageRef } from '../../scripts/ocr-lab/types.js'
 
 function pages(count: number, store: string, period = '20261106'): PageRef[] {
@@ -97,6 +107,7 @@ describe('scoreResponse', () => {
       price_invalid: 0,
       name_too_short: 0,
       banner_like: 0,
+      price_text_mismatch: 0,
       other: 0,
     })
   })
@@ -170,10 +181,39 @@ describe('scoreResponse', () => {
       { name: 'C 1 L', unit: '1 L', price: 15000 },
     ])
     const result = score('candidate', text)
-    expect(result.validCount).toBe(3)
+    // The validator now REJECTS the mismatching row (verdict §5.2), so it is
+    // absent from `valid` — the scorer still has to count its inconsistency,
+    // otherwise the metric would be structurally pinned at zero.
+    expect(result.validCount).toBe(2)
     expect(result.priceTextMissing).toBe(1)
     expect(result.priceTextMismatch).toBe(1)
+    expect(result.rejects.price_text_mismatch).toBe(1)
+    const wrong = result.items.find((i) => i.name === 'B 1 L')!
+    expect(wrong.valid).toBe(false)
+    expect(wrong.reason).toBe('price_text_mismatch: Rp 16.000')
+    expect(wrong.flags).toContain('price_text_mismatch')
     expect(result.items.find((i) => i.name === 'A 1 L')!.flags).not.toContain('price_text_mismatch')
+    // A current-shaped row (no field at all) is missing coverage, not bad.
+    expect(result.items.find((i) => i.name === 'C 1 L')!.flags).toContain('price_text_missing')
+  })
+
+  it('counts every disagreeing quote, not only the validator-rejected ones', () => {
+    // A banner row is rejected before the price check, but its quote still
+    // disagrees with its own price — that is a grounding fact the summary's
+    // `priceText bad` column must not hide.
+    const result = score(
+      'current-r1',
+      JSON.stringify([
+        { name: 'All Variant 380g', unit: '380 g', price: 169900, priceText: 'Rp 16.900' },
+      ])
+    )
+    expect(result.validCount).toBe(0)
+    expect(result.rejects.banner_like).toBe(1)
+    expect(result.priceTextMismatch).toBe(1)
+    expect(result.items[0]!.reason).toBe('banner_like')
+    expect(result.items[0]!.flags).toEqual(
+      expect.arrayContaining(['banner_like', 'price_text_mismatch'])
+    )
   })
 
   it('flags a page-internal price outlier (digit-error smell)', () => {
@@ -297,6 +337,84 @@ describe('compareScores', () => {
   })
 })
 
+describe('compareScoresScoped', () => {
+  const pageName = (index: number): string => `page-${String(index).padStart(2, '0')}.jpg`
+  const pageScore = (variantId: string, index: number, text = BASELINE) =>
+    scoreResponse(
+      { store: 'hypermart', period: '20261106', filename: pageName(index), variantId },
+      text
+    )
+  // The verdict's shape: the left arm ran 20 pages, the right arm only the
+  // first 10 — and on those 10 the extractions are identical.
+  const left = Array.from({ length: 20 }, (_, i) => pageScore('current-r1', i + 1))
+  const right = Array.from({ length: 10 }, (_, i) => pageScore('current-pinned', i + 1))
+
+  it('does not charge 100 % for a page the other arm was never scheduled to run', () => {
+    const raw = compareScores(left, right, { left: 'current-r1', right: 'current-pinned' })
+    // The missing-call semantics must stay: 10 unshared pages = 50 % delta and
+    // a halved Jaccard on the raw view.
+    expect(raw.pages).toBe(20)
+    expect(raw.countDelta).toBe(0.5)
+    expect(raw.nameJaccard).toBe(0.5)
+
+    const scoped = compareScoresScoped(left, right, {
+      left: 'current-r1',
+      right: 'current-pinned',
+    })
+    // On the 10 shared pages the arms agree completely — the 50 % was a
+    // denominator artifact, not a prompt difference.
+    expect(scoped.pages).toBe(10)
+    expect(scoped.countDelta).toBe(0)
+    expect(scoped.nameJaccard).toBe(1)
+    expect(scoped.matchedPairs).toBe(30)
+    expect(scoped.leftOnlyPages).toBe(10)
+    expect(scoped.rightOnlyPages).toBe(0)
+  })
+
+  it('still reports a real item difference on the shared pages', () => {
+    const changed = JSON.stringify([
+      { name: 'Indomie Mi Goreng 85 g', unit: '85 g', price: 3500 },
+      { name: 'Frisian Flag 1+ 900 g', unit: '900 g', price: 42000 },
+    ])
+    const partial = left
+      .slice(0, 10)
+      .map((entry, i) =>
+        i === 0 ? pageScore('current-pinned', 1, changed) : pageScore('current-pinned', i + 1)
+      )
+    const scoped = compareScoresScoped(left, partial, {
+      left: 'current-r1',
+      right: 'current-pinned',
+    })
+    // One shared page out of ten has 2 items instead of 3: a real, visible
+    // difference that the scoping must not hide.
+    expect(scoped.pages).toBe(10)
+    expect(scoped.countDelta).toBeCloseTo(1 / 3 / 10)
+    expect(scoped.rightOnlyPages).toBe(0)
+  })
+
+  it('equals compareScores when both arms ran the same pages', () => {
+    const sameRight = left.map((entry) => ({ ...entry, variantId: 'current-r2' }))
+    const labels = { left: 'current-r1', right: 'current-r2' }
+    const raw = compareScores(left, sameRight, labels)
+    const scoped = compareScoresScoped(left, sameRight, labels)
+    expect(scoped.pages).toBe(raw.pages)
+    expect(scoped.countDelta).toBe(raw.countDelta)
+    expect(scoped.nameJaccard).toBe(raw.nameJaccard)
+    expect(scoped.matchedPairs).toBe(raw.matchedPairs)
+    expect(scoped.leftOnlyPages + scoped.rightOnlyPages).toBe(0)
+  })
+
+  it('reports right-only pages as coverage too', () => {
+    const scoped = compareScoresScoped(right, left, {
+      left: 'current-pinned',
+      right: 'current-r1',
+    })
+    expect(scoped.pages).toBe(10)
+    expect(scoped.leftOnlyPages).toBe(0)
+    expect(scoped.rightOnlyPages).toBe(10)
+  })
+})
+
 describe('planMatrix', () => {
   const base = pages(20, 'hypermart')
 
@@ -365,6 +483,83 @@ describe('planMatrix', () => {
       expect(() => assertWithinCallBudget(plan.totalCalls, maxCalls)).not.toThrow()
     }
     expect(() => assertWithinCallBudget(61, 60)).toThrow(/hard cap/)
+  })
+
+  it('repeats the pinned probe over ONE shared page sample (--pinned-repeats 2)', () => {
+    // The verdict could not answer "does the pinned config reproduce itself"
+    // because no pinned↔pinned duplicate existed. Two repeats of the SAME
+    // pages is what makes that pair measurable.
+    const plan = planMatrix({
+      pages: base,
+      repeats: 2,
+      maxCalls: 70,
+      pinnedPages: 10,
+      pinnedRepeats: 2,
+      candidatePages: 10,
+      candidateAvailable: true,
+      candidateSchema: false,
+    })
+    expect(plan.totalCalls).toBe(70)
+    expect(plan.variants.map((v) => v.id)).toEqual([
+      'current-r1',
+      'current-r2',
+      'current-pinned-r1',
+      'current-pinned-r2',
+      'candidate',
+    ])
+    const first = plan.variants.find((v) => v.id === 'current-pinned-r1')!
+    const second = plan.variants.find((v) => v.id === 'current-pinned-r2')!
+    expect(first.pages.map((p) => p.filename)).toEqual(second.pages.map((p) => p.filename))
+    expect(first.pages).toHaveLength(10)
+    expect(plan.dropped).toEqual([])
+  })
+
+  it('trims pinned PAGES (not a per-repeat subset) when the repeats do not fit', () => {
+    const plan = planMatrix({
+      pages: base,
+      repeats: 2,
+      maxCalls: 60,
+      pinnedPages: 10,
+      pinnedRepeats: 2,
+      candidatePages: 10,
+      candidateAvailable: true,
+      candidateSchema: false,
+    })
+    // 40 baseline + 10 candidate leaves 10 cells for the pinned probe: 5 pages
+    // × 2 repeats, both repeats on the same 5 pages.
+    expect(plan.totalCalls).toBe(60)
+    const first = plan.variants.find((v) => v.id === 'current-pinned-r1')!
+    const second = plan.variants.find((v) => v.id === 'current-pinned-r2')!
+    expect(first.pages).toHaveLength(5)
+    expect(first.pages.map((p) => p.filename)).toEqual(second.pages.map((p) => p.filename))
+    expect(plan.dropped.join(' ')).toContain('pinned pages 10 → 5 (x2 repeat(s))')
+  })
+
+  it('drops the pinned probe entirely when no page fits its repeats', () => {
+    const plan = planMatrix({
+      pages: base,
+      repeats: 2,
+      maxCalls: 45,
+      pinnedPages: 10,
+      pinnedRepeats: 2,
+      candidatePages: 10,
+      candidateAvailable: true,
+      candidateSchema: false,
+    })
+    expect(plan.variants.some((v) => v.id.startsWith('current-pinned'))).toBe(false)
+    expect(plan.totalCalls).toBeLessThanOrEqual(45)
+  })
+
+  it('owns the pinned-variant id protocol in one place (thermos B3)', () => {
+    // The planner, the resume reader, the matrix metadata and the summary all
+    // round-trip through these two helpers instead of re-encoding the regex.
+    expect(pinnedVariantId(1, 1)).toBe('current-pinned')
+    expect(pinnedVariantId(2, 2)).toBe('current-pinned-r2')
+    expect(pinnedRepeatOf('current-pinned')).toBe(1)
+    expect(pinnedRepeatOf('current-pinned-r2')).toBe(2)
+    expect(pinnedRepeatOf('current-r1')).toBeNull()
+    expect(pinnedRepeatOf('candidate')).toBeNull()
+    expect(pinnedRepeatOf('current-pinned-r2x')).toBeNull()
   })
 
   it('skips the candidate variant when no candidate file is available', () => {
@@ -496,6 +691,7 @@ describe('report classification', () => {
       price_invalid: 1,
       name_too_short: 0,
       banner_like: 0,
+      price_text_mismatch: 0,
       other: 0,
     })
     expect(store.quality.source).toBe('catalog-last-sighting')
@@ -592,6 +788,7 @@ describe('report classification', () => {
       price_invalid: 0,
       name_too_short: 0,
       banner_like: 0,
+      price_text_mismatch: 0,
       other: 0,
     })
 

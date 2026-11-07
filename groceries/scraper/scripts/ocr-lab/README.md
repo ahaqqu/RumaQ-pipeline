@@ -26,8 +26,8 @@ scores the results without human labels.
 GEMINI_API_KEY=... ./scripts/ocr-lab.sh run \
   --plan /tmp/ocr-pages/plan.json \
   --candidate groceries/scraper/scripts/ocr-lab/prompts/candidate-ocr-v2.md \
-  --repeats 2 --pinned-pages 10 --candidate-pages 10 --max-calls 60 \
-  --out /tmp/ocr-lab-run
+  --repeats 2 --pinned-pages 10 --pinned-repeats 2 --candidate-pages 10 \
+  --max-calls 70 --out /tmp/ocr-lab-run
 
 # 0 calls: see what a resume would send for the interrupted run (no key needed)
 ./scripts/ocr-lab.sh run --resume --dry-run
@@ -61,25 +61,45 @@ never loaded; only an exported key is trusted.
 Without `--candidate` the candidate row is omitted and the plan is 50 calls.
 The matrix is always printed before any call.
 
-| variant          | prompt                | generation config                                        | pages | calls |
-| ---------------- | --------------------- | -------------------------------------------------------- | ----: | ----: |
-| `current-r1`     | shipped prompt        | production (none)                                        |    20 |    20 |
-| `current-r2`     | shipped prompt        | production (none)                                        |    20 |    20 |
-| `current-pinned` | shipped prompt        | `temperature 0`, `seed 42` (+ optional `thinkingConfig`) |    10 |    10 |
-| `candidate`      | candidate prompt file | production, or JSON schema with `--candidate-schema`     |    10 |    10 |
+| variant            | prompt                | generation config                                                                               | pages | calls |
+| ------------------ | --------------------- | ----------------------------------------------------------------------------------------------- | ----: | ----: |
+| `current-r1`       | shipped prompt        | **production**: `deterministicConfig()` = `temperature 0`, `seed 42`                            |    20 |    20 |
+| `current-r2`       | shipped prompt        | production (same values — a second sample)                                                      |    20 |    20 |
+| `current-pinned`\* | shipped prompt        | same values by default; `--pinned-temperature` / `--seed` / `--pinned-thinking-budget` override |    10 |    10 |
+| `candidate`        | candidate prompt file | production values, plus the JSON schema with `--candidate-schema`                               |    10 |    10 |
 
-- `current-r1` vs `current-r2` measures **pure non-determinism** under the
-  exact production config.
-- `current-r1` vs `current-pinned` measures how much of that variance a
-  deterministic setting removes.
+\* With `--pinned-repeats N` (N ≥ 2) the pinned probe runs N times over ONE
+shared page sample and the variants are named `current-pinned-r1` …
+`current-pinned-rN`; the default matrix grows to 60 + `pinned-pages × (N−1)`
+cells (70 at `--pinned-repeats 2`, hence `--max-calls 70` above).
+
+The default `current-r1`/`current-r2` arms send **exactly the config production
+sends** (`deterministicConfig()` in `src/ocr/gemini.ts`): before the verdict
+follow-up they sent no generation config at all, so every "repeat variance"
+number measured provider defaults instead of the production baseline. The
+`candidate` row is sampled under the same production values — a response schema
+is a format constraint, not a licence to sample at provider defaults.
+
+- `current-r1` vs `current-r2` measures **pure repeat variance** under the
+  exact production config (read the `scoped` agreement row when the two arms
+  did not run the same pages).
+- `current-pinned-r1` vs `current-pinned-r2` (with `--pinned-repeats 2`) is the
+  **determinism** measurement: two samples of the same pinned config. Without a
+  duplicate this question cannot be answered, which is why the flag exists.
+  `current-r1` vs `current-pinned` measures how much variance a _different_
+  pinned setting removes — with no overrides the two configs are identical, so
+  that row is a second sample of production, not a new probe.
 - `current-r1` vs `candidate` measures the proposed prompt (and schema, with
   `--candidate-schema`). It is a **single production-config sample**: compare
-  the delta against the `current-r1`/`current-r2` repeat-variance row, and treat
-  it as directional, not as a pinned measurement.
+  the delta against the `current-r1`/`current-r2` repeat-variance row.
 - Budget trimming is printed (`budget: …`) and written to `matrix.json`; the
   tool never silently exceeds `--max-calls`. If the cap cannot cover the repeat
   baseline the run refuses before sending; after the baseline, the candidate
   probe keeps budget before the secondary pinned probe (both trims are printed).
+  A pinned repeat multiplies that probe's cells, so the trim reduces the pinned
+  **page** count (shared by every repeat) rather than giving each repeat a
+  different subset of pages — otherwise the pinned↔pinned pairing would compare
+  different pages.
   The cap meters **sends**, retries included — the pre-run print shows the
   worst case (`cells × (1 + --retries)`) and warns when that does not fit, so
   raise `--max-calls` for full retry cover.
@@ -139,8 +159,13 @@ recovers it instead of losing the matrix:
   the original `--max-calls` is inherited unless you pass one (pass a smaller
   one to bound one invocation's spend — see the cap rule above). Use
   `--resume <dir>` (or `--out <dir>` with `--resume`) for a specific run. A
-  resumed matrix must use the same model and candidate prompt text — the lab
-  refuses a mismatch rather than mixing two runs. A fresh `run` pointed at a
+  resumed matrix must use the same model, candidate prompt text **and
+  generation config** — the lab refuses a mismatch rather than mixing two runs.
+  The generation check exists because the `default` arm changed meaning (it now
+  sends production's `deterministicConfig()`): filling an old run's gaps would
+  put two sampling configs under one variant id, and every agreement number for
+  it would be unattributable. Start a new `--out` for the next verdict rather
+  than resuming a run created before that change. A fresh `run` pointed at a
   directory that already has recorded calls refuses instead of truncating the
   log.
 
@@ -166,9 +191,14 @@ Per page × variant:
 - Banner-like names (`All Variant`, `selected item`, `diskon`, `gratis`,
   `beli N`) — the "header row extracted as a product" smell, split into
   **published** (comparable to the review's 4.1%) and **rejected** (the 34).
-- `priceText` grounding for valid items: coverage and `parseIdrValue(priceText)
-  !== price` mismatches (recommendation 6). The current prompt emits no
-  `priceText`, so its coverage is 0%; the candidate is the measured side.
+- `priceText` grounding: coverage on valid items (`price_text_missing`) and
+  `parseIdrValue(priceText) !== price` mismatches. The pipeline validator now
+  **rejects** a mismatching row (`price_text_mismatch`, its own reject bucket
+  and its own column in the intrinsic table), so the lab counts the `priceText
+  bad` flag on _every_ row that carries a price and a disagreeing quote —
+  valid or rejected — instead of only on valid rows, where it would be
+  structurally zero. The shipped prompt now asks for `priceText`, so its
+  coverage should be 100% and a non-zero mismatch count is a real defect.
 - Page-internal price outliers (> 20× the page median) — a cheap digit-error
   smell, not a verdict.
 - Median price, item-level across the variant's pages (not the median of page
@@ -196,6 +226,21 @@ same assignment rule as the #367 shadow audit, so the numbers are comparable).
 `name pairs` also counts name matches the validator rejected, so a null-vs-null
 pair cannot inflate the field percentages.
 
+Each pair is reported twice:
+
+- **`raw`** keeps the left-arm denominator. A page present on one side only is
+  charged a 100 % item-count mismatch and 0 Jaccard, so a missing call stays
+  visible instead of being averaged away.
+- **`scoped`** intersects the page sets and compares only the pages **both**
+  arms actually ran; the unshared pages are reported as coverage (`unshared`)
+  and are not scored.
+
+This distinction is load-bearing: with a 20-page left arm and a 10-page right
+arm the raw row reads exactly `50 %` count delta and half the Jaccard even when
+the ten shared pages are identical — a coverage artifact, not a prompt
+difference. Read `scoped` for the prompt/config signal; read `raw` only when
+both arms ran the same pages (and then the two rows agree).
+
 ## Owner spot-check sheet
 
 `run` writes `spot-check.csv` with `--spot 20` (default) rows (`score` refreshes
@@ -217,7 +262,7 @@ the start of a model-generated cell are prefixed with `'` by the CSV writer.
 
 ## Why the sample is small
 
-20 pages × 2 repeats + 10 pinned + 10 candidate = 60 vision calls per review
-run. At Flash-tier pricing that is cents, but on the free tier it is a
+20 pages × 2 repeats + 10 pinned (× `--pinned-repeats`) + 10 candidate = 60
+vision calls per review run (70 with `--pinned-repeats 2`). At Flash-tier pricing that is cents, but on the free tier it is a
 non-trivial slice of the daily budget — hence the hard cap and `--dry-run`.
 Run it monthly, and after any prompt/model change.

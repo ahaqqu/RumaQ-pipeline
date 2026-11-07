@@ -105,8 +105,10 @@ groceries/scraper/  rumaq-scraper — the grocery price pipeline (moved
                     verbatim from RumaQ scraper/; Effect-TS, Bun, per-store
                     plugins: superindo, lotte-mart, hypermart, indomaret,
                     alfamart, astro, tip-top, hari-hari, yogya)
-scripts/            shared deploy/test/style/CI entrypoints
+scripts/            shared deploy/test/style/CI entrypoints, plus the
+                    decision-bench measurement harness
 docs/               ARCHITECTURE.md (system architecture), DEPLOY.md (runbook),
+                    DECISION-BENCH.md (Jev vs Perplexity measurements),
                     plan/ (moved plans)
 ```
 
@@ -122,11 +124,16 @@ bun install
 ./scripts/test.sh unit groceries-scraper   # full pipeline test suite
 ./scripts/test.sh deploy-artifact          # artifact-invariant test
 ./scripts/test.sh contract-sync            # vendored-contract sync/gate tests
+./scripts/test.sh decision-bench           # offline decision-bench harness tests
 ./scripts/style.sh                         # vp check --fix
 ./scripts/style.sh --check                 # CI-style check
 ./scripts/deploy.sh groceries vps --dry-run # build + verify the artifact only
 ./scripts/deploy.sh groceries vps           # ship to the box (self-check + doctor gated)
 ```
+
+The live decision benchmark (`./scripts/decision-bench.sh run --names <file>`)
+meters every call and writes its raw JSONL under `.decision-bench/` (gitignored);
+the measured verdict lives in `docs/DECISION-BENCH.md`.
 
 ## Deploy
 

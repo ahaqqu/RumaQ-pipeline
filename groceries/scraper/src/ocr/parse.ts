@@ -13,6 +13,17 @@ export interface RawOcrItem {
    */
   originalPrice?: number | string | null
   /**
+   * The printed Rupiah string exactly as it appears on the tile ("Rp 6.550"),
+   * as the model reports it (OCR prompt lab verdict, docs/OCR-LAB-VERDICT.md
+   * §5.2). REVIEW TRAIL, NOT TRUTH: validateProduct only proves the row agrees
+   * with its OWN quote — a consistently misread tile passes that check. It is
+   * the string that makes a published price auditable against the page and a
+   * cheap reject path for digit/parse slips, never a correctness proof. The
+   * prompt asks for this field since the OCR prompt lab verdict; rows from the
+   * older prompt simply omit it, which is "not measured", not a mismatch.
+   */
+  priceText?: string | number | null
+  /**
    * Set by the catalog stores (issue #363): the price comes from the site's
    * rendered card text, not OCR, so the OCR digit-misread bounds (MAX_PRICE)
    * do not apply — a genuine premium SKU above 1M IDR validates.
@@ -120,15 +131,18 @@ export type ValidatedProduct = OcrItem & { imageSource: string }
 /**
  * The known `validateProduct` reject reasons. `banner_like` is its own bucket
  * (issue #373 review item 3): it is an identity defect and must never hide
- * inside `price_missing` again. The monitoring block, the run report's
- * histogram and the OCR lab all read this ONE list, so a new reason cannot be
- * counted in one place and forgotten in another.
+ * inside `price_missing` again. `price_text_mismatch` (OCR prompt lab verdict
+ * §5.2) is its own bucket for the same reason: a price that disagrees with the
+ * string it quotes is a grounding defect, not a parse slip. The monitoring
+ * block, the run report's histogram and the OCR lab all read this ONE list, so
+ * a new reason cannot be counted in one place and forgotten in another.
  */
 export const REJECT_REASONS = [
   'name_too_short',
   'price_missing',
   'price_invalid',
   'banner_like',
+  'price_text_mismatch',
 ] as const
 
 export type RejectReason = (typeof REJECT_REASONS)[number] | 'other'
@@ -137,7 +151,14 @@ export type RejectReason = (typeof REJECT_REASONS)[number] | 'other'
 export type RejectHistogram = Record<RejectReason, number>
 
 export function emptyRejectHistogram(): RejectHistogram {
-  return { name_too_short: 0, price_missing: 0, price_invalid: 0, banner_like: 0, other: 0 }
+  return {
+    name_too_short: 0,
+    price_missing: 0,
+    price_invalid: 0,
+    banner_like: 0,
+    price_text_mismatch: 0,
+    other: 0,
+  }
 }
 
 /**
@@ -367,6 +388,18 @@ export function validateProduct(
     return [null, `price_invalid: ${String(raw.price)}`]
   }
   const price = value
+
+  // OCR prompt lab verdict §5.2: a row whose price disagrees with its own
+  // printed quote is exactly the row not to publish. `priceText` is a review
+  // trail, not truth — this only proves self-consistency. An absent or blank
+  // quote is "not measured", never a mismatch: every row extracted before the
+  // field existed omits it, and a blank field makes no claim to check.
+  const quoted = raw.priceText
+  if (quoted !== null && quoted !== undefined && String(quoted).trim() !== '') {
+    if (parseIdrValue(quoted) !== price) {
+      return [null, `price_text_mismatch: ${String(quoted)}`]
+    }
+  }
 
   // Issue #367: sanitize the strikethrough/original price — pure parse, NO
   // bounds (the misread guards above exist to protect the paid price that

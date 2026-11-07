@@ -2990,6 +2990,7 @@ describe('status ai + monitoring block (issue #373 review items 1, 3 and 4)', ()
         price_missing: 2,
         price_invalid: 0,
         banner_like: 4,
+        price_text_mismatch: 0,
         other: 0,
       })
       // Both accepted rows are the same product → one normalized duplicate group.
