@@ -268,9 +268,10 @@ page whose scrolling is slow loses the warm-up, never every crop.
   eight PUTs (the breaker plus the pool's in-flight PUTs), i.e. at most 32 HTTP
   requests for a retryable fault (each PUT carries the upload's own retry
   ladder) and eight for a fatal one — one page's worth, never one per item. A
-  dry run uploads nothing, so it stages no object URL either: its items keep
-  the campaign page, and a later live replay has no dangling reference. Because
-  a crop is a current observation's evidence, the backend's 365-day
+  dry run uploads nothing, so it stages no object URL either: a catalogue item
+  keeps the campaign page and a brochure page keeps the retailer's source
+  deep-link, so a later live replay has no dangling reference. Because a crop
+  is a current observation's evidence, the backend's 365-day
   unreferenced-object grace keeps it; a review decided more than a year after
   its run may find the object gone.
 - A catalogue store's captured crops are settled per page: the page's PUTs run

@@ -576,18 +576,30 @@ function runBrochureFlow(input: BrochureFlowInput): Effect.Effect<ImageProducts[
         filename: image.filename,
         contentType: image.contentType,
       }
-      const objectUrl = brochureObjectUrl(uploadTarget)
+      // Issue #32: a dry run makes no PUT, so it has no object to name — and
+      // its staged line OUTLIVES it (a dry run never retires the outbox), so
+      // the next live run replays the line and would publish a brochureUrl
+      // that 404s. Unlike the catalogue path, where an item's nulled evidence
+      // falls back to the listing page it already carries (PR #30, A3), a
+      // brochure page's object URL IS its only evidence — nulling it would
+      // drop the observation's evidence entirely. So a dry run stages the
+      // retailer's source deep-link instead: what every pre-#293 run
+      // published, and where the page actually came from. Live runs unchanged.
+      const objectUrl = options.dryRun ? null : brochureObjectUrl(uploadTarget)
       const { products } = yield* appendValidatedBatch(
         options,
         store.slug,
         runItemsFile,
         entry,
-        // The outbox line carries the OBJECT URL: a replayed batch must emit
-        // the R2-backed URL, not the retailer listing page. sourceUrl (issue
-        // #380) rides alongside — the retailer campaign page, so a replayed
-        // batch keeps its "open source page" evidence.
+        // A live outbox line carries the OBJECT URL: a replayed batch must
+        // emit the R2-backed URL, not the retailer listing page. A dry-run
+        // line carries the source deep-link (issue #32) — it points where the
+        // data came from rather than at an object that was never created.
+        // sourceUrl (issue #380) rides alongside in both cases — the retailer
+        // campaign page, so a replayed batch keeps its "open source page"
+        // evidence.
         {
-          brochureUrl: objectUrl,
+          brochureUrl: objectUrl ?? image.brochureUrl,
           sourceUrl: image.brochureUrl,
           imageFilename: image.filename,
           page: pageByImageUrl.get(image.imageUrl) ?? null,
@@ -624,7 +636,10 @@ function runBrochureFlow(input: BrochureFlowInput): Effect.Effect<ImageProducts[
       imageProducts.push({
         storeSlug: store.slug,
         brochureUrl: image.brochureUrl,
-        brochureObjectUrl: objectUrl,
+        // Live only: the payload's brochureUrl resolves to this object. A dry
+        // run staged no object, so the field stays absent and the payload
+        // falls through to brochureUrl — the source deep-link (issue #32).
+        ...(objectUrl ? { brochureObjectUrl: objectUrl } : {}),
         // Issue #380: the retailer campaign page — the review pair's LEFT
         // "open source page" link. Distinct from brochureObjectUrl (the R2
         // page image), which the payload's brochureUrl already carries.
