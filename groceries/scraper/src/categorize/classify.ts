@@ -22,6 +22,17 @@ import type { ValidatedProduct } from '../ocr/parse.js'
 /** Checklist item 2/6: below this Jev confidence the answer goes to review. */
 export const TAXONOMY_LOW_CONFIDENCE = 0.5
 
+/**
+ * After this many consecutive Jev failures, stop calling Jev for the rest of
+ * the run and answer from the sealed rules head (the #418 verifier-breaker
+ * pattern). Every failed attempt can burn its full 10 s timeout plus the
+ * sealed 1 s retry backoff — serialized once per distinct name, an endpoint
+ * that hangs would otherwise stall the taxonomy stage for hours on a
+ * cache-miss night. The breaker bounds that wait exactly like a missing key
+ * does; it never skips the pass.
+ */
+export const TAXONOMY_BREAKER_THRESHOLD = 5
+
 /** Where one name's answer came from this run. */
 export interface NameClassification {
   category: string | null
@@ -143,6 +154,11 @@ export function classifyItems(
       if (!seen.has(name)) seen.set(name, item)
     }
 
+    // Run-level breaker: consecutive Jev failures trip it, and the rest of
+    // the run answers from rules instead of paying a serial timeout per name.
+    let jevFailures = 0
+    let jevBreakerTripped = false
+
     for (const [name, firstItem] of seen) {
       const key = nameHash(name)
       const cached = cache.entries[key]
@@ -168,41 +184,55 @@ export function classifyItems(
       } else {
         const rulesCategory = classifyByRules(name)
         let jevFailed = true
-        const answered = yield* deps.jev.classify(name).pipe(
-          Effect.map((answer) => ({ ok: true as const, answer })),
-          Effect.catch(() => Effect.succeed({ ok: false as const }))
-        )
-        // Domain guard (issue #373): a choice outside the sealed 48
-        // buckets is not an answer — it must never ride the payload, the
-        // cache, or the explorer's filter domain (the Worker contract
-        // accepts any producer string, so the producer is the gate).
-        // Treat it like a failed call: the rules head decides below (a
-        // guessed bucket is worse than none).
-        const inDomain = answered.ok && BUCKETS.includes(answered.answer.choice)
-        if (answered.ok && !inDomain) {
-          log(
-            `[taxonomy] Jev answered '${answered.answer.choice}' for "${name}" — ` +
-              'not a sealed bucket; falling back to rules'
+        if (!jevBreakerTripped) {
+          const answered = yield* deps.jev.classify(name).pipe(
+            Effect.map((answer) => ({ ok: true as const, answer })),
+            Effect.catch(() => Effect.succeed({ ok: false as const }))
           )
-        }
-        if (answered.ok && inDomain) {
-          jevFailed = false
-          const { choice, confidence } = answered.answer
-          // The disagreement guard (sealed rules head vs Jev): a rules
-          // hit that disagrees routes to review, never silently wins —
-          // the Jev answer still publishes.
-          let flagged: NameClassification['flagged'] = null
-          if (rulesCategory !== null && rulesCategory !== choice) {
-            flagged = 'disagreement'
-          } else if (confidence < TAXONOMY_LOW_CONFIDENCE) {
-            flagged = 'low_confidence'
+          if (!answered.ok) {
+            jevFailures++
+            if (jevFailures >= TAXONOMY_BREAKER_THRESHOLD) {
+              jevBreakerTripped = true
+              log(
+                `[taxonomy] Jev failed ${jevFailures} times in a row — the rules head answers the rest of this run`
+              )
+            }
+          } else {
+            // Any answer proves the endpoint is reachable: reset the counter.
+            jevFailures = 0
           }
-          classification = { category: choice, confidence, source: 'jev', flagged }
-          cache.entries[key] = {
-            category: choice,
-            taxoVersion: TAXO_VERSION,
-            confidence,
-            source: 'jev',
+          // Domain guard (issue #373): a choice outside the sealed 48
+          // buckets is not an answer — it must never ride the payload, the
+          // cache, or the explorer's filter domain (the Worker contract
+          // accepts any producer string, so the producer is the gate).
+          // Treat it like a failed call: the rules head decides below (a
+          // guessed bucket is worse than none).
+          const inDomain = answered.ok && BUCKETS.includes(answered.answer.choice)
+          if (answered.ok && !inDomain) {
+            log(
+              `[taxonomy] Jev answered '${answered.answer.choice}' for "${name}" — ` +
+                'not a sealed bucket; falling back to rules'
+            )
+          }
+          if (answered.ok && inDomain) {
+            jevFailed = false
+            const { choice, confidence } = answered.answer
+            // The disagreement guard (sealed rules head vs Jev): a rules
+            // hit that disagrees routes to review, never silently wins —
+            // the Jev answer still publishes.
+            let flagged: NameClassification['flagged'] = null
+            if (rulesCategory !== null && rulesCategory !== choice) {
+              flagged = 'disagreement'
+            } else if (confidence < TAXONOMY_LOW_CONFIDENCE) {
+              flagged = 'low_confidence'
+            }
+            classification = { category: choice, confidence, source: 'jev', flagged }
+            cache.entries[key] = {
+              category: choice,
+              taxoVersion: TAXO_VERSION,
+              confidence,
+              source: 'jev',
+            }
           }
         }
         if (jevFailed) {

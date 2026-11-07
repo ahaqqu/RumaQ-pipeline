@@ -12,6 +12,7 @@ import { Effect } from 'effect'
 import { emptyCache, loadCategoryCache, nameHash } from '../../src/categorize/cache.js'
 import {
   classifyItems,
+  TAXONOMY_BREAKER_THRESHOLD,
   TAXONOMY_LOW_CONFIDENCE,
   type ClassifyItem,
 } from '../../src/categorize/classify.js'
@@ -144,6 +145,50 @@ describe('classifyItems (#373)', () => {
       category: 'mi-instan-pasta',
       source: 'rules',
     })
+  })
+
+  it('bounds an outage: stops calling Jev after consecutive failures', async () => {
+    const names = Array.from(
+      { length: TAXONOMY_BREAKER_THRESHOLD + 2 },
+      (_, i) => `Unknown Thing ${i}`
+    )
+    const jev = jevStub({}) // every name fails
+    const logs: string[] = []
+    const outcome = await Effect.runPromise(
+      classifyItems(
+        names.map((name) => item(name)),
+        {
+          jev: jev.client,
+          cache: emptyCache('v0.2'),
+          cacheFile: null,
+          log: (message) => logs.push(message),
+        }
+      )
+    )
+    // Only the threshold's worth of calls is paid; the rest never touch Jev.
+    expect(jev.calls).toHaveLength(TAXONOMY_BREAKER_THRESHOLD)
+    // Every name still gets an answer (null when the rules head has no hit).
+    for (const name of names) expect(outcome.byName.has(name)).toBe(true)
+    expect(outcome.stats.fallbackRules).toBe(names.length)
+    expect(logs).toContain(
+      `[taxonomy] Jev failed ${TAXONOMY_BREAKER_THRESHOLD} times in a row — the rules head answers the rest of this run`
+    )
+  })
+
+  it('a successful answer resets the outage counter', async () => {
+    // Two failures, a success, then five more failures: only the SECOND
+    // streak may trip the breaker (8 calls), not the cumulative count.
+    const names = Array.from({ length: 9 }, (_, i) => `Streak Thing ${i}`)
+    const jev = jevStub({ 'Streak Thing 2': { choice: 'beras', confidence: 1 } })
+    const outcome = await Effect.runPromise(
+      classifyItems(
+        names.map((name) => item(name)),
+        { jev: jev.client, cache: emptyCache('v0.2'), cacheFile: null }
+      )
+    )
+    expect(jev.calls).toEqual(names.slice(0, 8))
+    expect(jev.calls).not.toContain('Streak Thing 8')
+    expect(outcome.stats.fallbackRules).toBe(8)
   })
 
   it('low-confidence Jev answers publish but flag to the review queue (self-pair, reason taxonomy)', async () => {

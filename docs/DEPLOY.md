@@ -179,7 +179,10 @@ the vendored schema + fixtures are in `contract/`).
   item (the owner accepted this standing per-run cost on 2026-11-07). There is
   no env gate: a leftover `RUMAQ_CATEGORY` changes nothing. A Jev failure
   degrades to the sealed rules head; `category` is null when the name has no
-  answer (never a guessed bucket).
+  answer (never a guessed bucket). A run-level breaker stops calling Jev
+  after 5 consecutive failures, so an outage costs a bounded wait instead of
+  a serial timeout per name; the rest of that run answers from rules and the
+  names upgrade once Jev is reachable again.
 - **Provisional products.** A match to a provisional backend product is
   matchable but visibly flagged: `status.json` carries
   `match.provisionalMatches` and per-store counts, and the run report carries
