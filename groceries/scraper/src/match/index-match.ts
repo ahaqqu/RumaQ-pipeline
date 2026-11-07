@@ -35,8 +35,8 @@
 // resolve only when the stripped name points at exactly one product.
 //
 // The index contains approved aliases only (candidate aliases never leave the
-// backend), so a name in `aliases[]` is by definition safe to use. When the
-// alias gate is on, an alias name is keyed exactly like a canonical name but
+// backend), so a name in `aliases[]` is by definition safe to use: every run
+// consults them. An alias name is keyed exactly like a canonical name but
 // never overrides one: canonical names always win over aliases, and an alias
 // collision across products is ambiguous and dropped.
 //
@@ -107,7 +107,7 @@ export interface IndexLookupStats {
    * surfaces cannot drift.
    */
   ambiguousKeys: number
-  /** Approved-alias names added (0 when the alias gate is off). */
+  /** Approved-alias names added to the lookup. */
   aliasNames: number
 }
 
@@ -137,8 +137,6 @@ export interface IndexLookup {
 }
 
 export interface BuildIndexLookupOptions {
-  /** RUMAQ_ALIAS_MATCHING=1 — off by default; approved aliases only. */
-  aliasMatching: boolean
   log?: (message: string) => void
 }
 
@@ -294,7 +292,7 @@ export function matchIndexProduct(
  */
 export function buildIndexLookup(
   index: CanonicalIndex,
-  options: BuildIndexLookupOptions
+  options: BuildIndexLookupOptions = {}
 ): IndexLookup {
   const log = options.log ?? (() => {})
   const statusByProductKey = new Map<string, IndexProductStatus>()
@@ -358,30 +356,28 @@ export function buildIndexLookup(
   // exactly like canonical names once claimed, so the same size rules apply.
   let aliasNames = 0
   let ambiguousAliasNames = 0
-  if (options.aliasMatching) {
-    const aliasGroups = new Map<string, IndexMatchTarget[]>()
-    for (const product of matchable) {
-      const target = targetOf(product, 'alias')
-      for (const alias of product.aliases) {
-        const name = normalizeName(alias.name)
-        if (name.length === 0) continue
-        if (canonicalGroups.has(name)) continue
-        const group = aliasGroups.get(name)
-        if (group) group.push(target)
-        else aliasGroups.set(name, [target])
-      }
+  const aliasGroups = new Map<string, IndexMatchTarget[]>()
+  for (const product of matchable) {
+    const target = targetOf(product, 'alias')
+    for (const alias of product.aliases) {
+      const name = normalizeName(alias.name)
+      if (name.length === 0) continue
+      if (canonicalGroups.has(name)) continue
+      const group = aliasGroups.get(name)
+      if (group) group.push(target)
+      else aliasGroups.set(name, [target])
     }
-    for (const [name, targets] of aliasGroups) {
-      const productKeys = new Set(targets.map((target) => target.productKey))
-      if (productKeys.size > 1) {
-        ambiguousAliasNames++
-        continue
-      }
-      const target = targets[0]!
-      byStrippedName.set(name, target)
-      aliasNames++
-      addSizeTarget(name, target)
+  }
+  for (const [name, targets] of aliasGroups) {
+    const productKeys = new Set(targets.map((target) => target.productKey))
+    if (productKeys.size > 1) {
+      ambiguousAliasNames++
+      continue
     }
+    const target = targets[0]!
+    byStrippedName.set(name, target)
+    aliasNames++
+    addSizeTarget(name, target)
   }
 
   const ambiguousKeys = ambiguousNames + ambiguousSizeKeys.size + ambiguousAliasNames
@@ -402,8 +398,7 @@ export function buildIndexLookup(
     `[index] v${index.indexVersion}: ${stats.products} product(s), ` +
       `${stats.matchable} matchable, ${stats.names} lookup name(s), ` +
       `${stats.exactSizeKeys} exact-size key(s), ${stats.rangeNames} range name(s), ` +
-      `${stats.uniqueNames} unique name(s)` +
-      (options.aliasMatching ? `, ${stats.aliasNames} approved alias key(s)` : ', aliases off') +
+      `${stats.uniqueNames} unique name(s), ${stats.aliasNames} approved alias key(s)` +
       (stats.ambiguousKeys > 0 ? `, ${stats.ambiguousKeys} ambiguous key(s) dropped` : '')
   )
   return { byExactSizeKey, byRangeName, byStrippedName, statusByProductKey, stats }

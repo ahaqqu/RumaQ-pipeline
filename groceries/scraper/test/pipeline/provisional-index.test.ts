@@ -22,6 +22,7 @@ import {
   makeReportCapture,
   noSleep,
   stubEmbedClient,
+  stubJevClient,
   stubVerifyClient,
 } from './stubs.js'
 
@@ -184,6 +185,7 @@ async function runWithIndex(
       runPipeline({
         embedClient: stubEmbedClient,
         verifyClient: stubVerifyClient,
+        jevClient: stubJevClient,
         stateDir,
         launcher: challengedLotte.launcher,
         stores: ['indomaret', 'lotte-mart'],
@@ -221,14 +223,16 @@ describe('provisional canonical-index matches are visible (§6.2)', () => {
     const { status, capture, stateDir } = await runWithIndex(provisionalIndex())
 
     // The snapshot actually used is recorded, together with the §6.4 coverage
-    // derived from building the lookup (never a constant).
+    // derived from building the lookup (never a constant). The vendored
+    // canonical product's approved alias always joins the lookup: it adds the
+    // third name and exact-size key (the provisional product carries none).
     expect(status.canonicalIndex).toMatchObject({
       indexVersion: 42,
       source: 'fetch',
       matchable: 2,
-      exactSizeKeys: 2,
+      exactSizeKeys: 3,
       rangeNames: 0,
-      uniqueNames: 2,
+      uniqueNames: 3,
       ambiguousKeys: 0,
     })
 

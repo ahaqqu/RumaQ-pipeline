@@ -126,7 +126,7 @@ index together.
 The nightly never sees a 401 because both secrets are live throughout the
 window.
 
-## Contract v2 operation (canonical index, chunking, alias gate)
+## Contract v2 operation (canonical index, chunking, aliases)
 
 The pipeline publishes contract v2 (`docs/plan/pipeline-contract.md` in RumaQ;
 the vendored schema + fixtures are in `contract/`).
@@ -167,11 +167,19 @@ the vendored schema + fixtures are in `contract/`).
   headroom — each declaring only the stores its items use, and merges the
   per-chunk receipts. A chunk failure fails the run, so staged items are
   retired only after every chunk succeeded.
-- **Alias gate.** `RUMAQ_ALIAS_MATCHING=1` (operator-owned env file; unset or
-  any other value = off) adds approved aliases to the name+size lookup. It is
-  default-off for the v2 rollout: only canonical names resolve first, and
-  aliases are ignored until the operator enables them. When on, an alias obeys
-  the same size rules and can never override a canonical name.
+- **Aliases.** Every run consults the canonical index's approved aliases in
+  the name+size lookup — there is no env gate, so a leftover
+  `RUMAQ_ALIAS_MATCHING` in the operator file changes nothing. An alias obeys
+  the same size rules and can never override a canonical name; a cross-product
+  alias collision is dropped, never guessed. Candidate aliases never leave the
+  backend, so the pipeline only ever sees approved ones.
+- **Classification.** Every run classifies every distinct product name with
+  Jev — one paid call per name per taxonomy version, cached by name hash in
+  `category-cache.json` — and publishes `category` + `taxoVersion` on every
+  item (the owner accepted this standing per-run cost on 2026-11-07). There is
+  no env gate: a leftover `RUMAQ_CATEGORY` changes nothing. A Jev failure
+  degrades to the sealed rules head; `category` is null when the name has no
+  answer (never a guessed bucket).
 - **Provisional products.** A match to a provisional backend product is
   matchable but visibly flagged: `status.json` carries
   `match.provisionalMatches` and per-store counts, and the run report carries

@@ -23,6 +23,7 @@ import {
   ocrItems,
   receiptForPayload,
   stubEmbedClient,
+  stubJevClient,
   stubVerifyClient,
 } from './stubs.js'
 
@@ -139,6 +140,7 @@ describe('indomaret render path E2E (issue #322)', () => {
         launcher: emptyLotte.launcher,
         embedClient: stubEmbedClient,
         verifyClient: stubVerifyClient,
+        jevClient: stubJevClient,
         stateDir,
         stores: ['indomaret'],
         dryRun: false,
@@ -200,6 +202,7 @@ describe('indomaret render path E2E (issue #322)', () => {
         launcher: emptyLotte.launcher,
         embedClient: stubEmbedClient,
         verifyClient: stubVerifyClient,
+        jevClient: stubJevClient,
         stateDir,
         stores: ['indomaret'],
         dryRun: false,

@@ -30,6 +30,7 @@ import {
   serveIndomaret,
   silentIndomaretRender,
   stubEmbedClient,
+  stubJevClient,
   stubVerifyClient,
   ocrItems,
 } from './stubs.js'
@@ -122,6 +123,7 @@ function baseOptions(
     launcher,
     embedClient: stubEmbedClient,
     verifyClient: stubVerifyClient,
+    jevClient: stubJevClient,
     ocrClient,
     stateDir,
     stores: ['hari-hari'],

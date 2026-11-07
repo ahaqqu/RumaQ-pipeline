@@ -40,13 +40,13 @@ shows the item even after the campaign page changes.
 - **Extracted:** product name, brand, size/unit, selling price, original price
   when shown, promo text and promo period.
 - **Derived:** one shared product identity across stores, unit and effective
-  unit price, promo type, optional category, and the source page, brochure page
+  unit price, promo type, category, and the source page, brochure page
   image or item-card crop as evidence.
 
 ### Which models are used, and why
 
-All price extraction and matching intelligence is Gemini; Jev is only an
-optional category classifier.
+All price extraction and matching intelligence is Gemini; Jev is the category
+classifier and degrades to sealed rules when it is unavailable.
 
 - **Gemini 3.8 Flash (vision)** extracts product rows from brochure pages. It
   is the primary model in a fallback chain (3.8 → 3.7 → 3.6 → 3.5 Flash →
@@ -58,10 +58,10 @@ optional category classifier.
   to match automatically but not confident enough to accept, preventing a wrong
   cross-store link. If the verifier is unavailable, the pair goes to review
   instead of being guessed.
-- **Jev (optional)** assigns product categories when category labelling is
-  enabled. If it is unavailable, the pipeline falls back to fixed rules;
-  low-confidence answers and disagreements are flagged for review.
-  Category labelling never blocks publishing.
+- **Jev** assigns a product category to every run's items. If it is
+  unavailable, the pipeline falls back to fixed rules; low-confidence answers
+  and disagreements are flagged for review. Category labelling never blocks
+  publishing.
 
 ### How accuracy is protected
 
