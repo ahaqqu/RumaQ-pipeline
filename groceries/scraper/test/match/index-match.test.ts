@@ -132,7 +132,7 @@ describe('buildIndexLookup — matchable set', () => {
     // ambiguous, while the exact size keys keep the family resolvable.
     expect(lookup.byStrippedName.has('beras ramos')).toBe(false)
     expect(lookup.byExactSizeKey.size).toBe(2)
-    expect(lookup.stats).toMatchObject({ ambiguousNames: 1, uniqueNames: 0 })
+    expect(lookup.stats).toMatchObject({ ambiguousNames: 1, uniqueNames: 0, ambiguousKeys: 1 })
     expect(
       matchIndexProduct(lookup, { name: 'Beras Ramos 5 kg', unit: '5 kg' }, CFG)
     ).toMatchObject({ productKey: 'beras-ramos--ramos--5-kg' })
@@ -151,6 +151,9 @@ describe('buildIndexLookup — matchable set', () => {
     )
     expect(lookup.byExactSizeKey.size).toBe(0)
     expect(lookup.stats.ambiguousSizeKeys).toBe(1)
+    // The shared stripped name is a family too, so the derived total counts
+    // both drops.
+    expect(lookup.stats.ambiguousKeys).toBe(2)
     expect(matchIndexProduct(lookup, { name: 'Beras Ramos 5 kg', unit: '5 kg' }, CFG)).toBeNull()
   })
 
@@ -214,7 +217,11 @@ describe('buildIndexLookup — approved-alias gate', () => {
     // The canonical product carries no aliases of its own, so only the other
     // product claims this name as an alias: this is precedence, not a
     // cross-product alias collision.
-    const canonical = product({ productKey: 'canonical-key', canonicalName: aliasName, aliases: [] })
+    const canonical = product({
+      productKey: 'canonical-key',
+      canonicalName: aliasName,
+      aliases: [],
+    })
     const aliased = aliasProduct()
     const lookup = buildIndexLookup(indexOf([canonical, aliased]), { aliasMatching: true })
     expect(lookup.stats).toMatchObject({ aliasNames: 0, ambiguousAliasNames: 0 })
@@ -251,7 +258,11 @@ describe('buildIndexLookup — approved-alias gate', () => {
       ]),
       { aliasMatching: true }
     )
-    expect(lookup.stats).toMatchObject({ aliasNames: 0, ambiguousAliasNames: 1 })
+    expect(lookup.stats).toMatchObject({
+      aliasNames: 0,
+      ambiguousAliasNames: 1,
+      ambiguousKeys: 1,
+    })
     expect(lookup.byStrippedName.has('shared alias')).toBe(false)
     expect(matchIndexProduct(lookup, { name: 'SHARED ALIAS 1L', unit: '1 L' }, CFG)).toBeNull()
   })

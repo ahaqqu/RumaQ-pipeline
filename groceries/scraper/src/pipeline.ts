@@ -1736,10 +1736,9 @@ export function runPipeline(
         exactSizeKeys: indexLookup.stats.exactSizeKeys,
         rangeNames: indexLookup.stats.rangeNames,
         uniqueNames: indexLookup.stats.uniqueNames,
-        ambiguousKeys:
-          indexLookup.stats.ambiguousNames +
-          indexLookup.stats.ambiguousSizeKeys +
-          indexLookup.stats.ambiguousAliasNames,
+        // Derived once inside buildIndexLookup so this block and the
+        // `[index]` log line cannot drift apart.
+        ambiguousKeys: indexLookup.stats.ambiguousKeys,
       }
       if (matchInput.length > 0) {
         const catalog = yield* loadCatalog(catalogFile)

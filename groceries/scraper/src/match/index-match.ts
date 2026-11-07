@@ -100,6 +100,13 @@ export interface IndexLookupStats {
   ambiguousSizeKeys: number
   /** Approved-alias names kept out of the lookup (collision across products). */
   ambiguousAliasNames: number
+  /**
+   * Total ambiguous keys dropped by this build (name families + exact-key
+   * collisions + alias collisions) — the `[index]` log figure and the
+   * `status.json` `ambiguousKeys` coverage. Derived here once so the two
+   * surfaces cannot drift.
+   */
+  ambiguousKeys: number
   /** Approved-alias names added (0 when the alias gate is off). */
   aliasNames: number
 }
@@ -377,6 +384,7 @@ export function buildIndexLookup(
     }
   }
 
+  const ambiguousKeys = ambiguousNames + ambiguousSizeKeys.size + ambiguousAliasNames
   const stats: IndexLookupStats = {
     products: index.products.length,
     matchable: matchable.length,
@@ -387,16 +395,16 @@ export function buildIndexLookup(
     ambiguousNames,
     ambiguousSizeKeys: ambiguousSizeKeys.size,
     ambiguousAliasNames,
+    ambiguousKeys,
     aliasNames,
   }
-  const ambiguous = stats.ambiguousNames + stats.ambiguousSizeKeys + stats.ambiguousAliasNames
   log(
     `[index] v${index.indexVersion}: ${stats.products} product(s), ` +
       `${stats.matchable} matchable, ${stats.names} lookup name(s), ` +
       `${stats.exactSizeKeys} exact-size key(s), ${stats.rangeNames} range name(s), ` +
       `${stats.uniqueNames} unique name(s)` +
       (options.aliasMatching ? `, ${stats.aliasNames} approved alias key(s)` : ', aliases off') +
-      (ambiguous > 0 ? `, ${ambiguous} ambiguous key(s) dropped` : '')
+      (stats.ambiguousKeys > 0 ? `, ${stats.ambiguousKeys} ambiguous key(s) dropped` : '')
   )
   return { byExactSizeKey, byRangeName, byStrippedName, statusByProductKey, stats }
 }
