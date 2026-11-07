@@ -229,9 +229,9 @@ describe('renderRunSummary — provider vs content', () => {
       retries: 1,
       runDir: '/tmp/ocr-lab-run',
     })
-    expect(onlyR1).toContain(
-      '| current-r1 | current-r2 | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a |'
-    )
+    const na = Array.from({ length: 10 }, () => 'n/a').join(' | ')
+    expect(onlyR1).toContain(`| raw | current-r1 | current-r2 | ${na} |`)
+    expect(onlyR1).toContain(`| scoped | current-r1 | current-r2 | ${na} |`)
     expect(onlyR1).toContain('A flaky provider is missing data, not a prompt disagreement')
   })
 
@@ -251,7 +251,144 @@ describe('renderRunSummary — provider vs content', () => {
       retries: 0,
       runDir: '/tmp/ocr-lab-run',
     })
-    expect(bannerSummary).toContain('| current-r1 | 1 | 1 | 1 | 0 | 1 | 0 | 0 | 0 |')
-    expect(bannerSummary).toContain('| 0 | 1 | 0 | 0 | 0 | 0 | 0 | n/a |')
+    // variant | pages | JSON ok | raw | valid | rejected | price_missing |
+    // price_invalid | name_short | price_text_mismatch | unit_missing |
+    // banner_like | banner_like_rej | priceText missing | priceText bad |
+    // dup | unparsable | outliers | median
+    expect(bannerSummary).toContain(
+      '| current-r1 | 1 | 1 | 1 | 0 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 1 | 0 | 0 | 0 | 0 | 0 | n/a |'
+    )
+  })
+
+  it('counts a price_text_mismatch reject as a first-class bucket', () => {
+    // The quote disagrees with the stored price: the validator drops the row
+    // and the summary must show it under its own column, not in `other`.
+    const mismatch = JSON.stringify([
+      { name: 'Frisian Flag 1+ 900 g', unit: '900 g', price: 15000, priceText: 'Rp 16.000' },
+    ])
+    const text = renderRunSummary({
+      plan: plan(),
+      matrix: matrix({
+        totalCalls: 1,
+        variants: [{ id: 'current-r1', prompt: 'current', config: 'default', pages: 1 }],
+      }),
+      records: [record({ id: 'current-r1__page-01', variantId: 'current-r1', ok: true })],
+      scores: [score('current-r1', 'page-01', mismatch)],
+      sent: 1,
+      retries: 0,
+      runDir: '/tmp/ocr-lab-run',
+    })
+    expect(text).toContain(
+      '| current-r1 | 1 | 1 | 1 | 0 | 1 | 0 | 0 | 0 | 1 | 0 | 0 | 0 | 0 | 1 | 0 | 0 | 0 | n/a |'
+    )
+  })
+})
+
+describe('renderRunSummary — coverage-scoped agreement', () => {
+  const STORE = 'hypermart'
+  const PERIOD = '20261106'
+  const VALID = JSON.stringify([
+    { name: 'Indomie Mi Goreng 85 g', unit: '85 g', price: 3500 },
+    { name: 'Frisian Flag 1+ 900 g', unit: '900 g', price: 42000 },
+  ])
+
+  /** The verdict's shape: r1 ran 20 pages, pinned only the first 10, same rows. */
+  function uneven(): { input: Parameters<typeof renderRunSummary>[0] } {
+    const pageName = (index: number): string => `page-${String(index).padStart(2, '0')}`
+    const scores: PageScore[] = []
+    const records: CallRecord[] = []
+    const cell = (variantId: string, index: number): void => {
+      const name = pageName(index)
+      scores.push(
+        scoreResponse({ store: STORE, period: PERIOD, filename: `${name}.jpg`, variantId }, VALID)
+      )
+      records.push(record({ id: `${variantId}__${name}`, variantId, ok: true }))
+    }
+    for (let i = 1; i <= 20; i++) cell('current-r1', i)
+    for (let i = 1; i <= 10; i++) cell('current-pinned', i)
+    return {
+      input: {
+        plan: {
+          generatedAt: '2026-11-07T04:30:00.000Z',
+          pagesDir: '/tmp/pages',
+          period: PERIOD,
+          stores: [STORE],
+          pages: Array.from({ length: 20 }, (_, i) => ({
+            store: STORE,
+            period: PERIOD,
+            filename: `${pageName(i + 1)}.jpg`,
+            path: `/tmp/pages/${i + 1}.jpg`,
+          })),
+        },
+        matrix: matrix({
+          totalCalls: 30,
+          variants: [
+            { id: 'current-r1', prompt: 'current', config: 'default', pages: 20 },
+            { id: 'current-pinned', prompt: 'current', config: 'pinned', pages: 10 },
+          ],
+        }),
+        records,
+        scores,
+        sent: 30,
+        retries: 0,
+        runDir: '/tmp/ocr-lab-run',
+      },
+    }
+  }
+
+  it('does not report the 20-vs-10 coverage penalty as a prompt difference', () => {
+    const text = renderRunSummary(uneven().input)
+    // The raw row still carries the left-arm denominator (10 unshared pages =
+    // 50 %) — that is the missing-call semantics and it must stay visible.
+    expect(text).toContain(
+      '| raw | current-r1 | current-pinned | 20 | 10 | 20 | 20 | 50.0% | 50.0% |'
+    )
+    // The scoped row compares only the 10 shared pages: 0 delta, 100 % Jaccard.
+    expect(text).toContain(
+      '| scoped | current-r1 | current-pinned | 10 | 10 | 20 | 20 | 0.0% | 100.0% |'
+    )
+    // The summary must say which row is the signal.
+    expect(text).toContain('the raw delta measures coverage, not')
+    expect(text).toContain('read `scoped` for the prompt/config signal')
+  })
+
+  it('renders n/a, not 0.0 %, when the two arms share no page (review B5)', () => {
+    // Disjoint page sets (a --only fill, or two arms sampled from different
+    // page orders): `compareScores` returns countDelta 0 and agreement 0 when
+    // pages === 0, which used to print as "0.0 % delta / 0.0 % agreement" — a
+    // clean-looking comparison that compared nothing.
+    const text = renderRunSummary({
+      plan: plan(),
+      matrix: matrix({
+        totalCalls: 4,
+        variants: [
+          { id: 'current-r1', prompt: 'current', config: 'default', pages: 2 },
+          { id: 'current-pinned', prompt: 'current', config: 'pinned', pages: 2 },
+        ],
+      }),
+      records: [
+        record({ id: 'current-r1__page-01', variantId: 'current-r1', ok: true }),
+        record({ id: 'current-r1__page-02', variantId: 'current-r1', ok: true }),
+        record({ id: 'current-pinned__page-03', variantId: 'current-pinned', ok: true }),
+        record({ id: 'current-pinned__page-04', variantId: 'current-pinned', ok: true }),
+      ],
+      scores: [
+        score('current-r1', 'page-01', VALID),
+        score('current-r1', 'page-02', VALID),
+        score('current-pinned', 'page-03', VALID),
+        score('current-pinned', 'page-04', VALID),
+      ],
+      sent: 4,
+      retries: 0,
+      runDir: '/tmp/ocr-lab-run',
+    })
+    // Raw still charges the page-only penalty (0 shared, 2 left-only + 2 right-only).
+    expect(text).toContain('| raw | current-r1 | current-pinned | 4 | 4 |')
+    // Scoped measured nothing: coverage columns stay, every measurement is n/a.
+    expect(text).toContain(
+      '| scoped | current-r1 | current-pinned | 0 | 4 | 0 | 0 | n/a | n/a | n/a | n/a | n/a | n/a |'
+    )
+    // No fabricated 0.0 % anywhere in the scoped measurement cells.
+    expect(text).not.toContain('| scoped | current-r1 | current-pinned | 0 | 4 | 0 | 0 | 0.0%')
   })
 })

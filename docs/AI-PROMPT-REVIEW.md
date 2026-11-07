@@ -404,7 +404,8 @@ Location: `groceries/scraper/scripts/ocr-lab/`, entry point
 GEMINI_API_KEY=… ./scripts/ocr-lab.sh run \
   --plan /tmp/ocr-pages/plan.json \
   --candidate groceries/scraper/scripts/ocr-lab/prompts/candidate-ocr-v2.md \
-  --repeats 2 --pinned-pages 10 --candidate-pages 10 --max-calls 60
+  --repeats 2 --pinned-pages 10 --pinned-repeats 2 --candidate-pages 10 \
+  --max-calls 70
 ./scripts/ocr-lab.sh run --resume --dry-run                      # 0 calls, what a resume sends
 GEMINI_API_KEY=… ./scripts/ocr-lab.sh run --resume --only hypermart/JAWA
 ./scripts/ocr-lab.sh score --run /tmp/ocr-lab-run                # 0 calls, re-score
@@ -418,28 +419,41 @@ run is not a clean-pages-only test.
 Default matrix (printed and written to `matrix.json` **before** any call; the
 candidate row requires `--candidate`, otherwise the plan is 50 calls):
 
-| variant          | prompt        | generation config                                    | pages | calls |
-| ---------------- | ------------- | ---------------------------------------------------- | ----: | ----: |
-| `current-r1`     | shipped       | production (none)                                    |    20 |    20 |
-| `current-r2`     | shipped       | production (none)                                    |    20 |    20 |
-| `current-pinned` | shipped       | `temperature 0`, `seed 42`                           |    10 |    10 |
-| `candidate`      | proposal file | production, or JSON schema with `--candidate-schema` |    10 |    10 |
+| variant            | prompt        | generation config                                                | pages | calls |
+| ------------------ | ------------- | ---------------------------------------------------------------- | ----: | ----: |
+| `current-r1`       | shipped       | production: `deterministicConfig()` = `temperature 0`, `seed 42` |    20 |    20 |
+| `current-r2`       | shipped       | production (same values — a second sample)                       |    20 |    20 |
+| `current-pinned`\* | shipped       | same values by default; flags override                           |    10 |    10 |
+| `candidate`        | proposal file | production values, or plus JSON schema with `--candidate-schema` |    10 |    10 |
+
+\* `--pinned-repeats N` repeats the pinned probe over one shared page sample
+(`current-pinned-r1` … `-rN`); that pair is the determinism measurement. The
+`production (none)` label this table carried before the verdict was stale:
+`default` sent no generation config at all until the #46 follow-up
+(`docs/OCR-LAB-VERDICT.md` §2).
 
 Scores without labels: JSON validity; raw/valid counts; reject histogram using
 the pipeline's own `validateProduct`; unit/brand/promo missing; banner-like
 split into published vs rejected; duplicates; page-internal 20× price outliers;
-item-level median price; and `priceText` grounding coverage/mismatch for the
-candidate (the current prompt emits no `priceText`, so its coverage is 0%).
+item-level median price; and `priceText` grounding — coverage on valid rows
+(`price_text_missing`, meaningful only for arms whose prompt asks for the field,
+so a pre-verdict arm scores 100 % missing by construction) and mismatches on
+every row that carries a quote, valid or rejected.
 Agreement between runs: item-count delta, name-set Jaccard, and
 price/unit/originalPrice/promo agreement on **valid** name-matched pairs (both
 sides accepted; exact names first, then globally-best Jaccard ≥ 0.6 — the same
-assignment rule as the #367 audit; rejected-pair nulls cannot inflate it). The
-candidate is one production-config sample, so read its delta against the
-`current-r1`/`current-r2` repeat-variance row. The pipeline validator still
+assignment rule as the #367 audit; rejected-pair nulls cannot inflate it). Every
+pair is reported `raw` and `scoped`: the raw row keeps the left-arm denominator
+(a one-sided page counts as a full mismatch), the scoped row compares only the
+pages both arms ran. On unequal page counts the raw delta measures coverage, not
+disagreement — see `docs/OCR-LAB-VERDICT.md` §1 and
+`docs/OCR-PROMPT.md`. The candidate is one production-config sample, so read
+its delta against the `current-r1`/`current-r2` repeat-variance row. The pipeline validator still
 rejects a null price, so the candidate's nullable-price proposal shows those
 tiles as `price_missing` until recommendation 2's parser change lands; the
-candidate's measurable gains here are `priceText` grounding, banner handling
-and schema conformance. The optional `spot-check.csv`
+candidate's measurable changes here are banner handling and schema conformance —
+`priceText` is shipped now (a re-run measures it as a regression guard) and the
+candidate's unit wording stays a confirmed regression. The optional `spot-check.csv`
 gives the owner 20 stratified items (rejects first, then banner-like, then unit
 problems) with `page_image`, `page_url`, and `price_text`; verdict and error
 type are blank columns.

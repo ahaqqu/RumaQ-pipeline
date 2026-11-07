@@ -7,8 +7,9 @@
 // content failures are counted in separate columns.
 
 import { pageKey } from './sample.js'
-import { aggregateVariant, compareScores, variantOf } from './score.js'
+import { aggregateVariant, compareScores, compareScoresScoped, variantOf } from './score.js'
 import { isTransientKind, tallyFailures, type FailureTally, type RunMatrixFile } from './runner.js'
+import { pinnedRepeatOf } from './matrix.js'
 import type {
   Agreement,
   CallFailureKind,
@@ -194,20 +195,23 @@ export function renderRunSummary(input: RunSummaryInput): string {
   lines.push('## Intrinsic scores')
   lines.push('')
   lines.push(
-    '| variant | pages | JSON ok | raw items | valid | rejected | price_missing | price_invalid | name_short | unit_missing | banner_like | banner_like_rej | priceText missing | priceText bad | dup names | unit unparsable | price outliers | median price |'
+    '| variant | pages | JSON ok | raw items | valid | rejected | price_missing | price_invalid | name_short | price_text_mismatch | unit_missing | banner_like | banner_like_rej | priceText missing | priceText bad | dup names | unit unparsable | price outliers | median price |'
   )
   lines.push(
-    '| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |'
+    '| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |'
   )
   for (const id of ids) {
     const aggregate = aggregateVariant(variantOf(input.scores, id))
-    // Every reject bucket counts, including banner_like (the pipeline's
-    // validator now uses it; summing the four original buckets undercounted).
+    // Every reject bucket counts, including banner_like and price_text_mismatch
+    // (summing the original buckets undercounted). `priceText bad` is the
+    // scorer's grounding measurement over ALL rows; the reject column counts
+    // the rows the validator dropped for it.
     const rejected = sum(Object.values(aggregate.rejects))
     lines.push(
       `| ${id} | ${aggregate.pages} | ${aggregate.jsonOk} | ${aggregate.rawItems} | ` +
         `${aggregate.validItems} | ${rejected} | ` +
-        `${aggregate.rejects.price_missing} | ${aggregate.rejects.price_invalid} | ${aggregate.rejects.name_too_short} | ` +
+        `${aggregate.rejects.price_missing} | ${aggregate.rejects.price_invalid} | ` +
+        `${aggregate.rejects.name_too_short} | ${aggregate.rejects.price_text_mismatch} | ` +
         `${aggregate.unitMissing} | ${aggregate.bannerLike} | ${aggregate.bannerLikeRejected} | ` +
         `${aggregate.priceTextMissing} | ${aggregate.priceTextMismatch} | ${aggregate.duplicateNames} | ` +
         `${aggregate.unitUnparsable} | ${aggregate.priceOutliers} | ${aggregate.medianPrice ?? 'n/a'} |`
@@ -239,22 +243,40 @@ export function renderRunSummary(input: RunSummaryInput): string {
   lines.push('## Agreement (same pages, different runs)')
   lines.push('')
   lines.push(
-    '| left | right | valid pairs | name pairs | count delta | name Jaccard | price agree | unit agree | originalPrice agree | promo agree |'
+    'Two views of every pair. `raw` keeps the left-arm denominator: a page one arm never ' +
+      'ran is charged a 100 % count mismatch and 0 Jaccard, so a missing call stays visible. ' +
+      '`scoped` compares only the pages present on BOTH sides and reports the unshared pages ' +
+      'as coverage. On unequal page counts (20 vs 10) the raw delta measures coverage, not ' +
+      'disagreement — read `scoped` for the prompt/config signal.'
   )
-  lines.push('| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |')
+  lines.push('')
+  lines.push(
+    '| scope | left | right | pages | unshared | valid pairs | name pairs | count delta | name Jaccard | price agree | unit agree | originalPrice agree | promo agree |'
+  )
+  lines.push(
+    '| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |'
+  )
   const pairs: { left: string; right: string }[] = []
+  // The pinned-id protocol lives in matrix.ts — do not re-encode it here.
+  const pinnedIds = ids.filter((id) => pinnedRepeatOf(id) !== null)
   if (ids.includes('current-r1') && ids.includes('current-r2')) {
     pairs.push({ left: 'current-r1', right: 'current-r2' })
   }
-  if (ids.includes('current-r1') && ids.includes('current-pinned')) {
-    pairs.push({ left: 'current-r1', right: 'current-pinned' })
+  // The determinism question: two samples of the SAME pinned config. Only
+  // present when the run planned --pinned-repeats 2+.
+  if (pinnedIds.length >= 2) {
+    pairs.push({ left: pinnedIds[0]!, right: pinnedIds[1]! })
+  }
+  if (ids.includes('current-r1') && pinnedIds.length > 0) {
+    pairs.push({ left: 'current-r1', right: pinnedIds[0]! })
   }
   if (ids.includes('current-r1') && ids.includes('candidate')) {
     pairs.push({ left: 'current-r1', right: 'candidate' })
   }
   const agreements: {
     pair: { left: string; right: string }
-    agreement: Agreement
+    raw: Agreement
+    scoped: ReturnType<typeof compareScoresScoped>
     comparable: boolean
   }[] = pairs.map((pair) => {
     const leftScores = variantOf(input.scores, pair.left)
@@ -263,33 +285,57 @@ export function renderRunSummary(input: RunSummaryInput): string {
       pair,
       // One arm returning nothing means there is no agreement measurement at
       // all: render n/a, never a fabricated "100% count delta / 0% Jaccard"
-      // row that reads like a prompt disagreement. (On a partially returned
-      // arm the lab's existing conservative rule still counts a one-sided
-      // page as a full count mismatch; the provider table above shows why.)
+      // row that reads like a prompt disagreement.
       comparable: leftScores.length > 0 && rightScores.length > 0,
-      agreement: compareScores(leftScores, rightScores, pair),
+      raw: compareScores(leftScores, rightScores, pair),
+      scoped: compareScoresScoped(leftScores, rightScores, pair),
     }
   })
-  for (const { pair, agreement, comparable } of agreements) {
+  for (const { pair, raw, scoped, comparable } of agreements) {
     if (!comparable) {
-      lines.push(`| ${pair.left} | ${pair.right} | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a |`)
+      const empty = Array.from({ length: 10 }, () => 'n/a').join(' | ')
+      lines.push(`| raw | ${pair.left} | ${pair.right} | ${empty} |`)
+      lines.push(`| scoped | ${pair.left} | ${pair.right} | ${empty} |`)
       continue
     }
+    // `unshared` is the coverage gap the scoped row excludes — reported on
+    // both rows so a 20-vs-10 pair can never read as a clean comparison.
     lines.push(
-      `| ${pair.left} | ${pair.right} | ${agreement.matchedPairs} | ${agreement.namePairs} | ` +
-        `${pct(agreement.countDelta)} | ${pct(agreement.nameJaccard)} | ${pct(agreement.priceAgree)} | ` +
-        `${pct(agreement.unitAgree)} | ${pct(agreement.originalAgree)} | ${pct(agreement.promoAgree)} |`
+      `| raw | ${pair.left} | ${pair.right} | ${raw.pages} | ` +
+        `${scoped.leftOnlyPages + scoped.rightOnlyPages} | ${raw.matchedPairs} | ` +
+        `${raw.namePairs} | ${pct(raw.countDelta)} | ${pct(raw.nameJaccard)} | ` +
+        `${pct(raw.priceAgree)} | ${pct(raw.unitAgree)} | ${pct(raw.originalAgree)} | ` +
+        `${pct(raw.promoAgree)} |`
+    )
+    // No shared page = nothing was compared. Printing the arithmetic's zeros
+    // (0.0 % delta, 0.0 % agreement) would read as a clean-but-disagreeing
+    // comparison, so the measurements are n/a; the coverage columns keep the
+    // truth. Same class of artifact the raw/scoped split exists to remove.
+    const scopedCell = (value: number): string => (scoped.pages === 0 ? 'n/a' : pct(value))
+    lines.push(
+      `| scoped | ${pair.left} | ${pair.right} | ${scoped.pages} | ` +
+        `${scoped.leftOnlyPages + scoped.rightOnlyPages} | ${scoped.matchedPairs} | ` +
+        `${scoped.namePairs} | ${scopedCell(scoped.countDelta)} | ${scopedCell(scoped.nameJaccard)} | ` +
+        `${scopedCell(scoped.priceAgree)} | ${scopedCell(scoped.unitAgree)} | ${scopedCell(scoped.originalAgree)} | ` +
+        `${scopedCell(scoped.promoAgree)} |`
     )
   }
   if (agreements.some(({ comparable }) => !comparable)) {
     lines.push('')
     lines.push(
-      '`n/a` = one arm returned no pages (provider failure or a gap); rerun with `--resume` to fill it. A flaky provider is missing data, not a prompt disagreement.'
+      '`n/a` = one arm returned no pages (provider failure or a gap) or the two arms share no page to compare; rerun with `--resume` to fill it. A flaky provider is missing data, not a prompt disagreement.'
     )
   }
   lines.push('')
-  lines.push('`current-r1` vs `current-r2` is pure repeat variance (production config);')
-  lines.push('`current-pinned` is temperature 0 + seed; `candidate` is the proposed prompt.')
+  lines.push(
+    '`current-r1` vs `current-r2` is pure repeat variance under the production config ' +
+      '(`temperature 0`, `seed 42` — the same values `src/ocr/gemini.ts` sends).'
+  )
+  lines.push(
+    '`current-pinned` defaults to those same values (override with `--pinned-temperature` / ' +
+      '`--seed`); with `--pinned-repeats 2` its own pair is the determinism measurement. ' +
+      '`candidate` is the proposed prompt, sampled under the same production config.'
+  )
   lines.push(
     'Field agreement uses valid pairs on both sides; `name pairs` also counts pairs the validator rejected. ' +
       'The candidate is one production-config sample, so compare its delta against the repeat-variance row.'

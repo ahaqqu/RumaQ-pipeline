@@ -5,6 +5,8 @@
 
 import { describe, expect, it } from 'vite-plus/test'
 
+import { generationConfigFor } from '../../scripts/ocr-lab/generation.js'
+import { deterministicConfig } from '../../src/ocr/generation.js'
 import {
   buildResumeState,
   cellId,
@@ -15,7 +17,9 @@ import {
   effectiveRecords,
   executeCells,
   filterPagesByOnly,
+  generationFingerprint,
   matrixSettingsFrom,
+  recordedGenerations,
   parseCallLog,
   retryDelayMs,
   selectPendingCells,
@@ -572,8 +576,110 @@ describe('cell ids and matrix settings', () => {
     expect(matrixSettingsFrom(matrix)).toEqual({
       repeats: 2,
       pinnedPages: 10,
+      pinnedRepeats: 1,
       candidatePages: 8,
       candidateSchema: true,
     })
+  })
+
+  it('recovers a multi-repeat pinned probe from its per-repeat variant ids', () => {
+    // --pinned-repeats 2 records `current-pinned-r1`/`-r2` over one page
+    // sample; a resume must plan exactly that shape again.
+    const matrix: RunMatrixFile = {
+      generatedAt: '2026-11-07T00:00:00.000Z',
+      model: 'gemini-3.8-flash',
+      maxCalls: 70,
+      totalCalls: 70,
+      candidate: null,
+      candidateHash: null,
+      candidatePages: 10,
+      pinnedPages: 10,
+      pinnedRepeats: 2,
+      dropped: [],
+      variants: [
+        { id: 'current-r1', prompt: 'current', config: 'default', pages: 20 },
+        { id: 'current-r2', prompt: 'current', config: 'default', pages: 20 },
+        { id: 'current-pinned-r1', prompt: 'current', config: 'pinned', pages: 10 },
+        { id: 'current-pinned-r2', prompt: 'current', config: 'pinned', pages: 10 },
+        { id: 'candidate', prompt: 'candidate', config: 'default', pages: 10 },
+      ],
+    }
+    expect(matrixSettingsFrom(matrix)).toEqual({
+      repeats: 2,
+      pinnedPages: 10,
+      pinnedRepeats: 2,
+      candidatePages: 10,
+      candidateSchema: false,
+    })
+  })
+})
+
+describe('generation fingerprints (verdict §2)', () => {
+  it('fingerprints the same config identically regardless of key order', () => {
+    expect(generationFingerprint({ temperature: 0, seed: 42 })).toBe(
+      generationFingerprint({ seed: 42, temperature: 0 })
+    )
+    // The pre-fix `default` arm recorded no config at all — that must NOT
+    // compare equal to production's pinned config.
+    expect(generationFingerprint({})).not.toBe(generationFingerprint({ temperature: 0, seed: 42 }))
+    expect(generationFingerprint(undefined)).toBe('{}')
+  })
+
+  it('reads one fingerprint per variant from the call log', () => {
+    const ref = page('hypermart', 'JAWA-10.jpg')
+    const records = [
+      record({ cell: cell('current-r1', ref), ok: true }),
+      record({ cell: cell('current-pinned', ref), ok: true }),
+    ]
+    // Both fixtures record `generation: {}` (the legacy shape).
+    const fingerprints = recordedGenerations(records)
+    expect([...fingerprints.keys()]).toEqual(['current-r1', 'current-pinned'])
+    expect(fingerprints.get('current-r1')).toBe('{}')
+  })
+})
+
+describe('generationConfigFor (verdict §2)', () => {
+  it("sends production's deterministicConfig() on the default arm", () => {
+    // The lab's `default` arm used to send NO generation config, so every
+    // "repeat variance" number measured provider defaults — a config
+    // production does not use. The recorded generation must now equal what
+    // src/ocr/gemini.ts sends, by construction.
+    const { generation, sdk } = generationConfigFor('default')
+    expect(deterministicConfig()).toEqual({ temperature: 0, seed: 42 })
+    expect(generation).toEqual(deterministicConfig())
+    expect(sdk).toEqual(deterministicConfig())
+  })
+
+  it('records the pinned arm as the production values unless a probe overrides them', () => {
+    const pinned = generationConfigFor('pinned')
+    expect(pinned.generation).toEqual(deterministicConfig())
+    expect(pinned.sdk).toEqual(deterministicConfig())
+
+    const probe = generationConfigFor('pinned', {
+      temperature: 0.4,
+      seed: 7,
+      thinkingBudget: 0,
+    })
+    expect(probe.generation).toEqual({ temperature: 0.4, seed: 7, thinkingBudget: 0 })
+    expect(probe.sdk).toEqual({
+      temperature: 0.4,
+      seed: 7,
+      thinkingConfig: { thinkingBudget: 0 },
+    })
+  })
+
+  it('samples the schema arm under the production config too', () => {
+    // A response schema is a format constraint, not a licence to sample at the
+    // provider defaults — the candidate must be measured under the config
+    // production actually uses.
+    const candidate = generationConfigFor('candidate')
+    expect(candidate.generation).toEqual({
+      ...deterministicConfig(),
+      responseMimeType: 'application/json',
+      responseSchema: true,
+    })
+    expect(candidate.sdk).toMatchObject(deterministicConfig())
+    expect(candidate.sdk.responseMimeType).toBe('application/json')
+    expect(candidate.sdk.responseJsonSchema).toBeDefined()
   })
 })

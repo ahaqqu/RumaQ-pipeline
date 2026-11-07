@@ -61,6 +61,8 @@ describe('reasonBucket (issue #373 review items 3 + 4)', () => {
     expect(reasonBucket('name_too_short')).toBe('name_too_short')
     expect(reasonBucket('price_missing')).toBe('price_missing')
     expect(reasonBucket('banner_like')).toBe('banner_like')
+    expect(reasonBucket('price_text_mismatch')).toBe('price_text_mismatch')
+    expect(reasonBucket('price_text_mismatch: Rp 16.000')).toBe('price_text_mismatch')
     expect(reasonBucket('price_invalid: 0')).toBe('price_invalid')
     expect(reasonBucket('price_invalid: Rp abc')).toBe('price_invalid')
   })
@@ -70,12 +72,13 @@ describe('reasonBucket (issue #373 review items 3 + 4)', () => {
     expect(reasonBucket('')).toBe('other')
   })
 
-  it('starts a full histogram at zero, banner_like included', () => {
+  it('starts a full histogram at zero, banner_like and price_text_mismatch included', () => {
     expect(emptyRejectHistogram()).toEqual({
       name_too_short: 0,
       price_missing: 0,
       price_invalid: 0,
       banner_like: 0,
+      price_text_mismatch: 0,
       other: 0,
     })
   })
@@ -198,6 +201,7 @@ describe('buildMonitoring (issue #373 review items 3 + 4)', () => {
       price_missing: 1,
       price_invalid: 0,
       banner_like: 2,
+      price_text_mismatch: 0,
       other: 0,
     })
     expect(monitoring.stores['superindo']!.publishable).toBe(3)

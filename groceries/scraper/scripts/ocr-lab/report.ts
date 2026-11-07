@@ -147,6 +147,11 @@ function qualityFromCatalog(catalog: unknown, store: string): QualityMetrics {
   }
 }
 
+/** Sum of every reject bucket — one helper so a new reason cannot be left out. */
+function histogramTotal(rejects: RejectCounts): number {
+  return Object.values(rejects).reduce((total, count) => total + count, 0)
+}
+
 function rejectsFromStatusEntry(entry: Json): { rejects: RejectCounts; total: number } {
   const rejects: RejectCounts = emptyRejectHistogram()
   let total = asNumber(entry.itemsRejected) ?? 0
@@ -159,12 +164,7 @@ function rejectsFromStatusEntry(entry: Json): { rejects: RejectCounts; total: nu
   // status.json carries only the first REJECTED_ITEMS_CAP reasons; the true
   // count stays in itemsRejected. If the sample is short, leave the histogram
   // as the sampled floor and let the log fill it where available.
-  const sampled =
-    rejects.price_missing +
-    rejects.price_invalid +
-    rejects.name_too_short +
-    rejects.banner_like +
-    rejects.other
+  const sampled = histogramTotal(rejects)
   if (total < sampled) total = sampled
   return { rejects, total }
 }
@@ -280,12 +280,7 @@ export function buildMetricsReport(input: {
     })
     // Prefer whichever source carries more reasons. A log that is complete for
     // the run is as large as itemsRejected; a status histogram is capped at 10.
-    const statusSampled =
-      fromStatus.rejects.price_missing +
-      fromStatus.rejects.price_invalid +
-      fromStatus.rejects.name_too_short +
-      fromStatus.rejects.banner_like +
-      fromStatus.rejects.other
+    const statusSampled = histogramTotal(fromStatus.rejects)
     const useLog = fromLog.total > statusSampled
     const rejects = useLog ? fromLog.rejects : fromStatus.rejects
     const rejectsSampled = useLog ? fromLog.total : statusSampled
@@ -369,17 +364,17 @@ export function renderMetricsMarkdown(report: MetricsReport): string {
   }
   lines.push('')
   lines.push(
-    '| store | pages | failed | empty | accepted | rejected | reject sample | price_missing | price_invalid | name_short | banner_like | unit_missing* | dup_rate* | median_price* | provisional | failure |'
+    '| store | pages | failed | empty | accepted | rejected | reject sample | price_missing | price_invalid | name_short | banner_like | price_text_mismatch | unit_missing* | dup_rate* | median_price* | provisional | failure |'
   )
   lines.push(
-    '| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |'
+    '| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |'
   )
   for (const store of report.stores) {
     lines.push(
       `| ${store.store} | ${store.pages.found} | ${store.pages.failed} | ${store.pages.empty} | ` +
         `${store.items.accepted} | ${store.items.rejected} | ${store.rejectsSampled}/${store.items.rejected} | ` +
         `${store.rejects.price_missing} | ${store.rejects.price_invalid} | ${store.rejects.name_too_short} | ` +
-        `${store.rejects.banner_like} | ` +
+        `${store.rejects.banner_like} | ${store.rejects.price_text_mismatch} | ` +
         `${store.quality.items === 0 ? 'n/a' : store.quality.unitMissing} | ` +
         `${store.quality.items === 0 ? 'n/a' : (100 * store.quality.duplicateNameRate).toFixed(1) + '%'} | ` +
         `${store.quality.medianPrice ?? 'n/a'} | ` +

@@ -9,6 +9,14 @@ export interface MatrixOptions {
   repeats: number
   maxCalls: number
   pinnedPages: number
+  /**
+   * How many times the pinned probe runs over the SAME page sample. 1 (the
+   * default) is the old single pinned cell; ≥2 is what makes determinism
+   * measurable — the verdict (docs/OCR-LAB-VERDICT.md §2) could not answer
+   * "does the pinned config reproduce itself" because no pinned↔pinned
+   * duplicate existed. Pairs are `current-pinned-r{n}` when > 1.
+   */
+  pinnedRepeats?: number
   candidatePages: number
   candidateAvailable: boolean
   candidateSchema: boolean
@@ -44,6 +52,28 @@ function evenPick<T>(list: readonly T[], count: number): T[] {
   return out
 }
 
+/**
+ * The pinned probe's variant id for its `repeat`-th sample. One sample keeps
+ * the bare `current-pinned` (older run directories and the summary's fixed pair
+ * names read it); N ≥ 2 names each sample `current-pinned-r{n}` so the
+ * pinned↔pinned determinism pair exists.
+ *
+ * The id protocol lives HERE: the planner builds it, and the resume reader
+ * (`matrixSettingsFrom`), the matrix metadata and the summary parse it through
+ * `pinnedRepeatOf` instead of re-encoding the regex — a rename must not have to
+ * be found in four modules.
+ */
+export function pinnedVariantId(repeat: number, repeats: number): string {
+  return repeats === 1 ? 'current-pinned' : `current-pinned-r${repeat}`
+}
+
+/** The repeat number of a pinned variant id, or null when it is not one. */
+export function pinnedRepeatOf(variantId: string): number | null {
+  const match = /^current-pinned(?:-r(\d+))?$/.exec(variantId)
+  if (!match) return null
+  return match[1] ? Number.parseInt(match[1], 10) : 1
+}
+
 /** Defensive hard stop: a plan may never exceed the operator's call cap. */
 export function assertWithinCallBudget(totalCalls: number, maxCalls: number): void {
   if (!Number.isInteger(totalCalls) || totalCalls < 0) {
@@ -61,8 +91,11 @@ export function assertWithinCallBudget(totalCalls: number, maxCalls: number): vo
  * Build the matrix and trim it to the budget. Trimming order is deliberate:
  * the repeated current-prompt calls are the consistency baseline and are kept
  * first; then the candidate prompt (the review's primary question); then the
- * secondary pinned probe. Every trim is reported in `dropped` so a run is
- * never silently smaller than requested.
+ * secondary pinned probe. A pinned repeat multiplies that probe's cells, so
+ * its page count is trimmed (whole pages, shared by every repeat — a
+ * per-repeat page subset would break the pinned↔pinned pairing) until the
+ * samples fit the remaining budget. Every trim is reported in `dropped` so a
+ * run is never silently smaller than requested.
  */
 export function planMatrix(options: MatrixOptions): MatrixPlan {
   const pageCount = options.pages.length
@@ -89,10 +122,14 @@ export function planMatrix(options: MatrixOptions): MatrixPlan {
   }
   budget -= candidatePages
 
+  const pinnedRepeats = Math.max(1, Math.trunc(options.pinnedRepeats ?? 1))
   let pinnedPages = Math.max(0, Math.min(options.pinnedPages, pageCount))
-  if (pinnedPages > budget) {
-    if (pinnedPages > 0) dropped.push(`pinned pages ${pinnedPages} → ${budget}`)
-    pinnedPages = budget
+  const maxPinnedPages = Math.max(0, Math.floor(budget / pinnedRepeats))
+  if (pinnedPages > maxPinnedPages) {
+    if (pinnedPages > 0) {
+      dropped.push(`pinned pages ${pinnedPages} → ${maxPinnedPages} (x${pinnedRepeats} repeat(s))`)
+    }
+    pinnedPages = maxPinnedPages
   }
 
   const variants: PlannedVariant[] = []
@@ -106,13 +143,18 @@ export function planMatrix(options: MatrixOptions): MatrixPlan {
     })
   }
   if (pinnedPages > 0) {
-    variants.push({
-      id: 'current-pinned',
-      prompt: 'current',
-      config: 'pinned',
-      repeat: 1,
-      pages: evenPick(options.pages, pinnedPages),
-    })
+    // One page sample shared by every pinned repeat, so the pinned↔pinned
+    // agreement compares like with like.
+    const pinnedSample = evenPick(options.pages, pinnedPages)
+    for (let repeat = 1; repeat <= pinnedRepeats; repeat++) {
+      variants.push({
+        id: pinnedVariantId(repeat, pinnedRepeats),
+        prompt: 'current',
+        config: 'pinned',
+        repeat,
+        pages: pinnedSample,
+      })
+    }
   }
   if (candidatePages > 0) {
     variants.push({
