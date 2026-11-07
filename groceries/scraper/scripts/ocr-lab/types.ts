@@ -159,7 +159,7 @@ export interface SpotCheckRow {
   note: string
 }
 
-/** Stable monitor vocabulary for a run- or.store-level failure. */
+/** Stable monitor vocabulary for a run- or store-level failure. */
 export type FailureCodeName =
   | 'embedding_quota'
   | 'ocr_quota'
