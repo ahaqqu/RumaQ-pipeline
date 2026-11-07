@@ -41,7 +41,9 @@ do not adopt the flash variant.
 - **Sample:** `/tmp/catalog-names.txt`, 200 distinct names, sha256
   `cf7afdbed880…ee385`. The file's header line declares `2022`, inconsistent
   with the 200-name sample below it; the harness warns instead of failing on
-  that mismatch and runs all 200 names.
+  that mismatch and runs all 200 names. The source file is not committed: this
+  run's `calls.jsonl` preserves all 200 names, and `run` copies its input into
+  the run dir as `names.txt` so new runs are self-contained.
 - **Transport:** concurrency 4, up to 2 jittered retries on 429/503/network/timeout
   (none were needed — 600/600 on the first attempt), 30 s per-attempt timeout,
   call cap 1200 attempts. Every attempt is metered before it is sent.
@@ -80,7 +82,7 @@ the time.
 
 Jev is the most decisive — 103/200 answers at ≥ 0.99 — while flash never reaches
 0.99. At the pipeline's review threshold (`TAXONOMY_LOW_CONFIDENCE = 0.5`,
-`classify.ts:22`) the low-confidence volume is nearly identical: 20 / 21 / 25
+`classify.ts:23`) the low-confidence volume is nearly identical: 20 / 21 / 25
 rows. Confidence is not accuracy: Jev's clearest error on this sample
 (`BABY HAPPY Pants` → `pakaian`, diapers) came at 0.93.
 
@@ -92,10 +94,11 @@ rows. Confidence is not accuracy: Jev's clearest error on this sample
 | Perplexity decider       | 43 / 48          | snack 18, susu-uht 13, popok-perlengkapan-bayi 12 |
 | Perplexity decider flash | 41 / 48          | snack 20, alat-mandi 14, parfum-deodoran 11       |
 
-All three leave the same five buckets unused (`alas-kaki`, `cocok-tanam`,
-`makanan-siap-saji`, `pakaian-dalam`, `pembalut`) because the sample contains no
-such products; the 43/48 spread is the sample, not model conservatism. `lainnya`
-counts are close: 7 / 5 / 5.
+No arm chose `alas-kaki`, `cocok-tanam`, `pakaian-dalam` or `pembalut`; those
+four buckets are unexercised here. `makanan-siap-saji` was chosen once (pplx:
+`BEEF DAGING OSENG`, 0.392) and `pakaian` only by Jev (`BABY HAPPY Pants`), so
+the per-arm 43 / 43 / 41 distinct-bucket counts reflect the sample, not model
+conservatism. `lainnya` counts are close: 7 / 5 / 5.
 
 ## 3. Cost per 1,000 decisions — the measured numbers
 
@@ -172,11 +175,13 @@ default despite its 5.8× lower cost.
    statistically indistinguishable on this sample (97.5 % confident agreement),
    cost is 2.9× lower measured, coverage is 100 %, and p95 latency (1.3 s) is
    irrelevant to a nightly categorization pass. On criteria-reading alone, pplx
-   produced no clear-cut violation of the flash kind, while Jev produced one
-   obvious miss (`BABY HAPPY Pants`).
-2. **Keep `~typesafe/jev-latest` as the documented alternative.** It is ~30 %
-   faster at p95 and its confidence is more decisive (103/200 at ≥ 0.99), which
-   may matter if the confidence threshold becomes a review-queue lever.
+   produced no high-confidence violation of the flash kind, while Jev produced
+   two misses — the high-confidence `BABY HAPPY Pants` → `pakaian` and the
+   low-confidence `SOZZIS Sapi` → `susu-formula` (both in §4).
+2. **Keep `~typesafe/jev-latest` as the documented alternative.** It is 44 %
+   faster at p95 (0.73 s vs 1.31 s) and its confidence is more decisive
+   (103/200 at ≥ 0.99), which may matter if the confidence threshold becomes a
+   review-queue lever.
 3. **Do not adopt `pplx-decider-flash-v1.2`.** The extra 2× saving over pplx buys
    confidently wrong buckets on names the criteria resolve unambiguously.
 4. **Do not flip production on this PR.** This bench is evidence, not a
@@ -194,12 +199,18 @@ set -a; . /home/ahaqqu/Projects/RumaQ/.env; set +a   # provides OPEN_ROUTER_KEY
 ./scripts/decision-bench.sh run --names /tmp/catalog-names.txt
 ```
 
+The `/tmp` sample is ephemeral. To rerun later, pass the `names.txt` that `run`
+copies into a run dir, or rebuild a one-name-per-line file from `calls.jsonl`
+(this historical run predates the copy).
+
 `run` prints the Markdown report and writes `calls.jsonl`, `meta.json`,
-`report.json` and `summary.md` under `.decision-bench/run-<ts>/` (gitignored).
+`report.json`, `summary.md` and a `names.txt` copy of the input sample under
+`.decision-bench/run-<ts>/` (gitignored). It refuses to reuse a run dir that
+already holds a non-empty `calls.jsonl`, so evidence is never overwritten.
 `./scripts/decision-bench.sh report --run <dir>` re-renders from the JSONL with
 **0 calls**. The harness reads `OPEN_ROUTER_KEY` only when a call is made, never
 reads an env file itself and never prints the key. Offline tests:
-`./scripts/test.sh decision-bench` (42 tests, fake fetch, no key).
+`./scripts/test.sh decision-bench` (47 tests, fake fetch, no key).
 
 ## 7. Caveats
 
@@ -209,9 +220,10 @@ reads an env file itself and never prints the key. Offline tests:
 - **Small sample, one run per cell.** 200 names, each called once per arm. No
   repeat variance is measured; a rerun can move an individual row. Treat ±a few
   points on agreement as noise, and re-measure before quoting cost as a constant.
-- **The sample is not the catalog.** It is 200 names sampled from production and
-  contains no `alas-kaki`, `cocok-tanam`, `makanan-siap-saji`, `pakaian-dalam`,
-  or `pembalut` products; those buckets are untested here.
+- **The sample is not the catalog.** It is 200 names sampled from production.
+  Four buckets were never chosen by any arm (`alas-kaki`, `cocok-tanam`,
+  `pakaian-dalam`, `pembalut`), and `makanan-siap-saji` / `pakaian` were chosen
+  once each, so treat those six as effectively untested here.
 - **Wire-form adaptation.** OpenRouter's endpoint needs `criteria` as a record
   and `state` as an array; the pipeline's `kategoriQuestion()` still emits the
   string form on main. The harness converts without touching wording, and a test
