@@ -211,9 +211,13 @@ describe('buildIndexLookup — approved-alias gate', () => {
   })
 
   it('a canonical name always wins over another product’s alias', () => {
-    const canonical = product({ productKey: 'canonical-key', canonicalName: aliasName })
+    // The canonical product carries no aliases of its own, so only the other
+    // product claims this name as an alias: this is precedence, not a
+    // cross-product alias collision.
+    const canonical = product({ productKey: 'canonical-key', canonicalName: aliasName, aliases: [] })
     const aliased = aliasProduct()
     const lookup = buildIndexLookup(indexOf([canonical, aliased]), { aliasMatching: true })
+    expect(lookup.stats).toMatchObject({ aliasNames: 0, ambiguousAliasNames: 0 })
     expect(lookup.byStrippedName.get('filma minyak goreng pch')).toMatchObject({
       productKey: 'canonical-key',
       matchedBy: 'canonical-name',
@@ -221,6 +225,35 @@ describe('buildIndexLookup — approved-alias gate', () => {
     expect(matchIndexProduct(lookup, { name: aliasName, unit: '2 L' }, CFG)).toMatchObject({
       productKey: 'canonical-key',
     })
+  })
+
+  it('drops a cross-product alias collision instead of picking a winner', () => {
+    const approved = (name: string) => ({
+      name,
+      storeSlug: 'superindo',
+      firstSeenAt: '2026-10-26T00:00:00Z',
+      lastSeenAt: '2026-11-05T00:00:00Z',
+      source: 'ocr' as const,
+    })
+    const lookup = buildIndexLookup(
+      indexOf([
+        product({
+          productKey: 'a-key',
+          canonicalName: 'A Product 1 L',
+          aliases: [approved('SHARED ALIAS 1L')],
+        }),
+        product({
+          id: '0b6f6f0e-6e0e-4f0e-9a0e-000000000002',
+          productKey: 'b-key',
+          canonicalName: 'B Product 1 L',
+          aliases: [approved('SHARED ALIAS 1L')],
+        }),
+      ]),
+      { aliasMatching: true }
+    )
+    expect(lookup.stats).toMatchObject({ aliasNames: 0, ambiguousAliasNames: 1 })
+    expect(lookup.byStrippedName.has('shared alias')).toBe(false)
+    expect(matchIndexProduct(lookup, { name: 'SHARED ALIAS 1L', unit: '1 L' }, CFG)).toBeNull()
   })
 
   it('an alias on a needs_review product is not matchable', () => {
@@ -580,6 +613,62 @@ describe('matchIndexProduct — the size-inclusive lookup key (§6.4)', () => {
     expect(matchIndexProduct(lookup, { name: 'Beras Ramos', unit: '30 kg' }, CFG)).toBeNull()
   })
 
+  it('resolves an in-range family through the exact tier (bounds inclusive)', () => {
+    // The stripped name is ambiguous (a range product plus a fixed 20 kg
+    // product), so the stripped tier cannot rescue the item: only the
+    // exact-size tier's range scan can resolve it, and its bounds are exact.
+    const lookup = buildIndexLookup(
+      indexOf([
+        product({
+          productKey: 'beras-range',
+          canonicalName: 'Beras Ramos',
+          brand: 'Ramos',
+          size: sizeOf({ unit: 'g', packCount: 1, quantityMin: 5000, quantityMax: 10000 }),
+          aliases: [],
+        }),
+        berasProduct('beras-20', 20000),
+      ]),
+      { aliasMatching: false }
+    )
+    expect(lookup.byStrippedName.has('beras ramos')).toBe(false)
+    for (const unit of ['5 kg', '7 kg', '10 kg']) {
+      expect(matchIndexProduct(lookup, { name: 'Beras Ramos', unit }, CFG)).toMatchObject({
+        productKey: 'beras-range',
+      })
+    }
+    // Out of range: the exact tier is exact, and the stripped tier has no
+    // unique name to fall back to.
+    expect(matchIndexProduct(lookup, { name: 'Beras Ramos', unit: '4.3 kg' }, CFG)).toBeNull()
+    expect(matchIndexProduct(lookup, { name: 'Beras Ramos', unit: '11.5 kg' }, CFG)).toBeNull()
+    // The fixed family member still resolves by its own size.
+    expect(matchIndexProduct(lookup, { name: 'Beras Ramos', unit: '20 kg' }, CFG)).toMatchObject({
+      productKey: 'beras-20',
+    })
+  })
+
+  it('drops an item claimed by both an exact key and an in-range entry', () => {
+    const lookup = buildIndexLookup(
+      indexOf([
+        product({
+          productKey: 'beras-range',
+          canonicalName: 'Beras Ramos',
+          brand: 'Ramos',
+          size: sizeOf({ unit: 'g', packCount: 1, quantityMin: 5000, quantityMax: 10000 }),
+          aliases: [],
+        }),
+        berasProduct('beras-5', 5000),
+      ]),
+      { aliasMatching: false }
+    )
+    // Two different products claim this observation — 5 kg exactly and the
+    // 5–10 kg range — so the pipeline drops it instead of picking one.
+    expect(matchIndexProduct(lookup, { name: 'Beras Ramos', unit: '5 kg' }, CFG)).toBeNull()
+    // Only the range claims a 7 kg item.
+    expect(matchIndexProduct(lookup, { name: 'Beras Ramos', unit: '7 kg' }, CFG)).toMatchObject({
+      productKey: 'beras-range',
+    })
+  })
+
   it('treats packCount as part of the identity', () => {
     const multipack = buildIndexLookup(
       indexOf([
@@ -688,6 +777,39 @@ describe('matchIndexProduct — the size-inclusive lookup key (§6.4)', () => {
       { aliasMatching: false }
     )
     expect(matchIndexProduct(lookup, { name: 'Beras Ramos', unit: '15 kg' }, CFG)).toBeNull()
+  })
+
+  it('treats a size within the gate tolerance as non-contradictory on the stripped tier', () => {
+    // The stripped tier compares the item's size with the range bounds through
+    // the same tolerance the local gates use (the A2 comparator, not a second
+    // one); the exact tier keeps the bounds exact.
+    const lookup = buildIndexLookup(
+      indexOf([
+        product({
+          productKey: 'beras-range',
+          canonicalName: 'Beras Ramos',
+          brand: 'Ramos',
+          size: sizeOf({ unit: 'g', packCount: 1, quantityMin: 5000, quantityMax: 10000 }),
+          aliases: [],
+        }),
+      ]),
+      { aliasMatching: false }
+    )
+    // 4.3 kg is 14% below the lower bound; 11.5 kg is 15% above the upper one.
+    expect(matchIndexProduct(lookup, { name: 'Beras Ramos', unit: '4.3 kg' }, CFG)).toMatchObject({
+      productKey: 'beras-range',
+    })
+    expect(matchIndexProduct(lookup, { name: 'Beras Ramos', unit: '11.5 kg' }, CFG)).toMatchObject({
+      productKey: 'beras-range',
+    })
+    // With no tolerance both are outside the declared range, so they contradict.
+    for (const unit of ['4.3 kg', '11.5 kg']) {
+      expect(
+        matchIndexProduct(lookup, { name: 'Beras Ramos', unit }, { ...CFG, unitTolerancePct: 0 })
+      ).toBeNull()
+    }
+    // Beyond the tolerance is a contradiction even on the stripped tier.
+    expect(matchIndexProduct(lookup, { name: 'Beras Ramos', unit: '4.2 kg' }, CFG)).toBeNull()
   })
 
   it('falls back to the size in the canonical name when the row has none', () => {
