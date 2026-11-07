@@ -369,6 +369,34 @@ describe('priceText consistency (verdict §5.2)', () => {
     ).toBe('price_text_mismatch: Rp 42.000')
   })
 
+  it('parses a multi-amount quote as its FIRST amount — documented risk (thermos A1, PR #47)', () => {
+    // A tile that prints a struck price beside the red one stores
+    // price 34900 / originalPrice 44900 (the JAWA-6 broiler shape). If the model
+    // quotes the struck string — or quotes both — parseIdrValue takes the first
+    // amount, the quote "disagrees" with a price that is actually right, and
+    // the row is rejected. The prompt asks for ONE string, so this is
+    // off-instruction input; pinned here so a future prompt or parser decision
+    // (e.g. accepting any amount that matches) is deliberate. Measured on the
+    // verdict run: 0 of 136 candidate quotes carried more than one amount.
+    expect(parseIdrValue('Rp 34.900 / 32.900')).toBe(34900)
+    expect(
+      validateProduct(
+        { name: 'Ayam broiler uk 0,8-0,9kg', price: 34900, priceText: 'Rp 44.900' },
+        'page.jpg'
+      )[1]
+    ).toBe('price_text_mismatch: Rp 44.900')
+    expect(
+      validateProduct(
+        {
+          name: 'Ayam broiler uk 0,8-0,9kg',
+          price: 34900,
+          priceText: 'Rp 44.900 / Rp 34.900',
+        },
+        'page.jpg'
+      )[1]
+    ).toBe('price_text_mismatch: Rp 44.900 / Rp 34.900')
+  })
+
   it('ignores an absent, null or blank quote (not measured, not a mismatch)', () => {
     // Rows extracted before the field existed carry no quote at all.
     expect(validateProduct({ name: 'A 1 L', price: 15000 }, 'p.jpg')[1]).toBeNull()

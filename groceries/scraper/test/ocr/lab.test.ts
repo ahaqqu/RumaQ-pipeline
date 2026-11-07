@@ -3,7 +3,12 @@
 
 import { describe, expect, it } from 'vite-plus/test'
 
-import { assertWithinCallBudget, planMatrix } from '../../scripts/ocr-lab/matrix.js'
+import {
+  assertWithinCallBudget,
+  pinnedRepeatOf,
+  pinnedVariantId,
+  planMatrix,
+} from '../../scripts/ocr-lab/matrix.js'
 import {
   buildMetricsReport,
   classifyFailure,
@@ -543,6 +548,18 @@ describe('planMatrix', () => {
     })
     expect(plan.variants.some((v) => v.id.startsWith('current-pinned'))).toBe(false)
     expect(plan.totalCalls).toBeLessThanOrEqual(45)
+  })
+
+  it('owns the pinned-variant id protocol in one place (thermos B3)', () => {
+    // The planner, the resume reader, the matrix metadata and the summary all
+    // round-trip through these two helpers instead of re-encoding the regex.
+    expect(pinnedVariantId(1, 1)).toBe('current-pinned')
+    expect(pinnedVariantId(2, 2)).toBe('current-pinned-r2')
+    expect(pinnedRepeatOf('current-pinned')).toBe(1)
+    expect(pinnedRepeatOf('current-pinned-r2')).toBe(2)
+    expect(pinnedRepeatOf('current-r1')).toBeNull()
+    expect(pinnedRepeatOf('candidate')).toBeNull()
+    expect(pinnedRepeatOf('current-pinned-r2x')).toBeNull()
   })
 
   it('skips the candidate variant when no candidate file is available', () => {

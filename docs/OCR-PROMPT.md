@@ -40,12 +40,24 @@ dropped with reason `price_text_mismatch: <quote>` (its own histogram bucket —
 `REJECT_REASONS`, `emptyRejectHistogram`, the run report and the lab all read
 the same list).
 
+Known edge (thermo review A1, PR #47): the comparison uses
+`parseIdrValue(quote)`, which reads the **first** amount in the string. A tile
+that prints a struck price beside the red one (the `JAWA-6` shape) and a model
+that quotes the struck string — or both, `Rp 44.900 / Rp 34.900` — therefore
+rejects a row whose `price` is right. The prompt asks for one string, and all
+136 quoted rows of the verdict run carried exactly one amount, so this is
+unmeasured rather than observed; the clause that pins "the string `price` was
+taken from" is scheduled for the next lab run rather than this PR, because a
+prompt edit moves `OCR_PROMPT_HASH` away from the text the lab measured.
+
 `priceText` is a **review trail, not truth**. The check proves only that a row
 agrees with its own quote: a consistently misread tile (for example an app
-badge read as the shelf price) passes it. It makes a published price auditable
-against the page and gives digit/parse slips a cheap reject path; it is not a
-correctness proof. An absent or blank `priceText` is "not measured", never a
-mismatch — every row extracted before this field existed omits it.
+badge read as the shelf price) passes it. It makes the extraction auditable in
+the lab (the raw response is kept and re-scorable) and turns a self-inconsistent
+row into a counted reject; it is not a correctness proof, and in production the
+quote is validated and then dropped — a published price is not re-auditable
+against it. An absent or blank `priceText` is "not measured", never a mismatch —
+every row extracted before this field existed omits it.
 
 ### 2. Member / app price is not the shelf price
 
@@ -60,6 +72,16 @@ This is the one confirmed wrong price in the lab run: a red `Rp 34.900` shelf
 price beside a blue `OVO Rp 32.900` badge was stored as `32900` by one arm. The
 validator cannot catch that class — only this rule and the human spot-check
 can.
+
+`promo` is not a private note: it is published (joined into `promoLabel`) and
+parsed by `parsePromo` (`src/match/promo.ts`) into `promoType`/`unitPrice`,
+which the ingest persists. Record the member/app price as **one labelled
+string** (`OVO Rp 32.900`), never a range or an `x/2` total — `Rp 32.900 / Rp
+34.900` matches the parser's `multi_price` pattern and publishes a nonsense
+per-unit price. The shipped rule does not pin that shape yet; it rides the next
+lab-run prompt edit (thermo review C1, PR #47). The verdict run has 44 promo
+entries carrying an `Rp …` string and all classify as `single` — safe today,
+unmeasured for the range form.
 
 ### 3. Unit wording is unchanged
 

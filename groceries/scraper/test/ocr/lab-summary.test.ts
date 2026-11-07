@@ -351,4 +351,44 @@ describe('renderRunSummary — coverage-scoped agreement', () => {
     expect(text).toContain('the raw delta measures coverage, not')
     expect(text).toContain('read `scoped` for the prompt/config signal')
   })
+
+  it('renders n/a, not 0.0 %, when the two arms share no page (review B5)', () => {
+    // Disjoint page sets (a --only fill, or two arms sampled from different
+    // page orders): `compareScores` returns countDelta 0 and agreement 0 when
+    // pages === 0, which used to print as "0.0 % delta / 0.0 % agreement" — a
+    // clean-looking comparison that compared nothing.
+    const text = renderRunSummary({
+      plan: plan(),
+      matrix: matrix({
+        totalCalls: 4,
+        variants: [
+          { id: 'current-r1', prompt: 'current', config: 'default', pages: 2 },
+          { id: 'current-pinned', prompt: 'current', config: 'pinned', pages: 2 },
+        ],
+      }),
+      records: [
+        record({ id: 'current-r1__page-01', variantId: 'current-r1', ok: true }),
+        record({ id: 'current-r1__page-02', variantId: 'current-r1', ok: true }),
+        record({ id: 'current-pinned__page-03', variantId: 'current-pinned', ok: true }),
+        record({ id: 'current-pinned__page-04', variantId: 'current-pinned', ok: true }),
+      ],
+      scores: [
+        score('current-r1', 'page-01', VALID),
+        score('current-r1', 'page-02', VALID),
+        score('current-pinned', 'page-03', VALID),
+        score('current-pinned', 'page-04', VALID),
+      ],
+      sent: 4,
+      retries: 0,
+      runDir: '/tmp/ocr-lab-run',
+    })
+    // Raw still charges the page-only penalty (0 shared, 2 left-only + 2 right-only).
+    expect(text).toContain('| raw | current-r1 | current-pinned | 4 | 4 |')
+    // Scoped measured nothing: coverage columns stay, every measurement is n/a.
+    expect(text).toContain(
+      '| scoped | current-r1 | current-pinned | 0 | 4 | 0 | 0 | n/a | n/a | n/a | n/a | n/a | n/a |'
+    )
+    // No fabricated 0.0 % anywhere in the scoped measurement cells.
+    expect(text).not.toContain('| scoped | current-r1 | current-pinned | 0 | 4 | 0 | 0 | 0.0%')
+  })
 })

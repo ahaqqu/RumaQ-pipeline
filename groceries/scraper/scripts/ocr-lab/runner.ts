@@ -22,6 +22,7 @@ import {
   isPermanentClientStatus,
 } from '../../src/util/retry.js'
 import type { CallFailureKind, CallRecord, GenerationConfig, LabRunPlan, PageRef } from './types.js'
+import { pinnedRepeatOf } from './matrix.js'
 
 /** Extra sends after the first; the lab's default is one retry. */
 export const DEFAULT_RETRIES = 1
@@ -623,12 +624,12 @@ export function matrixSettingsFrom(matrix: RunMatrixFile): {
   for (const variant of matrix.variants) {
     const match = /^current-r(\d+)$/.exec(variant.id)
     if (match) repeats = Math.max(repeats, Number.parseInt(match[1]!, 10))
-    // Pinned ids are `current-pinned` (one sample) or `current-pinned-r{n}`.
-    // The planned page count comes from the variants themselves, so a run
-    // whose pinned probe was budget-trimmed resumes at the trimmed size.
-    const pinned = /^current-pinned(?:-r(\d+))?$/.exec(variant.id)
-    if (pinned) {
-      pinnedRepeats = Math.max(pinnedRepeats, pinned[1] ? Number.parseInt(pinned[1], 10) : 1)
+    // A pinned variant's planned page count comes from the variants
+    // themselves, so a run whose pinned probe was budget-trimmed resumes at
+    // the trimmed size. The id protocol itself lives in matrix.ts.
+    const pinned = pinnedRepeatOf(variant.id)
+    if (pinned !== null) {
+      pinnedRepeats = Math.max(pinnedRepeats, pinned)
       pinnedPages = Math.max(pinnedPages, variant.pages)
     }
   }

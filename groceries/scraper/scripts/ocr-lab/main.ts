@@ -30,7 +30,12 @@ import path from 'node:path'
 
 import { DEFAULT_VISION_MODEL_CHAIN } from '../../src/config.js'
 import { generationConfigFor, type LabSdkConfig } from './generation.js'
-import { assertWithinCallBudget, planMatrix, type PlannedVariant } from './matrix.js'
+import {
+  assertWithinCallBudget,
+  pinnedRepeatOf,
+  planMatrix,
+  type PlannedVariant,
+} from './matrix.js'
 import { candidatePrompt, currentPrompt, promptHash } from './prompt.js'
 import { buildMetricsReport, renderMetricsMarkdown } from './report.js'
 import {
@@ -476,8 +481,8 @@ function matrixMeta(input: {
 }): RunMatrixFile {
   const candidatePages =
     input.current.variants.find((variant) => variant.id === 'candidate')?.pages.length ?? 0
-  const pinnedVariants = input.current.variants.filter((variant) =>
-    /^current-pinned(?:-r\d+)?$/.test(variant.id)
+  const pinnedVariants = input.current.variants.filter(
+    (variant) => pinnedRepeatOf(variant.id) !== null
   )
   const pinnedPages = pinnedVariants[0]?.pages.length ?? 0
   const matrix: RunMatrixFile = {

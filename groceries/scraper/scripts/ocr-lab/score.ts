@@ -139,9 +139,11 @@ export function scoreResponse(
       // Recommendation 6 (grounding): the printed Rupiah string must agree
       // with the parsed price. The shipped prompt now asks for it, so a
       // missing quote on a valid row is a real coverage gap (0 for the
-      // pre-verdict prompt, which had no such field).
+      // pre-verdict prompt, which had no such field). A DISAGREEING quote
+      // cannot reach this branch — validateProduct rejects the row
+      // (price_text_mismatch) before it can be valid — so the mismatch flag is
+      // set in ONE place, the rejected branch below.
       if (priceText.length === 0) flags.push('price_text_missing')
-      else if (quoteDisagrees(entry.price, priceText)) flags.push('price_text_mismatch')
       items.push({
         name: product.name,
         brand: product.brand,
@@ -221,8 +223,9 @@ export function scoreResponse(
     bannerLike: items.filter((i) => i.valid && i.flags.includes('banner_like')).length,
     bannerLikeRejected: items.filter((i) => !i.valid && i.flags.includes('banner_like')).length,
     priceTextMissing: items.filter((i) => i.valid && i.flags.includes('price_text_missing')).length,
-    // Every row with a price and a disagreeing quote, valid or rejected (see
-    // quoteDisagrees).
+    // Every REJECTED row whose price disagrees with its own quote (a valid row
+    // cannot carry this flag — the validator drops it first; see
+    // quoteDisagrees). Counting only valid rows would pin the metric at 0.
     priceTextMismatch: items.filter((i) => i.flags.includes('price_text_mismatch')).length,
     duplicateNames,
     unitUnparsable: items.filter((i) => i.valid && i.flags.includes('unit_unparsable')).length,

@@ -435,8 +435,10 @@ candidate row requires `--candidate`, otherwise the plan is 50 calls):
 Scores without labels: JSON validity; raw/valid counts; reject histogram using
 the pipeline's own `validateProduct`; unit/brand/promo missing; banner-like
 split into published vs rejected; duplicates; page-internal 20× price outliers;
-item-level median price; and `priceText` grounding coverage/mismatch for the
-candidate (the current prompt emits no `priceText`, so its coverage is 0%).
+item-level median price; and `priceText` grounding — coverage on valid rows
+(`price_text_missing`, meaningful only for arms whose prompt asks for the field,
+so a pre-verdict arm scores 100 % missing by construction) and mismatches on
+every row that carries a quote, valid or rejected.
 Agreement between runs: item-count delta, name-set Jaccard, and
 price/unit/originalPrice/promo agreement on **valid** name-matched pairs (both
 sides accepted; exact names first, then globally-best Jaccard ≥ 0.6 — the same
@@ -449,8 +451,9 @@ disagreement — see `docs/OCR-LAB-VERDICT.md` §1 and
 its delta against the `current-r1`/`current-r2` repeat-variance row. The pipeline validator still
 rejects a null price, so the candidate's nullable-price proposal shows those
 tiles as `price_missing` until recommendation 2's parser change lands; the
-candidate's measurable gains here are `priceText` grounding, banner handling
-and schema conformance. The optional `spot-check.csv`
+candidate's measurable changes here are banner handling and schema conformance —
+`priceText` is shipped now (a re-run measures it as a regression guard) and the
+candidate's unit wording stays a confirmed regression. The optional `spot-check.csv`
 gives the owner 20 stratified items (rejects first, then banner-like, then unit
 problems) with `page_image`, `page_url`, and `price_text`; verdict and error
 type are blank columns.

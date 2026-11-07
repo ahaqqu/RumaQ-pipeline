@@ -52,6 +52,28 @@ function evenPick<T>(list: readonly T[], count: number): T[] {
   return out
 }
 
+/**
+ * The pinned probe's variant id for its `repeat`-th sample. One sample keeps
+ * the bare `current-pinned` (older run directories and the summary's fixed pair
+ * names read it); N ≥ 2 names each sample `current-pinned-r{n}` so the
+ * pinned↔pinned determinism pair exists.
+ *
+ * The id protocol lives HERE: the planner builds it, and the resume reader
+ * (`matrixSettingsFrom`), the matrix metadata and the summary parse it through
+ * `pinnedRepeatOf` instead of re-encoding the regex — a rename must not have to
+ * be found in four modules.
+ */
+export function pinnedVariantId(repeat: number, repeats: number): string {
+  return repeats === 1 ? 'current-pinned' : `current-pinned-r${repeat}`
+}
+
+/** The repeat number of a pinned variant id, or null when it is not one. */
+export function pinnedRepeatOf(variantId: string): number | null {
+  const match = /^current-pinned(?:-r(\d+))?$/.exec(variantId)
+  if (!match) return null
+  return match[1] ? Number.parseInt(match[1], 10) : 1
+}
+
 /** Defensive hard stop: a plan may never exceed the operator's call cap. */
 export function assertWithinCallBudget(totalCalls: number, maxCalls: number): void {
   if (!Number.isInteger(totalCalls) || totalCalls < 0) {
@@ -122,13 +144,11 @@ export function planMatrix(options: MatrixOptions): MatrixPlan {
   }
   if (pinnedPages > 0) {
     // One page sample shared by every pinned repeat, so the pinned↔pinned
-    // agreement compares like with like. The bare `current-pinned` id is kept
-    // for a single repeat (older run directories and the summary's fixed pair
-    // names still read it).
+    // agreement compares like with like.
     const pinnedSample = evenPick(options.pages, pinnedPages)
     for (let repeat = 1; repeat <= pinnedRepeats; repeat++) {
       variants.push({
-        id: pinnedRepeats === 1 ? 'current-pinned' : `current-pinned-r${repeat}`,
+        id: pinnedVariantId(repeat, pinnedRepeats),
         prompt: 'current',
         config: 'pinned',
         repeat,

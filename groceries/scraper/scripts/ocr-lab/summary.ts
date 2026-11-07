@@ -9,6 +9,7 @@
 import { pageKey } from './sample.js'
 import { aggregateVariant, compareScores, compareScoresScoped, variantOf } from './score.js'
 import { isTransientKind, tallyFailures, type FailureTally, type RunMatrixFile } from './runner.js'
+import { pinnedRepeatOf } from './matrix.js'
 import type {
   Agreement,
   CallFailureKind,
@@ -48,9 +49,6 @@ const PROVIDER_KINDS: readonly CallFailureKind[] = [
   'network',
 ]
 const CONFIG_KINDS: readonly CallFailureKind[] = ['auth', 'quota', 'bad_request', 'fatal']
-
-/** Pinned variant ids: `current-pinned` (one sample) or `current-pinned-r{n}`. */
-const PINNED_VARIANT = /^current-pinned(?:-r\d+)?$/
 
 interface OutcomeRow {
   variantId: string
@@ -259,7 +257,8 @@ export function renderRunSummary(input: RunSummaryInput): string {
     '| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |'
   )
   const pairs: { left: string; right: string }[] = []
-  const pinnedIds = ids.filter((id) => PINNED_VARIANT.test(id))
+  // The pinned-id protocol lives in matrix.ts — do not re-encode it here.
+  const pinnedIds = ids.filter((id) => pinnedRepeatOf(id) !== null)
   if (ids.includes('current-r1') && ids.includes('current-r2')) {
     pairs.push({ left: 'current-r1', right: 'current-r2' })
   }
@@ -308,18 +307,23 @@ export function renderRunSummary(input: RunSummaryInput): string {
         `${pct(raw.priceAgree)} | ${pct(raw.unitAgree)} | ${pct(raw.originalAgree)} | ` +
         `${pct(raw.promoAgree)} |`
     )
+    // No shared page = nothing was compared. Printing the arithmetic's zeros
+    // (0.0 % delta, 0.0 % agreement) would read as a clean-but-disagreeing
+    // comparison, so the measurements are n/a; the coverage columns keep the
+    // truth. Same class of artifact the raw/scoped split exists to remove.
+    const scopedCell = (value: number): string => (scoped.pages === 0 ? 'n/a' : pct(value))
     lines.push(
       `| scoped | ${pair.left} | ${pair.right} | ${scoped.pages} | ` +
         `${scoped.leftOnlyPages + scoped.rightOnlyPages} | ${scoped.matchedPairs} | ` +
-        `${scoped.namePairs} | ${pct(scoped.countDelta)} | ${pct(scoped.nameJaccard)} | ` +
-        `${pct(scoped.priceAgree)} | ${pct(scoped.unitAgree)} | ${pct(scoped.originalAgree)} | ` +
-        `${pct(scoped.promoAgree)} |`
+        `${scoped.namePairs} | ${scopedCell(scoped.countDelta)} | ${scopedCell(scoped.nameJaccard)} | ` +
+        `${scopedCell(scoped.priceAgree)} | ${scopedCell(scoped.unitAgree)} | ${scopedCell(scoped.originalAgree)} | ` +
+        `${scopedCell(scoped.promoAgree)} |`
     )
   }
   if (agreements.some(({ comparable }) => !comparable)) {
     lines.push('')
     lines.push(
-      '`n/a` = one arm returned no pages (provider failure or a gap); rerun with `--resume` to fill it. A flaky provider is missing data, not a prompt disagreement.'
+      '`n/a` = one arm returned no pages (provider failure or a gap) or the two arms share no page to compare; rerun with `--resume` to fill it. A flaky provider is missing data, not a prompt disagreement.'
     )
   }
   lines.push('')
