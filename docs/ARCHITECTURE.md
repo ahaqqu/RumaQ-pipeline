@@ -257,20 +257,20 @@ page whose scrolling is slow loses the warm-up, never every crop.
   the healthy stores' data has been published.
 - Brochure page uploads are idempotent and retried; an upload failure leaves
   the item staged for replay. Catalogue item crops ride the same endpoint and
-  idempotent key, are uploaded once per item while the item's page is live —
-  before the item joins the run, so its bytes are released with the page —
-  and a failed crop upload is a warning that falls back to the campaign URL —
-  never a failed run. A page's crops upload through a bounded pool (6 PUTs in
-  flight) and stay positionally aligned with their items whatever order the
-  PUTs complete in; three consecutive failures — counted on completion, so
-  any success resets it — trip the RUN's breaker (one per store run, never
-  reset per page), which stops scheduling new crops. The bound is eight PUTs
-  (the breaker plus the pool's in-flight PUTs), i.e. at most 32 HTTP requests
-  for a retryable fault (each PUT carries the upload's own retry ladder) and
-  eight for a fatal one — one page's worth, never one per item. A dry run
-  uploads nothing, so it stages no object URL either: its items keep the
-  campaign page, and a later live replay has no dangling reference. Because a
-  crop is a current observation's evidence, the backend's 365-day
+  idempotent key, are uploaded once per item while that page's material is the
+  only one resident — before the item joins the run, so its bytes are released
+  with the page — and a failed crop upload is a warning that falls back to the
+  campaign URL — never a failed run. A page's crops upload through a bounded
+  pool (6 PUTs in flight) and stay positionally aligned with their items
+  whatever order the PUTs complete in; three consecutive failures — counted on
+  completion, so any success resets it — trip the RUN's breaker (one per store
+  run, never reset per page), which stops scheduling new crops. The bound is
+  eight PUTs (the breaker plus the pool's in-flight PUTs), i.e. at most 32 HTTP
+  requests for a retryable fault (each PUT carries the upload's own retry
+  ladder) and eight for a fatal one — one page's worth, never one per item. A
+  dry run uploads nothing, so it stages no object URL either: its items keep
+  the campaign page, and a later live replay has no dangling reference. Because
+  a crop is a current observation's evidence, the backend's 365-day
   unreferenced-object grace keeps it; a review decided more than a year after
   its run may find the object gone.
 - A catalogue store's captured crops are settled per page: the page's PUTs run
@@ -279,9 +279,12 @@ page whose scrolling is slow loses the warm-up, never every crop.
   page's crops (≤ 250 × 256 KB), not `maxPages × 250 × 256 KB`; the per-page
   capture bounds limit the work, the page settle bounds the memory. An upload
   that fails (or is skipped by the breaker, or by a dry run) leaves the item
-  on the campaign URL, so the released bytes are never needed again. Because
-  the settle happens inside the page's fetch leg, its PUT time is counted as
-  upload time, not fetch time.
+  on the campaign URL, so the released bytes are never needed again. A store
+  that dies after its first page leaves those pages' already-uploaded objects
+  unreferenced: a re-run re-PUTs the same deterministic keys, and the backend's
+  365-day unreferenced-object grace is what reclaims whatever is never
+  referenced. Because the settle happens inside the page's fetch leg, its PUT
+  time is counted as upload time, not fetch time.
 - Page images are pruned after a retention window to bound disk use on the
   VPS.
 
