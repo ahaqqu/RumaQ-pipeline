@@ -20,7 +20,11 @@ import { Effect, Exit } from 'effect'
 
 import type { IngestPayloadV2 } from '@rumaq/contract'
 
-import { runPipeline } from '../../src/pipeline.js'
+import {
+  EVIDENCE_UPLOAD_BREAKER,
+  EVIDENCE_UPLOAD_CONCURRENCY,
+  runPipeline,
+} from '../../src/pipeline.js'
 import type { GeminiClient } from '../../src/ocr/gemini.js'
 import type { CardCapture } from '../../src/fetch/browser.js'
 import { itemEvidenceFilename } from '../../src/publish/brochures.js'
@@ -384,25 +388,29 @@ describe('item-card evidence (issue #29)', () => {
 
   it('stops uploading after repeated failures, keeps every item on the page URL, and bounds the cost', async () => {
     // A systematic upload failure (401: wrong/expired credentials) must not
-    // cost a request per item on every page — the breaker stops the run's
-    // evidence uploads after EVIDENCE_UPLOAD_BREAKER consecutive failures.
-    // Five cards on one campaign page make the bound observable.
+    // cost a request per item on every page. Issue #33's pool makes the
+    // breaker's bound EXPLICIT: the circuit is checked when an upload starts,
+    // so at most EVIDENCE_UPLOAD_BREAKER + EVIDENCE_UPLOAD_CONCURRENCY - 1
+    // PUTs can ever be attempted, and the NEXT page attempts nothing at all
+    // (its items are nulled without a request).
     const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
-    const campaign = 'https://alfagift.id/promo/Breaker-Test-Campaign'
-    const listing = `<html><body><a href="${campaign}">campaign</a></body></html>`
-    const anchors = [1, 2, 3, 4, 5]
-      .map(
-        (n) =>
-          `<a href="/p/breaker-product-${n}-100${n}"><p>Breaker Product ${n}</p>` +
-          `<p>Rp 10.000</p></a>`
-      )
-      .join('')
-    const detail = `<html><body>${anchors}</body></html>`
-    const crops: CardCapture[] = [1, 2, 3, 4, 5].map((n) => ({
-      key: `/p/breaker-product-${n}-100${n}`,
-      bytes: new Uint8Array([0xff, 0xd8, n]),
-      contentType: 'image/jpeg',
-    }))
+    const pageA = 'https://alfagift.id/promo/Breaker-Page-A'
+    const pageB = 'https://alfagift.id/promo/Breaker-Page-B'
+    const listing = `<html><body><a href="${pageA}">a</a><a href="${pageB}">b</a></body></html>`
+    const cards = (count: number) => Array.from({ length: count }, (_, n) => n + 1)
+    const anchorsFor = (prefix: string, count: number) =>
+      cards(count)
+        .map(
+          (n) =>
+            `<a href="/p/${prefix}-${n}-100${n}"><p>${prefix} ${n}</p>` + `<p>Rp 10.000</p></a>`
+        )
+        .join('')
+    const cropsFor = (prefix: string, count: number): CardCapture[] =>
+      cards(count).map((n) => ({
+        key: `/p/${prefix}-${n}-100${n}`,
+        bytes: new Uint8Array([0xff, 0xd8, n]),
+        contentType: 'image/jpeg',
+      }))
     const putAttempts: string[] = []
     const posted: IngestPayloadV2[] = []
     const publishFetch = async (url: string, init?: RequestInit) => {
@@ -412,6 +420,106 @@ describe('item-card evidence (issue #29)', () => {
       if (url.includes('/api/internal/brochures/')) {
         putAttempts.push(url)
         return new Response('unauthorized', { status: 401 })
+      }
+      if (url.endsWith('/api/internal/ingest/runs')) {
+        return new Response(JSON.stringify({ ok: true }), { status: 200 })
+      }
+      const payload = JSON.parse(init!.body as string) as IngestPayloadV2
+      posted.push(payload)
+      return new Response(JSON.stringify(receiptForPayload(payload)), { status: 200 })
+    }
+    const browser = fakeBrowserLauncher(
+      {
+        'promo/Breaker-Page-A': `<html><body>${anchorsFor('breaker-a', 12)}</body></html>`,
+        'promo/Breaker-Page-B': `<html><body>${anchorsFor('breaker-b', 3)}</body></html>`,
+        'alfagift.id/promo': listing,
+      },
+      {
+        cards: (url) =>
+          url === pageA ? cropsFor('breaker-a', 12) : url === pageB ? cropsFor('breaker-b', 3) : [],
+      }
+    )
+    const status = await Effect.runPromise(
+      runPipeline({
+        launcher: browser.launcher,
+        embedClient: stubEmbedClient,
+        verifyClient: stubVerifyClient,
+        stateDir,
+        stores: ['alfamart'],
+        dryRun: false,
+        fetch: async () => new Response('<html><body></body></html>', { status: 200 }),
+        renderPdf: silentIndomaretRender,
+        ocrClient: noOcr,
+        publishFetch,
+        ingestUrl: 'https://api.example.com/api/internal/ingest/prices',
+        ingestSecret: 's3cret',
+        sleep: noSleep,
+        now: () => new Date('2026-11-01T23:00:05Z'),
+        log: () => {},
+      })
+    )
+    expect(status.stage).toBe('done')
+    // 401 is fatal (no retries), so each attempt is one request. The bound is
+    // the breaker plus what the pool already had in flight when it tripped.
+    expect(putAttempts.length).toBeGreaterThanOrEqual(EVIDENCE_UPLOAD_BREAKER)
+    expect(putAttempts.length).toBeLessThanOrEqual(
+      EVIDENCE_UPLOAD_BREAKER + EVIDENCE_UPLOAD_CONCURRENCY - 1
+    )
+    const warnings = status.stores['alfamart']!.warnings ?? []
+    expect(
+      warnings.some((warning) =>
+        warning.includes('disabling card-crop uploads for the rest of this run')
+      )
+    ).toBe(true)
+    // Every item, on both pages, still publishes with its campaign page as
+    // its evidence — 12 items on page A and 3 on page B (the second page made
+    // no request at all, which the attempt bound above already proves).
+    const items = posted[0]!.items.filter((item) => item.storeSlug === 'alfamart')
+    expect(items).toHaveLength(15)
+    for (const item of items) {
+      expect(item.brochureUrl).toBe(item.sourceUrl)
+    }
+    expect(new Set(items.map((item) => item.sourceUrl))).toEqual(new Set([pageA, pageB]))
+  })
+
+  it("uploads the page's crops through a bounded pool, keeping every URL aligned (issue #33)", async () => {
+    // 999 sequential PUTs cost 686 s on the first live run. The pool runs
+    // EVIDENCE_UPLOAD_CONCURRENCY at a time — never more — and the URL list
+    // stays positional: each item keeps ITS crop even when the PUTs complete
+    // in the opposite order to the one they were scheduled in.
+    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const campaign = 'https://alfagift.id/promo/Pool-Campaign'
+    const listing = `<html><body><a href="${campaign}">campaign</a></body></html>`
+    const cardCount = EVIDENCE_UPLOAD_CONCURRENCY + 4
+    const keys = Array.from({ length: cardCount }, (_, n) => `/p/pool-product-${n + 1}-900${n + 1}`)
+    const anchors = keys
+      .map((key, n) => `<a href="${key}"><p>Pool Product ${n + 1}</p><p>Rp 10.000</p></a>`)
+      .join('')
+    const detail = `<html><body>${anchors}</body></html>`
+    const crops: CardCapture[] = keys.map((key, n) => ({
+      key,
+      bytes: new Uint8Array([0xff, 0xd8, n + 1]),
+      contentType: 'image/jpeg',
+    }))
+    let inFlight = 0
+    let maxInFlight = 0
+    const putKeys: string[] = []
+    const posted: IngestPayloadV2[] = []
+    const publishFetch = async (url: string, init?: RequestInit) => {
+      if (url.endsWith('/api/internal/canonical-index')) {
+        return new Response(JSON.stringify(canonicalIndexFixture()), { status: 200 })
+      }
+      if (url.includes('/api/internal/brochures/')) {
+        inFlight++
+        maxInFlight = Math.max(maxInFlight, inFlight)
+        const bytes = new Uint8Array(await (init!.body as ArrayBuffer))
+        const n = bytes[2]!
+        putKeys.push(String(n))
+        // The FIRST scheduled crop is the slowest, so completion order is the
+        // reverse of scheduling order.
+        await new Promise((resolve) => setTimeout(resolve, (cardCount - n + 1) * 5))
+        inFlight--
+        return new Response(JSON.stringify({ ok: true }), { status: 200 })
       }
       if (url.endsWith('/api/internal/ingest/runs')) {
         return new Response(JSON.stringify({ ok: true }), { status: 200 })
@@ -444,20 +552,27 @@ describe('item-card evidence (issue #29)', () => {
       })
     )
     expect(status.stage).toBe('done')
-    // 401 is fatal (no retries), so three attempts = three requests; the
-    // remaining two cards were never attempted.
-    expect(putAttempts).toHaveLength(3)
-    const warnings = status.stores['alfamart']!.warnings ?? []
-    expect(
-      warnings.some((warning) =>
-        warning.includes('disabling card-crop uploads for the rest of this run')
-      )
-    ).toBe(true)
-    // Every item still publishes with the campaign page as its evidence.
+    // Every crop uploaded exactly once, through no more than the pool bound.
+    expect(putKeys).toHaveLength(cardCount)
+    // The measured design point (issue #33: 0.69 s/PUT → ~2 min at 6) is a
+    // contract, not a free knob: comparing maxInFlight against the exported
+    // constant alone certifies itself, and a "6 → 1" edit — which reverts the
+    // whole point of the PR — would keep this suite green (thermos B1, PR
+    // #34). Changing the pool size must change this line deliberately.
+    expect(EVIDENCE_UPLOAD_CONCURRENCY).toBe(6)
+    expect(maxInFlight).toBe(EVIDENCE_UPLOAD_CONCURRENCY)
+    expect(status.stores['alfamart']!.brochuresUploaded).toBe(cardCount)
+
+    // Alignment: each product points at the object named for ITS card key,
+    // even though the last-scheduled crop finished first.
     const items = posted[0]!.items.filter((item) => item.storeSlug === 'alfamart')
-    expect(items).toHaveLength(5)
-    expect(items.every((item) => item.brochureUrl === campaign)).toBe(true)
-    expect(items.every((item) => item.sourceUrl === campaign)).toBe(true)
+    expect(items).toHaveLength(cardCount)
+    for (const [n, key] of keys.entries()) {
+      const item = items.find((candidate) => candidate.rawName === `Pool Product ${n + 1}`)!
+      expect(item.brochureUrl).toBe(
+        `/api/brochures/alfamart/20261101/${itemEvidenceFilename(campaign, key)}`
+      )
+    }
   })
 
   it('never stages an object URL a dry run did not upload (thermos A3)', async () => {
