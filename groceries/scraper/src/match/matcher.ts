@@ -102,7 +102,7 @@ export interface MatchOutcome {
   /**
    * Set when the canonical index resolved the item before the local matcher:
    * the normalized name + size key ('canonical-name') or an approved alias
-   * ('alias', only with RUMAQ_ALIAS_MATCHING=1).
+   * ('alias' — aliases are consulted on every run).
    */
   indexMatch?: 'canonical-name' | 'alias'
   /**

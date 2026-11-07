@@ -12,6 +12,7 @@ import { Effect } from 'effect'
 import { emptyCache, loadCategoryCache, nameHash } from '../../src/categorize/cache.js'
 import {
   classifyItems,
+  TAXONOMY_BREAKER_THRESHOLD,
   TAXONOMY_LOW_CONFIDENCE,
   type ClassifyItem,
 } from '../../src/categorize/classify.js'
@@ -130,18 +131,95 @@ describe('classifyItems (#373)', () => {
     expect(outcome.flags).toEqual([])
   })
 
-  it('with no Jev client at all the rules head answers offline', async () => {
+  it('a failing Jev client answers offline from the rules head', async () => {
+    const jev = jevStub({})
     const outcome = await Effect.runPromise(
       classifyItems([item('Indomie Goreng 85g')], {
-        jev: null,
+        jev: jev.client,
         cache: emptyCache('v0.2'),
         cacheFile: null,
       })
     )
+    expect(jev.calls).toEqual(['Indomie Goreng 85g'])
     expect(outcome.byName.get('Indomie Goreng 85g')).toMatchObject({
       category: 'mi-instan-pasta',
       source: 'rules',
     })
+  })
+
+  it('bounds an outage: stops calling Jev after consecutive failures', async () => {
+    const names = Array.from(
+      { length: TAXONOMY_BREAKER_THRESHOLD + 2 },
+      (_, i) => `Unknown Thing ${i}`
+    )
+    const jev = jevStub({}) // every name fails
+    const logs: string[] = []
+    const outcome = await Effect.runPromise(
+      classifyItems(
+        names.map((name) => item(name)),
+        {
+          jev: jev.client,
+          cache: emptyCache('v0.2'),
+          cacheFile: null,
+          log: (message) => logs.push(message),
+        }
+      )
+    )
+    // Only the threshold's worth of calls is paid; the rest never touch Jev.
+    expect(jev.calls).toHaveLength(TAXONOMY_BREAKER_THRESHOLD)
+    // Every name still gets an answer (null when the rules head has no hit).
+    for (const name of names) expect(outcome.byName.has(name)).toBe(true)
+    expect(outcome.stats.fallbackRules).toBe(names.length)
+    expect(logs).toContain(
+      `[taxonomy] Jev failed ${TAXONOMY_BREAKER_THRESHOLD} times in a row — the rules head answers the rest of this run`
+    )
+  })
+
+  it('a successful answer resets the outage counter', async () => {
+    // Two failures, a success, then five more failures: only the SECOND
+    // streak may trip the breaker (8 calls), not the cumulative count.
+    const names = Array.from({ length: 9 }, (_, i) => `Streak Thing ${i}`)
+    const jev = jevStub({ 'Streak Thing 2': { choice: 'beras', confidence: 1 } })
+    const outcome = await Effect.runPromise(
+      classifyItems(
+        names.map((name) => item(name)),
+        { jev: jev.client, cache: emptyCache('v0.2'), cacheFile: null }
+      )
+    )
+    expect(jev.calls).toEqual(names.slice(0, 8))
+    expect(jev.calls).not.toContain('Streak Thing 8')
+    expect(outcome.stats.fallbackRules).toBe(8)
+  })
+
+  it('a cache hit keeps the review flag: doubtful answers stay flagged every run', async () => {
+    const cache = emptyCache('v0.2')
+    cache.entries[nameHash('Onigiri Aneh XYZ')] = {
+      category: 'makanan-siap-saji',
+      taxoVersion: 'v0.2',
+      confidence: 0.25,
+      source: 'jev',
+    }
+    cache.entries[nameHash('Susu Dancow Full Cream 800gr')] = {
+      category: 'susu-uht',
+      taxoVersion: 'v0.2',
+      confidence: 0.9,
+      source: 'jev',
+    }
+    const jev = jevStub({})
+    const outcome = await Effect.runPromise(
+      classifyItems([item('Onigiri Aneh XYZ'), item('Susu Dancow Full Cream 800gr')], {
+        jev: jev.client,
+        cache,
+        cacheFile: null,
+      })
+    )
+    // Zero calls, but the cached answers are still audited like fresh ones.
+    expect(jev.calls).toEqual([])
+    expect(outcome.stats).toMatchObject({ cacheHits: 2, lowConfidence: 1, disagreements: 1 })
+    expect(outcome.flags.map((flag) => flag.kind).sort()).toEqual([
+      'disagreement',
+      'low_confidence',
+    ])
   })
 
   it('low-confidence Jev answers publish but flag to the review queue (self-pair, reason taxonomy)', async () => {

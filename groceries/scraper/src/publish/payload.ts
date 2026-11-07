@@ -159,9 +159,9 @@ export interface ImageProducts {
  *     the extraction day — the upsert's conflict key includes it).
  *   - `page`/`ocrModel` are the batch's provenance, null when the source
  *     cannot supply them (catalog sources have no OCR).
- * Taxonomy (issue #373): with RUMAQ_CATEGORY=on the classified names ride as
- * category + taxoVersion proposals; off/shadow pass no `categories` map and
- * both stay null (a backend null-fill proposal, never a canonical write).
+ * Taxonomy (issue #373): every run passes the classification of each item, so
+ * `category` + `taxoVersion` ride as proposals — both null when the item's
+ * name has no answer (a backend null-fill proposal, never a canonical write).
  */
 export function buildPayload(input: {
   stores: StoreConfig[]
@@ -169,7 +169,10 @@ export function buildPayload(input: {
   scrapedAt: string
   /** Matcher outcome per product object (identity-keyed). */
   outcomes?: Map<ValidatedProduct, MatchOutcome>
-  /** Classification per product object (identity-keyed, gate=on only). */
+  /**
+   * Classification per product object (identity-keyed). The pipeline always
+   * passes it; an absent entry publishes category/taxoVersion as null.
+   */
   categories?: Map<ValidatedProduct, { category: string; taxoVersion: string }>
 }): IngestPayloadV2 {
   const items: IngestItemV2[] = []

@@ -22,6 +22,17 @@ import type { ValidatedProduct } from '../ocr/parse.js'
 /** Checklist item 2/6: below this Jev confidence the answer goes to review. */
 export const TAXONOMY_LOW_CONFIDENCE = 0.5
 
+/**
+ * After this many consecutive Jev failures, stop calling Jev for the rest of
+ * the run and answer from the sealed rules head (the #418 verifier-breaker
+ * pattern). Every failed attempt can burn its full 10 s timeout plus the
+ * sealed 1 s retry backoff — serialized once per distinct name, an endpoint
+ * that hangs would otherwise stall the taxonomy stage for hours on a
+ * cache-miss night. The breaker bounds that wait exactly like a missing key
+ * does; it never skips the pass.
+ */
+export const TAXONOMY_BREAKER_THRESHOLD = 5
+
 /** Where one name's answer came from this run. */
 export interface NameClassification {
   category: string | null
@@ -75,7 +86,12 @@ export interface TaxonomyFlag {
 }
 
 export interface ClassifyDeps {
-  jev: JevClient | null
+  /**
+   * The Jev client. Always present: "Jev unavailable" is a failed call (a
+   * missing key fails as a JevError too), handled by the rules fallback — not
+   * an absent dependency.
+   */
+  jev: JevClient
   cache: CategoryCache
   cacheFile: string | null
   log?: (message: string) => void
@@ -138,6 +154,11 @@ export function classifyItems(
       if (!seen.has(name)) seen.set(name, item)
     }
 
+    // Run-level breaker: consecutive Jev failures trip it, and the rest of
+    // the run answers from rules instead of paying a serial timeout per name.
+    let jevFailures = 0
+    let jevBreakerTripped = false
+
     for (const [name, firstItem] of seen) {
       const key = nameHash(name)
       const cached = cache.entries[key]
@@ -151,23 +172,46 @@ export function classifyItems(
       // A rules-sourced cache entry is an upgrade candidate: when Jev is
       // reachable the name re-classifies once properly (the canon's "each
       // unique product name classified once [by Jev]"). A jev-sourced entry
-      // (or Jev unavailable) is final.
-      if (cached && (cached.source === 'jev' || deps.jev === null)) {
+      // is final.
+      if (cached && cached.source === 'jev') {
+        // The cache stores the answer, not the review flag: recompute it so a
+        // doubtful category keeps riding the queue on every run, not just the
+        // run that first asked Jev. Same precedence as the Jev path above —
+        // a rules disagreement outranks low confidence.
+        const rulesCategory = classifyByRules(name)
+        let flagged: NameClassification['flagged'] = null
+        if (rulesCategory !== null && rulesCategory !== cached.category) {
+          flagged = 'disagreement'
+        } else if (cached.confidence !== null && cached.confidence < TAXONOMY_LOW_CONFIDENCE) {
+          flagged = 'low_confidence'
+        }
         classification = {
           category: cached.category,
           confidence: cached.confidence,
           source: 'cache',
-          flagged: null,
+          flagged,
         }
         stats.cacheHits++
       } else {
         const rulesCategory = classifyByRules(name)
         let jevFailed = true
-        if (deps.jev) {
+        if (!jevBreakerTripped) {
           const answered = yield* deps.jev.classify(name).pipe(
             Effect.map((answer) => ({ ok: true as const, answer })),
             Effect.catch(() => Effect.succeed({ ok: false as const }))
           )
+          if (!answered.ok) {
+            jevFailures++
+            if (jevFailures >= TAXONOMY_BREAKER_THRESHOLD) {
+              jevBreakerTripped = true
+              log(
+                `[taxonomy] Jev failed ${jevFailures} times in a row — the rules head answers the rest of this run`
+              )
+            }
+          } else {
+            // Any answer proves the endpoint is reachable: reset the counter.
+            jevFailures = 0
+          }
           // Domain guard (issue #373): a choice outside the sealed 48
           // buckets is not an answer — it must never ride the payload, the
           // cache, or the explorer's filter domain (the Worker contract

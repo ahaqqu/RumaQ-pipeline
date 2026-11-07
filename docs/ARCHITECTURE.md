@@ -18,7 +18,7 @@ repository owns runtime configuration.
 flowchart TD
     sources[Retailer sources] --> pipeline[Groceries pipeline]
     gemini[Gemini API] --> pipeline
-    jev[Jev API optional] --> pipeline
+    jev[Jev API] --> pipeline
     host[Host configuration] -.-> pipeline
     pipeline --> rumaq[RumaQ app + ingest backend]
 ```
@@ -98,8 +98,9 @@ matching. Host configuration is operator-managed in
 7. **Match.** All items — fresh and replayed — are resolved against the
    canonical index first, by normalized name and size (canonical and
    provisional products only; §6.4), then against the local catalogue for
-   names the index does not own or leaves ambiguous. An optional category
-   pass may follow.
+   names the index does not own or leaves ambiguous. A category pass follows:
+   every item is classified (Jev, sealed-rules fallback) and its category
+   proposal rides the payload.
 8. **Publish.** One normalized snapshot is validated, split into bounded
    chunks that each declare only the stores they use, and sent to RumaQ. After
    every chunk succeeds, staged items are retired and old page images pruned.
@@ -123,8 +124,9 @@ matching. Host configuration is operator-managed in
   content rather than by URL so an unchanged page is recognized.
 - **Run state.** Per-store novelty history, staged batches, recent status,
   counters, timings and review items.
-- **Category (optional).** A product category and taxonomy revision when
-  category labelling is enabled.
+- **Category.** A product category and taxonomy revision from the run's
+  classification pass (Jev with a sealed-rules fallback), published as a
+  proposal and null when the name has no answer.
 
 Published prices live in RumaQ's price store; brochure images live in RumaQ's
 page archive. Identity and observation keys are stable, so a retried publish
@@ -219,16 +221,15 @@ page whose scrolling is slow loses the warm-up, never every crop.
 - `needs_review` index products are visible but not matchable. Provisional
   products are matchable and their results are flagged visibly in the run
   state and report until an admin makes them canonical. Approved aliases are
-  used only when the operator enables the alias gate; candidate aliases never
-  reach the pipeline.
+  consulted on every run; candidate aliases never reach the pipeline.
 - Ambiguous pairs go to a Gemini verifier. A YES keeps the match; a NO starts a
   new product entry; an unavailable or inconclusive verifier leaves the pair
   flagged for human review rather than silently guessed.
 - Unmatched confident items start new catalogue entries, so later items in the
   same run can match against them.
 - An optional audit re-extracts a sample of fresh pages with a second model and
-  records agreement. An optional category pass uses Jev with a fixed-rule
-  fallback; low-confidence answers and disagreements go to review.
+  records agreement. A category pass uses Jev with a fixed-rule fallback;
+  low-confidence answers and disagreements go to review.
 - Vision, embeddings and the verifier all use Gemini. A fallback chain of
   vision models absorbs quota, capacity and model-retirement failures. LLM
   output is always bounded by deterministic validation and review paths.
@@ -312,8 +313,8 @@ page whose scrolling is slow loses the warm-up, never every crop.
   pinned source, and drift from RumaQ is reported rather than silently picked
   up.
 - The canonical index is cached in the state directory
-  (`canonical-index.json`). Approved-alias matching is a default-off operator
-  gate (`RUMAQ_ALIAS_MATCHING=1`).
+  (`canonical-index.json`). Approved aliases are always consulted (no
+  operator gate); an alias never overrides a canonical name.
 
 ## Security and privacy
 

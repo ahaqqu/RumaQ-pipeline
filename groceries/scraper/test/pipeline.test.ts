@@ -33,6 +33,7 @@ import {
   serveIndomaret,
   silentIndomaretRender,
   stubEmbedClient,
+  stubJevClient,
   stubVerifyClient,
 } from './pipeline/stubs.js'
 
@@ -93,6 +94,7 @@ function scopedOptions(
     launcher: emptyLotte.launcher,
     embedClient: stubEmbedClient,
     verifyClient: stubVerifyClient,
+    jevClient: stubJevClient,
     stateDir,
     stores,
     dryRun: true,
@@ -789,6 +791,7 @@ describe('runPipeline', () => {
         launcher: emptyLotte.launcher,
         embedClient: stubEmbedClient,
         verifyClient: stubVerifyClient,
+        jevClient: stubJevClient,
         stateDir,
         dryRun: true,
         fetch: failingFetch,
@@ -831,6 +834,7 @@ describe('runPipeline', () => {
         launcher: emptyLotte.launcher,
         embedClient: stubEmbedClient,
         verifyClient: stubVerifyClient,
+        jevClient: stubJevClient,
         stateDir,
         dryRun: false,
         fetch: failingFetch,
