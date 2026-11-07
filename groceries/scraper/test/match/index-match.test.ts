@@ -14,8 +14,9 @@ import type { CanonicalIndex, CanonicalProduct, ProductSize } from '@rumaq/contr
 
 import { aliasMatchingEnabled } from '../../src/config.js'
 import { emptyCache } from '../../src/match/embedding.js'
-import { buildIndexLookup, matchIndexProduct } from '../../src/match/index-match.js'
 import { allGates, gate1Brand, type MatchGateConfig } from '../../src/match/gates.js'
+import { buildIndexLookup, matchIndexProduct } from '../../src/match/index-match.js'
+import { parseUnitToBase } from '../../src/match/normalize.js'
 import {
   emptyCatalog,
   runMatch,
@@ -640,6 +641,20 @@ describe('matchIndexProduct — the size-inclusive lookup key (§6.4)', () => {
     // (stripped) name carried a size token: only the unit field is size
     // evidence, so this stays ambiguous rather than guessing a size.
     expect(matchIndexProduct(lookup, { name: 'Beras Ramos 5 kg', unit: null }, CFG)).toBeNull()
+  })
+
+  it('treats a fractional unit as no size instead of reading "1/2 kg" as 2 kg', () => {
+    // The unit grammar has no fraction support: it scans the trailing "2 kg".
+    expect(parseUnitToBase('1/2 kg')).toMatchObject({ perPack: 2000, packCount: 1 })
+    const lookup = buildIndexLookup(berasIndex(2000, 5000), { aliasMatching: false })
+    // Without the guard this would hash onto the 2 kg product's exact key and
+    // record a half-kilo observation on the wrong canonical product.
+    expect(matchIndexProduct(lookup, { name: 'Beras Ramos', unit: '1/2 kg' }, CFG)).toBeNull()
+    expect(matchIndexProduct(lookup, { name: 'Beras Ramos', unit: '½ kg' }, CFG)).toBeNull()
+    // A real 2 kg observation still resolves.
+    expect(matchIndexProduct(lookup, { name: 'Beras Ramos', unit: '2 kg' }, CFG)).toMatchObject({
+      productKey: 'beras-ramos--ramos--2-kg',
+    })
   })
 
   it('never falls back to a stripped key whose size contradicts the item', () => {

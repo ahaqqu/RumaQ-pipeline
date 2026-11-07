@@ -105,7 +105,12 @@ export interface IndexLookupStats {
 }
 
 export interface IndexLookup {
-  /** `${normalizeName}|${unit}:${perPack}:${packCount}` → its fixed-size product. */
+  /**
+   * `${normalized name}\0${type}:${perPack}:${packCount}` → its fixed-size
+   * product. `canonicalNumber` rounds both numbers to six decimals, so a
+   * float-computed base quantity (`1.1 L` → 1100.0000000000002) keys the same
+   * as a product row's literal 1100.
+   */
   byExactSizeKey: Map<string, IndexMatchTarget>
   /** normalizeName → range-sized targets; scanned per lookup (usually 0–2). */
   byRangeName: Map<string, IndexMatchTarget[]>
@@ -200,6 +205,20 @@ function brandAccepts(
 }
 
 /**
+ * Item size evidence: the structured `unit` field only, never the raw name.
+ * Fraction notation ("1/2 kg", "½ kg") is rejected outright — `parseUnitToBase`
+ * has no fraction support and would scan the trailing "2 kg" — so an
+ * unprovable size is no size at all rather than a guessed one (RumaQ contract
+ * §6.4: the pipeline never guesses).
+ */
+const FRACTION_SIZE_RE = /\d\s*\/\s*\d|[½¼¾⅓⅔]/
+
+function itemSizeEvidence(unit: string | null | undefined): SizeTuple | null {
+  if (unit != null && FRACTION_SIZE_RE.test(unit)) return null
+  return parseSizeTuple(unit)
+}
+
+/**
  * Resolve one item against the lookup in the §6.4 order: the exact
  * size-inclusive key first, then the size-stripped name only when it is unique
  * and the item's size does not contradict the candidate. Every surviving
@@ -217,10 +236,10 @@ export function matchIndexProduct(
   const name = normalizeName(item.name ?? '')
   if (name.length === 0) return null
   // Only the structured unit field is item size evidence (the same field the
-  // local gates compare). A size token in the raw name is deliberately not
-  // re-parsed: OCR name text is where a fractional size ("1/2 kg") would be
-  // read as a different size, and guessing a size is exactly what §6.4 bans.
-  const size = parseSizeTuple(item.unit)
+  // local gates compare); a size token in the raw name is deliberately not
+  // re-parsed, and a fractional unit is no evidence at all — see
+  // `itemSizeEvidence`. An unprovable size falls through to the local matcher.
+  const size = itemSizeEvidence(item.unit)
   const tolerance = cfg.unitTolerancePct / 100
 
   // Tier 1 — exact size-inclusive key (+ range entries whose bounds contain
