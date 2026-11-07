@@ -803,6 +803,20 @@ describe('cardImagesComplete (issue #33)', () => {
     ).toBe(false)
   })
 
+  it('keeps waiting for an EMPTY source attribute — presence is not a source (thermos A1)', () => {
+    // `src=""` aborts the load and settles as complete/0 px, exactly like a
+    // missing attribute: the placeholder never started. Reading the
+    // attribute's presence as a source settled it at once and handed the crop
+    // a blank product photo — the very case the settle window exists for.
+    for (const placeholder of [
+      { complete: true, naturalWidth: 0, src: '', srcset: null },
+      { complete: true, naturalWidth: 0, src: '   ', srcset: null },
+      { complete: true, naturalWidth: 0, src: null, srcset: '' },
+    ]) {
+      expect(withCards([[placeholder]], () => cardImagesComplete('a[href^="/p/"]'))).toBe(false)
+    }
+  })
+
   it('settles a broken image rather than burning the settle window on it', () => {
     // A source that finished with zero pixels cannot be painted by waiting:
     // one dead product photo must not cost every page its full window.

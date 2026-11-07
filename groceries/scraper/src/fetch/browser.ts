@@ -196,9 +196,16 @@ async function primeCardImages(
  * "Finished" is deliberately not "painted": an image that is still loading
  * (`complete === false`) keeps the window open, and an image with no source
  * at all is a lazy placeholder that has not even started — the blank-crop
- * case. But an image WITH a source that finished with zero pixels is broken,
- * and waiting out the window cannot paint it; settling on it keeps one dead
- * image from costing every page its full settle time.
+ * case. "No source" includes an EMPTY `src`/`srcset` attribute (thermos A1,
+ * PR #34): the HTML spec aborts that load and the element settles as
+ * complete/0 px, so attribute PRESENCE is not a source — the same
+ * not-started state as a missing attribute, which is why the values are
+ * trimmed before deciding. But an image WITH a source that finished with zero
+ * pixels is broken, and waiting out the window cannot paint it; settling on
+ * it keeps one dead image from costing every page its full settle time. A
+ * placeholder that PAINTS (a 1×1 GIF or a data-URI sprite swapped later) is
+ * indistinguishable in-page from a real photo and still settles — the live
+ * sample is where that residual would show.
  */
 export function cardImagesComplete(selector: string): boolean {
   const scope = globalThis as unknown as {
@@ -215,7 +222,12 @@ export function cardImagesComplete(selector: string): boolean {
   for (const card of Array.from(scope.document.querySelectorAll(selector))) {
     for (const image of Array.from(card.querySelectorAll('img'))) {
       if (!image.complete) return false
-      const sourced = image.getAttribute('src') !== null || image.getAttribute('srcset') !== null
+      // Blank attributes are not sources (thermos A1, PR #34): `src=""`
+      // aborts the load and reports complete/0 px — a placeholder that never
+      // started, not a broken photo.
+      const sourced =
+        (image.getAttribute('src') ?? '').trim() !== '' ||
+        (image.getAttribute('srcset') ?? '').trim() !== ''
       if (image.naturalWidth === 0 && !sourced) return false
     }
   }
