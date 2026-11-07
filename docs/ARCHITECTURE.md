@@ -243,11 +243,14 @@ page whose scrolling is slow loses the warm-up, never every crop.
   failed crop upload is a warning that falls back to the campaign URL — never
   a failed run. A page's crops upload through a bounded pool (6 PUTs in
   flight) and stay positionally aligned with their items whatever order the
-  PUTs complete in; three consecutive failures trip the run's breaker, which
-  stops scheduling new crops (at most the breaker plus the pool's in-flight
-  PUTs are ever attempted). A dry run uploads nothing, so it stages no object URL either:
-  its items keep the campaign page, and a later live replay has no dangling
-  reference. Because a crop is a current observation's evidence, the
+  PUTs complete in; three consecutive failures — counted on completion, so
+  any success resets it — trip the run's breaker, which stops scheduling new
+  crops. The bound is eight PUTs (the breaker plus the pool's in-flight
+  PUTs), i.e. at most 32 HTTP requests for a retryable fault (each PUT carries
+  the upload's own retry ladder) and eight for a fatal one — one page's worth,
+  never one per item. A dry run uploads nothing, so it stages no object URL
+  either: its items keep the campaign page, and a later live replay has no
+  dangling reference. Because a crop is a current observation's evidence, the
   backend's 365-day unreferenced-object grace keeps it; a review decided more
   than a year after its run may find the object gone.
 - A store's captured crops are held in memory from capture to upload, so the

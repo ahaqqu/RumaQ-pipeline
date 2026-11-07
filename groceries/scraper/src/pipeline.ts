@@ -944,10 +944,17 @@ function captureCapability(fetcher: StoreFetcher): FetchContext['captureCards'] 
  * Consecutive failed evidence uploads after which a run stops attempting
  * them. A systematic failure (wrong URL, dead credentials, a deploy-order
  * 404) would otherwise pay a retry ladder per item — ~1,000 PUTs on an
- * alfamart night. Three is already ~12 failed requests with the upload's own
- * retries; past that the store keeps today's page-URL evidence and the
- * warning names the cause. Exported with the pool size below so the bound the
- * tests pin is the bound the code ships.
+ * alfamart night. Past three the store keeps today's page-URL evidence and
+ * the warning names the cause. Exported with the pool size below so the bound
+ * the tests pin is the bound the code ships.
+ *
+ * The counter is per RUN and, under the pool, COMPLETION-ordered (thermos B2,
+ * PR #34): any success resets it, including a success that was already in
+ * flight when a failure landed, so a mixed failure/success run keeps
+ * uploading and only a fault where every attempt fails stops the run. A
+ * retried-then-succeeded PUT is a success — the ladder inside uploadBrochure
+ * is what turns a transient 429/5xx into one, and the breaker only ever sees
+ * the ladder's final outcome.
  */
 export const EVIDENCE_UPLOAD_BREAKER = 3
 
@@ -960,6 +967,13 @@ export const EVIDENCE_UPLOAD_BREAKER = 3
  * shared by every store's page images, the VPS has one small uplink, and the
  * breaker has to stay cheap: with N in flight, a systematic fault can waste
  * at most EVIDENCE_UPLOAD_BREAKER + N - 1 PUTs before scheduling stops.
+ *
+ * That bound is in PUTs, not requests (thermos B2, PR #34): each PUT carries
+ * the upload's retry ladder (`retries: 3`, so up to four attempts), so a
+ * retryable systematic fault costs up to 8 × 4 = 32 HTTP requests — one
+ * page's worth, never one per item — while a fatal 401/403/400/404 costs
+ * exactly the 8 (no retries). The pre-pool code peaked at ~12 requests
+ * (three PUTs × four attempts).
  */
 export const EVIDENCE_UPLOAD_CONCURRENCY = 6
 
