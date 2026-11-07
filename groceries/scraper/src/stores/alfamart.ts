@@ -43,7 +43,13 @@ import { Effect } from 'effect'
 import type { StoreConfig } from '../config.js'
 import type { CardCapture, RenderedCards } from '../fetch/browser.js'
 import { ScrapeStructureError, type FetchError } from '../fetch/errors.js'
-import { captureKeyPath, indexCaptures, itemCardCapture, warnCaptureGap } from './evidence.js'
+import {
+  captureKeyPath,
+  indexCaptures,
+  itemCardCapture,
+  settlePageEvidence,
+  warnCaptureGap,
+} from './evidence.js'
 import type { CatalogItem, CatalogStorePlugin, FetchContext } from './types.js'
 
 export const PROMO_LISTING_URL = 'https://alfagift.id/promo'
@@ -316,15 +322,14 @@ export function createAlfamartPlugin(config: StoreConfig): CatalogStorePlugin {
             // resolved — a skipped or oversize crop leaves no evidence, and
             // the item keeps today's campaign-URL evidence.
             const evidence = evidenceByPath.get(card.productHref) ?? null
-            const withEvidence = evidence ? { ...item, evidence } : item
-            pageItems.push(withEvidence)
-            items.push(withEvidence)
+            pageItems.push(evidence ? { ...item, evidence } : item)
           }
           // A shortfall is a warning, never a failure (issue #29): the run
           // keeps publishing, and the affected items fall back to the page
           // URL. One line per page, with the reasons tallied. Gated on the
           // capture having RUN — a tier/page that cannot screenshot has no
-          // crops to lose.
+          // crops to lose. Measured BEFORE the settle below, which releases
+          // the bytes the measure counts.
           warnCaptureGap(ctx.warn, {
             storeName: 'Alfamart',
             pageUrl: campaignUrl,
@@ -333,6 +338,13 @@ export function createAlfamartPlugin(config: StoreConfig): CatalogStorePlugin {
             captureAttempted: visit.captureAttempted,
             captureNote: visit.captureNote,
           })
+          // Settle this page's crops NOW (issue #31): upload them while this
+          // is the only page's material resident, and append only the items
+          // that carry object URLs. Retaining the bytes until the whole run
+          // was scraped was the ~2.5 GB worst case; the run's peak is one
+          // page's crops, and a failed upload is a warning with the item on
+          // the campaign URL — never a failed store.
+          items.push(...(yield* settlePageEvidence(ctx.uploadEvidence, campaignUrl, pageItems)))
         }
         // The churn signature: at least half of the visited campaigns in the
         // cycle yielded nothing (e.g. a gateway 401 leaves no cards on any

@@ -21,15 +21,24 @@ import { Effect, Exit } from 'effect'
 import type { IngestPayloadV2 } from '@rumaq/contract'
 
 import {
+  createItemEvidenceUploader,
   EVIDENCE_UPLOAD_BREAKER,
   EVIDENCE_UPLOAD_CONCURRENCY,
   runPipeline,
+  type PipelineStatus,
 } from '../../src/pipeline.js'
 import type { GeminiClient } from '../../src/ocr/gemini.js'
 import type { CardCapture } from '../../src/fetch/browser.js'
 import { itemEvidenceFilename } from '../../src/publish/brochures.js'
-import { parsePromoCampaigns } from '../../src/stores/alfamart.js'
-import { fakeBrowserLauncher, exitError } from '../helpers.js'
+import {
+  createAlfamartPlugin,
+  parsePromoCampaigns,
+  PROMO_LISTING_URL,
+} from '../../src/stores/alfamart.js'
+import type { CatalogItem } from '../../src/stores/types.js'
+import { loadConfig, storeBySlug } from '../../src/config.js'
+import { StageClock } from '../../src/util/timing.js'
+import { fakeBrowserLauncher, exitError, fullFetchContext } from '../helpers.js'
 import {
   canonicalIndexFixture,
   noSleep,
@@ -677,5 +686,275 @@ describe('item-card evidence (issue #29)', () => {
     expect(replayed.brochureUrl).toBe('https://alfagift.id/promo/Legacy-Campaign')
     expect(replayed.sourceUrl).toBe('https://alfagift.id/promo/Legacy-Campaign')
     expect(replayed.observedDate).toBe('2026-10-31')
+  })
+})
+
+describe('item-card evidence memory bound (issue #31)', () => {
+  // #29 uploaded after the whole catalogue run was scraped, so every page's
+  // crops stayed resident until the store finished (maxPages × 250 × 256 KB
+  // worst case ≈ 2.5 GB). #31 settles each page's crops while that page is
+  // the only material resident: these stories drive the real plugin against
+  // the real per-run uploader and measure what the run still holds.
+  const CROP_BYTES = 4_096
+
+  /** A page of two product cards, each with its own crop. */
+  function memoryPage(n: number) {
+    const pageUrl = `https://alfagift.id/promo/Memory-Page-${n}`
+    const keys = [`/p/memory-${n}-a-10${n}`, `/p/memory-${n}-b-20${n}`]
+    const html =
+      '<html><body>' +
+      keys
+        .map((key, i) => `<a href="${key}"><p>Memory ${n} ${i}</p><p>Rp 10.000</p></a>`)
+        .join('') +
+      '</body></html>'
+    return { pageUrl, keys, html }
+  }
+
+  it("settles each page while it is live, so the run's peak retained crops are one page", async () => {
+    const pages = [memoryPage(1), memoryPage(2), memoryPage(3)]
+    const listing = `<html><body>${pages
+      .map((page) => `<a href="${page.pageUrl}">promo</a>`)
+      .join('')}</body></html>`
+    const store = storeBySlug(loadConfig(), 'alfamart')!
+    const plugin = createAlfamartPlugin({ ...store, maxPages: pages.length })
+
+    // A fake object store: every PUT is accepted and advances a hand-driven
+    // clock by 100 ms, so the upload span can be told apart from fetch.
+    const puts: string[] = []
+    let nowMs = 0
+    const publishFetch = async (url: string) => {
+      if (url.includes('/api/internal/brochures/')) {
+        puts.push(url)
+        nowMs += 100
+        return new Response(JSON.stringify({ ok: true }), { status: 200 })
+      }
+      return new Response('unexpected', { status: 500 })
+    }
+    const clock = new StageClock(() => nowMs)
+    const warnings: string[] = []
+    const entry: PipelineStatus['stores'][string] = {
+      pagesFound: 0,
+      newImages: 0,
+      existingImages: 0,
+      skipped: 0,
+      itemsExtracted: 0,
+      itemsRejected: 0,
+    }
+    const uploader = createItemEvidenceUploader({
+      store,
+      compactDate: '20261101',
+      options: {
+        stateDir: await mkdtemp(path.join(tmpdir(), 'rumaq-memory-')),
+        dryRun: false,
+        publishFetch,
+        ingestUrl: 'https://api.example.com/api/internal/ingest/prices',
+        ingestSecret: 's3cret',
+        sleep: noSleep,
+        log: () => {},
+      },
+      entry,
+      log: () => {},
+      warn: (message) => void warnings.push(message),
+      clock,
+    })
+
+    // The retention point, instrumented: every item the plugin has settled so
+    // far (it still holds these) plus the page it is settling now. That sum is
+    // exactly the crop bytes the run has resident.
+    const retainedBytes = (items: readonly CatalogItem[]) =>
+      items.reduce((total, item) => total + (item.evidence?.bytes.byteLength ?? 0), 0)
+    const settledSoFar: CatalogItem[] = []
+    const ledger: Array<{ pageUrl: string; heldBefore: number; pageBytes: number }> = []
+    const events: string[] = []
+
+    const ctx = {
+      ...fullFetchContext({
+        runStartedAt: '2026-11-01T00:00:00Z',
+        fetchRendered: (url) =>
+          Effect.succeed(
+            url === PROMO_LISTING_URL ? listing : pages.find((p) => p.pageUrl === url)!.html
+          ),
+        captureCards: (url) =>
+          Effect.sync(() => {
+            events.push(`fetch:${url}`)
+            const page = pages.find((candidate) => candidate.pageUrl === url)!
+            return {
+              html: page.html,
+              captureAttempted: true,
+              cards: page.keys.map((key): CardCapture => ({
+                key,
+                bytes: new Uint8Array(CROP_BYTES).fill(7),
+                contentType: 'image/jpeg',
+              })),
+            }
+          }),
+      }),
+      uploadEvidence: (pageUrl: string, items: readonly CatalogItem[]) => {
+        ledger.push({
+          pageUrl,
+          heldBefore: retainedBytes(settledSoFar),
+          pageBytes: retainedBytes(items),
+        })
+        return uploader(pageUrl, items).pipe(
+          Effect.tap((settled) =>
+            Effect.sync(() => {
+              settledSoFar.push(...settled)
+              events.push(`settle:${pageUrl}`)
+            })
+          )
+        )
+      },
+    }
+
+    clock.start('fetch')
+    const items = await Effect.runPromise(plugin.listItems(ctx))
+    clock.stop('fetch')
+
+    // All six crops PUT once, on the SAME navigation per page (three pages,
+    // no extra visit) — and each page settled BEFORE the next was fetched.
+    expect(puts).toHaveLength(pages.length * 2)
+    expect(events).toEqual([
+      `fetch:${pages[0]!.pageUrl}`,
+      `settle:${pages[0]!.pageUrl}`,
+      `fetch:${pages[1]!.pageUrl}`,
+      `settle:${pages[1]!.pageUrl}`,
+      `fetch:${pages[2]!.pageUrl}`,
+      `settle:${pages[2]!.pageUrl}`,
+    ])
+
+    // THE BOUND (issue #31): every page was settled holding exactly its own
+    // crops, and nothing from an earlier page was still resident. The peak
+    // the instrumented retention point ever saw is one page's bytes —
+    // against three pages' worth captured.
+    expect(ledger.map((row) => row.pageBytes)).toEqual([
+      CROP_BYTES * 2,
+      CROP_BYTES * 2,
+      CROP_BYTES * 2,
+    ])
+    expect(ledger.every((row) => row.heldBefore === 0)).toBe(true)
+    const peakRetained = Math.max(...ledger.map((row) => row.heldBefore + row.pageBytes))
+    expect(peakRetained).toBe(CROP_BYTES * 2)
+    expect(peakRetained).toBeLessThan(pages.length * CROP_BYTES * 2)
+
+    // Nothing that survives the page carries bytes; each item carries only
+    // its own object URL. The run-level item list is what the pipeline sees.
+    expect(retainedBytes(items)).toBe(0)
+    expect(retainedBytes(settledSoFar)).toBe(0)
+    expect(items).toHaveLength(pages.length * 2)
+    for (const item of items) {
+      expect(item.evidence).toBeNull()
+      const page = pages.find((candidate) => candidate.pageUrl === item.pageUrl)!
+      const expectedUrls = page.keys.map(
+        (key) => `/api/brochures/alfamart/20261101/${itemEvidenceFilename(page.pageUrl, key)}`
+      )
+      expect(expectedUrls).toContain(item.evidenceUrl)
+    }
+    // The shortfall never fires: every parsed item got its crop, every PUT
+    // succeeded, and the run recorded all six objects uploaded.
+    expect(ctx.warnings.some((warning) => warning.includes('card crops'))).toBe(false)
+    expect(warnings).toEqual([])
+    expect(entry.brochuresUploaded).toBe(pages.length * 2)
+    // Timing stays attributed: the PUT time is uploadMs, and the fetch span
+    // the uploads interrupted is not charged for it (issue #409).
+    expect(clock.ms('upload')).toBe(pages.length * 2 * 100)
+    expect(clock.ms('fetch')).toBe(0)
+  })
+
+  it('degrades a failed page to the campaign URL and still settles the next page', async () => {
+    // A page-level upload failure (here a permanent 4xx on page A) must stay
+    // a warning: the fetch continues, page B still uploads, and every item
+    // publishes — page A on its campaign URL, page B on its crop.
+    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const pageA = 'https://alfagift.id/promo/Failure-Page-A'
+    const pageB = 'https://alfagift.id/promo/Failure-Page-B'
+    const keysA = ['/p/failure-a-1-111', '/p/failure-a-2-222']
+    const keysB = ['/p/failure-b-1-333', '/p/failure-b-2-444']
+    const cards = (keys: string[]): CardCapture[] =>
+      keys.map((key) => ({
+        key,
+        bytes: new Uint8Array([0xff, 0xd8, key.length]),
+        contentType: 'image/jpeg',
+      }))
+    const anchors = (keys: string[], label: string) =>
+      keys.map((key, i) => `<a href="${key}"><p>${label} ${i}</p><p>Rp 10.000</p></a>`).join('')
+    const listing = `<html><body><a href="${pageA}">a</a><a href="${pageB}">b</a></body></html>`
+    const browser = fakeBrowserLauncher(
+      {
+        'promo/Failure-Page-A': `<html><body>${anchors(keysA, 'Failure A')}</body></html>`,
+        'promo/Failure-Page-B': `<html><body>${anchors(keysB, 'Failure B')}</body></html>`,
+        'alfagift.id/promo': listing,
+      },
+      {
+        cards: (url) => (url === pageA ? cards(keysA) : url === pageB ? cards(keysB) : []),
+      }
+    )
+    const failedKeys = new Set(keysA.map((key) => itemEvidenceFilename(pageA, key)))
+    const putUrls: string[] = []
+    const posted: IngestPayloadV2[] = []
+    const publishFetch = async (url: string, init?: RequestInit) => {
+      if (url.endsWith('/api/internal/canonical-index')) {
+        return new Response(JSON.stringify(canonicalIndexFixture()), { status: 200 })
+      }
+      if (url.includes('/api/internal/brochures/')) {
+        putUrls.push(url)
+        const file = decodeURIComponent(url.split('/').at(-1)!)
+        // Page A is refused as a permanent 4xx (no retry ladder), page B
+        // succeeds — the failure must stay page-local.
+        return failedKeys.has(file)
+          ? new Response('bad request', { status: 400 })
+          : new Response(JSON.stringify({ ok: true }), { status: 200 })
+      }
+      if (url.endsWith('/api/internal/ingest/runs')) {
+        return new Response(JSON.stringify({ ok: true }), { status: 200 })
+      }
+      const payload = JSON.parse(init!.body as string) as IngestPayloadV2
+      posted.push(payload)
+      return new Response(JSON.stringify(receiptForPayload(payload)), { status: 200 })
+    }
+    const status = await Effect.runPromise(
+      runPipeline({
+        launcher: browser.launcher,
+        embedClient: stubEmbedClient,
+        verifyClient: stubVerifyClient,
+        stateDir,
+        stores: ['alfamart'],
+        dryRun: false,
+        fetch: async () => new Response('<html><body></body></html>', { status: 200 }),
+        renderPdf: silentIndomaretRender,
+        ocrClient: noOcr,
+        publishFetch,
+        ingestUrl: 'https://api.example.com/api/internal/ingest/prices',
+        ingestSecret: 's3cret',
+        sleep: noSleep,
+        now: () => new Date('2026-11-01T23:00:05Z'),
+        log: () => {},
+      })
+    )
+    expect(status.stage).toBe('done')
+    // Two refused PUTs on page A (400 is fatal: one request each) and two
+    // accepted on page B — the run kept going instead of failing the store.
+    expect(putUrls).toHaveLength(4)
+    const warnings = status.stores['alfamart']!.warnings ?? []
+    expect(
+      warnings.some(
+        (warning) => warning.includes('2/2 card crop upload(s) failed') && warning.includes(pageA)
+      )
+    ).toBe(true)
+    expect(status.stores['alfamart']!.error).toBeUndefined()
+
+    const items = posted[0]!.items.filter((item) => item.storeSlug === 'alfamart')
+    expect(items).toHaveLength(4)
+    for (const item of items) {
+      if (item.sourceUrl === pageA) {
+        // No crop means the warning path: today's campaign-URL evidence.
+        expect(item.brochureUrl).toBe(pageA)
+      } else {
+        const expected = keysB.map(
+          (key) => `/api/brochures/alfamart/20261101/${itemEvidenceFilename(pageB, key)}`
+        )
+        expect(expected).toContain(item.brochureUrl)
+        expect(item.sourceUrl).toBe(pageB)
+      }
+    }
   })
 })

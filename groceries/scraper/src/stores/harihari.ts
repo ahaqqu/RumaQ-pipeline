@@ -46,7 +46,7 @@ import { parseIdrValue } from '../ocr/parse.js'
 import type { StoreConfig } from '../config.js'
 import type { CardCapture, RenderedCards } from '../fetch/browser.js'
 import type { FetchError } from '../fetch/errors.js'
-import { indexCaptures, itemCardCapture, warnCaptureGap } from './evidence.js'
+import { indexCaptures, itemCardCapture, settlePageEvidence, warnCaptureGap } from './evidence.js'
 import type {
   BrochurePage,
   CatalogItem,
@@ -294,6 +294,10 @@ export function createHariHariPlugin(config: StoreConfig): HybridStorePlugin {
         // server-capped at ~5 today, so the budget is headroom, not the
         // operative limit.
         const items: CatalogItem[] = []
+        // The profile page's price items BEFORE they settle (issue #31): the
+        // shortfall warning and the page's crop upload both measure THIS
+        // array, then only its settled (URL-carrying) copy joins `items`.
+        const priceItems: CatalogItem[] = []
         const pages: BrochurePage[] = []
         const failedEmbedIds: string[] = []
         for (const id of ids.slice(0, Math.max(1, config.maxPages))) {
@@ -355,7 +359,7 @@ export function createHariHariPlugin(config: StoreConfig): HybridStorePlugin {
             // times in its DOM copies — evidenceForCapture takes the first,
             // so the duplicates are harmless.
             const evidence = evidenceByStatus.get(id) ?? null
-            items.push(evidence ? { ...item, evidence } : item)
+            priceItems.push(evidence ? { ...item, evidence } : item)
             continue
           }
           // Unparseable caption WITH photos → OCR recovery (the photo may be
@@ -374,15 +378,21 @@ export function createHariHariPlugin(config: StoreConfig): HybridStorePlugin {
         // the shared shortfall definition (thermos A2/B2, PR #30), so both
         // catalogue plugins mean the same thing by "captured". A warning only
         // when the capture actually RAN (a page without capture support has no
-        // screenshots to lose), never a store failure.
+        // screenshots to lose), never a store failure. Measured BEFORE the
+        // settle below, which releases the bytes the measure counts.
         warnCaptureGap(ctx.warn, {
           storeName: 'Hari-Hari',
           pageUrl: PROFILE_URL,
-          items,
+          items: priceItems,
           captures: profile.cards,
           captureAttempted: profile.captureAttempted,
           captureNote: profile.captureNote,
         })
+        // Issue #31: settle the profile page's crops NOW — it is the only
+        // page this flow captures, but the same discipline as Alfamart keeps
+        // the run's retained crop memory at one page and gives the text-tweet
+        // items their object URLs before they leave the fetch leg.
+        items.push(...(yield* settlePageEvidence(ctx.uploadEvidence, PROFILE_URL, priceItems)))
         // Review A4: the OCR-page budget is an enforced invariant, like
         // every other store's cap — the newest tweets queue first (window
         // order), the overflow rides a later run's novelty pass.

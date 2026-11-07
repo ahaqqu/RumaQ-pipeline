@@ -17,7 +17,9 @@ import { Effect } from 'effect'
 import type { IngestPayloadV2 } from '@rumaq/contract'
 
 import { runPipeline, type PipelineOptions } from '../../src/pipeline.js'
-import type { BrowserLauncher, BrowserPage } from '../../src/fetch/browser.js'
+import { itemEvidenceFilename } from '../../src/publish/brochures.js'
+import { parseStatusIds, PROFILE_URL } from '../../src/stores/harihari.js'
+import type { BrowserLauncher, BrowserPage, CardCapture } from '../../src/fetch/browser.js'
 import type { GeminiClient } from '../../src/ocr/gemini.js'
 import {
   canonicalIndexFixture,
@@ -59,9 +61,15 @@ function fakeJpegBytes(): Uint8Array<ArrayBuffer> {
 /**
  * Fake browser: the profile navigation serves the guest page; each embed
  * navigation serves that tweet's JSON. State counts navigations so a
- * same-day skip can prove zero X traffic.
+ * same-day skip can prove zero X traffic. `cardsFor` opts the page INTO the
+ * card-capture capability (issue #29/#31); omitting it is a tier that cannot
+ * screenshot.
  */
-function hariHariBrowser(profileHtml: string, failEmbedId?: string) {
+function hariHariBrowser(
+  profileHtml: string,
+  failEmbedId?: string,
+  cardsFor?: (url: string) => CardCapture[]
+) {
   const state = { pages: 0, closed: false, navigations: [] as string[] }
   const launcher: BrowserLauncher = {
     async launch() {
@@ -69,7 +77,7 @@ function hariHariBrowser(profileHtml: string, failEmbedId?: string) {
         async newPage(): Promise<BrowserPage> {
           state.pages++
           let url = ''
-          return {
+          const page: BrowserPage = {
             async goto(next: string) {
               url = next
               state.navigations.push(next)
@@ -87,6 +95,10 @@ function hariHariBrowser(profileHtml: string, failEmbedId?: string) {
             },
             async close() {},
           }
+          if (cardsFor) {
+            page.captureCards = async () => cardsFor(url).map((card) => ({ ...card }))
+          }
+          return page
         },
         async close() {
           state.closed = true
@@ -191,6 +203,74 @@ describe('hari-hari hybrid E2E (issue #375)', () => {
     expect(xState.watermark).toBe('2116689427107811554')
     expect(xState.oldestWindowId).toBe('2116385503817920753')
     expect(entry.warnings).toBeUndefined() // no gap: the window reached back past the fresh watermark
+  })
+
+  it("uploads each price tweet's card crop while the profile page is live (issue #29/#31)", async () => {
+    // The hybrid wiring, end to end: the profile page's crops settle through
+    // the same per-run uploader as the catalog flow, and each text item's
+    // brochureUrl is its own object under the PROFILE page's capture key —
+    // keyed by the tweet deep link, exactly as #29 hashed it.
+    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-harihari-'))
+    const profile = loadFixture('profile.html')
+    const ids = parseStatusIds(profile)
+    expect(ids.length).toBeGreaterThan(0)
+    const browser = hariHariBrowser(profile, undefined, (url) =>
+      url === PROFILE_URL
+        ? ids.map((id): CardCapture => ({
+            key: `/hariharips/status/${id}`,
+            bytes: new Uint8Array([0xff, 0xd8, 0xe0, Number(id.at(-1) ?? 0)]),
+            contentType: 'image/jpeg',
+          }))
+        : []
+    )
+    const putFiles: string[] = []
+    const posted: IngestPayloadV2[] = []
+    const defaultFetch = baseOptions(stateDir, browser.launcher).publishFetch!
+    const status = await Effect.runPromise(
+      runPipeline(
+        baseOptions(stateDir, browser.launcher, {
+          dryRun: false,
+          publishFetch: async (url: string, init?: RequestInit) => {
+            if (url.includes('/api/internal/brochures/')) {
+              putFiles.push(decodeURIComponent(url.split('/').at(-1)!))
+            }
+            // A live publish POSTs the payload instead of writing the
+            // dry-run file, so capture it here.
+            if (url.endsWith('/api/internal/ingest/prices')) {
+              posted.push(JSON.parse(init!.body as string) as IngestPayloadV2)
+            }
+            return defaultFetch(url, init)
+          },
+        })
+      )
+    )
+    const entry = status.stores['hari-hari']!
+    expect(entry.error).toBeUndefined()
+
+    const items = posted[0]!.items.filter((item) => item.storeSlug === 'hari-hari')
+    // The three text-price tweets carry item crops; the two catalog tweets
+    // ride the OCR page-image path (their page images are not `item-` files).
+    const textItems = items.filter((item) => item.brochureUrl?.includes('/item-'))
+    expect(textItems).toHaveLength(3)
+    expect(textItems.map((item) => item.rawName).sort()).toEqual([
+      'Ayam Broiler Utuh',
+      'Kentang Granola',
+      'Tomat Bandung',
+    ])
+    for (const item of textItems) {
+      const id = /\/status\/(\d+)/.exec(item.sourceUrl!)![1]!
+      // The key input is the ITEM's own page URL (the tweet deep link) and
+      // the card's status-id capture key — #29's exact filename.
+      const file = itemEvidenceFilename(item.sourceUrl!, `/hariharips/status/${id}`)
+      expect(item.brochureUrl).toBe(`/api/brochures/hari-hari/20261101/${file}`)
+      expect(item.sourceUrl).toBe(`https://x.com/hariharips/status/${id}`)
+    }
+    // One PUT per text item — the crop is uploaded once, while the profile
+    // page's material is resident, and entry.brochuresUploaded counts them.
+    expect(putFiles.filter((file) => file.startsWith('item-')).sort()).toEqual(
+      textItems.map((item) => item.brochureUrl!.split('/').at(-1)!).sort()
+    )
+    expect(entry.brochuresUploaded).toBeGreaterThanOrEqual(3)
   })
 
   it('spends the day on the first run — the same-day rerun never touches the network', async () => {
