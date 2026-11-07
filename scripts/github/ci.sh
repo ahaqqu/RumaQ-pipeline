@@ -9,6 +9,11 @@ bash "$ROOT_DIR/scripts/style.sh" --check
 echo "=== CI: groceries-scraper tests ==="
 "$ROOT_DIR/scripts/test.sh" unit groceries-scraper
 
+echo "=== CI: decision bench tests ==="
+# Offline: payload builder, report math and the retry/call-cap runner against a
+# fake fetch. The bench itself is a manual live run (docs/DECISION-BENCH.md).
+"$ROOT_DIR/scripts/test.sh" decision-bench
+
 echo "=== CI: VPS deploy artifact ==="
 # Builds the exact archive deploy/groceries-vps.sh uploads and drives its
 # verifier with handcrafted bad tars (symlinks, browsers/, missing bundles,

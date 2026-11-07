@@ -67,6 +67,20 @@ export default defineConfig({
           maxWorkers: Math.max(2, availableParallelism() - 1),
         },
       },
+      {
+        // Offline unit tests for the decision benchmark harness
+        // (scripts/decision-bench/): payload builder, report math and the
+        // retry/call-cap runner, driven by a fake fetch. No live calls.
+        extends: true,
+        test: {
+          name: 'decision-bench',
+          root: '.',
+          environment: 'node',
+          include: ['scripts/decision-bench/**/*.test.ts'],
+          testTimeout: 15000,
+          maxWorkers: Math.max(2, availableParallelism() - 1),
+        },
+      },
     ],
   },
 })
