@@ -49,6 +49,15 @@ export function criteriaRecord(
     if (missing.length > 0) {
       throw new Error(`criteria record is missing buckets: ${missing.join(', ')}`)
     }
+    const unknown = Object.keys(record).filter((slug) => !BUCKETS.includes(slug))
+    if (unknown.length > 0) {
+      throw new Error(`criteria record has unknown buckets: ${unknown.join(', ')}`)
+    }
+    for (const [slug, text] of Object.entries(record)) {
+      if (typeof text !== 'string' || text.length === 0) {
+        throw new Error(`criteria record has no text for bucket: ${slug}`)
+      }
+    }
     return record
   }
   const record: Record<string, string> = {}

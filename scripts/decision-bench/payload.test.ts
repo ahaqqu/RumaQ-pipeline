@@ -54,6 +54,11 @@ describe('criteriaRecord', () => {
     delete partial.lainnya
     expect(() => criteriaRecord(partial)).toThrow(/missing buckets: lainnya/)
   })
+
+  it('rejects a record carrying a bucket outside the sealed taxonomy', () => {
+    const drifted: Record<string, string> = { ...CRITERIA, 'stale-bucket': 'old text' }
+    expect(() => criteriaRecord(drifted)).toThrow(/unknown buckets: stale-bucket/)
+  })
 })
 
 describe('buildPayload', () => {

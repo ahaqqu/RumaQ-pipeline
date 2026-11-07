@@ -11,7 +11,14 @@
 // --max-calls before it is sent (retries included); a failed call is one JSONL
 // row and the run continues.
 import { createHash } from 'node:crypto'
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import {
+  appendFileSync,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  writeFileSync,
+} from 'node:fs'
 import path from 'node:path'
 
 import { buildPayload, parseNames } from './payload.js'
@@ -244,6 +251,18 @@ async function cmdRun(args: Args): Promise<void> {
     flagString(args, 'run-dir') ?? path.join(DEFAULT_RUN_ROOT, `run-${timestampSlug(new Date())}`)
   mkdirSync(runDir, { recursive: true })
   const jsonlPath = path.join(runDir, 'calls.jsonl')
+  if (existsSync(jsonlPath) && readFileSync(jsonlPath, 'utf8').trim().length > 0) {
+    fail(
+      `run dir already holds evidence in ${jsonlPath} — pick a new --run-dir or delete it (nothing was overwritten)`,
+      2
+    )
+  }
+  // Keep the exact input sample next to the evidence so the run is reproducible
+  // and self-contained (a /tmp sample does not survive a reboot).
+  const namesCopy = path.join(runDir, 'names.txt')
+  if (path.resolve(loaded.filePath) !== path.resolve(namesCopy)) {
+    copyFileSync(loaded.filePath, namesCopy)
+  }
   writeFileSync(jsonlPath, '')
   const metaPath = path.join(runDir, 'meta.json')
 
