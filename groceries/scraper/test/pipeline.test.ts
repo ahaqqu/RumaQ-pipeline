@@ -251,8 +251,12 @@ describe('runPipeline', () => {
     expect(payload.items[0]!.ocrModel).toBe('gemini-3.8-flash')
     expect(payload.items[0]!.validFrom).toBe('2026-10-22')
     // Issue #380: items carry the retailer campaign page alongside the R2
-    // object URL in brochureUrl.
-    expect(payload.items[0]!.brochureUrl).toMatch(/^\/api\/brochures\/superindo\/20261024\//)
+    // object URL in brochureUrl. Issue #32: this run was a DRY run, so it
+    // uploaded no page image — brochureUrl is the campaign page too, never
+    // an object URL for an object that does not exist.
+    expect(payload.items[0]!.brochureUrl).toMatch(
+      /^https:\/\/www\.superindo\.co\.id\/promosi\/(katalog-super-hemat|promo-koran)\/$/
+    )
     expect(payload.items[0]!.sourceUrl).toMatch(
       /^https:\/\/www\.superindo\.co\.id\/promosi\/(katalog-super-hemat|promo-koran)\/$/
     )
@@ -319,8 +323,13 @@ describe('runPipeline', () => {
     expect(lines[0]!.products[0]!.name).toBe('Gula Pasir')
     expect(lines[0]!.scrapedAt).toBe('2026-10-24T23:00:05.000Z')
     // Issue #380: the line carries the campaign page next to the object URL
-    // so a replayed batch keeps the retailer-page evidence.
-    expect(lines[0]!.brochureUrl).toMatch(/^\/api\/brochures\/superindo\/20261024\//)
+    // so a replayed batch keeps the retailer-page evidence. Issue #32: this
+    // was a DRY run — no PUT happened — so the line's brochureUrl is the
+    // campaign page too, and a live replay of it can never point at a
+    // missing object. sourceUrl is the same page either way.
+    expect(lines[0]!.brochureUrl).toMatch(
+      /^https:\/\/www\.superindo\.co\.id\/promosi\/(katalog-super-hemat|promo-koran)\/$/
+    )
     expect(lines[0]!.sourceUrl).toMatch(
       /^https:\/\/www\.superindo\.co\.id\/promosi\/(katalog-super-hemat|promo-koran)\/$/
     )
@@ -2236,12 +2245,63 @@ describe('brochure uploads (issue #293)', () => {
 
     expect(puts).toHaveLength(0)
     expect(status.stores['superindo']!.brochuresUploaded).toBeUndefined()
-    // The dry-run payload still carries the object URLs — construction is
-    // independent of the transport.
+    // The dry-run payload names no object (issue #32): nothing was uploaded,
+    // so every item keeps the retailer's campaign page as its evidence.
     const payload: IngestPayloadV2 = JSON.parse(
       await readFile(path.join(stateDir, 'payload-2026-10-24T23-00-05-000Z.json'), 'utf8')
     )
-    expect(payload.items[0]!.brochureUrl).toMatch(/^\/api\/brochures\/superindo\/20261024\//)
+    for (const item of payload.items) {
+      expect(item.brochureUrl ?? '').not.toMatch(/^\/api\/brochures\//)
+    }
+    expect(payload.items[0]!.brochureUrl).toMatch(
+      /^https:\/\/www\.superindo\.co\.id\/promosi\/(katalog-super-hemat|promo-koran)\/$/
+    )
+  })
+
+  it('a live replay of a dry-run line publishes the source page, never an un-uploaded object (issue #32)', async () => {
+    // The rehearsal: OCR + staging run, zero PUTs — and the line stays
+    // pending, because a dry run never retires the outbox.
+    const { stateDir, base } = await liveScenario()
+    const rehearsal = makeUploadCapture()
+    const status = await Effect.runPromise(
+      runPipeline({ ...base, dryRun: true, publishFetch: rehearsal.publishFetch })
+    )
+    expect(status.stage).toBe('done')
+    expect(rehearsal.puts).toHaveLength(0)
+    expect(rehearsal.posted).toHaveLength(0)
+    const stagedLines = await readdir(path.join(stateDir, 'superindo'))
+    expect(stagedLines.filter((name) => name.startsWith('run-'))).toHaveLength(1)
+
+    // The live run replays that line with uploads ENABLED. The image is
+    // novelty-skipped (the dry run remembered it), so nothing re-uploads —
+    // the replay publishes exactly what the dry run staged. Before the fix
+    // that was an object URL for an object no run ever PUT.
+    const live = makeUploadCapture()
+    const status2 = await Effect.runPromise(
+      runPipeline({
+        ...base,
+        now: () => new Date('2026-10-25T23:00:05Z'),
+        publishFetch: live.publishFetch,
+      })
+    )
+    expect(status2.stage).toBe('done')
+    expect(status2.stores['superindo']!.itemsExtracted).toBe(0) // replay only
+    expect(live.puts).toHaveLength(0)
+    const replayed = live.posted[0]!.items
+    expect(replayed.length).toBeGreaterThanOrEqual(1)
+    for (const item of replayed) {
+      // The acceptance property: no URL from the dry run may be published,
+      // because none of them names an object that exists.
+      expect(item.brochureUrl ?? '').not.toMatch(/^\/api\/brochures\//)
+      expect(item.observedDate).toBe('2026-10-24')
+    }
+    expect(replayed[0]!.brochureUrl).toMatch(
+      /^https:\/\/www\.superindo\.co\.id\/promosi\/(katalog-super-hemat|promo-koran)\/$/
+    )
+    // A real publish consumed the rehearsal's line.
+    expect(
+      (await readdir(path.join(stateDir, 'superindo'))).filter((name) => name.startsWith('run-'))
+    ).toEqual([])
   })
 
   // Thermos A2 (PR #9): a rehearsal must observe the oversize failure class

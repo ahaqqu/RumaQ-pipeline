@@ -91,16 +91,16 @@ export { parsePeriod }
 
 export interface ImageProducts {
   storeSlug: string
-  /** Brochure listing page the items were OCR'd from. */
-  brochureUrl: string | null
   /**
-   * Worker-served object URL (issue #293, `/api/brochures/{store}/{date}/
-   * {file}`) for current-run brochure-store batches — the stored
-   * `brochureUrl` observations point at. Catalog stores and outbox replays
-   * (which already recorded the object URL in `brochureUrl`) leave it unset —
-   * no producer ever sets null, so the type is optional-string only.
+   * The evidence URL this batch's observations publish — the one URL every
+   * item falls back to when it carries no evidence of its own. A live
+   * brochure batch names its uploaded R2 object (issue #293,
+   * `/api/brochures/{store}/{date}/{file}`); a catalogue batch and a dry-run
+   * brochure batch (issue #32) name their source page instead. It is what the
+   * outbox line records, so a replay re-emits exactly what the run would have
+   * published.
    */
-  brochureObjectUrl?: string
+  brochureUrl: string | null
   /**
    * The retailer campaign/listing page the items were extracted from
    * (issue #380): a brochure store's campaign page, a catalog store's
@@ -221,10 +221,9 @@ export function buildPayload(input: {
         // Issue #293 repoint: brochure-store items reference the R2-backed
         // same-origin object URL. Issue #29: a catalogue item that captured a
         // card crop references ITS crop; an item without evidence (or a
-        // legacy batch without the per-item list) keeps the page URL exactly
+        // legacy batch without the per-item list) keeps the batch URL exactly
         // as before.
-        brochureUrl:
-          image.itemBrochureUrls?.[index] ?? image.brochureObjectUrl ?? image.brochureUrl,
+        brochureUrl: image.itemBrochureUrls?.[index] ?? image.brochureUrl,
         // Issue #380: the retailer campaign/listing page, distinct from the
         // R2 object URL above so the review card can offer both the page
         // image and the retailer page. Null (not undefined) per the payload
