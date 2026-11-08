@@ -39,9 +39,22 @@ retrying cannot help, so it fails fast and the run degrades on its normal path.
 
 The wire id is `google/gemini-embedding-001`; the disk cache stores the bare
 `gemini-embedding-001` identity it has always stored. `embeddingCacheModel()`
-strips the provider prefix at the lookup, so the existing ~900 vectors remain
-valid and the first run after the move embeds only new names. A genuine model
-change still changes the identity and discards the cache, as before.
+strips the provider prefix at the lookup — OpenRouter is a pass-through for
+that model, so the existing ~900 vectors remain comparable and the first run
+after the move embeds only new names. A genuine model change still changes the
+identity and discards the cache, as before.
+
+**This equality is the migration's one unprovable-by-test assumption.** A
+matching dimension does not prove a matching vector space: two 3072-d builds
+from different model versions are not comparable, and comparing against the
+wrong space would neither error nor redden a run — it would quietly change
+what matches (cross-store links lost, or wrong pairs pushed at the verifier).
+The [post-topup probe](#post-topup-probe) therefore measures it against a
+vector already in `embeddings.json`; **it must show `cosine >= 0.999` before the
+first nightly**. If it does not, rebuild the cache instead of comparing it:
+`embeddings.json` may be deleted (or the model identity changed) so every name
+is re-embedded in the new space — one night of extra embedding spend, never a
+night of silent mismatches.
 
 ## Usage accounting
 
@@ -64,37 +77,68 @@ decisions) and, only if overriding, the new `OCR_*` / `EMBEDDING_MODEL` names.
 all — there is no deprecated fallback, so a stale name silently lands on the
 shipped defaults. No data migration, no cache invalidation, no state reset.
 
+The host template lives in `ahaqqu/vps` (`rumaq/env/scraper.env.example`) and
+**needs a companion PR in that repo**: it still documents only `GEMINI_API_KEY`
+and the retired `GEMINI_MODEL*` overrides and carries no `OPEN_ROUTER_KEY` line,
+so a fresh env created from it after this PR merges would hand the nightly no
+usable key — every store failing through per-store isolation and the embedding
+stage failing closed. Template ownership is a code change in `ahaqqu/vps`, not
+a box edit; the two PRs should land together.
+
 ## Post-topup probe
 
-After the owner tops up OpenRouter credit, this is the end-to-end check (it
-exercises both wire paths and prints what the provider charged):
+After the owner tops up OpenRouter credit, this is the end-to-end check. It
+exercises both wire paths, prints what the provider charged, **and** measures
+the migration assumption above: one name already in the state dir's
+`embeddings.json` is re-embedded and compared with its cached vector. Two calls
+total, a fraction of a cent.
 
 ```sh
 cd groceries/scraper
-OPEN_ROUTER_KEY='<key>' bun -e '
+OPEN_ROUTER_KEY='<key>' STATE_DIR=/var/lib/rumaq-scraper bun -e '
 import { Effect } from "effect";
+import { readFileSync } from "node:fs";
 import { createOpenRouterClient } from "./src/util/openrouter.ts";
+import { cosineSimilarity, embeddingCacheModel } from "./src/match/embedding.ts";
+const WIRE = "google/gemini-embedding-001";
 const client = createOpenRouterClient();
-const embed = await Effect.runPromise(
-  client.embed({ model: "google/gemini-embedding-001", input: ["probe"] })
-);
+
+// 1. cache compatibility: a Google-era vector vs a fresh OpenRouter vector.
+const cache = JSON.parse(readFileSync(`${process.env.STATE_DIR}/embeddings.json`, "utf8"));
+const name = Object.keys(cache.vectors)[0];
+const fresh = await Effect.runPromise(client.embed({ model: WIRE, input: [name] }));
+console.log({
+  cachedModel: cache.model,
+  expectedModel: embeddingCacheModel(WIRE),
+  name,
+  dims: fresh.vectors[0]?.length,
+  cosine: cosineSimilarity(cache.vectors[name], fresh.vectors[0]),
+  embedCost: fresh.usage.cost,
+});
+
+// 2. the chat path (the OCR/verifier wire).
 const chat = await Effect.runPromise(
   client.chat({ model: "google/gemini-3.8-flash", text: "Reply with the single word: ok", maxTokens: 8 })
 );
-console.log({
-  dims: embed.vectors[0]?.length,
-  embedCost: embed.usage.cost,
-  reply: chat.text.trim(),
-  chatCost: chat.usage.cost,
-});
+console.log({ reply: chat.text.trim(), chatCost: chat.usage.cost });
 '
 ```
 
-Expected: exit 0, `dims: 3072`, `reply: 'ok'`, both costs a small positive
-number. `OpenRouterError … status: 402` means the credit has not landed;
-`status: 401` means the key is wrong; `404` means the model id is not in the
-catalog (run `./scripts/ocr-lab.sh run --dry-run` and the nightly selfcheck to
-confirm).
+Expected:
+
+- `cachedModel: 'gemini-embedding-001'` and `expectedModel: 'gemini-embedding-001'`
+  — the identity the file has always carried, still the identity this build
+  looks up;
+- `cosine: 1` (accept **≥ 0.999**; anything lower means the two transports do
+  **not** share a vector space — stop and rebuild the cache, see
+  [Cache identity](#cache-identity-no-re-embedding-on-the-move));
+- `dims: 3072`, `reply: 'ok'`, both costs a small positive number.
+
+`OpenRouterError … status: 402` means the credit has not landed; `status: 401`
+means the key is wrong; `404` means the model id is not in the catalog (the
+post-deploy selfcheck probes the OCR chain _and_ `EMBEDDING_MODEL` against that
+catalog, so a green selfcheck already rules the 404 out for the configured
+ids).
 
 ## Rollback
 

@@ -55,11 +55,12 @@ export interface ScraperConfig {
     embeddingModel: string
     /**
      * The on-disk cache's model identity. Deliberately NOT the wire id: the
-     * existing 900-vector cache is keyed `gemini-embedding-001`, and
-     * OpenRouter returns the very same vectors for `google/gemini-embedding-
-     * 001` (verified cosine 1.0, 3072 dims), so keeping the bare string means
-     * the migration re-embeds nothing. Derived by `embeddingCacheModel`, so a
-     * real model change still invalidates the cache.
+     * existing ~900-vector cache is keyed `gemini-embedding-001`, and
+     * OpenRouter is a pass-through for `google/gemini-embedding-001`, so
+     * keeping the bare string means the migration re-embeds nothing (that
+     * equality is what the post-topup probe in docs/OPENROUTER.md measures
+     * before the first nightly). Derived by `embeddingCacheModel`, so a real
+     * model change still invalidates the cache.
      */
     embeddingCacheModel: string
     /** AI-verifier retries (config.yaml ai_verifier.max_retries). */

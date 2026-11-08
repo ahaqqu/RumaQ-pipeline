@@ -8,7 +8,7 @@ import { describe, expect, it, vi } from 'vite-plus/test'
 import { Effect } from 'effect'
 
 import { listOpenRouterModelIds, runSelfCheck } from '../src/selfcheck.js'
-import { DEFAULT_VISION_MODEL_CHAIN } from '../src/config.js'
+import { DEFAULT_EMBEDDING_MODEL, DEFAULT_VISION_MODEL_CHAIN } from '../src/config.js'
 import type { BrowserLauncher } from '../src/fetch/browser.js'
 import type { FetchLike } from '../src/fetch/strategy.js'
 
@@ -36,8 +36,10 @@ function env(over: Record<string, string> = {}): NodeJS.ProcessEnv {
 
 // Injectable catalog probes (issue #347) — tests never touch the network.
 const CHAIN_IDS = [...DEFAULT_VISION_MODEL_CHAIN]
-const listAll = vi.fn(async () => [...CHAIN_IDS])
-const listPartial = vi.fn(async () => CHAIN_IDS.slice(0, 2))
+// The embedding id rides the same catalog probe and is held to a harder rule
+// (no failover behind it), so every "healthy catalog" fixture carries it.
+const listAll = vi.fn(async () => [...CHAIN_IDS, DEFAULT_EMBEDDING_MODEL])
+const listPartial = vi.fn(async () => [...CHAIN_IDS.slice(0, 2), DEFAULT_EMBEDDING_MODEL])
 const listNone = vi.fn(async () => ['google/gemini-2.0-flash', 'google/gemini-2.5-flash'])
 const listBoom = vi.fn(async () => {
   throw new Error('OpenRouter models HTTP 400')
@@ -184,6 +186,51 @@ describe('runSelfCheck — openrouter-chain probe', () => {
     }
   })
 
+  it('an EMBEDDING_MODEL the catalog does not carry fails the deploy — no failover behind it', async () => {
+    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-selfcheck-'))
+    try {
+      const results = await Effect.runPromise(
+        runSelfCheck({
+          stateDir,
+          publish: false,
+          env: env(),
+          launcher: okLauncher,
+          // The chain is fully known; only the embedding id is missing.
+          listModels: vi.fn(async () => [...CHAIN_IDS]),
+        })
+      )
+      const chain = chainResult(results)!
+      expect(chain.ok).toBe(false)
+      expect(chain.detail).toContain(DEFAULT_EMBEDDING_MODEL)
+      expect(chain.detail).toContain('EMBEDDING_MODEL')
+      expect(chain.detail).toContain('fail closed')
+      expect(results.some((result) => !result.ok)).toBe(true)
+    } finally {
+      await rm(stateDir, { recursive: true, force: true })
+    }
+  })
+
+  it('probes the EMBEDDING_MODEL override, not the shipped default', async () => {
+    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-selfcheck-'))
+    try {
+      const results = await Effect.runPromise(
+        runSelfCheck({
+          stateDir,
+          publish: false,
+          env: env({ EMBEDDING_MODEL: '  openai/text-embedding-3-large  ' }),
+          launcher: okLauncher,
+          listModels: listAll,
+        })
+      )
+      const chain = chainResult(results)!
+      expect(chain.ok).toBe(false)
+      expect(chain.detail).toContain('openai/text-embedding-3-large')
+      expect(chain.detail).not.toContain('  openai') // trimmed like loadConfig
+    } finally {
+      await rm(stateDir, { recursive: true, force: true })
+    }
+  })
+
   it('zero known rungs fails the deploy and lists the catalog sample', async () => {
     const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-selfcheck-'))
     try {
@@ -256,13 +303,14 @@ describe('runSelfCheck — openrouter-chain probe', () => {
           publish: false,
           env: env({ OCR_MODEL_CHAIN: 'google/gemini-x, google/gemini-y' }),
           launcher: okLauncher,
-          listModels: vi.fn(async () => ['google/gemini-x']),
+          listModels: vi.fn(async () => ['google/gemini-x', DEFAULT_EMBEDDING_MODEL]),
         })
       )
       const chain = chainResult(results)!
       expect(chain.ok).toBe(true)
       expect(chain.detail).toBe(
-        'not in the OpenRouter catalog: google/gemini-y — these rungs will skip on 404'
+        'not in the OpenRouter catalog: google/gemini-y — these rungs will skip on 404; ' +
+          `embedding ${DEFAULT_EMBEDDING_MODEL} in the catalog`
       )
     } finally {
       await rm(stateDir, { recursive: true, force: true })

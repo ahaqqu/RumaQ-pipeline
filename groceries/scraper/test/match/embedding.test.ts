@@ -13,7 +13,7 @@ import {
 import { emptyCatalog, type Catalog, type CatalogEntry } from '../../src/match/matcher.js'
 import { DEFAULT_EMBEDDING_MODEL } from '../../src/config.js'
 import { QuotaExhausted } from '../../src/util/retry.js'
-import { fakeEmbeddingClient } from '../helpers.js'
+import { exitError, fakeEmbeddingClient } from '../helpers.js'
 import { mkdtemp, readdir, writeFile, rm } from 'node:fs/promises'
 import path from 'node:path'
 import os from 'node:os'
@@ -46,6 +46,21 @@ describe('embedNames', () => {
     const vectors = await Effect.runPromise(embedNames(texts, cache, { model: 'm', client: c }))
     expect(batchSizes).toEqual([100, 50])
     expect(Object.keys(vectors)).toHaveLength(150)
+  })
+
+  it('rejects a batch whose vector count does not match the inputs, writing nothing', async () => {
+    // The count is compared AFTER `index`-restoring the order, so a subset
+    // reply would pair text[1] with the vector that actually belongs to
+    // text[5] — this guard is what keeps a misaligned reply out of the cache
+    // file. A short batch must fail typed and leave the cache untouched.
+    const cache = emptyCache('m')
+    const c = fakeEmbeddingClient(() => [[1], [2]])
+    const exit = await Effect.runPromiseExit(
+      embedNames(['A', 'B', 'C'], cache, { model: 'm', client: c })
+    )
+    expect(exit._tag).toBe('Failure')
+    expect(exitError(exit)!.message).toContain('returned 2 vectors for 3 texts')
+    expect(cache.vectors).toEqual({})
   })
 
   it('fails typed on empty vectors', async () => {

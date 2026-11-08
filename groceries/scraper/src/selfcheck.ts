@@ -11,7 +11,7 @@ import { Effect } from 'effect'
 
 import { playwrightLauncher } from './fetch/browser.js'
 import type { FetchLike } from './fetch/strategy.js'
-import { DEFAULT_VISION_MODEL_CHAIN } from './config.js'
+import { DEFAULT_EMBEDDING_MODEL, DEFAULT_VISION_MODEL_CHAIN } from './config.js'
 import { parseModelChain } from './util/model-chain.js'
 import { resolveOpenRouterBaseUrl } from './util/openrouter.js'
 
@@ -144,6 +144,11 @@ export async function listOpenRouterModelIds(
  * (cannot-prove-it-runs, browser-check precedent). The effective chain is
  * parsed from the injected env (never loadConfig(), which reads process.env
  * directly and would break env injection).
+ *
+ * The embedding id is probed in the SAME catalog read and is held to a
+ * stricter rule: the embedding stage has no failover (`embedNames` fails
+ * closed on a 404 so the run never matches on a wrong model), so an unknown
+ * `EMBEDDING_MODEL` is a dead nightly job, not a skippable rung.
  */
 async function checkModelChain(options: SelfCheckOptions): Promise<CheckResult | null> {
   const name = 'openrouter-chain'
@@ -156,6 +161,8 @@ async function checkModelChain(options: SelfCheckOptions): Promise<CheckResult |
   const chain = parseModelChain(chainEnv, scalar || undefined, DEFAULT_VISION_MODEL_CHAIN)
   // The pin collapsed the chain to one rung (scalar set, CHAIN unset/empty).
   const pinned = scalar.length > 0 && parseModelChain(chainEnv, undefined, []).length === 0
+  // Mirrors loadConfig's read exactly: a blank/unset value means the default.
+  const embeddingModel = env.EMBEDDING_MODEL?.trim() || DEFAULT_EMBEDDING_MODEL
 
   let knownIds: string[]
   try {
@@ -176,21 +183,44 @@ async function checkModelChain(options: SelfCheckOptions): Promise<CheckResult |
         'override with OCR_MODEL_CHAIN',
     }
   }
+  // No failover behind it: an id the catalog does not carry fails the whole
+  // night closed at the first uncached name, so it fails the deploy here.
+  if (!knownIds.includes(embeddingModel)) {
+    return {
+      name,
+      ok: false,
+      detail:
+        `${embeddingModel} (EMBEDDING_MODEL) is not in the OpenRouter catalog — ` +
+        'the embedding stage has no failover, so the nightly would fail closed ' +
+        `before publish. Catalog sample: ${knownIds.slice(0, 8).join(', ') || 'none returned'} — ` +
+        'override with EMBEDDING_MODEL (an OpenRouter wire id, `<provider>/<model>`)',
+    }
+  }
   if (pinned) {
     return {
       name,
       ok: true,
-      detail: `OCR_MODEL pin: chain collapsed to 1 rung — failover disabled`,
+      detail:
+        `OCR_MODEL pin: chain collapsed to 1 rung — failover disabled; ` +
+        `embedding ${embeddingModel} in the catalog`,
     }
   }
   if (missing.length > 0) {
     return {
       name,
       ok: true,
-      detail: `not in the OpenRouter catalog: ${missing.join(', ')} — these rungs will skip on 404`,
+      detail:
+        `not in the OpenRouter catalog: ${missing.join(', ')} — these rungs will skip on 404; ` +
+        `embedding ${embeddingModel} in the catalog`,
     }
   }
-  return { name, ok: true, detail: `all ${chain.length} chain ids in the OpenRouter catalog` }
+  return {
+    name,
+    ok: true,
+    detail:
+      `all ${chain.length} chain ids in the OpenRouter catalog; ` +
+      `embedding ${embeddingModel} in the catalog`,
+  }
 }
 
 /**

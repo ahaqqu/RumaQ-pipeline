@@ -185,9 +185,15 @@ the vendored schema + fixtures are in `contract/`).
   migration**: the disk embedding cache keeps its `gemini-embedding-001`
   identity (the wire id carries a `google/` prefix that is stripped before the
   cache lookup), so the existing vectors stay valid and the first OpenRouter
-  run embeds only genuinely new names. Per-stage spend for the night is in
-  `status.json` under `ai.usage` (calls, tokens in/out, cost in USD) and in the
-  journal's `[usage]` line.
+  run embeds only genuinely new names. That equality is the one thing no
+  offline test can prove, so the **post-topup probe in `docs/OPENROUTER.md`
+  must show `cosine >= 0.999` against a cached vector before the first
+  nightly** (a matching dimension alone proves nothing). The host template in
+  `ahaqqu/vps` (`rumaq/env/scraper.env.example`) needs a companion PR: it still
+  lists only `GEMINI_API_KEY`/`GEMINI_MODEL*` and no `OPEN_ROUTER_KEY`, so a
+  fresh env from it would leave the nightly keyless. Per-stage spend for the
+  night is in `status.json` under `ai.usage` (calls, tokens in/out, cost in
+  USD) and in the journal's `[usage]` line.
 - **Classification.** Every run classifies every distinct product name with
   OpenRouter's decisions API (`POST /api/alpha/decisions`, `OPEN_ROUTER_KEY`)
   using the benchmark default `perplexity/pplx-decider-v1.2`;

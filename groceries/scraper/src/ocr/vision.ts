@@ -240,9 +240,12 @@ export function createOcr(options: OcrOptions): Ocr {
             () => Effect.fail(chainExhaustedError(chainState!))
           )
         )
+        // A billable reply: meter it BEFORE validating the content, so an
+        // empty or unparseable page still counts against the night's spend
+        // (same rule as the verifier — the call was paid for either way).
+        options.onUsage?.(response.usage)
         const text = response.text
         if (!text) return yield* new OcrError({ message: 'OpenRouter OCR returned empty response' })
-        options.onUsage?.(response.usage)
         return yield* Effect.try({
           try: () => parseOcrJson(text),
           catch: (cause: unknown) =>

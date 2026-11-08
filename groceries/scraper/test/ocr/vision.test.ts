@@ -10,6 +10,7 @@ import { Effect } from 'effect'
 
 import { createOcr, getPrompt, OCR_PROMPT_HASH, OCR_PROMPT_ID } from '../../src/ocr/vision.js'
 import type { RawOcrItem } from '../../src/ocr/parse.js'
+import { OpenRouterError } from '../../src/util/openrouter.js'
 import { createModelChain } from '../../src/util/model-chain.js'
 import { fakeChatClient } from '../helpers.js'
 
@@ -134,6 +135,24 @@ describe('createOcr', () => {
     expect(usages).toEqual([0.0012])
   })
 
+  it('meters an empty reply — the call was paid for either way', async () => {
+    const usages: number[] = []
+    const fake = fakeChatClient(() => ({
+      text: '',
+      usage: { promptTokens: 900, completionTokens: 12, cost: 0.0009 },
+    }))
+    const ocr = createOcr({
+      model: 'm',
+      storeSlug: 'superindo',
+      client: fake,
+      onUsage: (usage) => usages.push(usage.promptTokens),
+    })
+    await expect(Effect.runPromise(ocr.ocrImage(new Uint8Array(4)))).rejects.toThrow(
+      'empty response'
+    )
+    expect(usages).toEqual([900])
+  })
+
   it('retries transient errors with the quota-aware policy', async () => {
     let failures = 0
     const { client, calls } = stubClient(JSON.stringify(sampleItems), (attempt) => {
@@ -228,7 +247,9 @@ describe('createOcr — model chain', () => {
       '429 You have exhausted your daily quota. QuotaID: GenerateRequestsPerDayPerProjectPerModel-FreeTier'
     )
 
-  function recordingClient(respond: (call: { model: string }) => { text: string } | Error): {
+  function recordingClient(
+    respond: (call: { model: string }) => { text: string } | Error | OpenRouterError
+  ): {
     client: ReturnType<typeof fakeChatClient>
     calls: { model: string }[]
   } {
@@ -270,6 +291,32 @@ describe('createOcr — model chain', () => {
     const items = await Effect.runPromise(ocr.ocrImage(new Uint8Array(4)))
     expect(items).toEqual(sampleItems)
     expect(calls.map((call) => call.model)).toEqual(['gemini-a', 'gemini-b'])
+  })
+
+  it('advances the chain on a bare status-404 without the provider phrase', async () => {
+    // OpenRouter answers an unroutable id with `404 No endpoints found for …`,
+    // but the classifier must not depend on that wording: a provider that
+    // relays a plain 404 body must still skip the dead rung instead of
+    // retrying it for every page of the night.
+    const { client, calls } = recordingClient(({ model }) =>
+      model === 'google/gemini-a'
+        ? new OpenRouterError({
+            message: 'OpenRouter chat failed (HTTP 404: )',
+            status: 404,
+            retryable: false,
+          })
+        : { text: JSON.stringify(sampleItems) }
+    )
+    const ocr = createOcr({
+      model: createModelChain(['google/gemini-a', 'google/gemini-b']),
+      storeSlug: 'superindo',
+      client,
+      sleep: async () => {},
+    })
+    const items = await Effect.runPromise(ocr.ocrImage(new Uint8Array(4)))
+    expect(items).toEqual(sampleItems)
+    // One call on the dead rung (the ladder fails fast), then the next rung.
+    expect(calls.map((call) => call.model)).toEqual(['google/gemini-a', 'google/gemini-b'])
   })
 
   it('never advances on a per-minute 429 — the error propagates, the next rung is untouched', async () => {

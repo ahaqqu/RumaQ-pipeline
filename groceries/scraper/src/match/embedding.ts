@@ -7,10 +7,16 @@
 // Transport moved to OpenRouter's `/embeddings` endpoint (owner decision
 // 2026-11-08: one AI access point), but the CACHE IDENTITY DID NOT MOVE. The
 // wire id is `google/gemini-embedding-001`; the on-disk cache keeps the bare
-// `gemini-embedding-001` model string, because OpenRouter's vectors for that
-// model are the same vectors the direct Google API returns (verified cosine
-// 1.0, 3072 dims) — so the existing 900-vector cache stays valid with no
+// `gemini-embedding-001` model string, because OpenRouter is a pass-through
+// for that model, so the existing ~900-vector cache stays valid with no
 // re-embedding.
+//
+// That equality is the one assumption of the migration an offline test cannot
+// prove (a dimension check does not: two 3072-d builds are not comparable).
+// The post-topup probe in docs/OPENROUTER.md re-checks it against a vector
+// already in `embeddings.json` and must print a cosine of >= 0.999 before the
+// first nightly; if it does not, the cache has to be rebuilt (see that
+// section) rather than compared against a foreign vector space.
 
 import { Data, Effect } from 'effect'
 

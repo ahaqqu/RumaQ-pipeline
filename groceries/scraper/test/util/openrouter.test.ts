@@ -171,6 +171,19 @@ describe('chat completions', () => {
     expect(body.messages).toHaveLength(1)
   })
 
+  it('sends max_tokens only when the caller caps generation', async () => {
+    // The docs probe is the only caller that caps today, but the request
+    // shape documented in docs/OPENROUTER.md names the field — pin it so a
+    // dropped spread cannot ride a green suite.
+    const { fetch, calls } = fakeFetch(() => chatBody('[]'))
+    await Effect.runPromise(client(fetch).chat({ model: 'm', text: 'p', maxTokens: 8 }))
+    expect((calls[0]!.body as Record<string, unknown>).max_tokens).toBe(8)
+
+    const uncapped = fakeFetch(() => chatBody('[]'))
+    await Effect.runPromise(client(uncapped.fetch).chat({ model: 'm', text: 'p' }))
+    expect((uncapped.calls[0]!.body as Record<string, unknown>).max_tokens).toBeUndefined()
+  })
+
   it('captures usage tokens and the provider-reported cost', async () => {
     const { fetch } = fakeFetch(() => chatBody('[]'))
     const result = await Effect.runPromise(client(fetch).chat({ model: 'm', text: 'p' }))

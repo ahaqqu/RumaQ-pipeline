@@ -1,12 +1,18 @@
 // OpenRouter — the pipeline's single AI access point (owner decision
 // 2026-11-08: one billing/topup, even where the chosen models stay Google's).
 //
-// This module owns the whole wire: the chat-completions and embeddings
+// This module owns the MODEL wire: the chat-completions and embeddings
 // endpoints, `OPEN_ROUTER_KEY` resolution, the per-attempt abort timeout, the
 // error vocabulary the retry engines already speak, and usage capture (the
-// provider's own token counts and the `usage.cost` it reports). Call sites
-// never build URLs, headers or request bodies themselves: one transport means
-// one place to fix, and one place where "what was sent" is defined.
+// provider's own token counts and the `usage.cost` it reports). These call
+// sites never build URLs, headers or request bodies themselves: one transport
+// means one place to fix, and one place where "what was sent" is defined.
+//
+// Scope note: the decisions classifier talks to OpenRouter's separate ALPHA
+// endpoint (`/api/alpha/decisions`, a different body and answer shape) and
+// keeps its own small client in `categorize/decision.ts`. Folding it onto this
+// transport is a worthwhile follow-up (one key resolver, one timeout policy),
+// but it is not the same wire and not part of this migration.
 //
 // Errors are TYPED AND NON-THROWING: every method returns an Effect whose
 // failure channel is `OpenRouterError`, never a thrown SDK exception. The
