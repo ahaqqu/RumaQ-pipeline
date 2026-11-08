@@ -1,9 +1,12 @@
 // AI verifier (gate 6) — port of haqita matcher.py AI_PROMPT_TEMPLATE +
-// _verify_one_pair/_gemini_verify. Ambiguous embedding matches are sent to
-// Gemini for a binary YES/NO; per-pair failures degrade to null (treated as
-// "keep the match, flag for review" by the matcher, matching haqita), and a
-// daily-quota error stops the remaining pairs — the run continues, because
-// the OCR that produced these items is already paid for.
+// _verify_one_pair/_gemini_verify. Ambiguous embedding matches are sent to the
+// verifier model through OpenRouter (the pipeline's single AI access point
+// since the owner's 2026-11-08 decision) for a binary YES/NO; the prompt text
+// is byte-identical to the pre-migration one. Per-pair failures degrade to null
+// (treated as "keep the match, flag for review" by the matcher, matching
+// haqita), and a daily-quota or out-of-credit (402) error stops the remaining
+// pairs — the run continues, because the OCR that produced these items is
+// already paid for.
 //
 // Issue #418 resilience — the sweep is bounded three ways so a degraded
 // model costs minutes, never the run (degradation only, never a guess):
@@ -16,10 +19,16 @@
 import { Data, Effect } from 'effect'
 
 import { deterministicConfig } from './generation.js'
-import type { GeminiClient } from './gemini.js'
-import { lazyGeminiClient } from '../util/gemini.js'
 import type { ModelChainState } from '../util/model-chain.js'
 import { withModelFallback } from '../util/model-chain.js'
+import {
+  createOpenRouterClient,
+  isOpenRouterFatal,
+  OpenRouterError,
+  resolveOpenRouterKey,
+  type ChatClient,
+  type OpenRouterUsage,
+} from '../util/openrouter.js'
 import {
   classifyQuotaError,
   isSaturationError,
@@ -85,7 +94,7 @@ export function buildVerifyPrompt(pair: VerifyPair): string {
  * flagged-pairs spike.
  */
 export interface VerifierMetrics {
-  /** generateContent calls actually made (retries and rung re-tries included). */
+  /** Chat calls actually made (ladder retries and rung re-tries included). */
   readonly calls: number
   /** 503 UNAVAILABLE responses seen across all attempts — the storm metric. */
   readonly saturationErrors: number
@@ -136,7 +145,7 @@ export interface VerifyOptions {
   model: string | ModelChainState
   /** Extra attempts after the first per pair (quota-aware policy). */
   retries?: number
-  client?: GeminiClient
+  client?: ChatClient
   sleep?: (ms: number) => Promise<void>
   log?: (message: string) => void
   /**
@@ -166,6 +175,11 @@ export interface VerifyOptions {
    * of VERIFIER_BACKOFF_CAP_MS). Injectable so tests stay deterministic.
    */
   jitter?: (waitMs: number) => number
+  /**
+   * Usage accounting: one callback per billable reply, so the run can report
+   * verifier tokens and cost (owner decision 2026-11-08).
+   */
+  onUsage?: (usage: OpenRouterUsage) => void
 }
 
 function parseAnswer(text: string | undefined | null): 'YES' | 'NO' | null {
@@ -176,29 +190,49 @@ function parseAnswer(text: string | undefined | null): 'YES' | 'NO' | null {
 }
 
 /**
- * Send pairs to Gemini for binary verification. One call per pair, retried
- * transiently, with the model-fallback chain wrapping each pair (issue
- * #347): a model-fatal 404 or saturation advances the verifier's own chain
- * and the pair is retried on the next rung instead of being nulled. A pair
- * that still fails yields null and the sweep continues (counting toward the
- * breaker). Every attempt is metered against the per-run budget (issue
+ * Send pairs through OpenRouter for binary verification. One chat call per
+ * pair, retried transiently, with the model-fallback chain wrapping each pair
+ * (issue #347): a model-fatal 404 or saturation advances the verifier's own
+ * chain and the pair is retried on the next rung instead of being nulled. A
+ * pair that still fails yields null and the sweep continues (counting toward
+ * the breaker). Every attempt is metered against the per-run budget (issue
  * #418): once the call or wall-clock budget is hit, the sweep stops and
  * remaining pairs report null — flagged for review, never guessed. Quota
- * exhaustion is handled internally (`quotaExhausted: true`, the whole chain
- * quota-dead); the only failures that escape are a client bootstrap problem
- * (missing API key) and — internally caught — VerifierBudgetExhausted.
+ * exhaustion (a spent cap or OpenRouter's 402 out-of-credit) is handled
+ * internally (`quotaExhausted: true`, the whole chain quota-dead); the only
+ * failure that escapes is a missing API key, surfaced up front exactly as the
+ * retired SDK bootstrap did.
  */
 export function verifyPairs(
   pairs: VerifyPair[],
   options: VerifyOptions
 ): Effect.Effect<VerifyOutcome, VerifierError> {
-  // The client (and its API key requirement) is resolved lazily: a run with
-  // no ambiguous pairs makes no verifier calls.
-  const resolveClient = lazyGeminiClient({
-    client: options.client,
-    apiKey: options.apiKey,
-    tag: VerifierError,
-  })
+  // The client is built lazily: a run with no ambiguous pairs makes no
+  // verifier calls, and an injected test double needs no key. A MISSING key
+  // still fails the whole sweep up front (the pre-migration bootstrap
+  // contract: the matcher logs "verifier unavailable" and keeps every pair
+  // flagged) instead of walking 111 pairs into a dead client and tripping the
+  // breaker on a configuration problem.
+  let client = options.client
+  const resolveClient = (): Effect.Effect<ChatClient, VerifierError> =>
+    Effect.suspend(() => {
+      if (client) return Effect.succeed(client)
+      if (!resolveOpenRouterKey(options.apiKey)) {
+        return Effect.fail(
+          new VerifierError({ message: 'OPEN_ROUTER_KEY not set (or pass options.apiKey)' })
+        )
+      }
+      // The per-attempt ladder below owns retry (and meters every attempt
+      // against the #418 budget), so the client makes exactly one HTTP call
+      // per attempt.
+      client = createOpenRouterClient({
+        apiKey: options.apiKey,
+        sleep: options.sleep,
+        log: options.log,
+        retries: 0,
+      })
+      return Effect.succeed(client)
+    })
 
   const now = options.now ?? (() => Date.now())
   const jitter = options.jitter ?? ((waitMs: number) => jitterWait(waitMs))
@@ -240,43 +274,40 @@ export function verifyPairs(
   // given up on (the text-based classifiers see through the wrapper verbatim).
   const verifyOne = (
     pair: VerifyPair,
-    client: GeminiClient,
+    activeClient: ChatClient,
     model: string
-  ): Effect.Effect<'YES' | 'NO' | null, QuotaExhausted | VerifierBudgetExhausted | VerifierError> =>
+  ): Effect.Effect<
+    'YES' | 'NO' | null,
+    QuotaExhausted | VerifierBudgetExhausted | VerifierError | OpenRouterError
+  > =>
     withQuotaPolicy(
       Effect.suspend(
         (): Effect.Effect<
-          { text?: string },
-          QuotaExhausted | VerifierBudgetExhausted | VerifierError
+          { text: string; usage: OpenRouterUsage },
+          QuotaExhausted | VerifierBudgetExhausted | VerifierError | OpenRouterError
         > => {
           // Metered before every attempt: withQuotaPolicy retries and
-          // model-chain re-tries re-enter this suspend, so each SDK call
+          // model-chain re-tries re-enter this suspend, so each chat call
           // counts toward the budget exactly once.
           const blocked = budget.blocked()
           if (blocked) return Effect.fail(blocked)
           budget.calls += 1
-          return Effect.tryPromise({
-            try: () =>
-              client.models.generateContent({
-                model,
-                contents: [{ parts: [{ text: buildVerifyPrompt(pair) }] }],
-                // Issue #373 review item 1: the verifier is a binary YES/NO
-                // decision — the same explicit temperature/seed as the OCR
-                // stage (one builder, so the record cannot drift).
-                config: deterministicConfig(),
-              }),
-            catch: (cause: unknown) => {
-              if (isSaturationError(cause)) budget.saturationErrors += 1
-              return (
-                classifyQuotaError(cause) ??
-                new VerifierError({
-                  message: `AI verification failed for "${pair.nameA}" vs "${pair.nameB}": ${
-                    cause instanceof Error ? cause.message : String(cause)
-                  }`,
-                })
-              )
-            },
-          })
+          return activeClient
+            .chat({
+              model,
+              text: buildVerifyPrompt(pair),
+              // Issue #373 review item 1: the verifier is a binary YES/NO
+              // decision — the same explicit temperature/seed as the OCR
+              // stage (one builder, so the record cannot drift).
+              ...deterministicConfig(),
+            })
+            .pipe(
+              Effect.mapError((error) => {
+                // Count a relayed 503 once per attempt (the storm metric).
+                if (isSaturationError(error)) budget.saturationErrors += 1
+                return classifyQuotaError(error) ?? error
+              })
+            )
         }
       ),
       {
@@ -287,10 +318,19 @@ export function verifyPairs(
         backoffCapMs: VERIFIER_BACKOFF_CAP_MS,
         jitter,
         // The budget stops the whole sweep — never retried, never a
-        // model-chain rung trigger (advanceReason ignores it).
-        isFatal: (error) => error instanceof VerifierBudgetExhausted,
+        // model-chain rung trigger (advanceReason ignores it). Permanent 4xx
+        // (a bad key, an out-of-credit 402 that survived the quota mapping, a
+        // dead model id) fail fast as well.
+        isFatal: (error) => error instanceof VerifierBudgetExhausted || isOpenRouterFatal(error),
       }
-    ).pipe(Effect.map((response) => parseAnswer((response as { text?: string }).text)))
+    ).pipe(
+      Effect.map((response) => {
+        // A billable reply: meter it even when the text is unparseable — the
+        // call was paid for either way.
+        options.onUsage?.(response.usage)
+        return parseAnswer(response.text)
+      })
+    )
 
   const outcome = (quotaExhausted: boolean): VerifyOutcome => ({
     answers,
@@ -323,7 +363,8 @@ export function verifyPairs(
         // from an unparseable reply (the model is alive); the budget error
         // is deliberately NOT caught — it stops the sweep at the catchTag.
         Effect.catchIf(
-          (error): error is VerifierError => error instanceof VerifierError,
+          (error): error is VerifierError | OpenRouterError =>
+            error instanceof VerifierError || error instanceof OpenRouterError,
           (): Effect.Effect<'YES' | 'NO' | null> => {
             pairFailed = true
             return Effect.succeed(null)

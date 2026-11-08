@@ -2,7 +2,7 @@
 
 > **STATUS: PROPOSAL.** This file is read by `scripts/ocr-lab.sh run --candidate`
 > and by nothing else. The pipeline still ships the prompt in
-> `src/ocr/gemini.ts`. Adopt only after the lab shows a win on a labelled
+> `src/ocr/vision.ts`. Adopt only after the lab shows a win on a labelled
 > spot-check and the owner signs off (manual action I).
 
 Extract the promotional products from this {{STORE}} supermarket brochure page image.

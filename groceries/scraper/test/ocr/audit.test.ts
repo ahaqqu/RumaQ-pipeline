@@ -22,7 +22,7 @@ import {
   takeSample,
 } from '../../src/ocr/audit.js'
 import { validateProduct, type ValidatedProduct } from '../../src/ocr/parse.js'
-import type { GeminiClient } from '../../src/ocr/gemini.js'
+import { fakeChatClient } from '../helpers.js'
 
 function primary(over: Partial<ValidatedProduct> = {}): ValidatedProduct {
   const [product] = validateProduct(
@@ -340,11 +340,7 @@ describe('summarizeAudit (issue #367)', () => {
 
 describe('runShadowAudit (issue #367)', () => {
   it('returns the shadow items on success', async () => {
-    const client: GeminiClient = {
-      models: {
-        generateContent: async () => ({ text: '[{"name": "Teh Kotak", "price": 5000}]' }),
-      },
-    }
+    const client = fakeChatClient(() => '[{"name": "Teh Kotak", "price": 5000}]')
     const shadow = createShadowOcr({ model: 'gemini-3.7-flash', storeSlug: 'superindo', client })
     const items = await Effect.runPromise(
       runShadowAudit(shadow, 'superindo', new Uint8Array([1, 2, 3]), 'image/jpeg')
@@ -354,13 +350,9 @@ describe('runShadowAudit (issue #367)', () => {
 
   it('swallows every shadow failure into a skipped sample — never the store', async () => {
     const failures: string[] = []
-    const client: GeminiClient = {
-      models: {
-        generateContent: async () => {
-          throw new Error('429 Quota exceeded for quota metric GenerateRequests per day')
-        },
-      },
-    }
+    const client = fakeChatClient(() => {
+      throw new Error('429 Quota exceeded for quota metric GenerateRequests per day')
+    })
     const shadow = createShadowOcr({
       model: 'gemini-3.7-flash',
       storeSlug: 'superindo',
@@ -378,14 +370,10 @@ describe('runShadowAudit (issue #367)', () => {
 
   it('retries a transient shadow failure exactly once (issue #373 review item 3)', async () => {
     let calls = 0
-    const client: GeminiClient = {
-      models: {
-        generateContent: async () => {
-          calls++
-          throw new Error('503 UNAVAILABLE')
-        },
-      },
-    }
+    const client = fakeChatClient(() => {
+      calls++
+      throw new Error('503 UNAVAILABLE')
+    })
     const shadow = createShadowOcr({
       model: 'gemini-3.7-flash',
       storeSlug: 'superindo',
@@ -402,14 +390,10 @@ describe('runShadowAudit (issue #367)', () => {
 
   it('still fails a shadow sample fast on hard quota (no retry burns quota)', async () => {
     let calls = 0
-    const client: GeminiClient = {
-      models: {
-        generateContent: async () => {
-          calls++
-          throw new Error('429 Quota exceeded for quota metric GenerateRequests per day')
-        },
-      },
-    }
+    const client = fakeChatClient(() => {
+      calls++
+      throw new Error('429 Quota exceeded for quota metric GenerateRequests per day')
+    })
     const shadow = createShadowOcr({
       model: 'gemini-3.7-flash',
       storeSlug: 'superindo',
@@ -425,9 +409,7 @@ describe('runShadowAudit (issue #367)', () => {
   })
 
   it('swallows an unparseable shadow response (parse error path)', async () => {
-    const client: GeminiClient = {
-      models: { generateContent: async () => ({ text: 'not json at all' }) },
-    }
+    const client = fakeChatClient(() => 'not json at all')
     const shadow = createShadowOcr({ model: 'gemini-3.7-flash', storeSlug: 'superindo', client })
     const items = await Effect.runPromise(
       runShadowAudit(shadow, 'superindo', new Uint8Array([1, 2, 3]), 'image/jpeg')

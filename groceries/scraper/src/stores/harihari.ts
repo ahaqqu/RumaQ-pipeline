@@ -25,7 +25,7 @@
 //     Periode 31 Oktober – 06 November 2026, Yuk Belanja." — parsed straight
 //     into a CatalogItem (plain-text price path; the tweet's own product
 //     photo is deliberately NOT queued for OCR — the text is the
-//     higher-fidelity source and the photo would be redundant Gemini spend)
+//     higher-fidelity source and the photo would be redundant vision spend)
 //   - catalog page scans: "Promo PAS 21 Halaman 1 – 3 Periode 01 – 15
 //     November 2026" with 3 photos each — every photo becomes a BrochurePage
 //     (media → OCR path); the caption's own period text is on the scanned
@@ -352,7 +352,7 @@ export function createHariHariPlugin(config: StoreConfig): HybridStorePlugin {
           const priceTweet = parsePriceTweet(tweet.text)
           if (priceTweet) {
             // The plain-text price path; the product photo is redundant
-            // Gemini spend and is deliberately not queued.
+            // vision spend and is deliberately not queued.
             const item = priceTweetToCatalogItem(priceTweet, id)
             // The tweet's own card crop (issue #29), keyed by the status id
             // the card's link carries. The guest page ships each tweet a few

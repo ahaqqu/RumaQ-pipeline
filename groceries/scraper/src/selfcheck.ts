@@ -13,6 +13,7 @@ import { playwrightLauncher } from './fetch/browser.js'
 import type { FetchLike } from './fetch/strategy.js'
 import { DEFAULT_VISION_MODEL_CHAIN } from './config.js'
 import { parseModelChain } from './util/model-chain.js'
+import { resolveOpenRouterBaseUrl } from './util/openrouter.js'
 
 export class SelfCheckFailure extends Error {
   constructor(message: string) {
@@ -28,11 +29,11 @@ export interface SelfCheckOptions {
   env?: NodeJS.ProcessEnv
   launcher?: ReturnType<typeof playwrightLauncher>
   /**
-   * Injectable ListModels probe (issue #347): returns the model names the
-   * key's cohort can see (`models/<id>`); the default fetches the catalog,
-   * following its pagination. Tests never touch the network.
+   * Injectable model-catalog probe (issue #347): returns the model ids the
+   * OpenRouter catalog carries; the default fetches the public `/models`
+   * list. Tests never touch the network.
    */
-  listModels?: (apiKey: string) => Promise<string[]>
+  listModels?: () => Promise<string[]>
   log?: (message: string) => void
 }
 
@@ -60,7 +61,7 @@ const BROWSER_REVISION_RECOVERY =
 function checkEnv(options: SelfCheckOptions): CheckResult {
   const env = options.env ?? process.env
   const missing: string[] = []
-  if (!env.GEMINI_API_KEY) missing.push('GEMINI_API_KEY')
+  if (!env.OPEN_ROUTER_KEY) missing.push('OPEN_ROUTER_KEY')
   if (options.publish) {
     if (!env.RUMAQ_INGEST_URL) missing.push('RUMAQ_INGEST_URL')
     if (!env.RUMAQ_INGEST_SECRET) missing.push('RUMAQ_INGEST_SECRET')
@@ -71,8 +72,8 @@ function checkEnv(options: SelfCheckOptions): CheckResult {
     detail:
       missing.length === 0
         ? options.publish
-          ? 'GEMINI_API_KEY + ingest credentials present'
-          : 'GEMINI_API_KEY present (dry-run: ingest credentials optional)'
+          ? 'OPEN_ROUTER_KEY + ingest credentials present'
+          : 'OPEN_ROUTER_KEY present (dry-run: ingest credentials optional)'
         : `missing: ${missing.join(', ')} (from /etc/rumaq-scraper/env)`,
   }
 }
@@ -115,95 +116,81 @@ async function checkBrowser(options: SelfCheckOptions): Promise<CheckResult> {
 }
 
 /**
- * The default ListModels probe body: GETs the API version the SDK's
- * generateContent actually hits (v1beta) — no generateContent call, selfcheck
- * stays cheap — and follows `nextPageToken` until the catalog is exhausted.
- * The endpoint pages its model list (~50 per page), so a single-page read
- * would hide later chain rungs behind a spurious "not visible" — worst case a
- * false zero-visible deploy FAIL (thermos A1, issue #347). Returns the raw
- * `models/<id>` names.
+ * The default model-catalog probe body: GETs OpenRouter's public `/models`
+ * list (`{data:[{id}]}`) — no generation call, so selfcheck stays cheap. The
+ * catalog is one unpaginated array today (the paged Google ListModels endpoint this
+ * replaced paged at ~50 entries, which is how a single-page read once hid
+ * later chain rungs behind a false "not visible"). Returns the raw ids.
  */
-export async function listAllModelNames(doFetch: FetchLike, apiKey: string): Promise<string[]> {
-  const names: string[] = []
-  let pageToken: string | undefined
-  do {
-    const url =
-      'https://generativelanguage.googleapis.com/v1beta/models' +
-      `?key=${encodeURIComponent(apiKey)}` +
-      (pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : '')
-    const response = await doFetch(url)
-    if (!response.ok) throw new Error(`ListModels HTTP ${response.status}`)
-    const body = (await response.json()) as {
-      models?: { name?: string }[]
-      nextPageToken?: string
-    }
-    for (const model of body.models ?? []) {
-      if (model.name) names.push(model.name)
-    }
-    pageToken = body.nextPageToken
-  } while (pageToken)
-  return names
-}
-
-async function defaultListModels(apiKey: string): Promise<string[]> {
-  return listAllModelNames(fetch, apiKey)
+export async function listOpenRouterModelIds(
+  doFetch: FetchLike,
+  baseUrl: string = resolveOpenRouterBaseUrl()
+): Promise<string[]> {
+  const response = await doFetch(`${baseUrl}/models`)
+  if (!response.ok) throw new Error(`OpenRouter models HTTP ${response.status}`)
+  const body = (await response.json()) as { data?: { id?: unknown }[] }
+  const ids: string[] = []
+  for (const model of body.data ?? []) {
+    if (typeof model.id === 'string' && model.id.length > 0) ids.push(model.id)
+  }
+  return ids
 }
 
 /**
- * The model-chain visibility probe (issue #347): cohort visibility of the
- * configured vision chain varies per key — a missing rung is the DESIGNED
- * case (it skips on 404), so only zero visible rungs or a probe transport
- * failure fail the deploy (cannot-prove-it-runs, browser-check precedent).
- * The effective chain is parsed from the injected env (never loadConfig(),
- * which reads process.env directly and would break env injection).
+ * The model-chain visibility probe (issue #347, re-based on OpenRouter): a
+ * configured rung that the catalog does not carry is a typo or a retired id.
+ * A missing rung is the DESIGNED case (it skips on 404), so only zero known
+ * rungs or a probe transport failure fail the deploy
+ * (cannot-prove-it-runs, browser-check precedent). The effective chain is
+ * parsed from the injected env (never loadConfig(), which reads process.env
+ * directly and would break env injection).
  */
-async function checkGeminiChain(options: SelfCheckOptions): Promise<CheckResult | null> {
-  const name = 'gemini-chain'
+async function checkModelChain(options: SelfCheckOptions): Promise<CheckResult | null> {
+  const name = 'openrouter-chain'
   const env = options.env ?? process.env
-  const apiKey = env.GEMINI_API_KEY
-  // The env check already reports a missing key — the probe is skipped
-  // entirely (there is nothing to probe without a key).
-  if (!apiKey) return null
-  const chainEnv = env.GEMINI_MODEL_CHAIN
-  const scalar = env.GEMINI_MODEL?.trim() ?? ''
+  // The env check already reports a missing key, and the public catalog needs
+  // no key — but a keyless run still has nothing to prove about its models.
+  if (!env.OPEN_ROUTER_KEY) return null
+  const chainEnv = env.OCR_MODEL_CHAIN
+  const scalar = env.OCR_MODEL?.trim() ?? ''
   const chain = parseModelChain(chainEnv, scalar || undefined, DEFAULT_VISION_MODEL_CHAIN)
   // The pin collapsed the chain to one rung (scalar set, CHAIN unset/empty).
   const pinned = scalar.length > 0 && parseModelChain(chainEnv, undefined, []).length === 0
 
-  let visibleNames: string[]
+  let knownIds: string[]
   try {
-    visibleNames = await (options.listModels ?? defaultListModels)(apiKey)
+    knownIds = await (options.listModels?.() ?? listOpenRouterModelIds(fetch))
   } catch (cause) {
-    return { name, ok: false, detail: `ListModels probe failed: ${String(cause)}` }
+    return { name, ok: false, detail: `OpenRouter models probe failed: ${String(cause)}` }
   }
-  const missing = chain.filter((id) => !visibleNames.includes(`models/${id}`))
+  const missing = chain.filter((id) => !knownIds.includes(id))
 
   if (missing.length === chain.length) {
     return {
       name,
       ok: false,
       detail:
-        `none of the ${chain.length} chain ids are visible to this key — ` +
-        `the nightly OCR would be dead. Visible models: ` +
-        `${visibleNames.slice(0, 8).join(', ') || 'none returned'} — ` +
-        'override with GEMINI_MODEL_CHAIN',
+        `none of the ${chain.length} chain ids exist in the OpenRouter catalog — ` +
+        `the nightly OCR would be dead. Catalog sample: ` +
+        `${knownIds.slice(0, 8).join(', ') || 'none returned'} — ` +
+        'override with OCR_MODEL_CHAIN',
     }
   }
   if (pinned) {
     return {
       name,
       ok: true,
-      detail: `GEMINI_MODEL pin: chain collapsed to 1 rung — failover disabled`,
+      detail: `OCR_MODEL pin: chain collapsed to 1 rung — failover disabled`,
     }
   }
   if (missing.length > 0) {
     return {
       name,
       ok: true,
-      detail: `key cannot see: ${missing.join(', ')} — these rungs will skip on 404`,
+      detail: `not in the OpenRouter catalog: ${missing.join(', ')} — these rungs will skip on 404`,
     }
   }
-  return { name, ok: true, detail: `all ${chain.length} chain ids visible for this key` }
+  return { name, ok: true, detail: `all ${chain.length} chain ids in the OpenRouter catalog` }
 }
 
 /**
@@ -224,10 +211,10 @@ export function runSelfCheck(options: SelfCheckOptions): Effect.Effect<CheckResu
     const browser = await checkBrowser(options)
     results.push(browser)
     log(`selfcheck: ${browser.ok ? 'ok' : 'FAIL'} browser — ${browser.detail}`)
-    const chain = await checkGeminiChain(options)
+    const chain = await checkModelChain(options)
     if (chain) {
       results.push(chain)
-      log(`selfcheck: ${chain.ok ? 'ok' : 'FAIL'} gemini-chain — ${chain.detail}`)
+      log(`selfcheck: ${chain.ok ? 'ok' : 'FAIL'} openrouter-chain — ${chain.detail}`)
     }
     return results
   })

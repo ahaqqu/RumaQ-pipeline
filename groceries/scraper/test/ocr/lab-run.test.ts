@@ -643,7 +643,7 @@ describe('generationConfigFor (verdict §2)', () => {
     // The lab's `default` arm used to send NO generation config, so every
     // "repeat variance" number measured provider defaults — a config
     // production does not use. The recorded generation must now equal what
-    // src/ocr/gemini.ts sends, by construction.
+    // src/ocr/vision.ts sends, by construction.
     const { generation, sdk } = generationConfigFor('default')
     expect(deterministicConfig()).toEqual({ temperature: 0, seed: 42 })
     expect(generation).toEqual(deterministicConfig())

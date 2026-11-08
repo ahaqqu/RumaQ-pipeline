@@ -20,8 +20,7 @@ import { safeParse } from 'valibot'
 import { runReportSchema } from '@rumaq/contract'
 
 import { runPipeline, type PipelineOptions } from '../../src/pipeline.js'
-import type { GeminiClient } from '../../src/ocr/gemini.js'
-import { exitError } from '../helpers.js'
+import { exitError, fakeChatClient } from '../helpers.js'
 import {
   emptyLotte,
   makeReportCapture,
@@ -133,15 +132,11 @@ describe('per-stage/per-store timing (issue #409)', () => {
     // (3+15)s = 18000ms requested, then the retry succeeds — the deterministic
     // hidden cost this ticket exists to surface.
     let ocrCalls = 0
-    const ocrClient: GeminiClient = {
-      models: {
-        generateContent: async () => {
-          ocrCalls += 1
-          if (ocrCalls === 1) throw new Error('429 rate limit, please retry in 3s')
-          return { text: JSON.stringify(ocrItems) }
-        },
-      },
-    }
+    const ocrClient = fakeChatClient(() => {
+      ocrCalls += 1
+      if (ocrCalls === 1) throw new Error('429 rate limit, please retry in 3s')
+      return JSON.stringify(ocrItems)
+    })
 
     const status = await Effect.runPromise(
       runPipeline(
@@ -242,9 +237,7 @@ describe('per-stage/per-store timing (issue #409)', () => {
       runPipeline(
         baseOptions(stateDir, {
           fetch: fetchMock,
-          ocrClient: {
-            models: { generateContent: async () => ({ text: JSON.stringify(ocrItems) }) },
-          },
+          ocrClient: fakeChatClient(() => JSON.stringify(ocrItems)),
           publishFetch: capture.publishFetch,
         })
       )

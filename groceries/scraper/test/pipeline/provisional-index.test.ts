@@ -15,8 +15,7 @@ import type { CanonicalIndex, CanonicalProduct } from '@rumaq/contract'
 
 import { runPipeline } from '../../src/pipeline.js'
 import { makeProductKey } from '../../src/publish/payload.js'
-import type { GeminiClient } from '../../src/ocr/gemini.js'
-import { fakeBrowserLauncher } from '../helpers.js'
+import { fakeBrowserLauncher, fakeChatClient } from '../helpers.js'
 import {
   canonicalIndexFixture,
   makeReportCapture,
@@ -167,9 +166,7 @@ async function runWithIndex(
       productsCreated: 2,
     },
   })
-  const ocrClient: GeminiClient = {
-    models: { generateContent: async () => ({ text: JSON.stringify(items) }) },
-  }
+  const ocrClient = fakeChatClient(() => JSON.stringify(items))
   // Issue #463 (thermos A3): a SECOND store in the same run pins the per-store
   // provenance of the report's provisional count — only the store that really
   // hit a provisional product may carry a count, never the run total. Lotte

@@ -1,5 +1,5 @@
 // Pure OCR-output processing — port of haqita scripts/ocr/ocr_processor.py.
-// No SDK imports here so parsing/validation is testable without Gemini.
+// No transport imports here so parsing/validation is testable without network.
 
 export interface RawOcrItem {
   name?: string | null

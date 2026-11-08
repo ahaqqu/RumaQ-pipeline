@@ -18,7 +18,8 @@
 // threshold is on rendered byte size (deterministic — same input, same
 // decision, same MD5), small/text pages stay PNG, and `format` carries the
 // truth so the filename/contentType downstream always match the actual
-// bytes. Gemini reads JPEG pages well (the DPI constant's comment), so the
+// bytes. The vision model reads JPEG pages well (the DPI constant's
+// comment), so the
 // OCR flow is unaffected.
 //
 // A missing binary is a typed red error naming `pdftoppm`, never a silent
@@ -137,7 +138,7 @@ export interface RenderPdfOptions {
   bin?: string
 }
 
-/** The shipped DPI — at or above the effective detail of the JPEG pages Gemini already reads well. */
+/** The shipped DPI — at or above the effective detail of the JPEG pages the vision model already reads well. */
 export const PDF_DPI = 150
 
 /**

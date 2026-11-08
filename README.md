@@ -17,13 +17,13 @@ it.
 ```mermaid
 flowchart LR
     A[Find current brochures] --> B[Download pages<br/>and skip unchanged ones]
-    B --> C[Gemini vision<br/>extracts product rows]
+    B --> C[OpenRouter vision<br/>extracts product rows]
     C --> D[Validate and match products;<br/>verify uncertain pairs]
     D --> E[Publish one snapshot<br/>to RumaQ]
 ```
 
 Unchanged pages are skipped by content fingerprint. Fresh pages are read by
-Gemini vision, which returns structured product rows. The rows are validated,
+vision through OpenRouter, which returns structured product rows. The rows are validated,
 matched against a persistent catalogue of products so the same item links
 across stores, and published.
 Catalogue stores skip the brochure download and OCR steps — their prices
@@ -45,21 +45,27 @@ shows the item even after the campaign page changes.
 
 ### Which models are used, and why
 
-All price extraction and matching intelligence is Gemini; product categories
-come from OpenRouter's decisions API (`perplexity/pplx-decider-v1.2` by default,
-`~typesafe/jev-latest` selectable with `DECISION_MODEL`) and degrade to sealed
-rules when it is unavailable.
+OpenRouter is the single AI access point: vision OCR, the match verifier and
+the embedding sweep all reach Google's models through it, and product
+categories come from its decisions API (`perplexity/pplx-decider-v1.2` by
+default, `~typesafe/jev-latest` selectable with `DECISION_MODEL`), degrading to
+sealed rules when it is unavailable. One credential (`OPEN_ROUTER_KEY`) and one
+usage/credit pool cover every AI call the run makes.
 
-- **Gemini 3.8 Flash (vision)** extracts product rows from brochure pages. It
-  is the primary model in a fallback chain (3.8 → 3.7 → 3.6 → 3.5 Flash →
-  3.5 Flash-Lite), so a quota, capacity or model-retirement problem moves to
-  the next model instead of losing the night's run.
-- **Gemini Embedding 001** compares product names by meaning, so the same
-  item is recognised across stores even when the wording differs.
-- **Gemini 3.8 Flash (verifier)** answers YES/NO on pairs that are too close
-  to match automatically but not confident enough to accept, preventing a wrong
-  cross-store link. If the verifier is unavailable, the pair goes to review
-  instead of being guessed.
+- **google/gemini-3.8-flash (vision)** extracts product rows from brochure
+  pages. It is the primary model in a fallback chain (3.8 → 3.7 → 3.6 → 3.5
+  Flash → 3.5 Flash-Lite, all as OpenRouter ids), so a quota, capacity or
+  model-retirement problem moves to the next model instead of losing the
+  night's run.
+- **google/gemini-embedding-001 (embeddings)** compares product names by
+  meaning, so the same item is recognised across stores even when the wording
+  differs. The wire id carries OpenRouter's provider prefix; the on-disk cache
+  keeps the bare `gemini-embedding-001` identity, so the move did not
+  invalidate a single stored vector.
+- **google/gemini-3.8-flash (verifier)** answers YES/NO on pairs that are too
+  close to match automatically but not confident enough to accept, preventing a
+  wrong cross-store link. If the verifier is unavailable, the pair goes to
+  review instead of being guessed.
 - **OpenRouter decisions** (`perplexity/pplx-decider-v1.2` by default) assigns a
   product category to every run's items. The #48 benchmark over 200 real
   catalogue names picked this arm on the owner's "similar quality → cheaper"

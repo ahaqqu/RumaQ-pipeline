@@ -2,7 +2,7 @@
 
 Measurement tooling for the OCR extraction prompt (manual action I). It
 replays **stored brochure pages** through the prompt the pipeline ships today
-(`src/ocr/gemini.ts`) and, optionally, through a candidate prompt file — then
+(`src/ocr/vision.ts`) and, optionally, through a candidate prompt file — then
 scores the results without human labels.
 
 - It does **not** change the shipped prompt. The candidate prompt is a file
@@ -74,7 +74,7 @@ shared page sample and the variants are named `current-pinned-r1` …
 cells (70 at `--pinned-repeats 2`, hence `--max-calls 70` above).
 
 The default `current-r1`/`current-r2` arms send **exactly the config production
-sends** (`deterministicConfig()` in `src/ocr/gemini.ts`): before the verdict
+sends** (`deterministicConfig()` in `src/ocr/vision.ts`): before the verdict
 follow-up they sent no generation config at all, so every "repeat variance"
 number measured provider defaults instead of the production baseline. The
 `candidate` row is sampled under the same production values — a response schema

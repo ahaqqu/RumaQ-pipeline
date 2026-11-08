@@ -25,6 +25,7 @@ import {
 } from '../../src/match/matcher.js'
 import type { ValidatedProduct } from '../../src/ocr/parse.js'
 import { createModelChain } from '../../src/util/model-chain.js'
+import { fakeEmbeddingClient } from '../helpers.js'
 
 const FIXTURES = new URL('../../../../contract/fixtures/', import.meta.url)
 
@@ -301,13 +302,7 @@ function deps(indexLookup?: MatchDeps['indexLookup']): MatchDeps {
     // (there is no exact-only fallback). These scenarios either resolve via
     // the index or found new entries against an empty catalog, so a stable
     // parallel vector is enough.
-    embedClient: {
-      models: {
-        embedContent: async ({ contents }: { contents: string[] }) => ({
-          embeddings: contents.map(() => ({ values: [1, 0] })),
-        }),
-      },
-    },
+    embedClient: fakeEmbeddingClient((request) => request.input.map(() => [1, 0])),
     indexLookup,
     log: () => {},
   }
@@ -379,14 +374,10 @@ describe('runMatch — canonical-index resolution', () => {
     )
     const { outcomes, stats } = await run([item(ocrProduct())], {
       ...deps(lookup),
-      embedClient: {
-        models: {
-          embedContent: async () => {
-            embedCalls++
-            throw new Error('embedding called for an index-resolved sweep')
-          },
-        },
-      },
+      embedClient: fakeEmbeddingClient(() => {
+        embedCalls++
+        throw new Error('embedding called for an index-resolved sweep')
+      }),
     })
     expect(outcomes[0]).toMatchObject({ productKey: 'filma-key', indexMatch: 'canonical-name' })
     expect(stats.indexMatches).toBe(1)

@@ -15,7 +15,7 @@ import { Effect } from 'effect'
 import type { IngestPayloadV2 } from '@rumaq/contract'
 
 import { runPipeline } from '../../src/pipeline.js'
-import type { GeminiClient } from '../../src/ocr/gemini.js'
+import { fakeChatClient } from '../helpers.js'
 import {
   canonicalIndexFixture,
   emptyLotte,
@@ -105,16 +105,10 @@ describe('indomaret render path E2E (issue #322)', () => {
     }
 
     const inlineMimes: string[] = []
-    const ocrClient: GeminiClient = {
-      models: {
-        generateContent: async (args) => {
-          for (const part of args.contents[0]!.parts) {
-            if (part.inlineData) inlineMimes.push(part.inlineData.mimeType)
-          }
-          return { text: JSON.stringify(ocrItems) }
-        },
-      },
-    }
+    const ocrClient = fakeChatClient((request) => {
+      if (request.image) inlineMimes.push(request.image.mimeType)
+      return JSON.stringify(ocrItems)
+    })
     // Live-publish fetch capturing brochure PUTs (content type + object key)
     // and price payloads; run reports accepted silently.
     const puts: Array<{ url: string; contentType: string | null }> = []

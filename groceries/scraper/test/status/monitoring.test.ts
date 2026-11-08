@@ -16,10 +16,14 @@ import {
   DETERMINISTIC_TEMPERATURE,
   deterministicConfig,
 } from '../../src/ocr/generation.js'
-import { OCR_PROMPT_HASH, OCR_PROMPT_ID } from '../../src/ocr/gemini.js'
+import { OCR_PROMPT_HASH, OCR_PROMPT_ID } from '../../src/ocr/vision.js'
 import {
+  addAiUsage,
+  aiUsageCalls,
   buildAiConfig,
   buildMonitoring,
+  emptyAiUsage,
+  formatAiUsage,
   storeQuality,
   type MonitoringStoreInput,
 } from '../../src/status/monitoring.js'
@@ -50,8 +54,8 @@ function store(over: Partial<MonitoringStoreInput> = {}): MonitoringStoreInput {
 }
 
 const AI = buildAiConfig({
-  ocrChain: ['gemini-3.8-flash', 'gemini-3.7-flash'],
-  verifierChain: ['gemini-3.8-flash'],
+  ocrChain: ['google/gemini-3.8-flash', 'google/gemini-3.7-flash'],
+  verifierChain: ['google/gemini-3.8-flash'],
   ocrRetries: 2,
   verifierRetries: 3,
 })
@@ -138,9 +142,9 @@ describe('buildAiConfig (issue #373 review item 1)', () => {
   it('records the prompt id/hash and the configured chain', () => {
     expect(AI.ocr.promptId).toBe(OCR_PROMPT_ID)
     expect(AI.ocr.promptHash).toBe(OCR_PROMPT_HASH)
-    expect(AI.ocr.model).toBe('gemini-3.8-flash')
-    expect(AI.ocr.chain).toEqual(['gemini-3.8-flash', 'gemini-3.7-flash'])
-    expect(AI.verifier.chain).toEqual(['gemini-3.8-flash'])
+    expect(AI.ocr.model).toBe('google/gemini-3.8-flash')
+    expect(AI.ocr.chain).toEqual(['google/gemini-3.8-flash', 'google/gemini-3.7-flash'])
+    expect(AI.verifier.chain).toEqual(['google/gemini-3.8-flash'])
   })
 
   it('records that no response schema is used, and each stage’s retries', () => {
@@ -373,5 +377,74 @@ describe('buildMonitoring (issue #373 review items 3 + 4)', () => {
       publish: { accepted: 2 },
     })
     expect(monitoring.stores['astro']!.pages).toEqual({ found: 10, ocr: 0, failed: 0 })
+  })
+})
+
+// Owner decision 2026-11-08: the run's AI spend is metered from the provider's
+// own usage block into the SAME status object that status.json serializes, so
+// a later failure can never lose what was already spent. These pin the
+// arithmetic and the one-line journal summary, not an API shape.
+describe('AI usage accounting (owner decision 2026-11-08)', () => {
+  const usage = (promptTokens: number, completionTokens: number, cost: number | null) => ({
+    promptTokens,
+    completionTokens,
+    cost,
+  })
+
+  it('starts every stage at zero', () => {
+    expect(emptyAiUsage()).toEqual({
+      ocr: { calls: 0, tokensIn: 0, tokensOut: 0, cost: 0, costMissing: 0 },
+      verifier: { calls: 0, tokensIn: 0, tokensOut: 0, cost: 0, costMissing: 0 },
+      embedding: { calls: 0, tokensIn: 0, tokensOut: 0, cost: 0, costMissing: 0 },
+    })
+    expect(aiUsageCalls(emptyAiUsage())).toBe(0)
+    expect(formatAiUsage(emptyAiUsage())).toContain('ocr 0 call(s), 0 in / 0 out, $0.000000')
+  })
+
+  it('folds calls, tokens and cost per stage; a null cost is counted, not hidden', () => {
+    const ai = emptyAiUsage()
+    addAiUsage(ai.ocr, usage(1200, 300, 0.00042))
+    addAiUsage(ai.ocr, usage(100, 20, 0.00008))
+    addAiUsage(ai.verifier, usage(300, 1, null))
+    addAiUsage(ai.embedding, usage(900, 0, 0.0000024))
+
+    expect(ai.ocr).toEqual({
+      calls: 2,
+      tokensIn: 1300,
+      tokensOut: 320,
+      cost: 0.0005,
+      costMissing: 0,
+    })
+    expect(ai.verifier).toEqual({
+      calls: 1,
+      tokensIn: 300,
+      tokensOut: 1,
+      cost: 0,
+      costMissing: 1,
+    })
+    // Sub-microdollar cost survives the 6-dp rounding instead of showing $0.
+    expect(ai.embedding.cost).toBe(0.000002)
+    expect(aiUsageCalls(ai)).toBe(4)
+  })
+
+  it('formats one line per stage, flagging a missing cost without breaking the total', () => {
+    const ai = emptyAiUsage()
+    addAiUsage(ai.ocr, usage(10, 2, 0.001))
+    addAiUsage(ai.ocr, usage(10, 2, null))
+    const line = formatAiUsage(ai)
+    expect(line).toMatch(/^ocr 2 call\(s\), 20 in \/ 4 out, \$0\.001000 \(\+1 unreported\)/)
+    expect(line).toContain('verifier 0 call(s)')
+    expect(line).toContain('embedding 0 call(s)')
+  })
+
+  it('exposes the accumulator on the ai config block, so status.json carries it', () => {
+    const config = buildAiConfig({
+      ocrChain: ['google/gemini-3.8-flash'],
+      verifierChain: ['google/gemini-3.8-flash'],
+      ocrRetries: 2,
+      verifierRetries: 3,
+    })
+    addAiUsage(config.usage.verifier, usage(5, 1, 0.00001))
+    expect(JSON.parse(JSON.stringify(config)).usage.verifier.calls).toBe(1)
   })
 })

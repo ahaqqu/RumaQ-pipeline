@@ -173,7 +173,7 @@ export function createTipTopPlugin(config: StoreConfig): CatalogStorePlugin {
     config,
     listItems(ctx: FetchContext): Effect.Effect<CatalogItem[], FetchError> {
       return Effect.gen(function* () {
-        // maxPages caps fetched promo pages (the Gemini quota guard never
+        // maxPages caps fetched promo pages (the vision quota guard never
         // applies here — no OCR — but the cap stays the store's page budget).
         const visited = PROMO_PAGES.slice(0, config.maxPages)
         const items: CatalogItem[] = []

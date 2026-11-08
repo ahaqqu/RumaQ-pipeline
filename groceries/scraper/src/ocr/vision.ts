@@ -1,20 +1,29 @@
-// Gemini vision OCR — port of haqita scripts/ocr/gemini_client.py + prompts.
-// The SDK client is injected so tests never touch the network. Failures are
-// typed: a rung's failure is an `OcrError` (or `QuotaExhausted`) retried by
-// the quota-aware policy, then classified by the model-fallback chain
-// (issue #347); only a whole-dead chain surfaces, as `ChainExhaustedError`
-// riding per-store isolation.
+// Vision OCR — port of haqita scripts/ocr/gemini_client.py + prompts, now on
+// OpenRouter's chat-completions wire (one AI access point, owner decision
+// 2026-11-08). The prompt text, the parse path, the banner guard and the
+// rejection rules are unchanged; only the transport moved.
+// The client is injected so tests never touch the network. Failures are typed:
+// a rung's failure is an `OpenRouterError` (or `QuotaExhausted`) retried by the
+// quota-aware policy, then classified by the model-fallback chain (issue
+// #347); only a whole-dead chain surfaces, as `ChainExhaustedError` riding
+// per-store isolation.
 
 import { createHash } from 'node:crypto'
 
 import { Data, Effect } from 'effect'
 
-import { deterministicConfig, type GenerationConfig } from './generation.js'
+import { deterministicConfig } from './generation.js'
 import type { RawOcrItem } from './parse.js'
 import { parseOcrJson } from './parse.js'
-import { lazyGeminiClient } from '../util/gemini.js'
 import type { ModelChainState } from '../util/model-chain.js'
 import { withModelFallback } from '../util/model-chain.js'
+import {
+  createOpenRouterClient,
+  isOpenRouterFatal,
+  type ChatClient,
+  type OpenRouterError,
+  type OpenRouterUsage,
+} from '../util/openrouter.js'
 import { classifyQuotaError, QuotaExhausted, withQuotaPolicy } from '../util/retry.js'
 
 // Ported verbatim from haqita scripts/ocr/prompts/gemini.py — the prompt is
@@ -95,22 +104,12 @@ export function getPrompt(storeSlug: string): string {
   return prompt
 }
 
-/** Structural slice of @google/genai's client — the real thing satisfies it. */
-export interface GeminiClient {
-  models: {
-    generateContent(args: {
-      model: string
-      contents: { parts: { text?: string; inlineData?: { mimeType: string; data: string } }[] }[]
-      /**
-       * The SDK's GenerateContentConfig slice this pipeline sets (issue #373
-       * review item 1): an explicit temperature/seed, never the provider's
-       * sampling defaults. Optional in the structural type so an injected
-       * test double can ignore it; every production call site passes it.
-       */
-      config?: GenerationConfig
-    }): Promise<{ text?: string }>
-  }
-}
+/**
+ * The vision surface as this stage needs it: one chat call. The production
+ * client is `util/openrouter.ts`; tests inject a structural double so no test
+ * ever touches the network.
+ */
+export type VisionClient = ChatClient
 
 export class OcrError extends Data.TaggedError('OcrError')<{
   message: string
@@ -142,9 +141,17 @@ export interface OcrOptions {
   storeSlug: string
   /** Extra attempts after the first (quota-aware policy). */
   retries?: number
-  client?: GeminiClient
+  client?: VisionClient
   sleep?: (ms: number) => Promise<void>
   log?: (message: string) => void
+  /**
+   * Usage accounting (owner decision 2026-11-08): called once per billable
+   * reply with the provider's token counts and its own `usage.cost`, so the
+   * run can answer "what did tonight cost" per stage. Absent in tests that
+   * do not care; a failure later in the run never loses counts already
+   * recorded because the accumulator lives on the run's status object.
+   */
+  onUsage?: (usage: OpenRouterUsage) => void
 }
 
 export interface Ocr {
@@ -152,58 +159,74 @@ export interface Ocr {
   ocrImage(
     imageBytes: Uint8Array,
     mimeType?: string
-  ): Effect.Effect<RawOcrItem[], OcrError | ChainExhaustedError | QuotaExhausted>
+  ): Effect.Effect<RawOcrItem[], OcrError | ChainExhaustedError | QuotaExhausted | OpenRouterError>
 }
 
 export function createOcr(options: OcrOptions): Ocr {
   const prompt = getPrompt(options.storeSlug)
 
-  // The client (and its API key requirement) is resolved lazily on the first
-  // ocrImage call: a run with zero new images makes no OCR calls and must
-  // work without GEMINI_API_KEY.
-  const resolveClient = lazyGeminiClient({
-    client: options.client,
-    apiKey: options.apiKey,
-    tag: OcrError,
-  })
+  // The client is built lazily on the first ocrImage call: a run with zero
+  // new images makes no OCR calls and must work without OPEN_ROUTER_KEY. The
+  // stage's own quota-aware ladder owns retries (server hints, bounded
+  // backoff), so the client is constructed with `retries: 0` — exactly one
+  // HTTP attempt per ladder attempt, which keeps the accounting honest.
+  let client = options.client
+  const resolveClient = (): VisionClient => {
+    client ??= createOpenRouterClient({
+      apiKey: options.apiKey,
+      sleep: options.sleep,
+      log: options.log,
+      retries: 0,
+    })
+    return client
+  }
 
   return {
     ocrImage(
       imageBytes: Uint8Array,
       mimeType = 'image/jpeg'
-    ): Effect.Effect<RawOcrItem[], OcrError | ChainExhaustedError | QuotaExhausted> {
+    ): Effect.Effect<
+      RawOcrItem[],
+      OcrError | ChainExhaustedError | QuotaExhausted | OpenRouterError
+    > {
       const chainState = typeof options.model === 'string' ? undefined : options.model
       return Effect.gen(function* () {
         // All-dead short-circuit (design C1): once the chain is exhausted,
         // every later page and store fails here with ZERO network calls —
         // "run continues" costs nothing.
         if (chainState?.exhausted) return yield* chainExhaustedError(chainState)
-        const activeClient = yield* resolveClient()
+        const activeClient = resolveClient()
         const base64 = Buffer.from(imageBytes).toString('base64')
         const attempt = (model: string) =>
           withQuotaPolicy(
-            Effect.tryPromise({
-              try: () =>
-                activeClient.models.generateContent({
-                  model,
-                  contents: [
-                    { parts: [{ text: prompt }, { inlineData: { mimeType, data: base64 } }] },
-                  ],
-                  // Issue #373 review item 1: the ONE place the generation
-                  // parameters are decided. Same builder as the status.ai
-                  // record, so "what was sent" and "what was reported" are
-                  // the same values by construction.
-                  config: deterministicConfig(),
-                }),
-              catch: (cause: unknown) =>
-                classifyQuotaError(cause) ??
-                new OcrError({ message: cause instanceof Error ? cause.message : String(cause) }),
-            }),
+            activeClient
+              .chat({
+                model,
+                // The prompt text is byte-identical to the pre-migration call
+                // (test/ocr/vision.test.ts pins the hash).
+                text: prompt,
+                image: { mimeType, base64 },
+                // Issue #373 review item 1: the ONE place the generation
+                // parameters are decided. Same builder as the status.ai
+                // record, so "what was sent" and "what was reported" are
+                // the same values by construction.
+                ...deterministicConfig(),
+              })
+              .pipe(
+                // The 402/spent-cap cases become QuotaExhausted (the chain's
+                // rung-death vocabulary); everything else stays typed so the
+                // ladder and the chain can classify it by status.
+                Effect.mapError((error) => classifyQuotaError(error) ?? error)
+              ),
             {
               retries: options.retries ?? 2,
-              context: 'gemini_ocr',
+              context: 'openrouter_ocr',
               sleep: options.sleep,
               log: options.log,
+              // 400/401/402/403 (and every other permanent 4xx) can never
+              // succeed on retry — a dead model id must reach the chain
+              // immediately instead of burning the ladder.
+              isFatal: isOpenRouterFatal,
             }
           )
         const response = yield* withModelFallback(options.model, attempt, options.log).pipe(
@@ -217,8 +240,9 @@ export function createOcr(options: OcrOptions): Ocr {
             () => Effect.fail(chainExhaustedError(chainState!))
           )
         )
-        const text = (response as { text?: string }).text
-        if (!text) return yield* new OcrError({ message: 'Gemini OCR returned empty response' })
+        const text = response.text
+        if (!text) return yield* new OcrError({ message: 'OpenRouter OCR returned empty response' })
+        options.onUsage?.(response.usage)
         return yield* Effect.try({
           try: () => parseOcrJson(text),
           catch: (cause: unknown) =>

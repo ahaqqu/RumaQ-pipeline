@@ -4,7 +4,7 @@
 //
 // OCR prompt lab verdict §2 (docs/OCR-LAB-VERDICT.md): production OCR sends
 // `deterministicConfig()` = `{temperature 0, seed 42}` on every call
-// (src/ocr/gemini.ts), but the lab's `default` arm sent NO generation config.
+// (src/ocr/vision.ts), but the lab's `default` arm sent NO generation config.
 // Every "repeat variance" number was therefore a measurement of provider
 // defaults — a config production does not use — and the candidate was never
 // sampled under the production config at all. The fix is structural: the

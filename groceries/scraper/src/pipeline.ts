@@ -41,13 +41,7 @@ import {
 import type { BrowserLauncher } from './fetch/browser.js'
 import { AntiBotChallenge, BrowserTierRequired, type FetchError } from './fetch/errors.js'
 import { createStoreFetcher, type FetchLike, type StoreFetcher } from './fetch/strategy.js'
-import {
-  ChainExhaustedError,
-  createOcr,
-  type GeminiClient,
-  type Ocr,
-  type OcrError,
-} from './ocr/gemini.js'
+import { ChainExhaustedError, createOcr, type Ocr, type OcrError } from './ocr/vision.js'
 import {
   createAuditPlan,
   createShadowOcr,
@@ -76,11 +70,16 @@ import {
   type ValidatedProduct,
 } from './ocr/parse.js'
 import {
+  addAiUsage,
+  aiUsageCalls,
   buildAiConfig,
   buildMonitoring,
+  formatAiUsage,
   type AiConfig,
+  type AiUsageRecorder,
   type RunMonitoring,
 } from './status/monitoring.js'
+import { type ChatClient, type OpenRouterError } from './util/openrouter.js'
 import {
   assertPayloadValid,
   buildPayload,
@@ -410,15 +409,22 @@ export interface PipelineOptions {
    * real renderer at 150 DPI.
    */
   renderPdf?: typeof renderPdfPages
-  ocrClient?: GeminiClient
+  ocrClient?: ChatClient
   embedClient?: EmbeddingClient
-  verifyClient?: GeminiClient
+  verifyClient?: ChatClient
   /** Decision-client override (issue #373; tests inject a stub). Default:
    * createDecisionClient() — resolved lazily, OPEN_ROUTER_KEY read at classify
    * time, and a missing key degrades to the rules head instead of failing. */
   decisionClient?: DecisionClient
-  /** Gemini API key override; defaults to GEMINI_API_KEY. */
-  geminiApiKey?: string
+  /** OpenRouter key override; defaults to OPEN_ROUTER_KEY. */
+  openRouterApiKey?: string
+  /**
+   * Test observation hook for the per-stage usage accumulator. Production
+   * leaves it unset: the run's default recorder folds every billable reply
+   * into `status.ai.usage` (which status.json carries on success AND
+   * failure), and an injected hook observes the same numbers.
+   */
+  onUsage?: AiUsageRecorder
   publishFetch?: PublishFetch
   /** Ingest endpoint overrides; default to the RUMAQ_INGEST_* env vars. */
   ingestUrl?: string
@@ -467,6 +473,7 @@ type StoreRunError =
   | OcrError
   | ChainExhaustedError
   | QuotaExhausted
+  | OpenRouterError
   | OutboxIo
   | CatalogIo
   | PublishFailure
@@ -578,9 +585,11 @@ function runBrochureFlow(input: BrochureFlowInput): Effect.Effect<ImageProducts[
     // config.ocr.maxRetries counts retries (extra attempts), matching the
     // retry engine's naming — no total-vs-extra conversion needed.
     retries: config.ocr.maxRetries,
+    apiKey: options.openRouterApiKey,
     client: options.ocrClient,
     sleep: options.sleep,
     log,
+    onUsage: (usage) => options.onUsage?.('ocr', usage),
   })
   // Shadow OCR (issue #367): created per store (the prompt is per-store) only
   // when the audit gate is active — an off gate builds nothing and makes zero
@@ -591,9 +600,12 @@ function runBrochureFlow(input: BrochureFlowInput): Effect.Effect<ImageProducts[
       : createShadowOcr({
           model: audit.shadowModel,
           storeSlug: store.slug,
+          apiKey: options.openRouterApiKey,
           client: options.ocrClient,
           sleep: options.sleep,
           log,
+          // A shadow call is a paid OCR call: it counts in the ocr stage.
+          onUsage: (usage) => options.onUsage?.('ocr', usage),
         })
   // The store's running audit state (issue #367), folded into entry.audit
   // after each sampled page so a later failure keeps what was measured.
@@ -1708,7 +1720,7 @@ export function runPipeline(
   const runSleep = timedSleep([runClock], options.sleep)
   // Per-run chain state (issue #347): one OCR chain + one verifier chain over
   // the configured rungs. Created fresh per run — no cross-run memory; the
-  // state is shared across stores because the Gemini quota is key-scoped.
+  // state is shared across stores because the provider quota is key-scoped.
   const ocrChain = createModelChain(config.ocr.modelChain, 'ocr')
   const verifierChain = createModelChain(config.ocr.verifierModelChain, 'verifier')
   // Build provenance (RumaQ-pipeline issue #8): the deploy bakes the source
@@ -1790,6 +1802,16 @@ export function runPipeline(
     stores: Object.fromEntries(runs.map(({ plugin, entry }) => [plugin.config.slug, entry])),
   }
   /**
+   * Owner decision 2026-11-08: every billable AI reply folds into the run's
+   * per-stage accumulator — the SAME object status.json serializes, so a
+   * failure after these calls can never lose the counts (the file is written
+   * on every exit). `options.onUsage` is a test observation hook only.
+   */
+  const recordUsage: AiUsageRecorder = (stage, usage) => {
+    addAiUsage(status.ai.usage[stage], usage)
+    options.onUsage?.(stage, usage)
+  }
+  /**
    * Issue #373 review item 4: the run's publishable batches, hoisted so the
    * monitoring block (built in reportRun on both the success and failure
    * paths) can derive per-store quality, publishable counts and the staged
@@ -1808,7 +1830,7 @@ export function runPipeline(
         })
       }
       // Outbox replay: items OCR'd by a previous run that never published
-      // (crash, exhausted retries) are re-included here so paid-for Gemini
+      // (crash, exhausted retries) are re-included here so paid-for vision
       // work always reaches D1. The ingest upsert makes replay idempotent.
       // allImageProducts is hoisted above the program for the monitoring block.
       for (const { plugin } of runs) {
@@ -1843,6 +1865,8 @@ export function runPipeline(
         const storeOptions: PipelineOptions = {
           ...options,
           sleep: timedSleep([storeClock, runClock], options.sleep),
+          // OCR (and its shadow audit) report into the run's accumulator.
+          onUsage: recordUsage,
         }
         const storeStartedAtMs = now().getTime()
         const imageProducts = yield* (
@@ -1988,7 +2012,10 @@ export function runPipeline(
       }
       if (matchInput.length > 0) {
         const catalog = yield* loadCatalog(catalogFile)
-        const cache = yield* loadEmbeddingCache(embeddingsFile, config.consolidation.embeddingModel)
+        const cache = yield* loadEmbeddingCache(
+          embeddingsFile,
+          config.consolidation.embeddingCacheModel
+        )
         const matched = yield* runMatch(
           matchInput,
           catalog,
@@ -2005,9 +2032,10 @@ export function runPipeline(
             verifierBreakerThreshold: config.consolidation.verifierBreakerThreshold,
             storeNames: Object.fromEntries(config.stores.map((store) => [store.slug, store.name])),
             indexLookup,
-            apiKey: options.geminiApiKey,
+            apiKey: options.openRouterApiKey,
             embedClient: options.embedClient,
             verifyClient: options.verifyClient,
+            onUsage: recordUsage,
             sleep: runSleep,
             now: () => now().getTime(),
             log,
@@ -2305,6 +2333,12 @@ export function runPipeline(
       ...(status.publish === undefined ? {} : { publish: status.publish }),
       ...(status.failure === undefined ? {} : { failure: status.failure }),
     })
+    // Owner decision 2026-11-08: the cost question must be answerable from
+    // one run. status.json carries the numbers per stage; this line puts the
+    // same numbers in the journal. The strict run-report contract has no
+    // usage block yet (a RumaQ-first contract change), so the POSTed report
+    // cannot carry them today — see docs/OPENROUTER.md.
+    if (aiUsageCalls(status.ai.usage) > 0) log(`[usage] ${formatAiUsage(status.ai.usage)}`)
     if (options.dryRun) return Effect.void
     const match = status.match
     // Issue #294: at most 200 review pairs ride the report — a degraded run

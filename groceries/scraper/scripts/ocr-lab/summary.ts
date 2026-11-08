@@ -329,7 +329,7 @@ export function renderRunSummary(input: RunSummaryInput): string {
   lines.push('')
   lines.push(
     '`current-r1` vs `current-r2` is pure repeat variance under the production config ' +
-      '(`temperature 0`, `seed 42` — the same values `src/ocr/gemini.ts` sends).'
+      '(`temperature 0`, `seed 42` — the same values `src/ocr/vision.ts` sends).'
   )
   lines.push(
     '`current-pinned` defaults to those same values (override with `--pinned-temperature` / ' +

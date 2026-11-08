@@ -16,7 +16,7 @@ const KEYWORDS = ['promo', 'flyer', 'catalog', 'katalog', 'ht']
 const EXCLUDE_EXTENSIONS = ['.gif']
 
 // Scraped srcs are external input: a modified page must not aim the VPS job
-// (and Gemini OCR) at arbitrary hosts, so only lottemart.co.id or a
+// (and vision OCR) at arbitrary hosts, so only lottemart.co.id or a
 // subdomain of it is kept.
 const IMAGE_HOST_SUFFIX = 'lottemart.co.id'
 

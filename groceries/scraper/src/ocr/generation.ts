@@ -1,11 +1,11 @@
-// Explicit generation configuration for every Gemini call the pipeline makes
+// Explicit generation configuration for every model call the pipeline makes
 // (docs/AI-PROMPT-REVIEW.md §7.1, recommendation 5). Production sent NO
-// generation config: Gemini's defaults (temperature 1.0, no seed, dynamic
+// generation config: the provider's defaults (temperature 1.0, no seed, dynamic
 // thinking) applied, so repeated runs were sampled, not compared, and the
 // report carried no way to attribute a quality change to a config change.
 //
 // Pinning temperature 0 + a fixed seed makes a page's extraction repeatable
-// enough to measure (the Gemini `seed` is best-effort by the provider's own
+// enough to measure (the `seed` is best-effort by the provider's own
 // documentation — it narrows sampling variance, it does not guarantee
 // determinism) and makes the effective config recordable in status.json, so a
 // run is reproducible on paper even when it is not bit-for-bit reproducible

@@ -16,7 +16,8 @@ import {
 } from '@rumaq/contract'
 
 import { tokenOverlap } from '../match/normalize.js'
-import { createOcr, type GeminiClient, type Ocr } from './gemini.js'
+import type { ChatClient, OpenRouterUsage } from '../util/openrouter.js'
+import { createOcr, type Ocr } from './vision.js'
 import { normalizePromo, parseIdrValue, type RawOcrItem, type ValidatedProduct } from './parse.js'
 
 // ---------------------------------------------------------------------------
@@ -171,9 +172,12 @@ export function takeSample(
 export interface ShadowOcrOptions {
   model: string
   storeSlug: string
-  client?: GeminiClient
+  apiKey?: string
+  client?: ChatClient
   sleep?: (ms: number) => Promise<void>
   log?: (message: string) => void
+  /** Usage accounting: a shadow call is a paid OCR call (owner decision). */
+  onUsage?: (usage: OpenRouterUsage) => void
 }
 
 /**
@@ -191,9 +195,11 @@ export function createShadowOcr(options: ShadowOcrOptions): Ocr {
     model: options.model,
     storeSlug: options.storeSlug,
     retries: 1,
+    apiKey: options.apiKey,
     client: options.client,
     sleep: options.sleep,
     log: options.log,
+    onUsage: options.onUsage,
   })
 }
 
