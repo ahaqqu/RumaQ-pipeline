@@ -16,7 +16,7 @@ import {
   MISSING_OPENROUTER_KEY_MESSAGE,
   preflightOpenRouter,
 } from '../src/preflight.js'
-import { runPipeline, type PipelineFailure } from '../src/pipeline.js'
+import { isMissingCredential, PipelineFailure, runPipeline } from '../src/pipeline.js'
 import { exitError, fakeBrowserLauncher } from './helpers.js'
 import {
   stubDecisionClient,
@@ -35,7 +35,7 @@ describe('preflightOpenRouter (issue #58)', () => {
     ]) {
       expect(preflightOpenRouter({ env })).toEqual({
         ok: false,
-        credential: 'OPEN_ROUTER_KEY',
+        code: MISSING_OPENROUTER_KEY_CODE,
         message: MISSING_OPENROUTER_KEY_MESSAGE,
       })
     }
@@ -48,7 +48,7 @@ describe('preflightOpenRouter (issue #58)', () => {
       preflightOpenRouter({ apiKey: '  ', env: { OPEN_ROUTER_KEY: TEST_OPENROUTER_KEY } })
     ).toEqual({
       ok: false,
-      credential: 'OPEN_ROUTER_KEY',
+      code: MISSING_OPENROUTER_KEY_CODE,
       message: MISSING_OPENROUTER_KEY_MESSAGE,
     })
   })
@@ -101,7 +101,8 @@ describe('runPipeline credential preflight (issue #58)', () => {
       )
 
       const error = exitError(exit) as PipelineFailure
-      expect(error).toBeInstanceOf(Error)
+      expect(error).toBeInstanceOf(PipelineFailure)
+      expect(isMissingCredential(error)).toBe(true)
       expect(error.code).toBe(MISSING_OPENROUTER_KEY_CODE)
       expect(error.exitCode).toBe(1)
       expect(error.message).toBe(MISSING_OPENROUTER_KEY_MESSAGE)
@@ -135,6 +136,13 @@ describe('runPipeline credential preflight (issue #58)', () => {
       expect(logs.some((line) => line.includes(MISSING_OPENROUTER_KEY_MESSAGE))).toBe(true)
       // The preflight never logs key material (it only has the env var name).
       expect(logs.join('\n')).not.toContain('sk-or-')
+      // The CLI's soft-nightly exception is keyed on the same predicate.
+      expect(
+        isMissingCredential(
+          new PipelineFailure({ message: 'quota', exitCode: 2, code: 'embedding_quota' })
+        )
+      ).toBe(false)
+      expect(isMissingCredential(new Error('generic'))).toBe(false)
     } finally {
       await rm(stateDir, { recursive: true, force: true })
     }

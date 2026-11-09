@@ -139,7 +139,10 @@ missing credential: OPEN_ROUTER_KEY
   credential is missing (the lock is held, not a store read).
 - The preflight makes **no network call** — presence is all it proves. Proving
   the key is accepted is the deploy self-check's job (next section), so a
-  rotation is verified once at deploy time and each nightly pays nothing.
+  rotation is verified once at deploy time and each nightly pays nothing. The
+  failure path still posts the usual best-effort failed run report (or no-ops
+  when the ingest endpoint is unconfigured), so the monitor sees the reason;
+  no store fetch happens before or after it.
 - The nightly's usual soft exit 0 does **not** apply to this code: a missing
   credential cannot heal by tomorrow's timer, so the unit goes red beside the
   failed deploy self-check. Every other nightly failure keeps the long-standing

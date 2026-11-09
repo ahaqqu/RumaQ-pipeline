@@ -32,7 +32,7 @@ import { Effect } from 'effect'
 
 import { parseArgs } from './args.js'
 import { resolveDeadlines } from './deadlines.js'
-import { PipelineFailure, runPipeline } from './pipeline.js'
+import { isMissingCredential, PipelineFailure, runPipeline } from './pipeline.js'
 import { holdRunLockMetadata } from './run-lock.js'
 import { runSelfCheck } from './selfcheck.js'
 
@@ -113,7 +113,7 @@ if (args.selfCheck) {
       // Issue #58: the one nightly failure that is not soft. A missing
       // OpenRouter credential cannot heal overnight; keep the unit red so the
       // operator sees it beside the failed deploy self-check.
-      if (error instanceof PipelineFailure && error.code === 'missing_credential') {
+      if (isMissingCredential(error)) {
         process.stderr.write(
           `[scraper] nightly run blocked at preflight (exit 1, no store touched): ${String(error)}\n`
         )

@@ -213,12 +213,8 @@ export interface AiConfig {
   classifier: AiClassifierConfig
   /** Per-stage spend, accumulated live during the run (see AiStageUsage). */
   usage: AiUsage
-  /**
-   * Issue #58: the run-start credential preflight. Optional only because
-   * `buildAiConfig` is a pure builder shared with tests; `runPipeline` sets it
-   * on every status object (success and failure) before anything else runs.
-   */
-  credentials?: AiCredentialCheck
+  /** Issue #58: the run-start credential preflight (always present). */
+  credentials: AiCredentialCheck
 }
 
 /**
@@ -232,6 +228,8 @@ export function buildAiConfig(input: {
   verifierChain: readonly string[]
   ocrRetries: number
   verifierRetries: number
+  /** Issue #58: the run's transport preflight, read before any fetch. */
+  credentials: AiCredentialCheck
 }): AiConfig {
   const generation = deterministicConfig()
   return {
@@ -255,6 +253,7 @@ export function buildAiConfig(input: {
     },
     classifier: { kind: 'questions', url: DECISION_URL, model: resolveDecisionModel() },
     usage: emptyAiUsage(),
+    credentials: input.credentials,
   }
 }
 

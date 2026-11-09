@@ -161,6 +161,15 @@ export class PipelineFailure extends Data.TaggedError('PipelineFailure')<{
  */
 export type PipelineFailureCode = 'embedding_quota' | 'embedding_unavailable' | 'missing_credential'
 
+/**
+ * Issue #58: the one nightly failure that must NOT take the usual soft exit 0.
+ * A blank OpenRouter credential cannot heal by tomorrow's timer, so the CLI
+ * reds the unit instead of looking like a retryable bad night.
+ */
+export function isMissingCredential(error: unknown): error is PipelineFailure {
+  return error instanceof PipelineFailure && error.code === 'missing_credential'
+}
+
 export type PipelineStage = 'scrape' | 'match' | 'publish' | 'done'
 
 /**
@@ -1791,6 +1800,14 @@ export function runPipeline(
   const config = loadConfig()
   const now = options.now ?? (() => new Date())
   const scrapedAt = now().toISOString()
+  // Issue #58: read the OpenRouter transport credential at run start, before
+  // anything can fetch. Every stage resolves OPEN_ROUTER_KEY lazily, which is
+  // how the 2026-11-09 02:14Z run spent a full fetch and two OCR calls before
+  // the provider answered 401; a blank/whitespace key is a deploy
+  // misconfiguration and must fail in the first second. The pure check is
+  // hoisted here so `status.ai.credentials` is populated on every exit
+  // (success and failure) from one read of the run-start clock.
+  const preflight = preflightOpenRouter({ apiKey: options.openRouterApiKey })
   // Issue #409: the run-level clock + sleep accumulator. The per-store clocks
   // (store loop below) forward their sleeps here too, so run-level sleepMs is
   // every requested wait across all scopes while each store keeps its own
@@ -1924,6 +1941,7 @@ export function runPipeline(
       verifierChain: config.ocr.verifierModelChain,
       ocrRetries: config.ocr.maxRetries,
       verifierRetries: config.consolidation.verifierRetries,
+      credentials: { ok: preflight.ok, checkedAt: scrapedAt },
     }),
     // Issue #54: budgets + deadline effects are always in status.json, even
     // when nothing hit, so an operator can answer "what bounded this run".
@@ -1950,18 +1968,14 @@ export function runPipeline(
 
   const program: Effect.Effect<PipelineStatus, StoreRunError | PublishFailure | PipelineFailure> =
     Effect.gen(function* () {
-      // Issue #58: credential preflight, BEFORE any fetch, browser launch or
-      // store-state write. Every stage resolves OPEN_ROUTER_KEY lazily, which
-      // is how the 2026-11-09 02:14Z run spent a full fetch and two OCR calls
-      // before OpenRouter answered 401. A blank/whitespace key is a deploy
-      // misconfiguration, so it must fail in the first second — and status.json
-      // records it as `missing_credential` with `ai.credentials.ok: false`, so
-      // the freshness gate can tell a credential outage from a model outage.
-      const preflight = preflightOpenRouter({ apiKey: options.openRouterApiKey })
-      status.ai.credentials = { ok: preflight.ok, checkedAt: now().toISOString() }
+      // Issue #58: the preflight read at run start gates the first effect —
+      // BEFORE any fetch, browser launch or store-state write. A missing key
+      // fails with `missing_credential`; status.json already carries
+      // `ai.credentials.ok: false`, so the freshness gate can tell a
+      // credential outage from a model outage.
       if (!preflight.ok) {
         return yield* new PipelineFailure({
-          code: 'missing_credential',
+          code: preflight.code,
           exitCode: 1,
           message: preflight.message,
         })

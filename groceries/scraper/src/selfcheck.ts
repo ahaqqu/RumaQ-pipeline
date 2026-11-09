@@ -251,7 +251,7 @@ async function checkOpenRouterAuth(options: SelfCheckOptions): Promise<CheckResu
   const result = await probeOpenRouterAuth(
     doFetch,
     apiKey,
-    resolveOpenRouterBaseUrl(env.OPENROUTER_BASE_URL)
+    resolveOpenRouterBaseUrl(env.OPENROUTER_BASE_URL, env)
   )
   return { name: 'openrouter-auth', ok: result.ok, detail: result.detail }
 }
@@ -297,7 +297,7 @@ async function checkModelChain(options: SelfCheckOptions): Promise<CheckResult |
     ((listing: CatalogListing) =>
       listOpenRouterModelIds(
         options.openRouterFetch ?? (fetch as FetchLike),
-        resolveOpenRouterBaseUrl(env.OPENROUTER_BASE_URL),
+        resolveOpenRouterBaseUrl(env.OPENROUTER_BASE_URL, env),
         listing
       ))
 

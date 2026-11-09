@@ -51,7 +51,12 @@ export interface OpenRouterTransport {
 
 export type PreflightResult =
   | { ok: true; transport: OpenRouterTransport }
-  | { ok: false; credential: 'OPEN_ROUTER_KEY'; message: string }
+  | {
+      ok: false
+      /** The stable failure code `PipelineFailure` carries into status.json. */
+      code: typeof MISSING_OPENROUTER_KEY_CODE
+      message: string
+    }
 
 /**
  * Read the OpenRouter transport config and decide whether the run may start.
@@ -65,7 +70,7 @@ export function preflightOpenRouter(input: PreflightInput = {}): PreflightResult
   if (!apiKey) {
     return {
       ok: false,
-      credential: 'OPEN_ROUTER_KEY',
+      code: MISSING_OPENROUTER_KEY_CODE,
       message: MISSING_OPENROUTER_KEY_MESSAGE,
     }
   }
