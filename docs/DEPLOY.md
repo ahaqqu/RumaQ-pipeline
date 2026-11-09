@@ -703,6 +703,113 @@ operator can kill the pid named in `run.lock.json` (or the lock's `/proc` fd
 owner). Moving lock acquisition into the CLI is the clean follow-up and
 belongs in the same host-config change that can drop the outer `flock`.
 
+## A deploy must not kill the run (issue #56)
+
+The Scrape Now agent's unit restarts on every deploy/`vps-apply`, and systemd's
+default `KillMode=control-group` SIGTERMs the whole unit cgroup. Until #56 the
+run was just another member of that cgroup and the agent was its only reporter,
+so a restart 53 s into a 90 min run lost the work and left the
+`scrape_commands` row `running` until the Worker's 2 h stale sweep (every new
+scrape 409'd in between). The run is the unit of work; the agent is only its
+supervisor.
+
+Two halves keep the restart from leaving a stuck row:
+
+- **The run is spawned detached, with its stdio on a file** —
+  `<stateDir>/runs/<command>.log` (the newest 20 are kept). A pipe belongs to
+  the agent: when the agent dies the read end closes and the run's next log
+  write is an EPIPE. The file is also the operator's live view (`tail -f
+  /var/lib/rumaq-scraper/runs/<command>.log`) and the agent's event source —
+  it tails the file and batch-posts the lines exactly as it used to post the
+  pipe's lines. The level of an event is content-derived (`error|fail`), since
+  stdout and stderr are merged in the file.
+- **The run reports its own `finish`** — the agent passes `--command-id=<id>`
+  (the run already inherits `RUMAQ_INGEST_URL`/`RUMAQ_INGEST_SECRET`), so the
+  end of the run posts `{status, exitCode, error}` itself, including on
+  SIGTERM/SIGINT (`scrape terminated by … before it finished`). The agent's
+  post stays as the backstop for a run that died before it could report; the
+  Worker only accepts `running → terminal`, so the two are idempotent.
+
+### The two reporters must not race (review A1)
+
+Two reporters are only safe if the **events go first**: `appendScrapeEvents`
+refuses events for a terminal command (409, and `postJson` does not retry a
+4xx), so a finish that overtakes the agent's last batch silently drops the
+run's final lines. It did: on a measured run the per-store summary, the match
+summary and `published N prices (FINAL SUMMARY)` — the lines an operator reads
+first — were refused on **every** normal run, with `logTruncated` false.
+
+So the run hands the terminal state over instead of racing for it, through two
+markers beside its log:
+
+| marker                       | written by | meaning                                              |
+| ---------------------------- | ---------- | ---------------------------------------------------- |
+| `runs/<command>.log.end`     | the run    | "my log is complete"; content is its outcome         |
+| `runs/<command>.log.drained` | the agent  | "my events and the finish are in" — the run may exit |
+
+The sequence: the run writes `.end` and **keeps running**; the agent's tailer
+stops at `.end`, drains the file, posts the events, posts the finish from the
+run's own outcome, and only then writes `.drained`; the run sees the ack and
+exits without posting. If no ack arrives (a deploy killed the agent) the run
+posts the finish itself after a bounded wait — 15 s, 5 s on SIGTERM/SIGINT.
+A successful post is what triggers the ack: if the Worker refused the finish,
+the run retries on its own. A run with no log file (a direct CLI run, the
+nightly) never waits: nothing is tailing it.
+
+**What is guaranteed, precisely.** The wait is a _time bound, not a progress
+bound_: it bounds the run's patience, not the agent's posting.
+
+- **On every path: the terminal state, in order and exactly once.** The run
+  stops writing its log before any finish is posted (`.end` first), the Worker
+  accepts only `running → terminal`, so the events the row records precede its
+  finish and a second finish is a no-op. A deploy no longer leaves a stuck row:
+  the run closes its own row, or reports it from SIGTERM as `failed`, instead of
+  leaving it `running` for the Worker's 2 h sweep.
+- **Inside the ack window: the whole tail.** Only when the agent is alive and
+  its events POST is accepted within those 15 s (5 s on a signal). Production
+  `postTimeoutMs` is 30 s, so one stalled batch outlives the wait: the run
+  posts its own finish, the Worker's terminal guard refuses the agent's late
+  events (409, non-retryable), and the tail after the agent's death is lost
+  **by design** — silently, with `logTruncated` false, exactly as before this
+  PR. Nothing is reordered or duplicated; what is lost is the unposted tail.
+- **Not fixed here.** Without `KillMode=process` in
+  [ahaqqu/vps](https://github.com/ahaqqu/vps) the run still dies with the
+  agent's cgroup (the row is closed, the night's work is not), and a run that
+  crashes on its own still dies with its work.
+
+The progress-based ack — the agent publishes its flush progress and the run
+extends its wait while that marker is fresh, so an alive agent always wins the
+argument — is tracked in
+[ahaqqu/RumaQ-pipeline#81](https://github.com/ahaqqu/RumaQ-pipeline/issues/81).
+
+The agent's hard timeout (`RUN_DEADLINE_MS` + 30 min of publish headroom, 120
+min with the shipped defaults) is unchanged and authoritative: a timed-out
+run is `failed` / exit 1 even if its own report races the deadline. The
+handshake is bounded on both sides; a run that hangs after its report is killed
+after a 30 s grace, so a wedged run can never wedge the agent's poll loop.
+
+The invariants are unchanged. `run.lock` is still held by the **run** (flock
+wraps the child), so the nightly's `flock -n` and the next on-demand run
+cannot overlap a run that outlived its agent — the kernel holds the lock, not
+the agent. The stale-lock breaker keeps working too: a run that outlives the
+agent is exactly a live, young holder and is left alone until its lease
+expires.
+
+**Host follow-up ([ahaqqu/vps](https://github.com/ahaqqu/vps), not this
+repo):** `KillMode=process` on `rumaq/systemd/rumaq-scraper-agent.service`.
+With it, `systemctl restart` signals only the agent and the run keeps running
+(measured on systemd 262: a backgrounded child of a stopped unit dies under
+the default `control-group` and survives under `process`). Until that line
+lands, a restart still kills the run — but the run's SIGTERM handler closes
+its row instead of leaving it `running`, so there is no stuck command and no 409.
+
+Accepted trade-off: if the agent is restarted mid-run, the live event stream
+stops (nothing adopts the run) while the run keeps writing its log file and
+still reports its finish. The admin sees the finished row; the tail of the log
+is in the run's file and in the journal. Those unstreamed lines are NOT marked
+`logTruncated` — that flag means the agent's event buffer dropped lines, and a
+restart is a different loss (the admin can read the file).
+
 ## Shadow-OCR audit (opt-in — enabling it is a HOST change)
 
 The shadow audit re-OCRs a sample of fresh brochure pages with a second model

@@ -51,3 +51,28 @@ describe('parseArgs --stores (docs/plan/scrape-now.md §2)', () => {
     expect(args.publish).toBe(true)
   })
 })
+
+describe('parseArgs --command-id (issue #56: the run reports its own finish)', () => {
+  const ID = '5d26b362-1c6f-4d2a-9a4e-6f5f2f1d0c11'
+
+  it('parses the id the agent passes, next to --stores', () => {
+    const args = parseArgs([`--command-id=${ID}`, '--stores=superindo', '--publish'])
+    expect(args.commandId).toBe(ID)
+    expect(args.commandIdError).toBeUndefined()
+    expect(args.stores).toEqual(['superindo'])
+  })
+
+  it('rejects a value that is not URL/path-safe instead of reporting nowhere', () => {
+    for (const value of ['../etc/passwd', 'id with spaces', '', 'x'.repeat(65)]) {
+      const args = parseArgs([`--command-id=${value}`])
+      expect(args.commandId).toBeUndefined()
+      expect(args.commandIdError).toContain('not a valid command id')
+    }
+  })
+
+  it('is unset for the nightly and for a direct CLI run', () => {
+    expect(parseArgs([]).commandId).toBeUndefined()
+    expect(parseArgs([]).commandIdError).toBeUndefined()
+    expect(parseArgs(['--publish', '--state-dir=/srv/state']).commandId).toBeUndefined()
+  })
+})

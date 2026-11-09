@@ -4,12 +4,20 @@
 // the pipeline's real exit code for scoped runs.
 //
 //   bun src/main.ts [--publish] [--self-check] [--state-dir=DIR] [--stores=slug1,slug2]
+//                   [--command-id=ID]
 //
 // --publish may also come from RUMAQ_PUBLISH=true in the environment (the
 // systemd unit's go-live switch: no unit edit, one env line as root).
 // --self-check is the post-deploy gate (vps-deploy rumaq's health_unit).
 // --stores scopes a run to the given slugs (docs/plan/scrape-now.md §2) —
 // that is the on-demand path the scrape agent drives.
+//
+// --command-id is the same on-demand path's second half (issue #56): the agent
+// claims a command, spawns this process detached with the id, and this process
+// posts its OWN `finish` when it ends (including on SIGTERM), so a deploy that
+// kills the agent cannot leave the command stuck in `running`. The agent still
+// posts a backstop finish; the Worker only accepts `running → terminal`, so
+// the two cannot conflict. Unset for the nightly and for direct CLI runs.
 //
 // A failed NIGHTLY run exits 0 on purpose: the failure is logged to the
 // journal and recorded in status.json (the pipeline still carries its own
@@ -31,6 +39,14 @@ import path from 'node:path'
 import { Effect } from 'effect'
 
 import { parseArgs } from './args.js'
+import {
+  clampScrapeError,
+  clampScrapeExitCode,
+  createCommandReporter,
+  createSignalReport,
+  installCrashReport,
+  type ScrapeCommandFinish,
+} from './command-report.js'
 import { resolveDeadlines } from './deadlines.js'
 import { isMissingCredential, PipelineFailure, runPipeline } from './pipeline.js'
 import { holdRunLockMetadata } from './run-lock.js'
@@ -38,8 +54,8 @@ import { runSelfCheck } from './selfcheck.js'
 
 const args = parseArgs(process.argv.slice(2))
 
-if (args.storesError) {
-  process.stderr.write(`[scraper] ${args.storesError}\n`)
+if (args.storesError || args.commandIdError) {
+  process.stderr.write(`[scraper] ${args.storesError ?? args.commandIdError}\n`)
   process.exit(1)
 }
 
@@ -70,11 +86,31 @@ if (args.selfCheck) {
   // best-effort observability — a state dir we cannot write logs and continues.
   // `--self-check` is a fast deploy gate, not a scrape: no lock, no sidecar.
   const deadlines = resolveDeadlines()
+  // Issue #56: the run reports its own terminal state. Null for the nightly
+  // and for a direct CLI run — nothing to report to, and the behaviour must
+  // stay exactly as it was.
+  const reporter = createCommandReporter({
+    commandId: args.commandId,
+    // Where the agent's run log and the drain handshake live (#56 A1): the run
+    // announces its end there and waits to be drained before it exits.
+    stateDir: args.stateDir,
+  })
+  // A crash is the third way a run ends (the other two are the Effect's own
+  // success/failure branches): report it, or the row is `running` for 2 h.
+  installCrashReport(reporter)
+  const report = (outcome: ScrapeCommandFinish): Promise<void> =>
+    reporter === null ? Promise.resolve() : reporter.finish(outcome).then(() => undefined)
   const lockHandle = await holdRunLockMetadata({
     lockPath: path.join(args.stateDir, 'run.lock'),
     runDeadlineMs: deadlines.runDeadlineMs,
     mode: args.stores ? 'scoped' : 'nightly',
     log: (message) => process.stderr.write(`${message}\n`),
+    // A SIGTERM is a deploy, the agent's hard timeout or an operator stop: the
+    // sidecar is already cleaned by then, so this is the last chance to leave
+    // a terminal `scrape_commands` row instead of a `running` one for the
+    // Worker's 2 h stale sweep. Bounded (one attempt) so a stopping run never
+    // holds the box for a Worker that is not answering.
+    onSignal: createSignalReport(reporter),
   })
   const program = runPipeline({
     stateDir: args.stateDir,
@@ -100,14 +136,24 @@ if (args.selfCheck) {
   )
 
   Effect.runPromise(program).then(
-    () => process.exit(0),
-    (error) => {
-      lockHandle.release()
+    async () => {
+      // Report before exiting: the process's own exit must not be what makes
+      // the row terminal (that is exactly the coupling #56 removes).
+      await report({ status: 'success', exitCode: 0, error: null })
+      process.exit(0)
+    },
+    async (error) => {
       if (args.stores) {
         // Scoped runs report the pipeline's REAL exit code — the scrape
         // agent finishes its command failed with it. See the header.
         const exitCode = error instanceof PipelineFailure ? error.exitCode : 1
         process.stderr.write(`[scraper] scoped run failed (exit ${exitCode}): ${String(error)}\n`)
+        await report({
+          status: 'failed',
+          exitCode: clampScrapeExitCode(exitCode),
+          error: clampScrapeError(String(error)),
+        })
+        lockHandle.release()
         process.exit(exitCode === 2 ? 2 : 1)
       }
       // Issue #58: the one nightly failure that is not soft. A missing
@@ -117,6 +163,7 @@ if (args.selfCheck) {
         process.stderr.write(
           `[scraper] nightly run blocked at preflight (exit 1, no store touched): ${String(error)}\n`
         )
+        lockHandle.release()
         process.exit(1)
       }
       // Soft on purpose — see the header: a failed nightly run is logged
@@ -125,6 +172,7 @@ if (args.selfCheck) {
       process.stderr.write(
         `[scraper] nightly run failed (logged + reported; retrying next scheduled run): ${String(error)}\n`
       )
+      lockHandle.release()
       process.exit(0)
     }
   )

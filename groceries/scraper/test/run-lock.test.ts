@@ -181,6 +181,36 @@ describe('run-lock metadata', () => {
   })
 })
 
+it('hands the exit to onSignal after cleaning the sidecar (issue #56)', async () => {
+  const { lockPath, cleanup } = await tempLock()
+  try {
+    const before = new Set(process.listeners('SIGTERM'))
+    const seen: string[] = []
+    const handle = await holdRunLockMetadata({
+      lockPath,
+      runDeadlineMs: 90 * 60 * 1000,
+      mode: 'scoped',
+      now: () => new Date(NOW),
+      host: 'test-box',
+      holdsLock: async () => true,
+      // The queue-driven run posts its own `finish` and then exits itself;
+      // this module must clean up and stay out of the way.
+      onSignal: (signal) => seen.push(signal),
+    })
+    expect(await readRunLockMetadata(lockPath)).not.toBeNull()
+    const installed = process.listeners('SIGTERM').filter((listener) => !before.has(listener))
+    expect(installed).toHaveLength(1)
+    // Invoke the handler the way the kernel would (no real signal, so the
+    // test runner's own handlers are untouched).
+    installed[0]!('SIGTERM')
+    expect(seen).toEqual(['SIGTERM'])
+    expect(await readRunLockMetadata(lockPath)).toBeNull()
+    handle.release()
+  } finally {
+    await cleanup()
+  }
+})
+
 it('refuses to write holder metadata when this process is not under the shared flock', async () => {
   const { lockPath, cleanup } = await tempLock()
   try {

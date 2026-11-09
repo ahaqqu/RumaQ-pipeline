@@ -441,6 +441,23 @@ page whose scrolling is slow loses the warm-up, never every crop.
   per-store fetch (10 min) < run deadline (90 min) < the unit's systemd
   `TimeoutStartSec` (150 min, host configuration). A partial publish is
   deliberately better than a silent zero.
+- A run is a detached process with its own log file that reports its own
+  terminal state, so an agent restart (a deploy, a config apply) no longer
+  leaves a stuck row: the agent supervises and backstops, it does not own the
+  run's lifetime. Because the Worker refuses events for a terminal command,
+  the two reporters use a handshake (`<log>.end` from the run, `<log>.drained`
+  from the agent), and that wait is a **time bound, not a progress bound**. On
+  every path it guarantees only the terminal state, in order and exactly once:
+  the run stops writing before any finish, the events a row records precede
+  that finish, and a repeat finish is a no-op. The whole tail needs the agent
+  alive with its posts accepted inside the ack window (15 s, 5 s on a signal);
+  past it the run reports itself, the Worker refuses the agent's late events,
+  and the tail after the agent's death is lost by design, unmarked. Not fixed
+  here: without `KillMode=process` on the agent unit (host configuration in
+  [ahaqqu/vps](https://github.com/ahaqqu/vps)) the run still dies with the
+  cgroup, and a run that crashes on its own still dies with its work. See
+  `docs/DEPLOY.md` and
+  [ahaqqu/RumaQ-pipeline#81](https://github.com/ahaqqu/RumaQ-pipeline/issues/81).
 - The deployable artifact contains the CLI, the agent and the browser runtime.
   It is built, verified, uploaded and swapped as one unit.
 - A deploy proves the new tree runs before it is considered successful and is
