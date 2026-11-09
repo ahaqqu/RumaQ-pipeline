@@ -1,7 +1,7 @@
 // Novelty detection (port of haqita base_scraper.py state + classify loop):
 // URL+MD5 state.json so unchanged brochure pages are never re-OCR'd or
 // re-published — bytes are still downloaded once per run to compute the MD5
-// (Gemini quota guard, docs/plan/haqita-integration.md §9).
+// (vision quota guard, docs/plan/haqita-integration.md §9).
 
 import { createHash } from 'node:crypto'
 import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
@@ -264,8 +264,8 @@ const EXTENSION_MIME: Record<string, string> = {
   '.heif': 'image/heif',
 }
 
-/** Inline-image types Gemini's vision API accepts — anything else is clamped. */
-const GEMINI_IMAGE_TYPES = new Set([
+/** Inline-image types the vision API accepts — anything else is clamped. */
+const VISION_IMAGE_TYPES = new Set([
   'image/png',
   'image/jpeg',
   'image/webp',
@@ -274,12 +274,12 @@ const GEMINI_IMAGE_TYPES = new Set([
 ])
 
 /**
- * Best-effort content type of downloaded brochure bytes — Gemini's
+ * Best-effort content type of downloaded brochure bytes — the vision model's
  * inlineData needs the true type, and a wrong declaration risks an API 400
  * or degraded extraction. Magic bytes win for the sniffable pair (a lying
  * header must not override the actual bytes), then the server's image/*
  * declaration, then the URL extension; every guess is clamped to the types
- * Gemini actually accepts, falling back to jpeg (the only format stores
+ * accepts, falling back to jpeg (the only format stores
  * have served so far). Dependency-free by design.
  */
 export function imageMimeType(input: {
@@ -300,7 +300,7 @@ export function imageMimeType(input: {
     return 'image/jpeg'
   }
   const header = input.contentTypeHeader?.split(';')[0]?.trim().toLowerCase()
-  if (header && GEMINI_IMAGE_TYPES.has(header)) return header
+  if (header && VISION_IMAGE_TYPES.has(header)) return header
   if (input.url) {
     try {
       const byExtension = EXTENSION_MIME[path.extname(new URL(input.url).pathname).toLowerCase()]
@@ -329,8 +329,9 @@ export interface ClassifiedImage {
   downloadedAt: string
   /**
    * Content type derived at download time (magic bytes, then server
-   * declaration, then URL extension — clamped to Gemini's supported types)
-   * — threaded to Gemini so inlineData never misdeclares a PNG page as jpeg.
+   * declaration, then URL extension — clamped to the vision-supported types)
+   * — threaded to the vision call so the data URL never misdeclares a PNG page
+   * as jpeg.
    */
   contentType: string
   /**

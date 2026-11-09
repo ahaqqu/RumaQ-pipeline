@@ -17,10 +17,10 @@ import { Effect } from 'effect'
 import type { IngestPayloadV2 } from '@rumaq/contract'
 
 import { runPipeline, type PipelineOptions } from '../../src/pipeline.js'
+import { fakeChatClient } from '../helpers.js'
 import { itemEvidenceFilename } from '../../src/publish/brochures.js'
 import { parseStatusIds, PROFILE_URL } from '../../src/stores/harihari.js'
 import type { BrowserLauncher, BrowserPage, CardCapture } from '../../src/fetch/browser.js'
-import type { GeminiClient } from '../../src/ocr/gemini.js'
 import {
   canonicalIndexFixture,
   emptyLotte,
@@ -110,9 +110,7 @@ function hariHariBrowser(
   return { state, launcher }
 }
 
-const ocrClient: GeminiClient = {
-  models: { generateContent: async () => ({ text: JSON.stringify(ocrItems) }) },
-}
+const ocrClient = fakeChatClient(() => JSON.stringify(ocrItems))
 
 function baseOptions(
   stateDir: string,

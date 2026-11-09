@@ -2,12 +2,12 @@
 
 Source of truth:
 
-- prompt text — `groceries/scraper/src/ocr/gemini.ts` (`PROMPT_BODY`)
+- prompt text — `groceries/scraper/src/ocr/vision.ts` (`PROMPT_BODY`)
 - validation — `groceries/scraper/src/ocr/parse.ts` (`validateProduct`)
 
 The prompt is load-bearing for extraction quality, so its text is pinned by a
 test: any edit moves `OCR_PROMPT_HASH` and must update that literal in
-`groceries/scraper/test/ocr/gemini.test.ts`, in a PR that names the lab run or
+`groceries/scraper/test/ocr/vision.test.ts`, in a PR that names the lab run or
 verdict that cleared it. This document records the contract shipped after the
 OCR prompt lab verdict (`docs/OCR-LAB-VERDICT.md`).
 

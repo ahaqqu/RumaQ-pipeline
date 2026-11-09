@@ -16,9 +16,10 @@
 import { DECISION_URL, resolveDecisionModel } from '../categorize/decision.js'
 import { normalizeName } from '../match/normalize.js'
 import type { AuditHealth } from '../ocr/audit.js'
-import { OCR_PROMPT_HASH, OCR_PROMPT_ID } from '../ocr/gemini.js'
+import { OCR_PROMPT_HASH, OCR_PROMPT_ID } from '../ocr/vision.js'
 import { deterministicConfig, RESPONSE_SCHEMA_USED } from '../ocr/generation.js'
 import { emptyRejectHistogram, type RejectHistogram, type ValidatedProduct } from '../ocr/parse.js'
+import type { OpenRouterUsage } from '../util/openrouter.js'
 import type { ImageProducts } from '../publish/payload.js'
 
 // ---------------------------------------------------------------------------
@@ -116,10 +117,88 @@ export interface AiClassifierConfig {
   model: string
 }
 
+/**
+ * One AI stage's metered spend for this run (owner decision 2026-11-08). The
+ * numbers are the provider's own: `tokensIn`/`tokensOut` from `usage.*_tokens`
+ * and `cost` from `usage.cost` (USD), summed over every BILLABLE reply —
+ * retries that never got a 2xx cost nothing and are counted only in the
+ * stage's own telemetry (verifier `calls`), never here. `costMissing` counts
+ * replies whose response carried no `cost`, so a reported total is never
+ * silently incomplete. The counters live on the run's status object, so a
+ * failure later in the run keeps every count already recorded.
+ */
+export interface AiStageUsage {
+  /** Billable replies (a successful call, whatever its content). */
+  calls: number
+  tokensIn: number
+  tokensOut: number
+  /** Sum of provider-reported `usage.cost`, USD. */
+  cost: number
+  /** Billable replies whose response reported no cost. */
+  costMissing: number
+}
+
+export interface AiUsage {
+  ocr: AiStageUsage
+  verifier: AiStageUsage
+  embedding: AiStageUsage
+}
+
+export type AiUsageStage = keyof AiUsage
+
+export function emptyAiUsage(): AiUsage {
+  const zero = (): AiStageUsage => ({
+    calls: 0,
+    tokensIn: 0,
+    tokensOut: 0,
+    cost: 0,
+    costMissing: 0,
+  })
+  return { ocr: zero(), verifier: zero(), embedding: zero() }
+}
+
+/**
+ * Fold one billable reply into a stage's counters. Mutating on purpose: the
+ * accumulator IS the status object's field, so nothing has to be threaded
+ * back through the effect tree and a mid-run failure cannot lose counts.
+ * Cost is rounded to 6 decimals (OpenRouter prices are per-token fractions of
+ * a cent; the rounding keeps status.json readable without hiding a sub-cent
+ * night).
+ */
+export function addAiUsage(target: AiStageUsage, usage: OpenRouterUsage): void {
+  target.calls += 1
+  target.tokensIn += usage.promptTokens
+  target.tokensOut += usage.completionTokens
+  if (usage.cost === null) target.costMissing += 1
+  else target.cost = Math.round((target.cost + usage.cost) * 1_000_000) / 1_000_000
+}
+
+/** The sink the pipeline threads into every stage (`PipelineOptions.onUsage`). */
+export type AiUsageRecorder = (stage: AiUsageStage, usage: OpenRouterUsage) => void
+
+/** Billable AI replies this run made — the journal line's "was there any" gate. */
+export function aiUsageCalls(usage: AiUsage): number {
+  return usage.ocr.calls + usage.verifier.calls + usage.embedding.calls
+}
+
+/** One human line for the journal: the run's AI spend per stage. */
+export function formatAiUsage(usage: AiUsage): string {
+  const stage = (name: string, s: AiStageUsage): string =>
+    `${name} ${s.calls} call(s), ${s.tokensIn} in / ${s.tokensOut} out, ` +
+    `$${s.cost.toFixed(6)}${s.costMissing > 0 ? ` (+${s.costMissing} unreported)` : ''}`
+  return [
+    stage('ocr', usage.ocr),
+    stage('verifier', usage.verifier),
+    stage('embedding', usage.embedding),
+  ].join('; ')
+}
+
 export interface AiConfig {
   ocr: AiStageConfig & { promptId: string; promptHash: string }
   verifier: AiStageConfig
   classifier: AiClassifierConfig
+  /** Per-stage spend, accumulated live during the run (see AiStageUsage). */
+  usage: AiUsage
 }
 
 /**
@@ -155,6 +234,7 @@ export function buildAiConfig(input: {
       retries: input.verifierRetries,
     },
     classifier: { kind: 'questions', url: DECISION_URL, model: resolveDecisionModel() },
+    usage: emptyAiUsage(),
   }
 }
 

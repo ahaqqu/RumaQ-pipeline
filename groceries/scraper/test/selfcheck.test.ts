@@ -7,8 +7,8 @@ import path from 'node:path'
 import { describe, expect, it, vi } from 'vite-plus/test'
 import { Effect } from 'effect'
 
-import { listAllModelNames, runSelfCheck } from '../src/selfcheck.js'
-import { DEFAULT_VISION_MODEL_CHAIN } from '../src/config.js'
+import { listOpenRouterModelIds, runSelfCheck } from '../src/selfcheck.js'
+import { DEFAULT_EMBEDDING_MODEL, DEFAULT_VISION_MODEL_CHAIN } from '../src/config.js'
 import type { BrowserLauncher } from '../src/fetch/browser.js'
 import type { FetchLike } from '../src/fetch/strategy.js'
 
@@ -31,20 +31,22 @@ const failingLauncher: BrowserLauncher = {
 }
 
 function env(over: Record<string, string> = {}): NodeJS.ProcessEnv {
-  return { GEMINI_API_KEY: 'k', RUMAQ_INGEST_URL: 'u', RUMAQ_INGEST_SECRET: 's', ...over }
+  return { OPEN_ROUTER_KEY: 'k', RUMAQ_INGEST_URL: 'u', RUMAQ_INGEST_SECRET: 's', ...over }
 }
 
-// Injectable ListModels probes (issue #347) — tests never touch the network.
-const CHAIN_NAMES = DEFAULT_VISION_MODEL_CHAIN.map((id) => `models/${id}`)
-const listAll = vi.fn(async () => [...CHAIN_NAMES])
-const listPartial = vi.fn(async () => CHAIN_NAMES.slice(0, 2))
-const listNone = vi.fn(async () => ['models/gemini-2.0-flash', 'models/gemini-2.5-flash'])
+// Injectable catalog probes (issue #347) — tests never touch the network.
+const CHAIN_IDS = [...DEFAULT_VISION_MODEL_CHAIN]
+// The embedding id rides the same catalog probe and is held to a harder rule
+// (no failover behind it), so every "healthy catalog" fixture carries it.
+const listAll = vi.fn(async () => [...CHAIN_IDS, DEFAULT_EMBEDDING_MODEL])
+const listPartial = vi.fn(async () => [...CHAIN_IDS.slice(0, 2), DEFAULT_EMBEDDING_MODEL])
+const listNone = vi.fn(async () => ['google/gemini-2.0-flash', 'google/gemini-2.5-flash'])
 const listBoom = vi.fn(async () => {
-  throw new Error('ListModels HTTP 400')
+  throw new Error('OpenRouter models HTTP 400')
 })
 
 function chainResult(results: { name: string; ok: boolean; detail: string }[]) {
-  return results.find((result) => result.name === 'gemini-chain')!
+  return results.find((result) => result.name === 'openrouter-chain')!
 }
 
 describe('runSelfCheck', () => {
@@ -65,29 +67,29 @@ describe('runSelfCheck', () => {
         'env',
         'state-dir',
         'browser',
-        'gemini-chain',
+        'openrouter-chain',
       ])
-      expect(chainResult(results)!.detail).toContain('all 5 chain ids visible')
+      expect(chainResult(results)!.detail).toContain('all 5 chain ids in the OpenRouter catalog')
     } finally {
       await rm(stateDir, { recursive: true, force: true })
     }
   })
 
-  it('fails by name when the Gemini key is missing', async () => {
+  it('fails by name when the OpenRouter key is missing', async () => {
     const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-selfcheck-'))
     try {
       const results = await Effect.runPromise(
         runSelfCheck({
           stateDir,
           publish: false,
-          env: env({ GEMINI_API_KEY: '' }),
+          env: env({ OPEN_ROUTER_KEY: '' }),
           launcher: okLauncher,
           listModels: listAll,
         })
       )
       const envCheck = results.find((result) => result.name === 'env')!
       expect(envCheck.ok).toBe(false)
-      expect(envCheck.detail).toContain('GEMINI_API_KEY')
+      expect(envCheck.detail).toContain('OPEN_ROUTER_KEY')
       // Without a key there is nothing to probe — the chain check is skipped
       // entirely (the env check already carries the failure).
       expect(results.map((result) => result.name)).toEqual(['env', 'state-dir', 'browser'])
@@ -155,11 +157,12 @@ describe('runSelfCheck', () => {
   })
 })
 
-// The gemini-chain probe (issue #347): a missing rung is the DESIGNED case
-// (skips on 404), so only zero visible rungs or a probe transport failure
-// fail the deploy.
+// The OpenRouter catalog probe (issue #347): a rung the catalog does not
+// carry is a typo or a retired id, but a missing rung is still the DESIGNED
+// case (it skips on 404), so only zero known rungs or a probe transport
+// failure fail the deploy.
 
-describe('runSelfCheck — gemini-chain probe', () => {
+describe('runSelfCheck — openrouter-chain probe', () => {
   it('partial visibility stays ok and names the missing rungs', async () => {
     const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-selfcheck-'))
     try {
@@ -175,7 +178,7 @@ describe('runSelfCheck — gemini-chain probe', () => {
       const chain = chainResult(results)!
       expect(chain.ok).toBe(true)
       expect(chain.detail).toContain(
-        `key cannot see: ${DEFAULT_VISION_MODEL_CHAIN.slice(2).join(', ')}`
+        `not in the OpenRouter catalog: ${DEFAULT_VISION_MODEL_CHAIN.slice(2).join(', ')}`
       )
       expect(chain.detail).toContain('skip on 404')
     } finally {
@@ -183,7 +186,52 @@ describe('runSelfCheck — gemini-chain probe', () => {
     }
   })
 
-  it('zero visible rungs fails the deploy and lists what the key CAN see', async () => {
+  it('an EMBEDDING_MODEL the catalog does not carry fails the deploy — no failover behind it', async () => {
+    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-selfcheck-'))
+    try {
+      const results = await Effect.runPromise(
+        runSelfCheck({
+          stateDir,
+          publish: false,
+          env: env(),
+          launcher: okLauncher,
+          // The chain is fully known; only the embedding id is missing.
+          listModels: vi.fn(async () => [...CHAIN_IDS]),
+        })
+      )
+      const chain = chainResult(results)!
+      expect(chain.ok).toBe(false)
+      expect(chain.detail).toContain(DEFAULT_EMBEDDING_MODEL)
+      expect(chain.detail).toContain('EMBEDDING_MODEL')
+      expect(chain.detail).toContain('fail closed')
+      expect(results.some((result) => !result.ok)).toBe(true)
+    } finally {
+      await rm(stateDir, { recursive: true, force: true })
+    }
+  })
+
+  it('probes the EMBEDDING_MODEL override, not the shipped default', async () => {
+    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-selfcheck-'))
+    try {
+      const results = await Effect.runPromise(
+        runSelfCheck({
+          stateDir,
+          publish: false,
+          env: env({ EMBEDDING_MODEL: '  openai/text-embedding-3-large  ' }),
+          launcher: okLauncher,
+          listModels: listAll,
+        })
+      )
+      const chain = chainResult(results)!
+      expect(chain.ok).toBe(false)
+      expect(chain.detail).toContain('openai/text-embedding-3-large')
+      expect(chain.detail).not.toContain('  openai') // trimmed like loadConfig
+    } finally {
+      await rm(stateDir, { recursive: true, force: true })
+    }
+  })
+
+  it('zero known rungs fails the deploy and lists the catalog sample', async () => {
     const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-selfcheck-'))
     try {
       const results = await Effect.runPromise(
@@ -197,9 +245,9 @@ describe('runSelfCheck — gemini-chain probe', () => {
       )
       const chain = chainResult(results)!
       expect(chain.ok).toBe(false)
-      expect(chain.detail).toContain('none of the 5 chain ids are visible')
-      expect(chain.detail).toContain('models/gemini-2.0-flash')
-      expect(chain.detail).toContain('GEMINI_MODEL_CHAIN')
+      expect(chain.detail).toContain('none of the 5 chain ids exist in the OpenRouter catalog')
+      expect(chain.detail).toContain('google/gemini-2.0-flash')
+      expect(chain.detail).toContain('OCR_MODEL_CHAIN')
       expect(results.some((result) => !result.ok)).toBe(true)
     } finally {
       await rm(stateDir, { recursive: true, force: true })
@@ -220,7 +268,7 @@ describe('runSelfCheck — gemini-chain probe', () => {
       )
       const chain = chainResult(results)!
       expect(chain.ok).toBe(false)
-      expect(chain.detail).toContain('ListModels HTTP 400')
+      expect(chain.detail).toContain('OpenRouter models HTTP 400')
     } finally {
       await rm(stateDir, { recursive: true, force: true })
     }
@@ -233,7 +281,7 @@ describe('runSelfCheck — gemini-chain probe', () => {
         runSelfCheck({
           stateDir,
           publish: false,
-          env: env({ GEMINI_MODEL: 'gemini-3.8-flash' }),
+          env: env({ OCR_MODEL: 'google/gemini-3.8-flash' }),
           launcher: okLauncher,
           listModels: listAll,
         })
@@ -253,55 +301,53 @@ describe('runSelfCheck — gemini-chain probe', () => {
         runSelfCheck({
           stateDir,
           publish: false,
-          env: env({ GEMINI_MODEL_CHAIN: 'gemini-x, gemini-y' }),
+          env: env({ OCR_MODEL_CHAIN: 'google/gemini-x, google/gemini-y' }),
           launcher: okLauncher,
-          listModels: vi.fn(async () => ['models/gemini-x']),
+          listModels: vi.fn(async () => ['google/gemini-x', DEFAULT_EMBEDDING_MODEL]),
         })
       )
       const chain = chainResult(results)!
       expect(chain.ok).toBe(true)
-      expect(chain.detail).toBe('key cannot see: gemini-y — these rungs will skip on 404')
+      expect(chain.detail).toBe(
+        'not in the OpenRouter catalog: google/gemini-y — these rungs will skip on 404; ' +
+          `embedding ${DEFAULT_EMBEDDING_MODEL} in the catalog`
+      )
     } finally {
       await rm(stateDir, { recursive: true, force: true })
     }
   })
 })
 
-// The default probe's pagination (thermos A1): ListModels pages its catalog
-// (~50 per page), so a single-page read could hide chain rungs behind a
-// spurious "not visible" — up to a false zero-visible deploy FAIL. The helper
-// takes the fetch impl, so these stay offline.
-describe('listAllModelNames', () => {
-  function pagedFetch(pages: unknown[], urls: string[]): FetchLike {
-    return async (url: string) => {
-      urls.push(url)
-      return new Response(JSON.stringify(pages.shift() ?? {}), { status: 200 })
-    }
-  }
-
-  it('follows nextPageToken until the catalog is exhausted and carries the key on every page', async () => {
+// The default catalog probe: OpenRouter serves one unpaginated `{data:[{id}]}`
+// array (the Gemini ListModels endpoint this replaced paged at ~50 entries,
+// which is how a single-page read once hid later chain rungs — thermos A1,
+// issue #347). The helper takes the fetch impl, so these stay offline.
+describe('listOpenRouterModelIds', () => {
+  it('collects every id from the data array, dropping malformed entries', async () => {
     const urls: string[] = []
-    const doFetch = pagedFetch(
-      [
-        {
-          models: [{ name: 'models/gemini-a' }, { name: 'models/gemini-b' }, { name: '' }],
-          nextPageToken: 'page-2',
-        },
-        { models: [{ name: 'models/gemini-c' }] },
-      ],
-      urls
-    )
-    const names = await listAllModelNames(doFetch, 'k-or-ey')
-    // Blank names are dropped; both pages collected in order.
-    expect(names).toEqual(['models/gemini-a', 'models/gemini-b', 'models/gemini-c'])
-    expect(urls).toEqual([
-      'https://generativelanguage.googleapis.com/v1beta/models?key=k-or-ey',
-      'https://generativelanguage.googleapis.com/v1beta/models?key=k-or-ey&pageToken=page-2',
-    ])
+    const doFetch: FetchLike = async (url: string) => {
+      urls.push(url)
+      return new Response(
+        JSON.stringify({
+          data: [
+            { id: 'google/gemini-a' },
+            { id: 'google/gemini-b' },
+            { id: '' },
+            { name: 'no-id-here' },
+          ],
+        }),
+        { status: 200 }
+      )
+    }
+    const ids = await listOpenRouterModelIds(doFetch, 'https://openrouter.test/api/v1')
+    expect(ids).toEqual(['google/gemini-a', 'google/gemini-b'])
+    expect(urls).toEqual(['https://openrouter.test/api/v1/models'])
   })
 
-  it('a non-ok page throws the raw ListModels status (the transport-FAIL path)', async () => {
+  it('a non-ok response throws the raw catalog status (the transport-FAIL path)', async () => {
     const doFetch: FetchLike = async () => new Response('{}', { status: 403 })
-    await expect(listAllModelNames(doFetch, 'k')).rejects.toThrow('ListModels HTTP 403')
+    await expect(listOpenRouterModelIds(doFetch, 'https://openrouter.test/api/v1')).rejects.toThrow(
+      'OpenRouter models HTTP 403'
+    )
   })
 })

@@ -8,16 +8,11 @@ import { fileURLToPath } from 'node:url'
 import { describe, expect, it, vi } from 'vite-plus/test'
 import { Effect } from 'effect'
 
-import {
-  createOcr,
-  getPrompt,
-  OCR_PROMPT_HASH,
-  OCR_PROMPT_ID,
-  type GeminiClient,
-} from '../../src/ocr/gemini.js'
-import type { GenerationConfig } from '../../src/ocr/generation.js'
+import { createOcr, getPrompt, OCR_PROMPT_HASH, OCR_PROMPT_ID } from '../../src/ocr/vision.js'
 import type { RawOcrItem } from '../../src/ocr/parse.js'
+import { OpenRouterError } from '../../src/util/openrouter.js'
 import { createModelChain } from '../../src/util/model-chain.js'
+import { fakeChatClient } from '../helpers.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
@@ -86,28 +81,17 @@ describe('getPrompt', () => {
   })
 })
 
-function stubClient(
-  responseText: string,
-  onError?: (calls: number) => Error | null
-): {
-  client: GeminiClient
-  calls: () => number
-  lastArgs: () => { model: string; parts: unknown[] } | undefined
-} {
-  let calls = 0
-  let last: { model: string; parts: unknown[] } | undefined
-  const client: GeminiClient = {
-    models: {
-      generateContent: async (args) => {
-        calls++
-        last = { model: args.model, parts: args.contents[0]!.parts }
-        const error = onError?.(calls)
-        if (error) throw error
-        return { text: responseText }
-      },
-    },
+function stubClient(responseText: string, onError?: (calls: number) => Error | null) {
+  const fake = fakeChatClient((_request, call) => {
+    const error = onError?.(call)
+    if (error) throw error
+    return responseText
+  })
+  return {
+    client: fake,
+    calls: () => fake.calls.length,
+    lastArgs: () => fake.calls[fake.calls.length - 1],
   }
-  return { client, calls: () => calls, lastArgs: () => last }
 }
 
 describe('createOcr', () => {
@@ -121,19 +105,52 @@ describe('createOcr', () => {
 
     expect(calls()).toBe(1)
     expect(lastArgs()!.model).toBe('gemini-3.5-flash')
-    const parts = lastArgs()!.parts as { text?: string; inlineData?: { data: string } }[]
-    expect(parts[0]!.text).toContain('Superindo supermarket brochure image')
-    expect(parts[1]!.inlineData!.data).toBe(Buffer.from(imageBytes).toString('base64'))
+    expect(lastArgs()!.text).toContain('Superindo supermarket brochure image')
+    expect(lastArgs()!.image!.base64).toBe(Buffer.from(imageBytes).toString('base64'))
+    expect(lastArgs()!.image!.mimeType).toBe('image/jpeg')
     expect(items).toEqual(sampleItems)
   })
 
-  it('declares the caller-provided mimeType in inlineData (PNG pages are not jpeg)', async () => {
+  it('declares the caller-provided mimeType (PNG pages are not jpeg)', async () => {
     const { client, lastArgs } = stubClient('[]')
     const ocr = createOcr({ model: 'gemini-3.5-flash', storeSlug: 'superindo', client })
     const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
     await Effect.runPromise(ocr.ocrImage(pngBytes, 'image/png'))
-    const parts = lastArgs()!.parts as { inlineData?: { mimeType: string } }[]
-    expect(parts[1]!.inlineData!.mimeType).toBe('image/png')
+    expect(lastArgs()!.image!.mimeType).toBe('image/png')
+  })
+
+  it('reports provider usage for every billable page (owner usage accounting)', async () => {
+    const usages: number[] = []
+    const fake = fakeChatClient(() => ({
+      text: '[]',
+      usage: { promptTokens: 1500, completionTokens: 40, cost: 0.0012 },
+    }))
+    const ocr = createOcr({
+      model: 'm',
+      storeSlug: 'superindo',
+      client: fake,
+      onUsage: (usage) => usages.push(usage.cost ?? -1),
+    })
+    await Effect.runPromise(ocr.ocrImage(new Uint8Array(4)))
+    expect(usages).toEqual([0.0012])
+  })
+
+  it('meters an empty reply — the call was paid for either way', async () => {
+    const usages: number[] = []
+    const fake = fakeChatClient(() => ({
+      text: '',
+      usage: { promptTokens: 900, completionTokens: 12, cost: 0.0009 },
+    }))
+    const ocr = createOcr({
+      model: 'm',
+      storeSlug: 'superindo',
+      client: fake,
+      onUsage: (usage) => usages.push(usage.promptTokens),
+    })
+    await expect(Effect.runPromise(ocr.ocrImage(new Uint8Array(4)))).rejects.toThrow(
+      'empty response'
+    )
+    expect(usages).toEqual([900])
   })
 
   it('retries transient errors with the quota-aware policy', async () => {
@@ -187,32 +204,26 @@ describe('createOcr', () => {
     )
   })
 
-  it('constructs without an API key and only requires it on the first OCR call', async () => {
-    const previous = process.env.GEMINI_API_KEY
-    delete process.env.GEMINI_API_KEY
+  it('constructs without a key and only requires it on the first OCR call', async () => {
+    const previous = process.env.OPEN_ROUTER_KEY
+    delete process.env.OPEN_ROUTER_KEY
     try {
       // No failure yet — a run with zero new images never makes an OCR call.
       const ocr = createOcr({ model: 'm', storeSlug: 'superindo' })
       await expect(Effect.runPromise(ocr.ocrImage(new Uint8Array(4)))).rejects.toThrow(
-        'GEMINI_API_KEY not set'
+        'OPEN_ROUTER_KEY not set'
       )
     } finally {
-      if (previous !== undefined) process.env.GEMINI_API_KEY = previous
+      if (previous !== undefined) process.env.OPEN_ROUTER_KEY = previous
     }
   })
 
   it('logs retry waits when a logger is provided', async () => {
     const log = vi.fn()
-    let attempt = 0
-    const client: GeminiClient = {
-      models: {
-        generateContent: async () => {
-          attempt++
-          if (attempt === 1) throw new Error('429 RESOURCE_EXHAUSTED: retry in 30s')
-          return { text: '[]' }
-        },
-      },
-    }
+    const client = fakeChatClient((_request, attempt) => {
+      if (attempt === 1) throw new Error('429 RESOURCE_EXHAUSTED: retry in 30s')
+      return '[]'
+    })
     const ocr = createOcr({
       model: 'm',
       storeSlug: 'superindo',
@@ -237,26 +248,21 @@ describe('createOcr — model chain', () => {
     )
 
   function recordingClient(
-    respond: (call: { model: string }) => { text: string } | Error
-  ): GeminiClient & { calls: { model: string }[] } {
-    const state = { calls: [] as { model: string }[], n: 0 }
-    const client = {
-      models: {
-        generateContent: async (args: { model: string }) => {
-          state.n++
-          const record = { model: args.model }
-          state.calls.push(record)
-          const result = respond(record)
-          if (result instanceof Error) throw result
-          return result
-        },
-      },
-    }
-    return Object.assign(client, state)
+    respond: (call: { model: string }) => { text: string } | Error | OpenRouterError
+  ): {
+    client: ReturnType<typeof fakeChatClient>
+    calls: { model: string }[]
+  } {
+    const fake = fakeChatClient((request) => {
+      const result = respond({ model: request.model })
+      if (result instanceof Error) throw result
+      return result.text
+    })
+    return { client: fake, calls: fake.calls }
   }
 
   it('advances the chain on a daily-quota 429 and retries the page on the next rung', async () => {
-    const client = recordingClient(({ model }) =>
+    const { client, calls } = recordingClient(({ model }) =>
       model === 'gemini-a' ? DAILY_429() : { text: JSON.stringify(sampleItems) }
     )
     const ocr = createOcr({
@@ -267,13 +273,13 @@ describe('createOcr — model chain', () => {
     })
     const items = await Effect.runPromise(ocr.ocrImage(new Uint8Array(4)))
     expect(items).toEqual(sampleItems)
-    expect(client.calls.map((call) => call.model)).toEqual(['gemini-a', 'gemini-b'])
+    expect(calls.map((call) => call.model)).toEqual(['gemini-a', 'gemini-b'])
   })
 
   it('skips a model-fatal 404 rung at the cost of one call', async () => {
     const MODEL_GONE_404 =
       '{"error":{"code":404,"message":"This model models/gemini-2.5-flash is no longer available to new users. Please update your code to use models/gemini-3.8-flash …","status":"NOT_FOUND"}}'
-    const client = recordingClient(({ model }) =>
+    const { client, calls } = recordingClient(({ model }) =>
       model === 'gemini-a' ? new Error(MODEL_GONE_404) : { text: JSON.stringify(sampleItems) }
     )
     const ocr = createOcr({
@@ -284,11 +290,39 @@ describe('createOcr — model chain', () => {
     })
     const items = await Effect.runPromise(ocr.ocrImage(new Uint8Array(4)))
     expect(items).toEqual(sampleItems)
-    expect(client.calls.map((call) => call.model)).toEqual(['gemini-a', 'gemini-b'])
+    expect(calls.map((call) => call.model)).toEqual(['gemini-a', 'gemini-b'])
+  })
+
+  it('advances the chain on a bare status-404 without the provider phrase', async () => {
+    // OpenRouter answers an unroutable id with `404 No endpoints found for …`,
+    // but the classifier must not depend on that wording: a provider that
+    // relays a plain 404 body must still skip the dead rung instead of
+    // retrying it for every page of the night.
+    const { client, calls } = recordingClient(({ model }) =>
+      model === 'google/gemini-a'
+        ? new OpenRouterError({
+            message: 'OpenRouter chat failed (HTTP 404: )',
+            status: 404,
+            retryable: false,
+          })
+        : { text: JSON.stringify(sampleItems) }
+    )
+    const ocr = createOcr({
+      model: createModelChain(['google/gemini-a', 'google/gemini-b']),
+      storeSlug: 'superindo',
+      client,
+      sleep: async () => {},
+    })
+    const items = await Effect.runPromise(ocr.ocrImage(new Uint8Array(4)))
+    expect(items).toEqual(sampleItems)
+    // One call on the dead rung (the ladder fails fast), then the next rung.
+    expect(calls.map((call) => call.model)).toEqual(['google/gemini-a', 'google/gemini-b'])
   })
 
   it('never advances on a per-minute 429 — the error propagates, the next rung is untouched', async () => {
-    const client = recordingClient(() => new Error('429 RESOURCE_EXHAUSTED: retry in 30s'))
+    const { client, calls } = recordingClient(
+      () => new Error('429 RESOURCE_EXHAUSTED: retry in 30s')
+    )
     const ocr = createOcr({
       model: createModelChain(['gemini-a', 'gemini-b']),
       storeSlug: 'superindo',
@@ -298,11 +332,11 @@ describe('createOcr — model chain', () => {
     })
     await expect(Effect.runPromise(ocr.ocrImage(new Uint8Array(4)))).rejects.toThrow(/retry in 30s/)
     // 1 initial + 2 ladder retries, all on rung 0 — rung 1 never called.
-    expect(client.calls.map((call) => call.model)).toEqual(['gemini-a', 'gemini-a', 'gemini-a'])
+    expect(calls.map((call) => call.model)).toEqual(['gemini-a', 'gemini-a', 'gemini-a'])
   })
 
   it('maps a whole-dead chain to ChainExhaustedError and short-circuits later calls with zero network', async () => {
-    const client = recordingClient(() => DAILY_429())
+    const { client, calls } = recordingClient(() => DAILY_429())
     const chain = createModelChain(['gemini-a', 'gemini-b'], 'ocr')
     const ocr = createOcr({
       model: chain,
@@ -315,13 +349,13 @@ describe('createOcr — model chain', () => {
     await expect(Effect.runPromise(ocr.ocrImage(new Uint8Array(4)))).rejects.toThrow(
       /all 2 chain rungs exhausted — gemini-a \(daily-quota 429\); gemini-b \(daily-quota 429\)/
     )
-    expect(client.calls.map((call) => call.model)).toEqual(['gemini-a', 'gemini-b'])
+    expect(calls.map((call) => call.model)).toEqual(['gemini-a', 'gemini-b'])
 
     // The next page (and every later store) short-circuits: zero calls.
     await expect(Effect.runPromise(ocr.ocrImage(new Uint8Array(4)))).rejects.toThrow(
       /all 2 chain rungs exhausted/
     )
-    expect(client.calls).toHaveLength(2)
+    expect(calls).toHaveLength(2)
   })
 })
 
@@ -330,42 +364,32 @@ describe('createOcr — model chain', () => {
 // makes a dropped temperature or seed mutation fail.
 describe('createOcr — deterministic generation config (issue #373 review item 1)', () => {
   it('sends temperature 0 and the fixed seed with every OCR call', async () => {
-    const configs: (GenerationConfig | undefined)[] = []
-    const client: GeminiClient = {
-      models: {
-        generateContent: async (args) => {
-          configs.push(args.config)
-          return { text: '[]' }
-        },
-      },
-    }
-    const ocr = createOcr({ model: 'gemini-3.8-flash', storeSlug: 'superindo', client })
+    const fake = fakeChatClient(() => '[]')
+    const ocr = createOcr({
+      model: 'google/gemini-3.8-flash',
+      storeSlug: 'superindo',
+      client: fake,
+    })
     await Effect.runPromise(ocr.ocrImage(new Uint8Array(4)))
-    expect(configs).toEqual([{ temperature: 0, seed: 42 }])
+    expect(fake.calls.map(({ temperature, seed }) => ({ temperature, seed }))).toEqual([
+      { temperature: 0, seed: 42 },
+    ])
   })
 
   it('sends the config on every retry and every rung, not just the first call', async () => {
-    const configs: (GenerationConfig | undefined)[] = []
-    let calls = 0
-    const client: GeminiClient = {
-      models: {
-        generateContent: async (args) => {
-          calls++
-          configs.push(args.config)
-          if (calls === 1) throw new Error('500 backend error')
-          return { text: '[]' }
-        },
-      },
-    }
+    const fake = fakeChatClient((_request, call) => {
+      if (call === 1) throw new Error('500 backend error')
+      return '[]'
+    })
     const ocr = createOcr({
-      model: createModelChain(['gemini-a', 'gemini-b']),
+      model: createModelChain(['google/gemini-a', 'google/gemini-b']),
       storeSlug: 'superindo',
-      client,
+      client: fake,
       sleep: async () => {},
     })
     await Effect.runPromise(ocr.ocrImage(new Uint8Array(4)))
-    expect(configs).toHaveLength(2)
-    expect(configs).toEqual([
+    expect(fake.calls).toHaveLength(2)
+    expect(fake.calls.map(({ temperature, seed }) => ({ temperature, seed }))).toEqual([
       { temperature: 0, seed: 42 },
       { temperature: 0, seed: 42 },
     ])

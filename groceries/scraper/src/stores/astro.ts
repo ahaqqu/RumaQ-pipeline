@@ -1,6 +1,6 @@
 // Astro (astronauts.id) — quick-commerce catalog store, the first plugin for
 // the catalog capability (docs/plan/haqita-integration.md §6): structured
-// items straight off the category page, no brochure images and no Gemini OCR.
+// items straight off the category page, no brochure images and no vision OCR.
 //
 // How the listing works (probed 2026-10-28): each category page
 // server-renders page 0 (30 items) and embeds the inventory API response as

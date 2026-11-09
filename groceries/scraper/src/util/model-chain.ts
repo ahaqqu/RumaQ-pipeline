@@ -1,4 +1,4 @@
-// Gemini model fallback chain (issue #347) — one home for chain parsing,
+// Vision model fallback chain (issue #347) — one home for chain parsing,
 // per-run rung state, and the fallback loop. The chain lives OUTSIDE
 // `withQuotaPolicy`: each rung gets its full transient ladder, and only an
 // error that escaped the ladder reaches the advance classification

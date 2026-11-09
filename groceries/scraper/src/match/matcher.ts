@@ -24,8 +24,8 @@ import { Effect } from 'effect'
 
 import { makeProductKey } from '../publish/payload.js'
 import type { ValidatedProduct } from '../ocr/parse.js'
-import type { GeminiClient } from '../ocr/gemini.js'
 import type { ModelChainState } from '../util/model-chain.js'
+import { type ChatClient, type OpenRouterUsage } from '../util/openrouter.js'
 import type { QuotaExhausted } from '../util/retry.js'
 import {
   emptyVerifierMetrics,
@@ -263,7 +263,13 @@ export interface MatchDeps {
   indexLookup?: IndexLookup
   apiKey?: string
   embedClient?: EmbeddingClient
-  verifyClient?: GeminiClient
+  verifyClient?: ChatClient
+  /**
+   * Usage accounting (owner decision 2026-11-08): every billable verifier and
+   * embedding reply is reported to the run's per-stage accumulator. The
+   * matcher never aggregates itself — it does not own status.json.
+   */
+  onUsage?: (stage: 'verifier' | 'embedding', usage: OpenRouterUsage) => void
   sleep?: (ms: number) => Promise<void>
   /** Injectable clock for the verifier's wall-clock budget (issue #418). */
   now?: () => number
@@ -450,6 +456,7 @@ export function runMatch(
         client: deps.embedClient,
         sleep: deps.sleep,
         log,
+        onUsage: (usage) => deps.onUsage?.('embedding', usage),
       })
     }
 
@@ -617,6 +624,7 @@ export function runMatch(
         client: deps.verifyClient,
         sleep: deps.sleep,
         log,
+        onUsage: (usage) => deps.onUsage?.('verifier', usage),
       }).pipe(
         // No API key / client bootstrap failure: every pair stays matched
         // unverified and flagged, like haqita's no-key path.

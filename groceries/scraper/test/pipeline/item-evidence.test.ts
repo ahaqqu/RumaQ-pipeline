@@ -28,7 +28,6 @@ import {
   unsettledEvidenceWarning,
   type PipelineStatus,
 } from '../../src/pipeline.js'
-import type { GeminiClient } from '../../src/ocr/gemini.js'
 import type { CardCapture } from '../../src/fetch/browser.js'
 import { itemEvidenceFilename } from '../../src/publish/brochures.js'
 import {
@@ -39,7 +38,7 @@ import {
 import type { CatalogItem, ItemEvidence } from '../../src/stores/types.js'
 import { loadConfig, storeBySlug } from '../../src/config.js'
 import { StageClock } from '../../src/util/timing.js'
-import { fakeBrowserLauncher, exitError, fullFetchContext } from '../helpers.js'
+import { fakeBrowserLauncher, exitError, fakeChatClient, fullFetchContext } from '../helpers.js'
 import {
   canonicalIndexFixture,
   noSleep,
@@ -68,13 +67,9 @@ const CARD_CROPS: CardCapture[] = [
   { key: OATSIDE_HREF, skipped: 'oversize' },
 ]
 
-const noOcr: GeminiClient = {
-  models: {
-    generateContent: async () => {
-      throw new Error('OCR must not run for catalog stores')
-    },
-  },
-}
+const noOcr = fakeChatClient(() => {
+  throw new Error('OCR must not run for catalog stores')
+})
 
 function fixtures() {
   return Promise.all([

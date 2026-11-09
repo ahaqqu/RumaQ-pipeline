@@ -17,7 +17,7 @@ const REGION_FILTER = 'jabodetabek-palembang'
 const KORAN_FILTER = 'promo-koran'
 
 // Scraped hrefs are external input: a modified gallery must not aim the VPS
-// job (and Gemini OCR) at arbitrary hosts, so only superindo.co.id or a
+// job (and vision OCR) at arbitrary hosts, so only superindo.co.id or a
 // subdomain of it is fetched.
 const IMAGE_HOST_SUFFIX = 'superindo.co.id'
 

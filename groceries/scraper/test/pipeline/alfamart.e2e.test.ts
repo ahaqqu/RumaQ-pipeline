@@ -16,8 +16,7 @@ import { Effect } from 'effect'
 import type { IngestPayloadV2 } from '@rumaq/contract'
 
 import { runPipeline } from '../../src/pipeline.js'
-import type { GeminiClient } from '../../src/ocr/gemini.js'
-import { fakeBrowserLauncher, exitError } from '../helpers.js'
+import { fakeBrowserLauncher, exitError, fakeChatClient } from '../helpers.js'
 import {
   canonicalIndexFixture,
   makeReportCapture,
@@ -57,13 +56,9 @@ describe('alfamart catalog E2E (issue #322)', () => {
         '<html><body><div class="swiper-slide"><img src="https://mno.yogyagroup.com/production/digital-catalogue/1/p1.jpg" class="temp"></div></body></html>',
     })
     // The OCR client must never fire for a catalog-only run.
-    const noOcr: GeminiClient = {
-      models: {
-        generateContent: async () => {
-          throw new Error('OCR must not run for catalog stores')
-        },
-      },
-    }
+    const noOcr = fakeChatClient(() => {
+      throw new Error('OCR must not run for catalog stores')
+    })
     const posted: IngestPayloadV2[] = []
     const publishFetch = async (url: string, init?: RequestInit) => {
       if (url.endsWith('/api/internal/canonical-index')) {
@@ -177,13 +172,9 @@ describe('alfamart catalog E2E (issue #322)', () => {
         fetch: async () => new Response('<html><body></body></html>', { status: 200 }),
         renderPdf: silentIndomaretRender,
         // The OCR client must never fire for a catalog-only run.
-        ocrClient: {
-          models: {
-            generateContent: async () => {
-              throw new Error('OCR must not run for catalog stores')
-            },
-          },
-        },
+        ocrClient: fakeChatClient(() => {
+          throw new Error('OCR must not run for catalog stores')
+        }),
         publishFetch,
         ingestUrl: 'https://api.example.com/api/internal/ingest/prices',
         ingestSecret: 's3cret',
@@ -233,13 +224,9 @@ describe('alfamart catalog E2E (issue #322)', () => {
         dryRun: false,
         fetch: async () => new Response('<html><body></body></html>', { status: 200 }),
         renderPdf: silentIndomaretRender,
-        ocrClient: {
-          models: {
-            generateContent: async () => {
-              throw new Error('OCR must not run for catalog stores')
-            },
-          },
-        },
+        ocrClient: fakeChatClient(() => {
+          throw new Error('OCR must not run for catalog stores')
+        }),
         publishFetch,
         ingestUrl: 'https://api.example.com/api/internal/ingest/prices',
         ingestSecret: 's3cret',

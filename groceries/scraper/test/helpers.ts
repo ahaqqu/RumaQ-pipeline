@@ -2,6 +2,18 @@
 
 import { Cause, Effect, Exit } from 'effect'
 
+import {
+  OpenRouterError,
+  type ChatClient,
+  type ChatRequest,
+  type ChatResult,
+  type EmbeddingsClient,
+  type EmbedRequest,
+  type EmbedResult,
+  type OpenRouterUsage,
+} from '../src/util/openrouter.js'
+import { errorStatus } from '../src/util/retry.js'
+
 import type {
   BrowserLauncher,
   BrowserPage,
@@ -9,6 +21,109 @@ import type {
   CardCaptureOptions,
 } from '../src/fetch/browser.js'
 import type { FetchContext } from '../src/stores/types.js'
+
+/** Zero usage for fakes that do not care about accounting. */
+export const TEST_USAGE: OpenRouterUsage = { promptTokens: 0, completionTokens: 0, cost: null }
+
+/** A fake reply: plain text, a partial result, or an error to fail with. */
+export type FakeChatReply =
+  | string
+  | { text: string; usage?: OpenRouterUsage }
+  | Error
+  | OpenRouterError
+
+/** A fake embedding reply: one vector per input, or an error to fail with. */
+export type FakeEmbedReply = number[][] | { vectors: number[][]; usage?: OpenRouterUsage } | Error
+
+/**
+ * A structural `ChatClient` double: `respond` receives what the stage actually
+ * sent (so request-shape tests can assert on the prompt, the image data URL
+ * and the generation config) and may throw or return an `Error` to fail the
+ * call. `calls` keeps every request in order.
+ */
+export function fakeChatClient(
+  respond: (request: ChatRequest, call: number) => FakeChatReply | Promise<FakeChatReply>
+): ChatClient & { calls: ChatRequest[] } {
+  const calls: ChatRequest[] = []
+  return {
+    calls,
+    chat(request: ChatRequest): Effect.Effect<ChatResult, OpenRouterError> {
+      return Effect.suspend(() => {
+        calls.push(request)
+        return Effect.tryPromise({
+          try: async () => {
+            const outcome = await respond(request, calls.length)
+            if (outcome instanceof Error) throw outcome
+            const result = typeof outcome === 'string' ? { text: outcome } : outcome
+            return {
+              text: result.text,
+              model: request.model,
+              finishReason: 'stop',
+              usage: result.usage ?? TEST_USAGE,
+            }
+          },
+          catch: (cause: unknown) => toOpenRouterError(cause),
+        })
+      })
+    },
+  }
+}
+
+/**
+ * A structural `EmbeddingsClient` double: `respond` receives the batch (so
+ * batching tests can assert the 100-text chunking) and may throw or return an
+ * `Error` to fail the call.
+ */
+export function fakeEmbeddingClient(
+  respond: (request: EmbedRequest, call: number) => FakeEmbedReply | Promise<FakeEmbedReply>
+): EmbeddingsClient & { calls: EmbedRequest[] } {
+  const calls: EmbedRequest[] = []
+  return {
+    calls,
+    embed(request: EmbedRequest): Effect.Effect<EmbedResult, OpenRouterError> {
+      return Effect.suspend(() => {
+        calls.push(request)
+        return Effect.tryPromise({
+          try: async () => {
+            const outcome = await respond(request, calls.length)
+            if (outcome instanceof Error) throw outcome
+            const result = Array.isArray(outcome) ? { vectors: outcome } : outcome
+            return {
+              vectors: result.vectors,
+              model: request.model,
+              usage: result.usage ?? TEST_USAGE,
+            }
+          },
+          catch: (cause: unknown) => toOpenRouterError(cause),
+        })
+      })
+    },
+  }
+}
+
+/**
+ * Wrap a thrown/returned test error as the typed client failure. The retry
+ * verdict mirrors the real client's sealed set (429/408/425/5xx + transport/
+ * timeout), so a test that throws `new Error('503 UNAVAILABLE')` exercises the
+ * same ladder path production does instead of failing fast on a fabricated
+ * non-retryable error.
+ */
+function toOpenRouterError(cause: unknown): OpenRouterError {
+  if (cause instanceof OpenRouterError) return cause
+  const status = errorStatus(cause)
+  const message = cause instanceof Error ? cause.message : String(cause)
+  const retryable =
+    status !== undefined
+      ? status === 429 || status === 408 || status === 425 || status >= 500
+      : /\b(?:429|408|425|50[0-9])\b|timeout|timed out|abort|ECONN|socket hang up|fetch failed|network error/i.test(
+          message
+        )
+  return new OpenRouterError({
+    message,
+    ...(status === undefined ? {} : { status }),
+    retryable,
+  })
+}
 
 /** Extract the failed error value from a runPromiseExit result (null on success). */
 export function exitError<E>(exit: Exit.Exit<unknown, E>): E | null {

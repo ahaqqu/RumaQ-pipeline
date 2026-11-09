@@ -7,23 +7,17 @@ import { describe, expect, it } from 'vite-plus/test'
 import { Effect } from 'effect'
 
 import { allGates, type MatchGateConfig } from '../../src/match/gates.js'
-import {
-  cosineSimilarity,
-  emptyCache,
-  EmbeddingError,
-  type EmbeddingClient,
-} from '../../src/match/embedding.js'
+import { cosineSimilarity, emptyCache, EmbeddingError } from '../../src/match/embedding.js'
 import {
   emptyCatalog,
   runMatch,
   type MatchDeps,
   type MatchInputItem,
 } from '../../src/match/matcher.js'
-import type { GeminiClient } from '../../src/ocr/gemini.js'
 import type { ValidatedProduct } from '../../src/ocr/parse.js'
 import { createModelChain } from '../../src/util/model-chain.js'
 import { QuotaExhausted } from '../../src/util/retry.js'
-import { exitError } from '../helpers.js'
+import { exitError, fakeChatClient, fakeEmbeddingClient } from '../helpers.js'
 
 function product(over: Partial<ValidatedProduct> = {}): ValidatedProduct {
   return {
@@ -52,28 +46,19 @@ const CFG: MatchGateConfig = {
 const now = '2026-10-25T23:00:00Z'
 
 /** Deterministic 2-D embedding client: name → vector by lookup table. */
-function embedClient(vectors: Record<string, number[]>): EmbeddingClient {
-  return {
-    models: {
-      embedContent: async ({ contents }: { contents: string[] }) => ({
-        embeddings: contents.map((text) => ({ values: vectors[text] ?? [1, 0] })),
-      }),
-    },
-  }
+function embedClient(vectors: Record<string, number[]>) {
+  return fakeEmbeddingClient((request) => request.input.map((text) => vectors[text] ?? [1, 0]))
 }
 
-function verifyClient(replies: string[]): GeminiClient & { calls: number } {
-  const client = {
-    calls: 0,
-    models: {
-      generateContent: async () => {
-        const reply = replies[Math.min(client.calls, replies.length - 1)]
-        client.calls++
-        return { text: reply }
-      },
+/** A verifier double answering from a script; `calls` rides the fake's calls. */
+function verifyClient(replies: string[]) {
+  const client = fakeChatClient((_request, call) => replies[Math.min(call - 1, replies.length - 1)])
+  return {
+    chat: client.chat,
+    get calls() {
+      return client.calls.length
     },
   }
-  return client
 }
 
 function deps(over: Partial<MatchDeps> = {}): MatchDeps {
@@ -157,13 +142,9 @@ describe('runMatch — embedding tier', () => {
       'Indomie Goreng': [1, 0],
       'Indomie Goreng Spesial': [1, 0],
     }
-    const embedFails: EmbeddingClient = {
-      models: {
-        embedContent: async () => {
-          throw new Error('no network')
-        },
-      },
-    }
+    const embedFails = fakeEmbeddingClient(() => {
+      throw new Error('no network')
+    })
     // Seed a catalog with a working embedding client first, then fail on the
     // next sweep: the seeded catalog must stay byte-identical (the caller
     // persists nothing until the sweep succeeds, and no outcome is produced).
@@ -193,15 +174,11 @@ describe('runMatch — embedding tier', () => {
   })
 
   it('fails the run on exhausted embedding quota with QuotaExhausted', async () => {
-    const embedQuota: EmbeddingClient = {
-      models: {
-        embedContent: async () => {
-          throw new Error(
-            '429 RESOURCE_EXHAUSTED: You exceeded your current quota, please check your plan and billing details.'
-          )
-        },
-      },
-    }
+    const embedQuota = fakeEmbeddingClient(() => {
+      throw new Error(
+        '429 RESOURCE_EXHAUSTED: You exceeded your current quota, please check your plan and billing details.'
+      )
+    })
     const fresh: MatchInputItem = { storeSlug: 'lotte-mart', product: product() }
     const exit = await Effect.runPromiseExit(
       runMatch(
@@ -219,14 +196,10 @@ describe('runMatch — embedding tier', () => {
 
   it('treats a persistent 429 as quota exhaustion after the bounded retry', async () => {
     let calls = 0
-    const embedThrottled: EmbeddingClient = {
-      models: {
-        embedContent: async () => {
-          calls++
-          throw new Error('429 RESOURCE_EXHAUSTED: retry in 30s')
-        },
-      },
-    }
+    const embedThrottled = fakeEmbeddingClient(() => {
+      calls++
+      throw new Error('429 RESOURCE_EXHAUSTED: retry in 30s')
+    })
     const fresh: MatchInputItem = { storeSlug: 'lotte-mart', product: product() }
     const exit = await Effect.runPromiseExit(
       runMatch(
@@ -340,12 +313,11 @@ describe('runMatch — AI verifier (gate 6)', () => {
 
   it('quota exhaustion stops the sweep and keeps pairs matched', async () => {
     const seeded = await seedCatalog()
-    const verifier = verifyClient([])
-    verifier.models.generateContent = async () => {
+    const verifier = fakeChatClient(() => {
       throw new Error(
         '429 RESOURCE_EXHAUSTED: Quota exceeded for quota metric GenerateRequests per day'
       )
-    }
+    })
     const items: MatchInputItem[] = [
       { storeSlug: 'lotte-mart', product: product({ name: 'Indomie Goreng Kuah' }) },
       { storeSlug: 'lotte-mart', product: product({ name: 'Indomie Goreng Sedap' }) },
@@ -363,13 +335,13 @@ describe('runMatch — AI verifier (gate 6)', () => {
     const seeded = await seedCatalog()
     // A saturated model: every verifier attempt 503s. With the breaker at 2
     // consecutive failed pairs, pairs 3+ are skipped without calls.
-    const verifier: GeminiClient & { calls: number } = {
-      calls: 0,
-      models: {
-        generateContent: async () => {
-          verifier.calls++
-          throw new Error('503 UNAVAILABLE')
-        },
+    const fails = fakeChatClient(() => {
+      throw new Error('503 UNAVAILABLE')
+    })
+    const verifier = {
+      chat: fails.chat,
+      get calls() {
+        return fails.calls.length
       },
     }
     const items: MatchInputItem[] = [

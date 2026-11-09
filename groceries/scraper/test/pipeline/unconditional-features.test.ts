@@ -22,7 +22,7 @@ import { Effect } from 'effect'
 import type { CanonicalIndex } from '@rumaq/contract'
 
 import { runPipeline } from '../../src/pipeline.js'
-import type { GeminiClient } from '../../src/ocr/gemini.js'
+import { fakeChatClient } from '../helpers.js'
 import type { DecisionClient } from '../../src/categorize/decision.js'
 import {
   canonicalIndexFixture,
@@ -164,9 +164,7 @@ async function runOnce(options: RunOptions = {}) {
   const decision = decisionStub()
   const capture = makeReportCapture({ canonicalIndex: options.canonicalIndex })
   const logs: string[] = []
-  const ocrClient: GeminiClient = {
-    models: { generateContent: async () => ({ text: JSON.stringify(OCR_ITEMS) }) },
-  }
+  const ocrClient = fakeChatClient(() => JSON.stringify(OCR_ITEMS))
   const restore = withEnv({
     RUMAQ_CATEGORY: undefined,
     RUMAQ_ALIAS_MATCHING: undefined,

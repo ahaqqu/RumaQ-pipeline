@@ -15,9 +15,8 @@ import { describe, expect, it } from 'vite-plus/test'
 import { Effect } from 'effect'
 
 import { runPipeline, type PipelineOptions, type PipelineStatus } from '../src/pipeline.js'
-import { exitError, fakeBrowserLauncher } from './helpers.js'
-import { OCR_PROMPT_HASH, OCR_PROMPT_ID, type GeminiClient } from '../src/ocr/gemini.js'
-import type { EmbeddingClient } from '../src/match/embedding.js'
+import { exitError, fakeBrowserLauncher, fakeChatClient, fakeEmbeddingClient } from './helpers.js'
+import { OCR_PROMPT_HASH, OCR_PROMPT_ID } from '../src/ocr/vision.js'
 import { md5Hash } from '../src/fetch/state.js'
 import { BROCHURE_UPLOAD_MAX_BYTES } from '../src/util/pdf.js'
 import { runReportSchema, type IngestPayloadV2, type RunReport } from '@rumaq/contract'
@@ -137,12 +136,7 @@ function scopedOptions(
  * runPipeline call). Returns the restore function — call it in `finally`.
  */
 function scrubChainEnv(): () => void {
-  const names = [
-    'GEMINI_MODEL',
-    'GEMINI_MODEL_CHAIN',
-    'GEMINI_VERIFIER_MODEL',
-    'GEMINI_VERIFIER_MODEL_CHAIN',
-  ]
+  const names = ['OCR_MODEL', 'OCR_MODEL_CHAIN', 'OCR_VERIFIER_MODEL', 'OCR_VERIFIER_MODEL_CHAIN']
   const previous = names.map((name) => process.env[name])
   for (const name of names) delete process.env[name]
   return () => {
@@ -168,9 +162,7 @@ async function setupChallengedLotte() {
   const challengedLotte = fakeBrowserLauncher(
     '<html><script src="/_Incapsula_Resource?SWHDLEDF"></script></html>'
   )
-  const ocrClient: GeminiClient = {
-    models: { generateContent: async () => ({ text: JSON.stringify(ocrItems) }) },
-  }
+  const ocrClient = fakeChatClient(() => JSON.stringify(ocrItems))
   const previousProxy = process.env.LOTTE_PROXY_URL
   return {
     setProxy(value: string | undefined) {
@@ -211,16 +203,10 @@ describe('runPipeline', () => {
     const fetchMock = makeFetchMock(katalogHtml, koranHtml, jpeg)
 
     const inlineMimes: string[] = []
-    const ocrClient: GeminiClient = {
-      models: {
-        generateContent: async (args) => {
-          for (const part of args.contents[0]!.parts) {
-            if (part.inlineData) inlineMimes.push(part.inlineData.mimeType)
-          }
-          return { text: JSON.stringify(ocrItems) }
-        },
-      },
-    }
+    const ocrClient = fakeChatClient((request) => {
+      if (request.image) inlineMimes.push(request.image.mimeType)
+      return JSON.stringify(ocrItems)
+    })
 
     const status = await Effect.runPromise(
       runPipeline(
@@ -250,7 +236,7 @@ describe('runPipeline', () => {
     expect(payload.items[0]!.rawName).toBe('Gula Pasir')
     expect(payload.items[0]!.rawUnit).toBe('1 kg')
     expect(payload.items[0]!.page).toBe(1)
-    expect(payload.items[0]!.ocrModel).toBe('gemini-3.8-flash')
+    expect(payload.items[0]!.ocrModel).toBe('google/gemini-3.8-flash')
     expect(payload.items[0]!.validFrom).toBe('2026-10-22')
     // Issue #380: items carry the retailer campaign page alongside the R2
     // object URL in brochureUrl. Issue #32: this run was a DRY run, so it
@@ -353,9 +339,7 @@ describe('runPipeline', () => {
     )
     const jpeg = fakeJpegBytes()
     const fetchMock = makeFetchMock(katalogHtml, koranHtml, jpeg)
-    const ocrClient: GeminiClient = {
-      models: { generateContent: async () => ({ text: JSON.stringify(ocrItems) }) },
-    }
+    const ocrClient = fakeChatClient(() => JSON.stringify(ocrItems))
 
     // Run 1: OCR succeeds, the ingest POST always 500s → run fails, but the
     // extracted items are checkpointed in the outbox (and novelty state).
@@ -477,17 +461,13 @@ describe('runPipeline', () => {
     let ocrCalls = 0
     // Every rung dies of daily quota — the whole chain walks (one call per
     // rung; quota errors never retry), then the store isolates.
-    const ocrClient: GeminiClient = {
-      models: {
-        generateContent: async () => {
-          ocrCalls++
-          if (ocrCalls > 1) {
-            throw new Error('429 Quota exceeded for quota metric GenerateRequests per day')
-          }
-          return { text: JSON.stringify(items) }
-        },
-      },
-    }
+    const ocrClient = fakeChatClient(() => {
+      ocrCalls++
+      if (ocrCalls > 1) {
+        throw new Error('429 Quota exceeded for quota metric GenerateRequests per day')
+      }
+      return JSON.stringify(items)
+    })
 
     const now = () => new Date('2026-10-24T23:00:05Z')
     const logs: string[] = []
@@ -512,7 +492,7 @@ describe('runPipeline', () => {
       const error = exitError(failure) as Error & { exitCode?: number }
       expect(error.message).toContain('superindo')
       expect(error.message).toMatch(/all 5 chain rungs exhausted/)
-      expect(error.message).toMatch(/gemini-3\.8-flash \(daily-quota 429\)/)
+      expect(error.message).toMatch(/google\/gemini-3\.8-flash \(daily-quota 429\)/)
       expect(error.exitCode).toBe(1)
       // 1 success (image A) + 5 dead-rung detection calls for image B.
       expect(ocrCalls).toBe(6)
@@ -548,7 +528,7 @@ describe('runPipeline', () => {
       // …and the store entry carries the audit trail: only rung 0 ever
       // succeeded here; the failure path is where the other rungs died.
       const statusFile = JSON.parse(await readFile(path.join(stateDir, 'status.json'), 'utf8'))
-      expect(statusFile.stores['superindo'].modelsUsed).toEqual(['gemini-3.8-flash'])
+      expect(statusFile.stores['superindo'].modelsUsed).toEqual(['google/gemini-3.8-flash'])
     } finally {
       restoreEnv()
     }
@@ -599,15 +579,11 @@ describe('runPipeline', () => {
     // First image OCRs, every later attempt dies — the store fails mid-run
     // with its first image already checkpointed in the outbox.
     let ocrCalls = 0
-    const flakyOcr: GeminiClient = {
-      models: {
-        generateContent: async () => {
-          ocrCalls++
-          if (ocrCalls > 1) throw new Error('ocr exploded')
-          return { text: JSON.stringify(items) }
-        },
-      },
-    }
+    const flakyOcr = fakeChatClient(() => {
+      ocrCalls++
+      if (ocrCalls > 1) throw new Error('ocr exploded')
+      return JSON.stringify(items)
+    })
 
     const posted: IngestPayloadV2[] = []
     // The live pipeline also POSTs a run report through the same injectable
@@ -676,9 +652,7 @@ describe('runPipeline', () => {
 
     // Next run (same pages, healthy OCR): the stranded image replays without
     // re-OCR, the publish covers it, and only then does its file retire.
-    const healthyOcr: GeminiClient = {
-      models: { generateContent: async () => ({ text: JSON.stringify(items) }) },
-    }
+    const healthyOcr = fakeChatClient(() => JSON.stringify(items))
     await Effect.runPromise(
       runPipeline(
         scopedOptions(stateDir, ['superindo'], {
@@ -721,25 +695,21 @@ describe('runPipeline', () => {
     await writeFile(runItemsFile, '', { mode: 0o444 })
 
     let ocrCalls = 0
-    const ocrClient: GeminiClient = {
-      models: {
-        generateContent: async () => {
-          ocrCalls++
-          return {
-            text: JSON.stringify([
-              {
-                name: 'Gula Pasir',
-                brand: null,
-                unit: '1 kg',
-                price: 17000,
-                promo: null,
-                period: null,
-              },
-            ]),
-          }
-        },
-      },
-    }
+    const ocrClient = fakeChatClient(() => {
+      ocrCalls++
+      return {
+        text: JSON.stringify([
+          {
+            name: 'Gula Pasir',
+            brand: null,
+            unit: '1 kg',
+            price: 17000,
+            promo: null,
+            period: null,
+          },
+        ]),
+      }
+    })
 
     const failure = await Effect.runPromiseExit(
       runPipeline(
@@ -770,7 +740,7 @@ describe('runPipeline', () => {
     expect(runItems).toContain('Gula Pasir')
   })
 
-  it('completes a dry-run with zero new images and no GEMINI_API_KEY', async () => {
+  it('completes a dry-run with zero new images and no OPEN_ROUTER_KEY', async () => {
     const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
     const fetchMock = async (
       url: string,
@@ -781,8 +751,8 @@ describe('runPipeline', () => {
       // (scopedOptions wraps the indomaret branches around this mock.)
       return new Response('<html><body>No promos here</body></html>', { status: 200 })
     }
-    const previous = process.env.GEMINI_API_KEY
-    delete process.env.GEMINI_API_KEY
+    const previous = process.env.OPEN_ROUTER_KEY
+    delete process.env.OPEN_ROUTER_KEY
     try {
       const status = await Effect.runPromise(
         runPipeline(scopedOptions(stateDir, ['superindo'], { dryRun: true, fetch: fetchMock }))
@@ -793,7 +763,7 @@ describe('runPipeline', () => {
       expect(entry.newImages).toBe(0)
       expect(entry.itemsExtracted).toBe(0)
     } finally {
-      if (previous !== undefined) process.env.GEMINI_API_KEY = previous
+      if (previous !== undefined) process.env.OPEN_ROUTER_KEY = previous
     }
   })
 
@@ -894,22 +864,16 @@ describe('runPipeline', () => {
     )
     const jpeg = fakeJpegBytes()
     const fetchMock = makeFetchMock(katalogHtml, koranHtml, jpeg)
-    const ocrClient: GeminiClient = {
-      models: { generateContent: async () => ({ text: JSON.stringify(ocrItems) }) },
-    }
+    const ocrClient = fakeChatClient(() => JSON.stringify(ocrItems))
     let embedCalls = 0
     // The provider's hard quota response: retrying cannot help, so the run
     // must abort rather than match without embeddings.
-    const quotaExhausted: EmbeddingClient = {
-      models: {
-        embedContent: async () => {
-          embedCalls++
-          throw new Error(
-            '429 RESOURCE_EXHAUSTED: You exceeded your current quota, please check your plan and billing details.'
-          )
-        },
-      },
-    }
+    const quotaExhausted = fakeEmbeddingClient(() => {
+      embedCalls++
+      throw new Error(
+        '429 RESOURCE_EXHAUSTED: You exceeded your current quota, please check your plan and billing details.'
+      )
+    })
     const { reported, posted, publishFetch } = makeReportCapture()
     const runOnce = async (when: string) => {
       const exit = await Effect.runPromiseExit(
@@ -989,21 +953,15 @@ describe('runPipeline', () => {
       'utf8'
     )
     const fetchMock = makeFetchMock(katalogHtml, koranHtml, fakeJpegBytes())
-    const ocrClient: GeminiClient = {
-      models: { generateContent: async () => ({ text: JSON.stringify(ocrItems) }) },
-    }
+    const ocrClient = fakeChatClient(() => JSON.stringify(ocrItems))
     let embedCalls = 0
     // A network failure is not a quota: it keeps the exit-1/unavailable path
     // (the same fail-closed abort, a different reason) after the bounded
     // retry — never a degraded publish.
-    const unavailable: EmbeddingClient = {
-      models: {
-        embedContent: async () => {
-          embedCalls++
-          throw new TypeError('socket hang up')
-        },
-      },
-    }
+    const unavailable = fakeEmbeddingClient(() => {
+      embedCalls++
+      throw new TypeError('socket hang up')
+    })
     const { reported, posted, publishFetch } = makeReportCapture()
     const exit = await Effect.runPromiseExit(
       runPipeline(
@@ -1053,23 +1011,17 @@ describe('runPipeline', () => {
     )
     const jpeg = fakeJpegBytes()
     const fetchMock = makeFetchMock(katalogHtml, koranHtml, jpeg)
-    const ocrClient: GeminiClient = {
-      models: { generateContent: async () => ({ text: JSON.stringify(ocrItems) }) },
-    }
+    const ocrClient = fakeChatClient(() => JSON.stringify(ocrItems))
     let embedCalls = 0
-    const flaky: EmbeddingClient = {
-      models: {
-        embedContent: async ({ contents }) => {
-          embedCalls++
-          // One throttled attempt, then success: a retryable rate limit, NOT
-          // exhaustion. The embedding policy must absorb it and continue.
-          if (embedCalls === 1) {
-            throw new Error('429 RESOURCE_EXHAUSTED: retry in 30s')
-          }
-          return { embeddings: contents.map(() => ({ values: [1, 0] })) }
-        },
-      },
-    }
+    const flaky = fakeEmbeddingClient((request) => {
+      embedCalls++
+      // One throttled attempt, then success: a retryable rate limit, NOT
+      // exhaustion. The embedding policy must absorb it and continue.
+      if (embedCalls === 1) {
+        throw new Error('429 RESOURCE_EXHAUSTED: retry in 30s')
+      }
+      return request.input.map(() => [1, 0])
+    })
     const { reported, posted, publishFetch } = makeReportCapture()
     const status = await Effect.runPromise(
       runPipeline(
@@ -1220,25 +1172,15 @@ describe('runPipeline', () => {
         period: null,
       })),
     ]
-    const ocrClient: GeminiClient = {
-      models: { generateContent: async () => ({ text: JSON.stringify(manyItems) }) },
-    }
+    const ocrClient = fakeChatClient(() => JSON.stringify(manyItems))
     // [1,1] for the held names vs [1,0] for the founded entry: cos ≈ 0.707 —
     // the ambiguous band, so every pair rides the verifier.
-    const bandEmbedClient: EmbeddingClient = {
-      models: {
-        embedContent: async ({ contents }: { contents: string[] }) => ({
-          embeddings: contents.map((name) => ({
-            values: name.startsWith('Indomie Goreng Kuah') ? [1, 1] : [1, 0],
-          })),
-        }),
-      },
-    }
+    const bandEmbedClient = fakeEmbeddingClient((request) =>
+      request.input.map((name) => (name.startsWith('Indomie Goreng Kuah') ? [1, 1] : [1, 0]))
+    )
     // An unparseable verdict resolves every held pair to null — each stays
     // matched and emits one verifier_unresolved record.
-    const maybeVerifier: GeminiClient = {
-      models: { generateContent: async () => ({ text: 'MAYBE' }) },
-    }
+    const maybeVerifier = fakeChatClient(() => 'MAYBE')
     const katalogHtml = await readFile(
       path.join(__dirname, 'fixtures/superindo/katalog-super-hemat.html'),
       'utf8'
@@ -1452,17 +1394,13 @@ describe('runPipeline', () => {
     // sequence is fully deterministic: superindo pays the detection call,
     // advances, OCRs on rung 1; hypermart starts straight on rung 1.
     const calls: { model: string }[] = []
-    const ocrClient: GeminiClient = {
-      models: {
-        generateContent: async (args) => {
-          calls.push({ model: args.model })
-          if (args.model === 'gemini-3.8-flash') {
-            throw new Error('429 Quota exceeded for quota metric GenerateRequests per day')
-          }
-          return { text: JSON.stringify(ocrItems) }
-        },
-      },
-    }
+    const ocrClient = fakeChatClient((request) => {
+      calls.push({ model: request.model })
+      if (request.model === 'google/gemini-3.8-flash') {
+        throw new Error('429 Quota exceeded for quota metric GenerateRequests per day')
+      }
+      return JSON.stringify(ocrItems)
+    })
     const logs: string[] = []
     const restoreEnv = scrubChainEnv()
     try {
@@ -1478,15 +1416,15 @@ describe('runPipeline', () => {
       )
 
       // Store 1 paid the detection call and advanced before its first item…
-      expect(calls[0]).toEqual({ model: 'gemini-3.8-flash' })
-      expect(calls[1]).toEqual({ model: 'gemini-3.7-flash' })
+      expect(calls[0]).toEqual({ model: 'google/gemini-3.8-flash' })
+      expect(calls[1]).toEqual({ model: 'google/gemini-3.7-flash' })
       // …store 2's first (and only) OCR call already carries rung 1 — the
       // per-run state must NOT reset between stores. Rung 0 is attempted
       // exactly once in the entire run: store 2 never re-detects it.
       expect(calls).toEqual([
-        { model: 'gemini-3.8-flash' },
-        { model: 'gemini-3.7-flash' },
-        { model: 'gemini-3.7-flash' },
+        { model: 'google/gemini-3.8-flash' },
+        { model: 'google/gemini-3.7-flash' },
+        { model: 'google/gemini-3.7-flash' },
       ])
 
       // Exactly ONE advance line for the whole run.
@@ -1495,8 +1433,8 @@ describe('runPipeline', () => {
       // Exit 0 and both stores publish; the audit trail shows each store on
       // rung 1 (superindo's rung-0 call failed, so it is not "used").
       expect(status.stage).toBe('done')
-      expect(status.stores['superindo']!.modelsUsed).toEqual(['gemini-3.7-flash'])
-      expect(status.stores['hypermart']!.modelsUsed).toEqual(['gemini-3.7-flash'])
+      expect(status.stores['superindo']!.modelsUsed).toEqual(['google/gemini-3.7-flash'])
+      expect(status.stores['hypermart']!.modelsUsed).toEqual(['google/gemini-3.7-flash'])
       const payload: IngestPayloadV2 = JSON.parse(
         await readFile(path.join(stateDir, 'payload-2026-10-24T23-00-05-000Z.json'), 'utf8')
       )
@@ -1535,19 +1473,15 @@ describe('runPipeline', () => {
       })
     }
     let ocrCalls = 0
-    const ocrClient: GeminiClient = {
-      models: {
-        generateContent: async (args) => {
-          ocrCalls++
-          // Image A (call 1, rung 0) succeeds; every later rung-0 call dies
-          // of daily quota — rung 1+ are healthy all run long.
-          if (ocrCalls > 1 && args.model === 'gemini-3.8-flash') {
-            throw new Error('429 Quota exceeded for quota metric GenerateRequests per day')
-          }
-          return { text: JSON.stringify(ocrItems) }
-        },
-      },
-    }
+    const ocrClient = fakeChatClient((request) => {
+      ocrCalls++
+      // Image A (call 1, rung 0) succeeds; every later rung-0 call dies
+      // of daily quota — rung 1+ are healthy all run long.
+      if (ocrCalls > 1 && request.model === 'google/gemini-3.8-flash') {
+        throw new Error('429 Quota exceeded for quota metric GenerateRequests per day')
+      }
+      return JSON.stringify(ocrItems)
+    })
     const restoreEnv = scrubChainEnv()
     try {
       const status = await Effect.runPromise(
@@ -1569,8 +1503,8 @@ describe('runPipeline', () => {
       // The store actually rode BOTH rungs (image A on 3.8, image B on 3.7)
       // — the ordered audit trail, not per-page noise.
       expect(status.stores['superindo']!.modelsUsed).toEqual([
-        'gemini-3.8-flash',
-        'gemini-3.7-flash',
+        'google/gemini-3.8-flash',
+        'google/gemini-3.7-flash',
       ])
       expect(ocrCalls).toBe(3)
     } finally {
@@ -1611,17 +1545,13 @@ describe('runPipeline', () => {
       })
     }
     let ocrCalls = 0
-    const ocrClient: GeminiClient = {
-      models: {
-        generateContent: async (args) => {
-          ocrCalls++
-          if (ocrCalls > 1 && args.model === 'gemini-3.8-flash') {
-            throw new Error('429 Quota exceeded for quota metric GenerateRequests per day')
-          }
-          return { text: JSON.stringify(ocrItems) }
-        },
-      },
-    }
+    const ocrClient = fakeChatClient((request) => {
+      ocrCalls++
+      if (ocrCalls > 1 && request.model === 'google/gemini-3.8-flash') {
+        throw new Error('429 Quota exceeded for quota metric GenerateRequests per day')
+      }
+      return JSON.stringify(ocrItems)
+    })
     const { reported, publishFetch } = makeReportCapture()
     const restoreEnv = scrubChainEnv()
     try {
@@ -1642,8 +1572,8 @@ describe('runPipeline', () => {
       expect(reported).toHaveLength(1)
       expect(reported[0]!.status).toBe('success')
       expect(reported[0]!.perStore['superindo']!.modelsUsed).toEqual([
-        'gemini-3.8-flash',
-        'gemini-3.7-flash',
+        'google/gemini-3.8-flash',
+        'google/gemini-3.7-flash',
       ])
       // …and a catalog store (no OCR) carries no modelsUsed at all.
       expect(reported[0]!.perStore['astro']!.modelsUsed).toBeUndefined()
@@ -1688,19 +1618,15 @@ describe('runPipeline', () => {
       })
     }
     let ocrCalls = 0
-    const ocrClient: GeminiClient = {
-      models: {
-        generateContent: async (args) => {
-          ocrCalls++
-          // Image A (call 1, rung 0) succeeds; every later rung-0 call dies
-          // of daily quota — rung 1+ are healthy all run long.
-          if (ocrCalls > 1 && args.model === 'gemini-3.8-flash') {
-            throw new Error('429 Quota exceeded for quota metric GenerateRequests per day')
-          }
-          return { text: JSON.stringify(ocrItems) }
-        },
-      },
-    }
+    const ocrClient = fakeChatClient((request) => {
+      ocrCalls++
+      // Image A (call 1, rung 0) succeeds; every later rung-0 call dies
+      // of daily quota — rung 1+ are healthy all run long.
+      if (ocrCalls > 1 && request.model === 'google/gemini-3.8-flash') {
+        throw new Error('429 Quota exceeded for quota metric GenerateRequests per day')
+      }
+      return JSON.stringify(ocrItems)
+    })
     const lotteBrowser = fakeBrowserLauncher(lotteHtml)
     const { reported, publishFetch } = makeReportCapture()
     const restoreEnv = scrubChainEnv()
@@ -1721,14 +1647,14 @@ describe('runPipeline', () => {
       // Superindo rode BOTH rungs (image A on 3.8, image B on 3.7) — exactly
       // ONE warning naming the dead rung, its reason, and the final rung.
       const superindo = reported[0]!.perStore['superindo']!
-      expect(superindo.modelsUsed).toEqual(['gemini-3.8-flash', 'gemini-3.7-flash'])
+      expect(superindo.modelsUsed).toEqual(['google/gemini-3.8-flash', 'google/gemini-3.7-flash'])
       expect(superindo.warnings).toEqual([
-        'OCR chain degraded this run: gemini-3.8-flash (daily-quota 429); this store ended on gemini-3.7-flash',
+        'OCR chain degraded this run: google/gemini-3.8-flash (daily-quota 429); this store ended on google/gemini-3.7-flash',
       ])
       // Lotte started after the advance, so its own OCR rode a single rung —
       // no false attribution: one rung is not a degraded ride (issue #357).
       const lotte = reported[0]!.perStore['lotte-mart']!
-      expect(lotte.modelsUsed).toEqual(['gemini-3.7-flash'])
+      expect(lotte.modelsUsed).toEqual(['google/gemini-3.7-flash'])
       expect(lotte.warnings).toBeUndefined()
       // The catalog store never OCR'd — no modelsUsed, no warning.
       expect(reported[0]!.perStore['astro']!.modelsUsed).toBeUndefined()
@@ -1756,24 +1682,20 @@ describe('runPipeline', () => {
       (_, i) => `gemini-3.8-flash-saturation-ride-${String(i).padStart(2, '0')}`
     )
     let ocrCalls = 0
-    const ocrClient: GeminiClient = {
-      models: {
-        generateContent: async (args) => {
-          ocrCalls++
-          // Image A (the first call) lands on rung 0; every LATER rung-0
-          // attempt 503-saturates, as do rungs 1-10; the tail rung lands.
-          if (args.model === longChain[0] && ocrCalls === 1) {
-            return { text: JSON.stringify(ocrItems) }
-          }
-          if (args.model === longChain[11]) {
-            return { text: JSON.stringify(ocrItems) }
-          }
-          throw new Error(
-            '{"error":{"code":503,"message":"The model is overloaded. Please try again later.","status":"UNAVAILABLE"}}'
-          )
-        },
-      },
-    }
+    const ocrClient = fakeChatClient((request) => {
+      ocrCalls++
+      // Image A (the first call) lands on rung 0; every LATER rung-0
+      // attempt 503-saturates, as do rungs 1-10; the tail rung lands.
+      if (request.model === longChain[0] && ocrCalls === 1) {
+        return JSON.stringify(ocrItems)
+      }
+      if (request.model === longChain[11]) {
+        return JSON.stringify(ocrItems)
+      }
+      throw new Error(
+        '{"error":{"code":503,"message":"The model is overloaded. Please try again later.","status":"UNAVAILABLE"}}'
+      )
+    })
     const { reported, publishFetch } = makeReportCapture()
     const restoreEnv = scrubChainEnv()
     // Distinct bytes per image URL (the novelty gate) — two new images, so
@@ -1793,7 +1715,7 @@ describe('runPipeline', () => {
       })
     }
     try {
-      process.env.GEMINI_MODEL_CHAIN = longChain.join(',')
+      process.env.OCR_MODEL_CHAIN = longChain.join(',')
       await Effect.runPromise(
         runPipeline(
           scopedOptions(stateDir, ['superindo'], {
@@ -1844,9 +1766,7 @@ describe('runPipeline', () => {
       promo: null,
       period: null,
     }))
-    const ocrClient: GeminiClient = {
-      models: { generateContent: async () => ({ text: JSON.stringify(allBad) }) },
-    }
+    const ocrClient = fakeChatClient(() => JSON.stringify(allBad))
     const { reported, publishFetch } = makeReportCapture()
     const status = await Effect.runPromise(
       runPipeline(
@@ -2036,9 +1956,7 @@ describe('runPipeline', () => {
       promo: null,
       period: null,
     }))
-    const ocrClient: GeminiClient = {
-      models: { generateContent: async () => ({ text: JSON.stringify(allBad) }) },
-    }
+    const ocrClient = fakeChatClient(() => JSON.stringify(allBad))
     const katalogHtml = await readFile(
       path.join(__dirname, 'fixtures/superindo/katalog-super-hemat.html'),
       'utf8'
@@ -2164,9 +2082,7 @@ it('runs the lotte flow through the Tier-2 browser ladder and cross-matches with
     return new Response(jpeg, { status: 200, headers: { 'content-type': 'image/jpeg' } })
   }
   const lotteBrowser = fakeBrowserLauncher(lotteHtml)
-  const ocrClient: GeminiClient = {
-    models: { generateContent: async () => ({ text: JSON.stringify(ocrItems) }) },
-  }
+  const ocrClient = fakeChatClient(() => JSON.stringify(ocrItems))
 
   const status = await Effect.runPromise(
     runPipeline(
@@ -2229,13 +2145,9 @@ it('runs the astro catalog store end to end — no OCR, outbox like the brochure
         dryRun: true,
         fetch: fetchMock,
         // The OCR client must never fire for a catalog-only run.
-        ocrClient: {
-          models: {
-            generateContent: async () => {
-              throw new Error('OCR must not run for catalog stores')
-            },
-          },
-        },
+        ocrClient: fakeChatClient(() => {
+          throw new Error('OCR must not run for catalog stores')
+        }),
       })
     )
   )
@@ -2305,9 +2217,7 @@ describe('runPipeline --stores scoping (docs/plan/scrape-now.md §2)', () => {
         scopedOptions(stateDir, ['superindo'], {
           dryRun: true,
           fetch: makeFetchMock(katalogHtml, koranHtml, fakeJpegBytes()),
-          ocrClient: {
-            models: { generateContent: async () => ({ text: JSON.stringify(ocrItems) }) },
-          },
+          ocrClient: fakeChatClient(() => JSON.stringify(ocrItems)),
         })
       )
     )
@@ -2325,7 +2235,7 @@ describe('runPipeline --stores scoping (docs/plan/scrape-now.md §2)', () => {
         scopedOptions(stateDir, ['unknown-store'], {
           dryRun: true,
           fetch: makeFetchMock('<html></html>', '<html></html>', fakeJpegBytes()),
-          ocrClient: { models: { generateContent: async () => ({ text: '[]' }) } },
+          ocrClient: fakeChatClient(() => '[]'),
         })
       )
     )
@@ -2411,9 +2321,7 @@ describe('brochure uploads (issue #293)', () => {
       path.join(__dirname, 'fixtures/superindo/promo-koran.html'),
       'utf8'
     )
-    const ocrClient: GeminiClient = {
-      models: { generateContent: async () => ({ text: JSON.stringify(ocrItems) }) },
-    }
+    const ocrClient = fakeChatClient(() => JSON.stringify(ocrItems))
     const base = scopedOptions(stateDir, ['superindo'], {
       dryRun: false,
       fetch: makeFetchMock(katalogHtml, koranHtml, jpeg),
@@ -2693,15 +2601,11 @@ describe('shadow-OCR audit (issue #367)', () => {
     const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
     const fetchMock = await twoFreshPagesFetch()
     let ocrCalls = 0
-    const ocrClient: GeminiClient = {
-      models: {
-        generateContent: async (args) => {
-          ocrCalls++
-          expect(args.model).toBe('gemini-3.8-flash')
-          return { text: JSON.stringify(primaryOcrItems) }
-        },
-      },
-    }
+    const ocrClient = fakeChatClient((request) => {
+      ocrCalls++
+      expect(request.model).toBe('google/gemini-3.8-flash')
+      return JSON.stringify(primaryOcrItems)
+    })
     const { reported, publishFetch } = makeReportCapture()
     const restoreAudit = scrubAuditEnv()
     try {
@@ -2732,21 +2636,17 @@ describe('shadow-OCR audit (issue #367)', () => {
     const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
     const fetchMock = await twoFreshPagesFetch()
     let ocrCalls = 0
-    const ocrClient: GeminiClient = {
-      models: {
-        generateContent: async (args) => {
-          ocrCalls++
-          if (args.model === 'gemini-3.7-flash') {
-            // The shadow rung: same name (matches), misread price, identical
-            // original — one disagreement per sampled page.
-            return {
-              text: JSON.stringify([{ ...primaryOcrItems[0], price: 17500 }]),
-            }
-          }
-          return { text: JSON.stringify(primaryOcrItems) }
-        },
-      },
-    }
+    const ocrClient = fakeChatClient((request) => {
+      ocrCalls++
+      if (request.model === 'google/gemini-3.7-flash') {
+        // The shadow rung: same name (matches), misread price, identical
+        // original — one disagreement per sampled page.
+        return {
+          text: JSON.stringify([{ ...primaryOcrItems[0], price: 17500 }]),
+        }
+      }
+      return JSON.stringify(primaryOcrItems)
+    })
     const { reported, posted, publishFetch } = makeReportCapture()
     const restoreAudit = scrubAuditEnv()
     process.env.RUMAQ_OCR_AUDIT = 'all'
@@ -2795,17 +2695,13 @@ describe('shadow-OCR audit (issue #367)', () => {
     const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
     const fetchMock = await twoFreshPagesFetch()
     let ocrCalls = 0
-    const ocrClient: GeminiClient = {
-      models: {
-        generateContent: async (args) => {
-          ocrCalls++
-          if (args.model === 'gemini-3.7-flash') {
-            throw new Error('503 UNAVAILABLE')
-          }
-          return { text: JSON.stringify(primaryOcrItems) }
-        },
-      },
-    }
+    const ocrClient = fakeChatClient((request) => {
+      ocrCalls++
+      if (request.model === 'google/gemini-3.7-flash') {
+        throw new Error('503 UNAVAILABLE')
+      }
+      return JSON.stringify(primaryOcrItems)
+    })
     const { reported, publishFetch } = makeReportCapture()
     const restoreAudit = scrubAuditEnv()
     process.env.RUMAQ_OCR_AUDIT = 'all'
@@ -2840,14 +2736,10 @@ describe('shadow-OCR audit (issue #367)', () => {
     const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
     const fetchMock = await twoFreshPagesFetch()
     let ocrCalls = 0
-    const ocrClient: GeminiClient = {
-      models: {
-        generateContent: async () => {
-          ocrCalls++
-          return { text: JSON.stringify(primaryOcrItems) }
-        },
-      },
-    }
+    const ocrClient = fakeChatClient(() => {
+      ocrCalls++
+      return JSON.stringify(primaryOcrItems)
+    })
     const restoreAudit = scrubAuditEnv()
     process.env.RUMAQ_OCR_AUDIT = 'sample:2'
     try {
@@ -2931,19 +2823,15 @@ describe('status ai + monitoring block (issue #373 review items 1, 3 and 4)', ()
       { name: 'PediaSure Coklat, Madu, Vanilla 380gr', price: 169900 },
       { name: 'Tanpa Harga 1 kg', unit: '1 kg', price: null },
     ]
-    const ocrClient: GeminiClient = {
-      models: {
-        generateContent: async (args) => {
-          if (args.model === 'gemini-3.7-flash') {
-            // The shadow sample: same name, misread price → one diff.
-            return {
-              text: JSON.stringify([{ name: 'Gula Pasir', price: 17500, promo: ['MAX 1'] }]),
-            }
-          }
-          return { text: JSON.stringify(pageItems) }
-        },
-      },
-    }
+    const ocrClient = fakeChatClient((request) => {
+      if (request.model === 'google/gemini-3.7-flash') {
+        // The shadow sample: same name, misread price → one diff.
+        return {
+          text: JSON.stringify([{ name: 'Gula Pasir', price: 17500, promo: ['MAX 1'] }]),
+        }
+      }
+      return JSON.stringify(pageItems)
+    })
     const { posted, publishFetch } = makeReportCapture()
     const restoreEnv = scrubMonitoringEnv()
     process.env.RUMAQ_OCR_AUDIT = 'all'
@@ -2965,13 +2853,13 @@ describe('status ai + monitoring block (issue #373 review items 1, 3 and 4)', ()
       expect(status.ai.ocr).toMatchObject({
         promptId: OCR_PROMPT_ID,
         promptHash: OCR_PROMPT_HASH,
-        model: 'gemini-3.8-flash',
+        model: 'google/gemini-3.8-flash',
         temperature: 0,
         seed: 42,
         responseSchema: false,
         retries: 2,
       })
-      expect(status.ai.ocr.chain[0]).toBe('gemini-3.8-flash')
+      expect(status.ai.ocr.chain[0]).toBe('google/gemini-3.8-flash')
       expect(status.ai.verifier.temperature).toBe(0)
       expect(status.ai.verifier.seed).toBe(42)
 
@@ -3025,5 +2913,99 @@ describe('status ai + monitoring block (issue #373 review items 1, 3 and 4)', ()
     } finally {
       restoreEnv()
     }
+  })
+})
+
+// Owner decision 2026-11-08: the run's AI spend is metered from OpenRouter's
+// own usage block into status.json (the strict run-report schema has no usage
+// block; a contract change is a separate PR). The accumulator is the status
+// object's own field, so a failure after the calls must keep every count.
+describe('AI usage accounting in status.json (owner decision 2026-11-08)', () => {
+  it('records per-stage calls, tokens and cost for a successful run', async () => {
+    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const katalogHtml = await readFile(
+      path.join(__dirname, 'fixtures/superindo/katalog-super-hemat.html'),
+      'utf8'
+    )
+    const koranHtml = await readFile(
+      path.join(__dirname, 'fixtures/superindo/promo-koran.html'),
+      'utf8'
+    )
+    const ocrUsage = { promptTokens: 1200, completionTokens: 300, cost: 0.00042 }
+    const embedUsage = { promptTokens: 90, completionTokens: 0, cost: 0.000002 }
+    const ocrClient = fakeChatClient(() => ({
+      text: JSON.stringify(ocrItems),
+      usage: ocrUsage,
+    }))
+    const embedClient = fakeEmbeddingClient((request) => ({
+      vectors: request.input.map(() => [1, 0]),
+      usage: embedUsage,
+    }))
+    const logs: string[] = []
+    const status = await Effect.runPromise(
+      runPipeline(
+        scopedOptions(stateDir, ['superindo'], {
+          dryRun: true,
+          fetch: makeFetchMock(katalogHtml, koranHtml, fakeJpegBytes()),
+          ocrClient,
+          embedClient,
+          log: (message) => logs.push(message),
+        })
+      )
+    )
+    const written = JSON.parse(await readFile(path.join(stateDir, 'status.json'), 'utf8')) as {
+      ai: { usage: Record<string, { calls: number; tokensIn: number; cost: number }> }
+    }
+    expect(written.ai.usage['ocr']!.calls).toBe(ocrClient.calls.length)
+    expect(written.ai.usage['ocr']!.calls).toBeGreaterThanOrEqual(1)
+    expect(written.ai.usage['ocr']!.tokensIn).toBe(1200 * ocrClient.calls.length)
+    expect(written.ai.usage['ocr']!.cost).toBeCloseTo(0.00042 * ocrClient.calls.length, 9)
+    expect(written.ai.usage['embedding']!.calls).toBeGreaterThanOrEqual(1)
+    expect(written.ai.usage['embedding']!.tokensIn).toBe(90 * written.ai.usage['embedding']!.calls)
+    // The journal line is the operator's one-glance spend summary.
+    expect(logs.some((line) => line.startsWith('[usage] ocr '))).toBe(true)
+    // The live object and the persisted file are the same numbers.
+    expect(status.ai.usage.ocr.calls).toBe(written.ai.usage['ocr']!.calls)
+  })
+
+  it('keeps the counts already spent when the run fails mid-way', async () => {
+    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const katalogHtml = await readFile(
+      path.join(__dirname, 'fixtures/superindo/katalog-super-hemat.html'),
+      'utf8'
+    )
+    const koranHtml = await readFile(
+      path.join(__dirname, 'fixtures/superindo/promo-koran.html'),
+      'utf8'
+    )
+    // OCR is billed, then the embedding sweep fails (a hard dependency of
+    // matching): the run aborts after the paid reply — status.json must still
+    // show that spend.
+    const ocrClient = fakeChatClient(() => ({
+      text: JSON.stringify(ocrItems),
+      usage: { promptTokens: 700, completionTokens: 100, cost: 0.0002 },
+    }))
+    const embedClient = fakeEmbeddingClient(() => {
+      throw new Error('socket hang up')
+    })
+    const exit = await Effect.runPromiseExit(
+      runPipeline(
+        scopedOptions(stateDir, ['superindo'], {
+          dryRun: true,
+          fetch: makeFetchMock(katalogHtml, koranHtml, fakeJpegBytes()),
+          ocrClient,
+          embedClient,
+        })
+      )
+    )
+    expect(exit._tag).toBe('Failure')
+    const written = JSON.parse(await readFile(path.join(stateDir, 'status.json'), 'utf8')) as {
+      ai: { usage: Record<string, { calls: number; tokensIn: number; cost: number }> }
+      failure?: { message: string }
+    }
+    expect(written.failure).toBeDefined()
+    expect(written.ai.usage['ocr']!.calls).toBe(1)
+    expect(written.ai.usage['ocr']!.tokensIn).toBe(700)
+    expect(written.ai.usage['ocr']!.cost).toBe(0.0002)
   })
 })

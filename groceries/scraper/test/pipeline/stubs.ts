@@ -19,8 +19,7 @@ import {
 import type { DecisionClient } from '../../src/categorize/decision.js'
 import { DecisionError } from '../../src/categorize/decision.js'
 import type { EmbeddingClient } from '../../src/match/embedding.js'
-import type { GeminiClient } from '../../src/ocr/gemini.js'
-import { fakeBrowserLauncher } from '../helpers.js'
+import { fakeBrowserLauncher, fakeChatClient, fakeEmbeddingClient } from '../helpers.js'
 
 export const noSleep = async () => {}
 
@@ -66,8 +65,9 @@ export function serveIndomaret(
   return mock()
 }
 
-// Deterministic Gemini stubs — a dev machine with GEMINI_API_KEY in the
-// environment must never make the test suite call the real API.
+// Deterministic model stubs — a dev machine with OPEN_ROUTER_KEY (or the
+// OCR-lab's GEMINI_API_KEY) in the environment must never make the test suite
+// call a real API.
 //
 // Embedding vectors are one-hot per distinct text: two different names are
 // orthogonal (cosine 0, so the embedding gate never merges them by accident)
@@ -87,16 +87,10 @@ function stubEmbedding(text: string): number[] {
   return vector
 }
 
-export const stubEmbedClient: EmbeddingClient = {
-  models: {
-    embedContent: async ({ contents }) => ({
-      embeddings: contents.map((text) => ({ values: stubEmbedding(text) })),
-    }),
-  },
-}
-export const stubVerifyClient: GeminiClient = {
-  models: { generateContent: async () => ({ text: 'YES' }) },
-}
+export const stubEmbedClient: EmbeddingClient = fakeEmbeddingClient((request) =>
+  request.input.map((text) => stubEmbedding(text))
+)
+export const stubVerifyClient = fakeChatClient(() => 'YES')
 
 /**
  * A decision client that always fails, so classification degrades to the sealed

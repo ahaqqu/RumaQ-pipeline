@@ -1,12 +1,12 @@
 // Prompt loading for the OCR lab. The CURRENT prompt is imported from the
 // pipeline itself — one definition, so the lab always measures what ships.
 // The CANDIDATE prompt is a file (a proposal, never imported by the pipeline)
-// so a review run can diff wording without touching src/ocr/gemini.ts.
+// so a review run can diff wording without touching src/ocr/vision.ts.
 
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 
-import { getPrompt } from '../../src/ocr/gemini.js'
+import { getPrompt } from '../../src/ocr/vision.js'
 
 /** Store labels used by the candidate prompt's first line. */
 export const STORE_LABELS: Record<string, string> = {

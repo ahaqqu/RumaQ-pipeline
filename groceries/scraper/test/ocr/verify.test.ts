@@ -13,9 +13,9 @@ import {
   type VerifierMetrics,
   type VerifyPair,
 } from '../../src/ocr/verify.js'
-import type { GeminiClient } from '../../src/ocr/gemini.js'
-import type { GenerationConfig } from '../../src/ocr/generation.js'
+import type { ChatClient } from '../../src/util/openrouter.js'
 import { createModelChain } from '../../src/util/model-chain.js'
+import { fakeChatClient } from '../helpers.js'
 
 const PAIR: VerifyPair = {
   storeA: 'Lotte',
@@ -28,19 +28,18 @@ const PAIR: VerifyPair = {
   priceB: 3200,
 }
 
-function client(script: (string | Error)[]): GeminiClient & { calls: number } {
-  const c = {
-    calls: 0,
-    models: {
-      generateContent: async (): Promise<{ text?: string }> => {
-        const step = script[Math.min(c.calls, script.length - 1)]
-        c.calls++
-        if (step instanceof Error) throw step
-        return { text: step }
-      },
+function client(script: (string | Error)[]): { chat: ChatClient['chat']; calls: number } {
+  const fake = fakeChatClient((_request, call) => {
+    const step = script[Math.min(call - 1, script.length - 1)]
+    if (step instanceof Error) throw step
+    return step ?? ''
+  })
+  return {
+    chat: fake.chat,
+    get calls() {
+      return fake.calls.length
     },
   }
-  return c
 }
 
 // Deterministic waits: identity jitter (production's ±25% is injectable).
@@ -56,7 +55,7 @@ const metrics = (calls: number, extra: Partial<VerifierMetrics> = {}): VerifierM
   ...extra,
 })
 
-const OPTS = (c: GeminiClient) => ({
+const OPTS = (c: ChatClient) => ({
   model: 'v',
   retries: 2,
   client: c,
@@ -175,23 +174,16 @@ describe('verifyPairs — model chain', () => {
   const DAILY_429 = () =>
     new Error('429 RESOURCE_EXHAUSTED: Quota exceeded for quota metric GenerateRequests per day')
 
-  function modelAwareClient(
-    respond: (call: { model: string }) => { text: string } | Error
-  ): GeminiClient & { calls: { model: string }[] } {
-    const state = { calls: [] as { model: string }[], n: 0 }
-    const raw = {
-      models: {
-        generateContent: async (args: { model: string }) => {
-          state.n++
-          const record = { model: args.model }
-          state.calls.push(record)
-          const result = respond(record)
-          if (result instanceof Error) throw result
-          return result
-        },
-      },
-    }
-    return Object.assign(raw, state)
+  function modelAwareClient(respond: (call: { model: string }) => { text: string } | Error): {
+    chat: ChatClient['chat']
+    calls: { model: string }[]
+  } {
+    const fake = fakeChatClient((request) => {
+      const result = respond({ model: request.model })
+      if (result instanceof Error) throw result
+      return result.text
+    })
+    return { chat: fake.chat, calls: fake.calls as unknown as { model: string }[] }
   }
 
   it('advances mid-sweep and retries the pair on the next rung instead of nulling it', async () => {
@@ -344,17 +336,16 @@ describe('verifyPairs — budget (issue #418)', () => {
 describe('verifyPairs — circuit breaker (issue #418)', () => {
   const SAT = () => new Error('503 UNAVAILABLE')
 
-  function saturatingClient(): GeminiClient & { calls: number } {
-    const c = {
-      calls: 0,
-      models: {
-        generateContent: async (): Promise<{ text?: string }> => {
-          c.calls++
-          throw SAT()
-        },
+  function saturatingClient(): { chat: ChatClient['chat']; calls: number } {
+    const fake = fakeChatClient(() => {
+      throw SAT()
+    })
+    return {
+      chat: fake.chat,
+      get calls() {
+        return fake.calls.length
       },
     }
-    return c
   }
 
   it('N consecutive failed pairs skip the rest — no calls, all null', async () => {
@@ -415,22 +406,29 @@ describe('verifyPairs — circuit breaker (issue #418)', () => {
 // same explicit temperature/seed as the OCR stage — recorded on the wire.
 describe('verifyPairs — deterministic generation config (issue #373 review item 1)', () => {
   it('sends temperature 0 and the fixed seed with every verifier call', async () => {
-    const configs: (GenerationConfig | undefined)[] = []
-    const client: GeminiClient = {
-      models: {
-        generateContent: async (args) => {
-          configs.push(args.config)
-          return { text: 'YES' }
-        },
-      },
-    }
+    const fake = fakeChatClient(() => 'YES')
     const outcome = await Effect.runPromise(
-      verifyPairs([PAIR, PAIR], { model: 'v', client, sleep: async () => {} })
+      verifyPairs([PAIR, PAIR], { model: 'v', client: fake, sleep: async () => {} })
     )
     expect(outcome.answers).toEqual(['YES', 'YES'])
-    expect(configs).toEqual([
+    expect(fake.calls.map(({ temperature, seed }) => ({ temperature, seed }))).toEqual([
       { temperature: 0, seed: 42 },
       { temperature: 0, seed: 42 },
     ])
+  })
+
+  it('reports usage for every billable verifier reply (owner usage accounting)', async () => {
+    const usage = { promptTokens: 300, completionTokens: 1, cost: 0.00004 }
+    const fake = fakeChatClient(() => ({ text: 'YES', usage }))
+    const reported: number[] = []
+    await Effect.runPromise(
+      verifyPairs([PAIR], {
+        model: 'v',
+        client: fake,
+        sleep: async () => {},
+        onUsage: (u) => reported.push(u.cost ?? -1),
+      })
+    )
+    expect(reported).toEqual([0.00004])
   })
 })

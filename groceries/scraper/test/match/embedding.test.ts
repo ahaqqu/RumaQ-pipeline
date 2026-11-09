@@ -3,7 +3,7 @@
 import { describe, expect, it, vi } from 'vite-plus/test'
 import { Effect } from 'effect'
 
-import { embedNames, emptyCache, type EmbeddingClient } from '../../src/match/embedding.js'
+import { embeddingCacheModel, embedNames, emptyCache } from '../../src/match/embedding.js'
 import {
   loadCatalog,
   loadEmbeddingCache,
@@ -11,7 +11,9 @@ import {
   saveEmbeddingCache,
 } from '../../src/match/catalog-store.js'
 import { emptyCatalog, type Catalog, type CatalogEntry } from '../../src/match/matcher.js'
+import { DEFAULT_EMBEDDING_MODEL } from '../../src/config.js'
 import { QuotaExhausted } from '../../src/util/retry.js'
+import { exitError, fakeEmbeddingClient } from '../helpers.js'
 import { mkdtemp, readdir, writeFile, rm } from 'node:fs/promises'
 import path from 'node:path'
 import os from 'node:os'
@@ -21,14 +23,10 @@ describe('embedNames', () => {
     const cache = emptyCache('m')
     cache.vectors['Cached'] = [1]
     let calls = 0
-    const c: EmbeddingClient = {
-      models: {
-        embedContent: async (_args: { contents: string[] }) => {
-          calls++
-          return { embeddings: [{ values: [calls] }] }
-        },
-      },
-    }
+    const c = fakeEmbeddingClient(() => {
+      calls++
+      return [[calls]]
+    })
     const vectors = await Effect.runPromise(
       embedNames(['Cached', 'Fresh'], cache, { model: 'm', client: c })
     )
@@ -41,25 +39,32 @@ describe('embedNames', () => {
     const cache = emptyCache('m')
     const texts = Array.from({ length: 150 }, (_, i) => `Name ${i}`)
     const batchSizes: number[] = []
-    const c: EmbeddingClient = {
-      models: {
-        embedContent: async ({ contents }: { contents: string[] }) => {
-          batchSizes.push(contents.length)
-          return { embeddings: contents.map(() => ({ values: [1, 2] })) }
-        },
-      },
-    }
+    const c = fakeEmbeddingClient((request) => {
+      batchSizes.push(request.input.length)
+      return request.input.map(() => [1, 2])
+    })
     const vectors = await Effect.runPromise(embedNames(texts, cache, { model: 'm', client: c }))
     expect(batchSizes).toEqual([100, 50])
     expect(Object.keys(vectors)).toHaveLength(150)
   })
 
+  it('rejects a batch whose vector count does not match the inputs, writing nothing', async () => {
+    // The count is compared AFTER `index`-restoring the order, so a subset
+    // reply would pair text[1] with the vector that actually belongs to
+    // text[5] — this guard is what keeps a misaligned reply out of the cache
+    // file. A short batch must fail typed and leave the cache untouched.
+    const cache = emptyCache('m')
+    const c = fakeEmbeddingClient(() => [[1], [2]])
+    const exit = await Effect.runPromiseExit(
+      embedNames(['A', 'B', 'C'], cache, { model: 'm', client: c })
+    )
+    expect(exit._tag).toBe('Failure')
+    expect(exitError(exit)!.message).toContain('returned 2 vectors for 3 texts')
+    expect(cache.vectors).toEqual({})
+  })
+
   it('fails typed on empty vectors', async () => {
-    const c: EmbeddingClient = {
-      models: {
-        embedContent: async () => ({ embeddings: [{ values: [] }] }),
-      },
-    }
+    const c = fakeEmbeddingClient(() => [[]])
     const exit = await Effect.runPromiseExit(
       embedNames(['X'], emptyCache('m'), { model: 'm', client: c })
     )
@@ -68,14 +73,10 @@ describe('embedNames', () => {
 
   it('fails immediately with QuotaExhausted on a provider hard-quota response', async () => {
     let calls = 0
-    const c: EmbeddingClient = {
-      models: {
-        embedContent: async () => {
-          calls++
-          throw new Error('429 RESOURCE_EXHAUSTED: insufficient quota')
-        },
-      },
-    }
+    const c = fakeEmbeddingClient(() => {
+      calls++
+      throw new Error('429 RESOURCE_EXHAUSTED: insufficient quota')
+    })
     const sleep = vi.fn(async () => {})
     await expect(
       Effect.runPromise(embedNames(['X'], emptyCache('m'), { model: 'm', client: c, sleep }))
@@ -86,14 +87,10 @@ describe('embedNames', () => {
 
   it('treats a 429 that survives the bounded retry as exhaustion', async () => {
     let calls = 0
-    const c: EmbeddingClient = {
-      models: {
-        embedContent: async () => {
-          calls++
-          throw new Error('429 RESOURCE_EXHAUSTED: retry in 30s')
-        },
-      },
-    }
+    const c = fakeEmbeddingClient(() => {
+      calls++
+      throw new Error('429 RESOURCE_EXHAUSTED: retry in 30s')
+    })
     const sleep = vi.fn(async () => {})
     await expect(
       Effect.runPromise(
@@ -109,14 +106,10 @@ describe('embedNames', () => {
     const throttled = Object.assign(new Error('Resource has been exhausted (e.g. check quota).'), {
       status: 429,
     })
-    const c: EmbeddingClient = {
-      models: {
-        embedContent: async () => {
-          calls++
-          throw throttled
-        },
-      },
-    }
+    const c = fakeEmbeddingClient(() => {
+      calls++
+      throw throttled
+    })
     const sleep = vi.fn(async () => {})
     await expect(
       Effect.runPromise(
@@ -124,6 +117,67 @@ describe('embedNames', () => {
       )
     ).rejects.toBeInstanceOf(QuotaExhausted)
     expect(calls).toBe(2)
+  })
+})
+
+// Migration guard (owner decision 2026-11-08): moving embeddings to OpenRouter
+// must NOT invalidate the production cache. The wire id carries a provider
+// prefix; the cache identity keeps the bare id the direct-Google era wrote,
+// and the vectors are verified identical through both transports.
+describe('embedding cache compatibility across the transport move', () => {
+  it('maps the OpenRouter wire id back to the bare cache model string', () => {
+    expect(DEFAULT_EMBEDDING_MODEL).toBe('google/gemini-embedding-001')
+    expect(embeddingCacheModel(DEFAULT_EMBEDDING_MODEL)).toBe('gemini-embedding-001')
+    // The legacy bare id is already the cache identity.
+    expect(embeddingCacheModel('gemini-embedding-001')).toBe('gemini-embedding-001')
+    // A REAL model change still changes the identity (the cache discards).
+    expect(embeddingCacheModel('openai/text-embedding-3-large')).toBe(
+      'openai/text-embedding-3-large'
+    )
+  })
+
+  it('reuses a warm cache with zero embed calls — no re-embedding after the move', async () => {
+    const embed = vi.fn()
+    const c = fakeEmbeddingClient(() => {
+      embed()
+      return [[9, 9]]
+    })
+    const cache = emptyCache(embeddingCacheModel(DEFAULT_EMBEDDING_MODEL))
+    cache.vectors['Indomie Goreng'] = [0.1, 0.2]
+    const vectors = await Effect.runPromise(
+      embedNames(['Indomie Goreng'], cache, { model: DEFAULT_EMBEDDING_MODEL, client: c })
+    )
+    expect(embed).not.toHaveBeenCalled()
+    expect(vectors['Indomie Goreng']).toEqual([0.1, 0.2])
+  })
+
+  it('a cache file written by the Google-era model loads under the OpenRouter config', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'rumaq-embed-'))
+    try {
+      const file = path.join(dir, 'embeddings.json')
+      // Exactly the shape the pre-migration pipeline wrote.
+      await writeFile(
+        file,
+        JSON.stringify({ model: 'gemini-embedding-001', vectors: { A: [1, 2, 3] } })
+      )
+      const cache = await Effect.runPromise(
+        loadEmbeddingCache(file, embeddingCacheModel(DEFAULT_EMBEDDING_MODEL))
+      )
+      expect(cache.model).toBe('gemini-embedding-001')
+      expect(cache.vectors).toEqual({ A: [1, 2, 3] })
+      const embed = vi.fn()
+      const c = fakeEmbeddingClient(() => {
+        embed()
+        return [[0, 0, 0]]
+      })
+      const vectors = await Effect.runPromise(
+        embedNames(['A'], cache, { model: DEFAULT_EMBEDDING_MODEL, client: c })
+      )
+      expect(embed).not.toHaveBeenCalled()
+      expect(vectors['A']).toEqual([1, 2, 3])
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
   })
 })
 

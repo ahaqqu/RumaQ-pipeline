@@ -1,7 +1,7 @@
 // Port of haqita scripts/matching/matcher.py gates 0–5 — each gate is an
 // isolated pure function; the orchestrator (matcher.ts) checks the config
 // flags before calling. The AI verifier (gate 6) lives in ocr/verify.ts
-// because it shares the Gemini client plumbing with the OCR stage.
+// because it shares the vision stage's model plumbing.
 
 import {
   canonicalTokens,

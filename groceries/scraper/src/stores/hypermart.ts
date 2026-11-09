@@ -28,7 +28,7 @@ import type { BrochurePage, BrochureStorePlugin, FetchContext } from './types.js
 export const KORAN_HUB_URL = 'https://www.hypermart.co.id/promo-koran/'
 
 // Scraped hrefs are external input: a modified carousel must not aim the VPS
-// job (and Gemini OCR) at arbitrary hosts, so only hypermart.co.id or a
+// job (and vision OCR) at arbitrary hosts, so only hypermart.co.id or a
 // subdomain of it is fetched (verbatim isAllowedImageUrl pattern from
 // superindo.ts).
 const IMAGE_HOST_SUFFIX = 'hypermart.co.id'

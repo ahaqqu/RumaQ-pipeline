@@ -7,7 +7,7 @@
 #   ./groceries/scraper/scripts/run.sh --publish       # POST to RUMAQ_INGEST_URL
 #
 # Environment (see groceries/scraper/env.example):
-#   GEMINI_API_KEY           required for OCR
+#   OPEN_ROUTER_KEY          required for OCR, embeddings and the verifier
 #   RUMAQ_INGEST_URL         required with --publish
 #   RUMAQ_INGEST_SECRET      required with --publish
 #   RUMAQ_SCRAPER_STATE_DIR  defaults to ./state (/var/lib/rumaq-scraper on the VPS)

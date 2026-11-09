@@ -4,6 +4,7 @@
 // ladder.
 
 import { allGates, type GateFlags } from './match/gates.js'
+import { embeddingCacheModel } from './match/embedding.js'
 import { parseModelChain } from './util/model-chain.js'
 
 export type FetchStrategy = 'plain' | 'browser'
@@ -23,7 +24,7 @@ export interface StoreConfig {
   strategy: FetchStrategy
   region: string
   website?: string
-  /** Hard cap on pages fetched per run — Gemini quota guard (§9). */
+  /** Hard cap on pages fetched per run — vision quota guard (§9). */
   maxPages: number
   /** Optional per-store proxy (Tier 3), read from this env var when set. */
   proxyEnv?: string
@@ -47,8 +48,21 @@ export interface ScraperConfig {
     embeddingAmbiguousLow: number
     unitTolerancePct: number
     priceRatioMax: number
-    /** Gemini embedding model replacing haqita's sentence-transformers (§6). */
+    /**
+     * The OpenRouter wire id of the embedding model replacing haqita's
+     * sentence-transformers (§6), e.g. `google/gemini-embedding-001`.
+     */
     embeddingModel: string
+    /**
+     * The on-disk cache's model identity. Deliberately NOT the wire id: the
+     * existing ~900-vector cache is keyed `gemini-embedding-001`, and
+     * OpenRouter is a pass-through for `google/gemini-embedding-001`, so
+     * keeping the bare string means the migration re-embeds nothing (that
+     * equality is what the post-topup probe in docs/OPENROUTER.md measures
+     * before the first nightly). Derived by `embeddingCacheModel`, so a real
+     * model change still invalidates the cache.
+     */
+    embeddingCacheModel: string
     /** AI-verifier retries (config.yaml ai_verifier.max_retries). */
     verifierRetries: number
     /**
@@ -100,37 +114,49 @@ const positiveIntEnv = (name: string, fallback: number): number => {
 }
 
 /**
- * The vision failover chain (issue #347), in order. The head is the quality
- * pin — gemini-3.8-flash, the successor Google's own deprecation error named
- * (issue #306). The rungs behind it are capacity: 3.7/3.5 exist per the
- * owner's AI Studio cohort 2026-10-31 though absent from Google's public docs
- * page — a dead rung costs one call and is skipped on 404 — and the lite tail
- * carries the free tier's big 500/day budget. Embeddings keep their own
- * scalar (GEMINI_EMBEDDING_MODEL): separate quota pool, out of scope.
+ * The vision failover chain (issue #347), in order, as OpenRouter model ids.
+ * The head is the quality pin — google/gemini-3.8-flash, the successor
+ * Google's own deprecation error named (issue #306). The rungs behind it are
+ * capacity: 3.7/3.5 exist per the owner's AI Studio cohort 2026-10-31 though
+ * absent from Google's public docs page — a dead rung costs one call and is
+ * skipped on 404 — and the lite tail carries the cheapest capacity.
+ *
+ * Every rung rides OpenRouter (owner decision 2026-11-08: one AI access
+ * point, one billing/topup); the Google model ids are the same models, only
+ * provider-prefixed, so quality does not change with the transport.
  */
 export const DEFAULT_VISION_MODEL_CHAIN = [
-  'gemini-3.8-flash',
-  'gemini-3.7-flash',
-  'gemini-3.6-flash',
-  'gemini-3.5-flash',
-  'gemini-3.5-flash-lite',
+  'google/gemini-3.8-flash',
+  'google/gemini-3.7-flash',
+  'google/gemini-3.6-flash',
+  'google/gemini-3.5-flash',
+  'google/gemini-3.5-flash-lite',
 ] as const
 
+/**
+ * The embedding model's OpenRouter wire id. The cache identity stays the bare
+ * `gemini-embedding-001` (see `consolidation.embeddingCacheModel`): the
+ * vectors are identical through OpenRouter, so nothing is re-embedded.
+ */
+export const DEFAULT_EMBEDDING_MODEL = 'google/gemini-embedding-001'
+
 export function loadConfig(): ScraperConfig {
+  const embeddingModel = env('EMBEDDING_MODEL', DEFAULT_EMBEDDING_MODEL)
   return {
     ocr: {
-      // Chain precedence (parseModelChain): GEMINI_MODEL_CHAIN /
-      // GEMINI_VERIFIER_MODEL_CHAIN are the wholesale ordered override; an
-      // explicit scalar GEMINI_MODEL / GEMINI_VERIFIER_MODEL pins the chain
-      // to one rung — failover off, exactly the pre-#347 override behavior.
+      // Chain precedence (parseModelChain): OCR_MODEL_CHAIN /
+      // OCR_VERIFIER_MODEL_CHAIN are the wholesale ordered override; an
+      // explicit scalar OCR_MODEL / OCR_VERIFIER_MODEL pins the chain to one
+      // rung — failover off, exactly the pre-#347 override behavior. The
+      // values are OpenRouter model ids (`provider/model`).
       modelChain: parseModelChain(
-        process.env.GEMINI_MODEL_CHAIN,
-        process.env.GEMINI_MODEL,
+        process.env.OCR_MODEL_CHAIN,
+        process.env.OCR_MODEL,
         DEFAULT_VISION_MODEL_CHAIN
       ),
       verifierModelChain: parseModelChain(
-        process.env.GEMINI_VERIFIER_MODEL_CHAIN,
-        process.env.GEMINI_VERIFIER_MODEL,
+        process.env.OCR_VERIFIER_MODEL_CHAIN,
+        process.env.OCR_VERIFIER_MODEL,
         DEFAULT_VISION_MODEL_CHAIN
       ),
       maxRetries: 2,
@@ -141,7 +167,8 @@ export function loadConfig(): ScraperConfig {
       embeddingAmbiguousLow: 0.55,
       unitTolerancePct: 15,
       priceRatioMax: 3.0,
-      embeddingModel: env('GEMINI_EMBEDDING_MODEL', 'gemini-embedding-001'),
+      embeddingModel,
+      embeddingCacheModel: embeddingCacheModel(embeddingModel),
       verifierRetries: 3,
       verifierMaxCalls: positiveIntEnv('RUMAQ_VERIFIER_MAX_CALLS', 400),
       verifierMaxMs: positiveIntEnv('RUMAQ_VERIFIER_MAX_MS', 30 * 60 * 1000),

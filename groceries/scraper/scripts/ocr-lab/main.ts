@@ -28,7 +28,6 @@ import {
 } from 'node:fs'
 import path from 'node:path'
 
-import { DEFAULT_VISION_MODEL_CHAIN } from '../../src/config.js'
 import { generationConfigFor, type LabSdkConfig } from './generation.js'
 import {
   assertWithinCallBudget,
@@ -74,6 +73,17 @@ import {
 import { scoreResponse, variantOf } from './score.js'
 import { renderRunSummary, renderSpotCheck } from './summary.js'
 import type { LabRunPlan, PageScore } from './types.js'
+
+/**
+ * The lab's default model: a BARE Google AI Studio id, deliberately not the
+ * pipeline's `DEFAULT_VISION_MODEL_CHAIN`. The lab talks Google's
+ * `generateContent` directly with `GEMINI_API_KEY`, and that endpoint takes
+ * `gemini-3.8-flash`, not OpenRouter's `google/gemini-3.8-flash`. The nightly
+ * pipeline moved its vision calls to OpenRouter (docs/OPENROUTER.md); this
+ * manual benchmark tool is the one remaining Google-SDK surface, and moving
+ * it rides the benchmark task's wire decisions, not this migration.
+ */
+const LAB_DEFAULT_MODEL = 'gemini-3.8-flash'
 
 const DEFAULT_STORES = ['superindo', 'hypermart', 'indomaret', 'yogya'] as const
 const DEFAULT_MAX_CALLS = 60
@@ -692,7 +702,7 @@ async function cmdRun(args: Args): Promise<void> {
     }
   }
 
-  const model = flagString(args, 'model') ?? priorMatrix?.model ?? DEFAULT_VISION_MODEL_CHAIN[0]!
+  const model = flagString(args, 'model') ?? priorMatrix?.model ?? LAB_DEFAULT_MODEL
   if (resume && priorMatrix?.model && model !== priorMatrix.model) {
     throw new Error(
       `--model ${model} differs from the run's model ${priorMatrix.model}; ` +
@@ -1041,7 +1051,7 @@ function cmdReport(args: Args): void {
   if (!statusFile) throw new Error('--status is required (a status.json path)')
   const rejectedLogFile = flagString(args, 'rejected-log')
   const catalogFile = flagString(args, 'catalog')
-  const model = flagString(args, 'model', DEFAULT_VISION_MODEL_CHAIN[0])!
+  const model = flagString(args, 'model', LAB_DEFAULT_MODEL)!
   const storeFilter = flagList(args, 'stores', [])
   // status.json has no prompt identity. Hash the full current prompt table, not
   // the filtered report rows, so the fingerprint is stable across --stores; it

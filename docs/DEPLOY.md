@@ -173,6 +173,27 @@ the vendored schema + fixtures are in `contract/`).
   the same size rules and can never override a canonical name; a cross-product
   alias collision is dropped, never guessed. Candidate aliases never leave the
   backend, so the pipeline only ever sees approved ones.
+- **AI transport.** Vision OCR, the match verifier and the embedding sweep all
+  call Google's models through OpenRouter's OpenAI-compatible API
+  (`POST /chat/completions`, `POST /embeddings`), authorised by the same
+  `OPEN_ROUTER_KEY` the classifier already uses. The retired `@google/genai`
+  SDK and its `GEMINI_API_KEY` are gone from the pipeline: the box env only
+  needs `OPEN_ROUTER_KEY`, and the model knobs are `OCR_MODEL_CHAIN` /
+  `OCR_MODEL`, `OCR_VERIFIER_MODEL_CHAIN` / `OCR_VERIFIER_MODEL` and
+  `EMBEDDING_MODEL` (OpenRouter wire ids, `<provider>/<model>`). The one-time
+  migration is the env edit itself — **no cache invalidation, no data
+  migration**: the disk embedding cache keeps its `gemini-embedding-001`
+  identity (the wire id carries a `google/` prefix that is stripped before the
+  cache lookup), so the existing vectors stay valid and the first OpenRouter
+  run embeds only genuinely new names. That equality is the one thing no
+  offline test can prove, so the **post-topup probe in `docs/OPENROUTER.md`
+  must show `cosine >= 0.999` against a cached vector before the first
+  nightly** (a matching dimension alone proves nothing). The host template in
+  `ahaqqu/vps` (`rumaq/env/scraper.env.example`) needs a companion PR: it still
+  lists only `GEMINI_API_KEY`/`GEMINI_MODEL*` and no `OPEN_ROUTER_KEY`, so a
+  fresh env from it would leave the nightly keyless. Per-stage spend for the
+  night is in `status.json` under `ai.usage` (calls, tokens in/out, cost in
+  USD) and in the journal's `[usage]` line.
 - **Classification.** Every run classifies every distinct product name with
   OpenRouter's decisions API (`POST /api/alpha/decisions`, `OPEN_ROUTER_KEY`)
   using the benchmark default `perplexity/pplx-decider-v1.2`;
@@ -281,7 +302,8 @@ audit off (zero extra calls, byte-for-byte the pre-audit behaviour).
 
 Cost: at most `RUMAQ_OCR_AUDIT_MAX_SAMPLES` extra vision calls per night when
 healthy (plus up to one retry per failed sample). 12 is the shipped default:
-enough to measure a ~1,000-row night without materially raising the Gemini bill.
+enough to measure a ~1,000-row night without materially raising the AI bill
+(per-stage spend lands in status.json's `ai.usage`).
 
 ## Box state dump (read-only diagnosis)
 

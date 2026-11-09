@@ -1,12 +1,12 @@
 // Retry engine (Effect) — port of haqita scripts/common/http_client.py
 // retry_call + QuotaExhaustedError. `withRetries` is the canonical generic
 // engine (used by the fetch ladder and the publish client);
-// `withQuotaPolicy` is the Gemini-specific policy that understands SDK quota
-// errors (429 / RESOURCE_EXHAUSTED, hard quota — daily/monthly/billing/
-// insufficient — vs per-minute rate limit, retry-delay hints from the error
-// payload — which is why this is not a `Schedule`: schedules cannot read the
-// failed error to pick a delay) and model-gone fatals (404 NOT_FOUND — a
-// deprecated model never recovers).
+// `withQuotaPolicy` is the model-provider policy that understands quota errors
+// (429 / RESOURCE_EXHAUSTED / out-of-credit 402, hard quota —
+// daily/monthly/billing/insufficient — vs per-minute rate limit, retry-delay
+// hints from the error payload — which is why this is not a `Schedule`:
+// schedules cannot read the failed error to pick a delay) and model-gone
+// fatals (404 NOT_FOUND / no-endpoints — a deprecated model never recovers).
 // Everywhere in this package `retries` counts EXTRA attempts after the first
 // (so `retries: 2` makes at most 3 calls). Sleep stays injectable so tests
 // are fast and deterministic.
@@ -45,10 +45,11 @@ function isPerMinuteThrottle(errLower: string): boolean {
 }
 
 /**
- * The HTTP status an SDK error carries (`@google/genai`'s ApiError exposes
- * `status`; plain Errors do not). Callers that wrap the cause into their own
- * typed error re-append it to the message so the retry ladder keeps seeing a
- * bare "status 429" even when the provider body did not spell the code out.
+ * The HTTP status a provider error carries (our `OpenRouterError` and test
+ * doubles alike expose `status`; plain Errors do not). Callers that wrap the
+ * cause into their own typed error re-append it to the message so the retry
+ * ladder keeps seeing a bare "status 429" even when the provider body did not
+ * spell the code out.
  */
 export function errorStatus(error: unknown): number | undefined {
   if (typeof error !== 'object' || error === null) return undefined
@@ -58,8 +59,8 @@ export function errorStatus(error: unknown): number | undefined {
 
 /**
  * Billing wording is a spent-cap signal only when it names a cap: a 429 whose
- * message says the billing/spending cap is reached is hard quota (Gemini's cap
- * message need not spell "quota"), while a permission/configuration error like
+ * message says the billing/spending cap is reached is hard quota (a provider's
+ * cap message need not spell "quota"), while a configuration error like
  * "the billing account for the project is not enabled" is a permanent failure
  * of a different kind. Classifying the latter as quota sends the operator to
  * the quota dashboard instead of the key/billing setup.
@@ -96,18 +97,36 @@ function isHardQuota(errLower: string): boolean {
   )
 }
 
-/** Maps a thrown SDK error to its typed retry classification. */
+/**
+ * OpenRouter's out-of-credit signal. 402 Payment Required means the prepaid
+ * balance is gone — the owner's topup condition — and is a spent cap by
+ * definition, never a throttle to retry. The provider may also spell it out
+ * in a 429 body, so the wording counts on its own.
+ */
+function isPaymentRequired(status: number | undefined, errLower: string): boolean {
+  return (
+    status === 402 ||
+    errLower.includes('payment required') ||
+    errLower.includes('insufficient credit') ||
+    errLower.includes('out of credits') ||
+    errLower.includes('credit limit')
+  )
+}
+
+/** Maps a thrown/typed provider error to its typed retry classification. */
 export function classifyQuotaError(cause: unknown): QuotaExhausted | null {
   const errStr = errorText(cause)
   const errLower = errStr.toLowerCase()
+  const paymentRequired = isPaymentRequired(errorStatus(cause), errLower)
   const quotaContext =
+    paymentRequired ||
     isQuotaSignal(errStr, errLower) ||
     errLower.includes('quota') ||
     isBillingCap(errLower) ||
     errLower.includes('spending limit') ||
     errLower.includes('spending cap')
   if (!quotaContext) return null
-  if (!isHardQuota(errLower)) return null
+  if (!paymentRequired && !isHardQuota(errLower)) return null
   const window = /per[ _-]?day|daily|perday/.test(errLower) ? 'Daily quota' : 'Quota'
   return new QuotaExhausted({ message: `${window} exhausted: ${errStr.slice(0, 200)}` })
 }
@@ -125,18 +144,28 @@ export function isPermanentClientStatus(status: number): boolean {
 }
 
 /**
- * A Gemini error that can never succeed on retry: the model id itself is
- * gone. 404 NOT_FOUND on generateContent/embedContent means a deprecated or
- * unknown model for this key's cohort (issue #306 live evidence: "This model
- * models/gemini-2.5-flash is no longer available to new users", status
- * NOT_FOUND); some invalid-model 400s spell the model problem out instead.
- * A dead model never recovers by retrying — call sites fail fast. The typed
- * call-site errors (VerifierError etc.) embed the SDK message verbatim, so
- * classification matches the payload text rather than the wrapper type.
+ * A provider error that can never succeed on retry: the model id itself is
+ * gone. 404 NOT_FOUND means a deprecated or unknown model for this key's
+ * cohort (issue #306 live evidence: "This model models/gemini-2.5-flash is no
+ * longer available to new users", status NOT_FOUND); OpenRouter answers the
+ * same condition with `404 No endpoints found for <id>`; some invalid-model
+ * 400s spell the model problem out instead. A dead model never recovers by
+ * retrying — call sites fail fast. The typed call-site errors (VerifierError
+ * etc.) embed the provider message verbatim, so classification matches the
+ * payload text rather than the wrapper type.
  */
 export function isModelFatalError(error: unknown): boolean {
   const text = errorText(error)
+  // Status-based first: a 404 from a model endpoint is a dead id whatever the
+  // body says. OpenRouter answers an unknown/unroutable id with
+  // `404 No endpoints found for <id>` and does not spell NOT_FOUND, so the
+  // text test below would miss it and the model chain would never advance
+  // past a dead rung.
+  if (errorStatus(error) === 404) return true
   if (text.includes('404') && text.includes('NOT_FOUND')) return true
+  if (/no endpoints found|model not found|is not a valid model|not a valid model id/i.test(text)) {
+    return true
+  }
   return (
     /\b400\b|INVALID_ARGUMENT/.test(text) &&
     /models?\/[\w.:-]+ (is )?(not found|no longer available|not supported)/i.test(text)
@@ -154,6 +183,10 @@ export function isModelFatalError(error: unknown): boolean {
  * saturation does (issue #347).
  */
 export function isSaturationError(error: unknown): boolean {
+  // Status-based first: OpenRouter relays a provider 503 with a generic body
+  // (no "UNAVAILABLE" token), so a ladder-escaped HTTP 503 must still advance
+  // the model chain — that is the #335 saturation incident's whole point.
+  if (errorStatus(error) === 503) return true
   const text = errorText(error)
   return /\b503\b/.test(text) && /UNAVAILABLE/i.test(text)
 }
@@ -259,7 +292,7 @@ export function withRetries<A, E>(
 }
 
 /**
- * Quota-aware retry for Gemini SDK calls: `QuotaExhausted` propagates
+ * Quota-aware retry for model calls: `QuotaExhausted` propagates
  * immediately (the caller aborts the run — exit code 2), model-gone errors
  * (404 NOT_FOUND / invalid-model 400, `isModelFatalError`) fail fast — a
  * deprecated model never recovers by retrying —, per-minute rate limits

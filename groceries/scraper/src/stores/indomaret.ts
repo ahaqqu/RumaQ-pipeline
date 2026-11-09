@@ -39,7 +39,7 @@ import type { BrochurePage, BrochureStorePlugin, FetchContext } from './types.js
 export const PROMOSI_HUB_URL = 'https://www.indomaret.co.id/promosi/'
 
 // Scraped hrefs are external input: a modified hub must not aim the VPS job
-// (and Gemini OCR) at arbitrary hosts, so only indomaret.co.id or a
+// (and vision OCR) at arbitrary hosts, so only indomaret.co.id or a
 // subdomain of it is fetched (verbatim isAllowedImageUrl pattern from
 // superindo.ts).
 const HOST_SUFFIX = 'indomaret.co.id'

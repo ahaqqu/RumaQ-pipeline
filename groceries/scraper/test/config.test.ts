@@ -16,7 +16,11 @@ describe('loadConfig', () => {
       embeddingAmbiguousLow: 0.55,
       unitTolerancePct: 15,
       priceRatioMax: 3.0,
-      embeddingModel: 'gemini-embedding-001',
+      // Wire identity vs cache identity: OpenRouter addresses the model with
+      // a provider prefix, while the disk cache keeps the bare id the
+      // Google-SDK era wrote, so the ~900 cached vectors stay valid.
+      embeddingModel: 'google/gemini-embedding-001',
+      embeddingCacheModel: 'gemini-embedding-001',
       verifierRetries: 3,
       // Issue #418 defaults: the per-run budget (calls / wall-clock ms) and
       // the consecutive-failure breaker threshold.
@@ -73,15 +77,15 @@ describe('loadConfig', () => {
   })
 
   it('ships the full ordered 5-rung vision chain on both surfaces (issue #347)', () => {
-    // Assert the shipped defaults, not the ambient shell: the GEMINI_* model
-    // vars are documented override knobs — the guard must stay meaningful
-    // (and quiet) when they are set.
+    // Assert the shipped defaults, not the ambient shell: the OCR_*/EMBEDDING
+    // model vars are documented override knobs — the guard must stay
+    // meaningful (and quiet) when they are set.
     const overrideVars = [
-      'GEMINI_MODEL',
-      'GEMINI_MODEL_CHAIN',
-      'GEMINI_VERIFIER_MODEL',
-      'GEMINI_VERIFIER_MODEL_CHAIN',
-      'GEMINI_EMBEDDING_MODEL',
+      'OCR_MODEL',
+      'OCR_MODEL_CHAIN',
+      'OCR_VERIFIER_MODEL',
+      'OCR_VERIFIER_MODEL_CHAIN',
+      'EMBEDDING_MODEL',
     ]
     const previous = overrideVars.map((name) => process.env[name])
     try {
@@ -93,20 +97,21 @@ describe('loadConfig', () => {
       // behind it are capacity, the lite tail carries the 500/day budget.
       // Dead rungs skip on 404, so a cohort-absent id is harmless.
       expect(config.ocr.modelChain).toEqual([
-        'gemini-3.8-flash',
-        'gemini-3.7-flash',
-        'gemini-3.6-flash',
-        'gemini-3.5-flash',
-        'gemini-3.5-flash-lite',
+        'google/gemini-3.8-flash',
+        'google/gemini-3.7-flash',
+        'google/gemini-3.6-flash',
+        'google/gemini-3.5-flash',
+        'google/gemini-3.5-flash-lite',
       ])
       expect(config.ocr.verifierModelChain).toEqual([
-        'gemini-3.8-flash',
-        'gemini-3.7-flash',
-        'gemini-3.6-flash',
-        'gemini-3.5-flash',
-        'gemini-3.5-flash-lite',
+        'google/gemini-3.8-flash',
+        'google/gemini-3.7-flash',
+        'google/gemini-3.6-flash',
+        'google/gemini-3.5-flash',
+        'google/gemini-3.5-flash-lite',
       ])
-      expect(config.consolidation.embeddingModel).toBe('gemini-embedding-001')
+      expect(config.consolidation.embeddingModel).toBe('google/gemini-embedding-001')
+      expect(config.consolidation.embeddingCacheModel).toBe('gemini-embedding-001')
     } finally {
       overrideVars.forEach((name, i) => {
         if (previous[i] !== undefined) process.env[name] = previous[i]!
@@ -115,82 +120,109 @@ describe('loadConfig', () => {
     }
   })
 
-  it('parses a GEMINI_MODEL_CHAIN override as a trimmed, ordered, wholesale replacement', () => {
+  it('parses an OCR_MODEL_CHAIN override as a trimmed, ordered, wholesale replacement', () => {
     const previous = {
-      chain: process.env.GEMINI_MODEL_CHAIN,
-      scalar: process.env.GEMINI_MODEL,
+      chain: process.env.OCR_MODEL_CHAIN,
+      scalar: process.env.OCR_MODEL,
     }
     try {
-      delete process.env.GEMINI_MODEL
-      process.env.GEMINI_MODEL_CHAIN = 'model-a, model-b'
-      expect(loadConfig().ocr.modelChain).toEqual(['model-a', 'model-b'])
+      delete process.env.OCR_MODEL
+      process.env.OCR_MODEL_CHAIN = 'google/model-a, google/model-b'
+      expect(loadConfig().ocr.modelChain).toEqual(['google/model-a', 'google/model-b'])
     } finally {
-      if (previous.chain !== undefined) process.env.GEMINI_MODEL_CHAIN = previous.chain
-      else delete process.env.GEMINI_MODEL_CHAIN
-      if (previous.scalar !== undefined) process.env.GEMINI_MODEL = previous.scalar
-      else delete process.env.GEMINI_MODEL
+      if (previous.chain !== undefined) process.env.OCR_MODEL_CHAIN = previous.chain
+      else delete process.env.OCR_MODEL_CHAIN
+      if (previous.scalar !== undefined) process.env.OCR_MODEL = previous.scalar
+      else delete process.env.OCR_MODEL
     }
   })
 
   it('collapses the chain to one rung on a scalar pin — failover off (pin means pin)', () => {
-    const previous = process.env.GEMINI_MODEL
+    const previous = process.env.OCR_MODEL
     try {
-      delete process.env.GEMINI_MODEL_CHAIN
-      process.env.GEMINI_MODEL = '  gemini-x  '
-      expect(loadConfig().ocr.modelChain).toEqual(['gemini-x'])
+      delete process.env.OCR_MODEL_CHAIN
+      process.env.OCR_MODEL = '  google/gemini-x  '
+      expect(loadConfig().ocr.modelChain).toEqual(['google/gemini-x'])
     } finally {
-      if (previous !== undefined) process.env.GEMINI_MODEL = previous
-      else delete process.env.GEMINI_MODEL
+      if (previous !== undefined) process.env.OCR_MODEL = previous
+      else delete process.env.OCR_MODEL
     }
   })
 
   it('chain env beats scalar env; a comma-only chain counts as unset', () => {
     const previous = {
-      chain: process.env.GEMINI_MODEL_CHAIN,
-      scalar: process.env.GEMINI_MODEL,
+      chain: process.env.OCR_MODEL_CHAIN,
+      scalar: process.env.OCR_MODEL,
     }
     try {
-      process.env.GEMINI_MODEL_CHAIN = 'chain-a,chain-b'
-      process.env.GEMINI_MODEL = 'scalar-x'
+      process.env.OCR_MODEL_CHAIN = 'chain-a,chain-b'
+      process.env.OCR_MODEL = 'scalar-x'
       expect(loadConfig().ocr.modelChain).toEqual(['chain-a', 'chain-b'])
       // A comma-only CHAIN parses to zero models = unset — the precedence
       // falls through to the still-set scalar (chain-of-one), never an
       // error and never a zero-rung chain.
-      process.env.GEMINI_MODEL_CHAIN = ','
+      process.env.OCR_MODEL_CHAIN = ','
       expect(loadConfig().ocr.modelChain).toEqual(['scalar-x'])
       // With no scalar either, the unset chain lands on the default.
-      delete process.env.GEMINI_MODEL
+      delete process.env.OCR_MODEL
       expect(loadConfig().ocr.modelChain).toEqual([
-        'gemini-3.8-flash',
-        'gemini-3.7-flash',
-        'gemini-3.6-flash',
-        'gemini-3.5-flash',
-        'gemini-3.5-flash-lite',
+        'google/gemini-3.8-flash',
+        'google/gemini-3.7-flash',
+        'google/gemini-3.6-flash',
+        'google/gemini-3.5-flash',
+        'google/gemini-3.5-flash-lite',
       ])
     } finally {
-      if (previous.chain !== undefined) process.env.GEMINI_MODEL_CHAIN = previous.chain
-      else delete process.env.GEMINI_MODEL_CHAIN
-      if (previous.scalar !== undefined) process.env.GEMINI_MODEL = previous.scalar
-      else delete process.env.GEMINI_MODEL
+      if (previous.chain !== undefined) process.env.OCR_MODEL_CHAIN = previous.chain
+      else delete process.env.OCR_MODEL_CHAIN
+      if (previous.scalar !== undefined) process.env.OCR_MODEL = previous.scalar
+      else delete process.env.OCR_MODEL
     }
   })
 
   it('the verifier chain overrides independently of the OCR chain', () => {
-    const previous = {
-      verifierChain: process.env.GEMINI_VERIFIER_MODEL_CHAIN,
-      chain: process.env.GEMINI_MODEL_CHAIN,
-    }
+    const verifierChain = process.env.OCR_VERIFIER_MODEL_CHAIN
+    const chain = process.env.OCR_MODEL_CHAIN
     try {
-      delete process.env.GEMINI_MODEL_CHAIN
-      process.env.GEMINI_VERIFIER_MODEL_CHAIN = 'verify-a'
+      delete process.env.OCR_MODEL_CHAIN
+      process.env.OCR_VERIFIER_MODEL_CHAIN = 'verify-a'
       const config = loadConfig()
       expect(config.ocr.verifierModelChain).toEqual(['verify-a'])
-      expect(config.ocr.modelChain[0]).toBe('gemini-3.8-flash')
+      expect(config.ocr.modelChain[0]).toBe('google/gemini-3.8-flash')
     } finally {
-      for (const [name, value] of Object.entries(previous)) {
-        if (value !== undefined) process.env[name] = value
+      if (verifierChain !== undefined) process.env.OCR_VERIFIER_MODEL_CHAIN = verifierChain
+      else delete process.env.OCR_VERIFIER_MODEL_CHAIN
+      if (chain !== undefined) process.env.OCR_MODEL_CHAIN = chain
+      else delete process.env.OCR_MODEL_CHAIN
+    }
+  })
+
+  it('ignores the retired GEMINI_* names — the rename has no fallback', () => {
+    // The box env is edited in the same deploy step (no dual-read window):
+    // an un-migrated env must land on the shipped defaults, not silently
+    // keep driving OCR from a stale name.
+    const retired = [
+      'GEMINI_MODEL',
+      'GEMINI_MODEL_CHAIN',
+      'GEMINI_VERIFIER_MODEL',
+      'GEMINI_VERIFIER_MODEL_CHAIN',
+      'GEMINI_EMBEDDING_MODEL',
+    ]
+    const previous = retired.map((name) => process.env[name])
+    try {
+      for (const name of retired) delete process.env[name]
+      process.env.GEMINI_MODEL_CHAIN = 'retired-model'
+      process.env.GEMINI_VERIFIER_MODEL_CHAIN = 'retired-verifier'
+      process.env.GEMINI_EMBEDDING_MODEL = 'retired-embedding'
+      const config = loadConfig()
+      expect(config.ocr.modelChain[0]).toBe('google/gemini-3.8-flash')
+      expect(config.ocr.verifierModelChain[0]).toBe('google/gemini-3.8-flash')
+      expect(config.consolidation.embeddingModel).toBe('google/gemini-embedding-001')
+    } finally {
+      retired.forEach((name, i) => {
+        if (previous[i] !== undefined) process.env[name] = previous[i]!
         else delete process.env[name]
-      }
+      })
     }
   })
 

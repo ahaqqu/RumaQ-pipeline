@@ -17,8 +17,7 @@ repository owns runtime configuration.
 ```mermaid
 flowchart TD
     sources[Retailer sources] --> pipeline[Groceries pipeline]
-    gemini[Gemini API] --> pipeline
-    openrouter[OpenRouter decisions API] --> pipeline
+    openrouter[OpenRouter API<br/>vision, embeddings, verifier, decisions] --> pipeline
     host[Host configuration] -.-> pipeline
     pipeline --> rumaq[RumaQ app + ingest backend]
 ```
@@ -227,7 +226,8 @@ page whose scrolling is slow loses the warm-up, never every crop.
   `beli N`/`diskon %`/`gratis` tile with no Rupiah price, and a repeated
   variant list — with reason `banner_like`, counted, never published. A real
   product name that merely contains a promo word still passes.
-- Every Gemini call (vision OCR and the match verifier) sends an explicit
+- Every model call (vision OCR, the match verifier and the embedding sweep)
+  goes through OpenRouter, the single AI access point, and sends an explicit
   generation config: temperature 0 and a fixed seed (best-effort at the
   provider). The effective config — model chain, temperature, seed, prompt
   id/hash, response-schema flag, retries — is recorded in status.json's `ai`
@@ -260,7 +260,7 @@ page whose scrolling is slow loses the warm-up, never every crop.
   products are matchable and their results are flagged visibly in the run
   state and report until an admin makes them canonical. Approved aliases are
   consulted on every run; candidate aliases never reach the pipeline.
-- Ambiguous pairs go to a Gemini verifier. A YES keeps the match; a NO starts a
+- Ambiguous pairs go to the OpenRouter verifier. A YES keeps the match; a NO starts a
   new product entry; an unavailable or inconclusive verifier leaves the pair
   flagged for human review rather than silently guessed.
 - Unmatched confident items start new catalogue entries, so later items in the
@@ -273,10 +273,12 @@ page whose scrolling is slow loses the warm-up, never every crop.
   blind audit is visible instead of silent. A category pass uses OpenRouter's
   decisions API with a fixed-rule fallback; low-confidence answers and
   disagreements go to review.
-- Vision, embeddings and the verifier all use Gemini. A fallback chain of
-  vision models absorbs quota, capacity and model-retirement failures; the
-  embedding model is a single model with no fallback, so its quota exhaustion
-  aborts the run instead of degrading the matches. LLM output is always
+- Vision, embeddings and the verifier all call Google's models through
+  OpenRouter. A fallback chain of vision models absorbs quota, capacity and
+  model-retirement failures; the embedding model is a single model with no
+  fallback, so its quota exhaustion aborts the run instead of degrading the
+  matches. Provider spend is metered per stage (`ai.usage` in status.json) so a
+  night's cost is visible without opening the provider dashboard. LLM output is always
   bounded by deterministic validation and review paths.
 
 ## Delivery and consistency
