@@ -291,6 +291,7 @@ describe('runSelfCheck — openrouter-auth probe (issue #58)', () => {
     expect(auth.detail).toContain('GET /key probe failed (network error)')
     expect(auth.detail).toContain('[redacted]')
     expect(auth.detail).not.toContain(key)
+    expect(JSON.stringify(results)).not.toContain(key)
     expect(logs.join('\n')).not.toContain(key)
     expect(logs.join('\n')).toContain('[redacted]')
   })
