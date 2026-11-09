@@ -4,7 +4,8 @@
 // Invariants (same contract as the vision/embedding store):
 //   1. a run file is written once; `run` refuses an overwrite without --force,
 //      and a forced re-run warns on stderr naming the file it replaces;
-//   2. every run for the task shares ONE decision samples version;
+//   2. every run for the task shares ONE decision samples identity (version +
+//      manifest hash): a re-sealed v1 with different bytes is refused, not mixed;
 //   3. a file is parsed, never cast: a hand-edited or truncated run fails as a
 //      `bench:` error naming the offending field, not as a report crash;
 //   4. serialization is deterministic (sorted keys, trailing newline, atomic
@@ -46,8 +47,13 @@ export interface DecisionRunHeader {
   /** The OpenRouter id sent, verbatim. */
   model: string
   modelSlug: string
-  /** First provider-resolved id seen (null when no call was answered). */
+  /**
+   * The lexicographically first distinct provider-resolved id seen (null when no
+   * call was answered). `totals.resolvedModels` holds every distinct one: a
+   * provider that rotates builds mid-run shows up there, not here.
+   */
   resolvedModel: string | null
+  /** Same ordering rule for the serving provider; records keep the per-call value. */
   provider: string | null
   samples: { version: number; manifestHash: string }
   taxonomy: { version: string; hash: string }
@@ -246,6 +252,16 @@ export function listDecisionRuns(root: string): DecisionRun[] {
         'incompatible runs. Archive the old set and re-run (benchmarks/decisions/README.md).'
     )
   }
+  // A version is not an identity: `samples --force` can re-seal v1 with different
+  // bytes (new seed or count), and the manifest hash is what pins the draw. Two
+  // hashes in one store cannot be compared, even at the same version number.
+  const manifests = [...new Set(runs.map((run) => run.samples.manifestHash))].sort()
+  if (manifests.length > 1) {
+    throw new BenchError(
+      `decision run store mixes samples manifests (${manifests.join(', ')}); the runs were ` +
+        'produced against different sample bytes. Archive the old set and re-run.'
+    )
+  }
   return runs
 }
 
@@ -282,6 +298,15 @@ export function assertDecisionAppendable(
     throw new BenchError(
       `decision run store is at samples v${storeVersion} but samples/version.json is v${samples.version}. ` +
         'A new run would be incomparable with the committed runs; archive/remove the old set first.'
+    )
+  }
+  const storeManifest = existing[0]?.samples.manifestHash
+  if (storeManifest !== undefined && storeManifest !== samples.manifestHash) {
+    throw new BenchError(
+      `decision run store was produced against samples manifest ${storeManifest}, but ` +
+        `samples/version.json is ${samples.manifestHash}. The samples were re-sealed at the same ` +
+        'version: a new run would cover a different draw than the committed runs. Restore the ' +
+        'committed samples, or archive the old runs and re-run every arm.'
     )
   }
   const slug = decisionModelSlug(model)

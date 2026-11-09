@@ -344,6 +344,13 @@ export function parseCommand(argv: readonly string[]): Command {
           }
         }
       }
+      // The vision/embedding generator refuses an existing version on its own;
+      // --force exists only for the decision set (re-sealing v1 deliberately).
+      // Silently ignoring it would fail with "already exists" after the user
+      // asked to force.
+      if (booleanFlag(parsed, 'force')) {
+        throw new UsageError('--force applies only to --task decision')
+      }
       return {
         kind: 'samples',
         version,

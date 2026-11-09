@@ -319,7 +319,7 @@ the vendored schema + fixtures are in `contract/`).
   `benchmarks/decisions/report.md`) keeps v1.2 as the only arm with 60/60 gold
   answers at $0.0373 per 1,000; flash is half the price (59/60, its one miss is
   the confident paper→`tissue-towel` case) and Jev 2.9× (59/60, one
-  low-confidence miss). The report's mechanical "cheapest overlapping CI" pick
+  low-confidence car-shampoo taxonomy edge). The report's mechanical "cheapest overlapping CI" pick
   is flash, with that risk printed next to it; the production default is
   unchanged pending the owner's call. One paid call per name
   per taxonomy version, cached by name hash in `category-cache.json`, and

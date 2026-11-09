@@ -136,6 +136,16 @@ describe('gold validation', () => {
     expect(() => validateGold(gold, entries)).toThrow(/repeats a name\/entry/)
   })
 
+  it('refuses an entry that is both excluded for ambiguity and scored', () => {
+    const gold = base()
+    gold.excluded[0] = {
+      ...gold.excluded[0]!,
+      sourceEntryId: gold.items[0]!.sourceEntryId,
+      name: gold.items[0]!.name,
+    }
+    expect(() => validateGold(gold, entries)).toThrow(/both excluded for ambiguity and scored/)
+  })
+
   it('refuses labels written against a different taxonomy prompt', () => {
     const gold = base()
     gold.taxonomy.hash = 'sha256:0000'

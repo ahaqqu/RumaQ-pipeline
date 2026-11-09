@@ -2,7 +2,9 @@
 
 **Run:** 2026-11-09 · 500-name frozen draw + 60 hand-labelled gold items × 3
 arms · **1,632 arm calls + 19 probe calls = 1,651 calls** · 0 failed arm calls ·
-**measured spend $0.08991** of the owner's $0.95 OpenRouter credit.
+**measured spend $0.0895** on the arm calls (reproduced from the committed
+`usage.cost`; the 19 probe calls are recorded but not cost-captured) of the
+owner's $0.95 OpenRouter credit.
 **Task:** the production categorization question, built from the sealed
 taxonomy (`kategoriQuestion()` — same instructions, same 48 bucket texts).
 **Evidence (committed):** [`benchmarks/decisions/samples/`](../benchmarks/decisions/samples/)
@@ -12,17 +14,18 @@ taxonomy (`kategoriQuestion()` — same instructions, same 48 bucket texts).
 
 ## Verdict
 
-| Question                     | Answer                                                                                                                                                                                                                                                                                                      | Consequence                                                                             |
-| ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
-| Is quality similar?          | On the 60-item gold anchor: `pplx-decider-v1.2` **60/60 (100 %)**, `pplx-decider-flash-v1.2` **59/60 (98.3 %)**, Jev **59/60 (98.3 %)**. The 95 % Wilson intervals overlap (94.0–100 % vs 91.1–99.7 %), so this sample does not separate them. Confident agreement on the 500-name draw is **94.7–96.1 %**. | Not a measurable quality win for any arm; the cost and failure-mode differences decide. |
-| Which is cheaper?            | **flash $0.0187** per 1,000 decisions, **v1.2 $0.0373**, **Jev $0.1085**. p50 latency: Jev **445 ms**, flash **512 ms**, v1.2 **851 ms**.                                                                                                                                                                   | Flash is half the price of v1.2 and 5.8× cheaper than Jev.                              |
-| Did flash re-earn its place? | Mostly yes on accuracy (59/60), **but the failure that got it rejected is still there**: `Kertas Hvs A4 75gr` → `tissue-towel` at **0.83** confidence. The other 58 answers were correct.                                                                                                                   | It is not "confidently wrong all over"; it has one known confident taxonomy edge.       |
-| Is Jev worth 5.8× flash?     | No measured accuracy gain, but it is the fastest and its only miss was low-confidence (`Carrera Sampo Mobil` → `alat-mandi` at 0.52, expected `otomotif`).                                                                                                                                                  | Keep it as the latency alternative, not the default on cost.                            |
-| Is confidence usable?        | All three arms are calibrated at the 0.10 ECE tolerance (v1.2 0.048, flash 0.067, Jev 0.038) on 60 answers.                                                                                                                                                                                                 | A confidence floor of 0.60 is meaningful; it raises agreement to ~95 %.                 |
+| Question                     | Answer                                                                                                                                                                                                                                                                                                                                                                                                     | Consequence                                                                                                                                              |
+| ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Is quality similar?          | On the 60-item gold anchor: `pplx-decider-v1.2` **60/60 (100 %)**, `pplx-decider-flash-v1.2` **59/60 (98.3 %)**, Jev **59/60 (98.3 %)**. The 95 % Wilson intervals overlap (94.0–100 % vs 91.1–99.7 %), so this sample does not separate them. Confident agreement on the 500-name draw is **94.7–96.1 %**.                                                                                                | Not a measurable quality win for any arm; the cost and failure-mode differences decide.                                                                  |
+| Which is cheaper?            | **flash $0.0187** per 1,000 decisions, **v1.2 $0.0373**, **Jev $0.1085**. p50 latency: Jev **445 ms**, flash **512 ms**, v1.2 **851 ms**.                                                                                                                                                                                                                                                                  | Flash is half the price of v1.2 and 5.8× cheaper than Jev.                                                                                               |
+| Did flash re-earn its place? | Mostly yes on accuracy (59/60), **but the failure that got it rejected is still there**: `Kertas Hvs A4 75gr` → `tissue-towel` at **0.83** confidence. The other 58 answers were correct.                                                                                                                                                                                                                  | It is not "confidently wrong all over"; it has one known confident taxonomy edge, and the catalog holds two such stationery SKUs (about 0.1 % of names). |
+| Is Jev worth 5.8× flash?     | No measured accuracy gain, but it is the fastest and its only miss was low-confidence (`Carrera Sampo Mobil` → `alat-mandi` at 0.52, expected `otomotif`). That miss is the taxonomy's own edge: `alat-mandi` names "sampo" and never excludes car shampoo, while `otomotif` names "car shampoo", so 0.52/0.30 is a tie-break, not a confident error — the same conflict that excludes car air fresheners. | Keep it as the latency alternative, not the default on cost.                                                                                             |
+| Is confidence usable?        | All three arms are calibrated at the 0.10 ECE tolerance (v1.2 0.048, flash 0.067, Jev 0.038) on 60 answers.                                                                                                                                                                                                                                                                                                | A confidence floor of 0.60 is meaningful; it raises agreement to ~95 %.                                                                                  |
 
 **Report recommendation: `perplexity/pplx-decider-flash-v1.2`.** The rule is
 mechanical — the cheapest arm whose 95 % accuracy interval overlaps the best
-arm's — and the report prints the counter-weight in the same breath: flash's
+arm's, and an arm that did not answer every gold item is not eligible at all —
+and the report prints the counter-weight in the same breath: flash's
 one miss is exactly the paper→tissue confusion at high confidence, so an owner
 who values that edge should buy v1.2's extra accuracy for +$0.0186 per 1,000.
 **This PR does not change the production default** (`pplx-decider-v1.2` remains
@@ -73,8 +76,9 @@ every load and **`names.json` must match it byte for byte**:
 4. Output is sorted by (stratum order, name, id) and numbered `n001…n500`.
 
 The result covers every bucket the catalog can populate except `cocok-tanam`
-and `lainnya`, which have no catalog entry; `cocok-tanam` is also the only
-taxonomy bucket with no gold item (see below). `unmatched` names are kept, not
+and `lainnya`, which have no catalog entry. The gold set reaches 46 of the 48
+buckets: `alas-kaki` and `cocok-tanam` are the two without a scored item (see
+below). `unmatched` names are kept, not
 hidden: a category the rules cannot place is a real name the decider still has
 to answer.
 
@@ -90,11 +94,18 @@ The taxonomy itself is ambiguous at some edges, so five names are listed in
 
 - car air fresheners (`pewangi-ruangan` says "pengharum ruangan & mobil …
   pewangi mobil"; `otomotif` says "pengharum mobil");
-- baby soap/shampoo and hair lotion (`popok-perlengkapan-bayi` claims baby
-  toiletries while `alat-mandi` claims soap/shampoo).
+- baby soap/shampoo (`popok-perlengkapan-bayi` claims baby bath while
+  `alat-mandi` claims soap/shampoo), plus a hair lotion that no bucket names:
+  `alat-mandi` covers soap/shampoo and hair-adjacent care,
+  `popok-perlengkapan-bayi` covers baby toiletries, and `lainnya` ("does not fit
+  any bucket") is arguable too — excluded rather than guessed in either
+  direction.
 
-This exclusion is not hiding bad answers: those names appear in the 500-name
-draw, and their disagreements are visible in the report. It keeps the absolute
+This exclusion is not hiding bad answers: near-identical variants from the same
+product families are in the 500-name draw (other Airpro/Stella car fresheners,
+the 375 ml Cussons baby washes, a different `Hair Lotion Candlenut Celery`
+entry), and their disagreements are visible in the report. The exact excluded
+rows are neither scored nor counted anywhere. The exclusion keeps the absolute
 number honest about what the taxonomy can actually decide. `alas-kaki` and
 `cocok-tanam` have no unambiguous catalog entry and are not padded with a
 synthetic name.
@@ -104,7 +115,12 @@ lower bound of 94.0 %); a single miss moves accuracy by 1.7 points. The gold set
 is single-annotator and deliberately stops at taxonomy-ambiguous edges, so it
 under-counts exactly the disagreements the agreement matrix exposes. It is an
 anchor for "did the arm get the sealed taxonomy right on clear cases", not a
-measure of business correctness. Any change to the taxonomy or the labels is a
+measure of business correctness. One scored label sits on an edge rather than
+a clear case: `Carrera Sampo Mobil` → `otomotif`, where Jev answered
+`alat-mandi` at 0.52. `otomotif` names "car shampoo" exactly, which is why it
+stays scored, but `alat-mandi`'s "sampo" does not exclude car shampoo; a future
+samples version should either exclude it with the car fresheners or have the
+taxonomy say "BUKAN sampo mobil". Any change to the taxonomy or the labels is a
 new samples version.
 
 ## Measured table
@@ -143,7 +159,7 @@ the provider's, not a free choice.
 ## Reproduce
 
 ```sh
-set -a; . ../RumaQ/.env; set +a          # OPEN_ROUTER_KEY, never printed
+export OPEN_ROUTER_KEY=...               # caller's shell; the bench never reads .env
 ./scripts/bench.sh status                # verifies both sample sets offline
 ./scripts/bench.sh run --task decision --model perplexity/pplx-decider-v1.2
 ./scripts/bench.sh report --task decision
@@ -166,7 +182,9 @@ Exactly one run plus one re-report:
 
 The run file lands at `benchmarks/decisions/runs/<model-slug>.json`; old arms
 are never rewritten. A new arm must use the committed samples v1 (the store
-refuses a different version) and is compared on the same gold set and draw. If
+refuses a different version **or a different manifest hash**, so a re-sealed v1
+is refused rather than silently mixed) and is compared on the same gold set and
+draw. If
 the model id resolves to an id another committed arm already ran, the report
 will show a duplicate and the store's slug rule refuses a file collision. If
 the provider renames or drops an id, the run records the failure rather than
@@ -183,5 +201,7 @@ silently substituting a different model.
   samples-version guard, slug collision.
 - `decision-report.ts` — gold accuracy + Wilson CI, cost/1,000, p50/p95,
   agreement matrices, calibration buckets/ECE, gold-miss list, selection rule.
+- `decision-report-render.ts` — the pure Markdown renderer (byte-stable); split
+  from the maths so neither module carries both concerns.
 - Offline tests: `decision*.test.ts` under the `bench` project
   (`./scripts/test.sh bench`); fake fetch only, no key, no network.

@@ -40,15 +40,19 @@ The decisions endpoint accepts only decider endpoints; these were the probe atte
 | `perplexity/pplx-decider-flash-v1.2` | `runs/perplexity-pplx-decider-flash-v1-2.json` | — | `perplexity/pplx-decider-flash-v1.2-20261016` | 544/544 | 100.0% | 98.3% (59/60; 95% CI 91.1–99.7%) | $0.0187 | 512 ms | 595 ms |
 | `~typesafe/jev-latest` | `runs/typesafe-jev-latest.json` | — | `typesafe/jev-1.14-20261014` | 544/544 | 100.0% | 98.3% (59/60; 95% CI 91.1–99.7%) | $0.1085 | 445 ms | 519 ms |
 
-Gold accuracy is `correct / answered gold items`, with a 95% Wilson binomial interval. 60 gold items make the interval wide: read overlapping intervals as "not separated by this sample", not as a tie on quality.
+**Provider routing:** `perplexity/pplx-decider-v1.2` was answered by Perplexity (501), Makora (43). Cost and latency are a blend of those routes; the run header can name only one provider, so the split is printed here.
+
+Gold accuracy is `correct / answered gold items`, with a 95% Wilson binomial interval; p50/p95 cover answered calls only. A failed call is never scored as wrong and never enters the latency sample, so read Coverage beside accuracy: an arm that skips its hard items cannot earn credit for them. 60 gold items make the interval wide: read overlapping intervals as "not separated by this sample", not as a tie on quality.
 
 ## Selection
 
-**Recommendation: `perplexity/pplx-decider-flash-v1.2`.** perplexity/pplx-decider-flash-v1.2 is recommended: its gold accuracy (95% CI 91.1–99.7%) overlaps the best arm's interval, and it is the cheapest of those arms. Risk: the cheaper pick still missed 1 gold item(s) the best arm did not (e.g. "Kertas Hvs A4 75gr" → tissue-towel at 0.83); if those taxonomy edges matter operationally, buy the extra accuracy.
+**Recommendation: `perplexity/pplx-decider-flash-v1.2`.** perplexity/pplx-decider-flash-v1.2 is recommended: its gold accuracy (95% CI 91.1–99.7%) overlaps the best arm's interval (`perplexity/pplx-decider-v1.2`: 100.0%, 95% CI 94.0–100.0%), and it is the cheapest of those arms. Risk: the cheaper pick missed 1 gold item(s) the more accurate arm answered correctly (e.g. "Kertas Hvs A4 75gr" → tissue-towel at 0.83; the hand label is lainnya — no bucket lists paper/stationery ("Tidak cocok dengan kategori mana pun di atas")); if that edge matters operationally, the more accurate arm is the safer default.
 
 Cheapest measured arm: `perplexity/pplx-decider-flash-v1.2` at $0.0187 per 1,000 decisions; best measured gold accuracy: `perplexity/pplx-decider-v1.2`.
 
-The rule is mechanical: the recommended arm is the cheapest among the arms whose 95% gold accuracy interval overlaps the best arm's. That is "if quality is similar, choose the cheaper" made explicit; when the intervals do not overlap the best-accuracy arm wins on cost only if it is also the pick.
+**Production default:** `perplexity/pplx-decider-v1.2` stays the default. This report supplies evidence for the owner's call; it does not switch the default by itself.
+
+The rule is mechanical: the recommended arm is the cheapest among the arms whose 95% gold accuracy interval overlaps the best arm's. That is "if quality is similar, choose the cheaper" made explicit. If no other arm overlaps, the best-accuracy arm is the pick; an arm that did not answer every gold item is never eligible (its accuracy would be measured over the answers it chose to give).
 
 ## Agreement matrix (raw)
 

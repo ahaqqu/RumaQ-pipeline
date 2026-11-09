@@ -42,7 +42,8 @@ import {
   type DecisionSamples,
 } from './decision-samples.js'
 import { assertDecisionAppendable, listDecisionRuns, writeDecisionRun } from './decision-store.js'
-import { buildDecisionReport, renderDecisionReport } from './decision-report.js'
+import { buildDecisionReport } from './decision-report.js'
+import { renderDecisionReport } from './decision-report-render.js'
 import { EMBEDDING_BATCH_SIZE, planTexts, plannedBatchCount, runEmbedding } from './embedding.js'
 import { buildReport, renderReport } from './report.js'
 import { generateSamples } from './samples.js'

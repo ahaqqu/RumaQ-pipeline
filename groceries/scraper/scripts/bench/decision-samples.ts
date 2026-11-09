@@ -488,6 +488,7 @@ export function validateGold(
       )
     }
   }
+  const excludedEntries = new Set<string>()
   for (const excluded of gold.excluded) {
     const catalogName = byId.get(excluded.sourceEntryId)
     if (catalogName === undefined) {
@@ -499,6 +500,23 @@ export function validateGold(
       throw new BenchError(
         `decision samples: excluded name "${excluded.name}" does not match entry ` +
           `"${excluded.sourceEntryId}" ("${catalogName}")`
+      )
+    }
+    if (entryIds.has(excluded.sourceEntryId)) {
+      throw new BenchError(
+        `decision samples: entry "${excluded.sourceEntryId}" is both excluded for ambiguity and ` +
+          'scored as a gold item; an exclusion is never scored'
+      )
+    }
+    if (excludedEntries.has(excluded.sourceEntryId)) {
+      throw new BenchError(
+        `decision samples: excluded entry "${excluded.sourceEntryId}" is listed more than once`
+      )
+    }
+    excludedEntries.add(excluded.sourceEntryId)
+    if (new Set(excluded.candidates).size < 2) {
+      throw new BenchError(
+        `decision samples: excluded entry "${excluded.sourceEntryId}" must name two distinct buckets`
       )
     }
   }

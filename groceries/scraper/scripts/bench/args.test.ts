@@ -251,6 +251,21 @@ describe('samples command', () => {
     })
   })
 
+  it('refuses --force outside the decision samples path', () => {
+    expect(() =>
+      parseCommand([
+        'samples',
+        '--catalog',
+        'c.json',
+        '--canonical',
+        'i.json',
+        '--version',
+        '2',
+        '--force',
+      ])
+    ).toThrow(/--force applies only to --task decision/)
+  })
+
   it('refuses a non-positive or non-integer version', () => {
     const base = ['samples', '--catalog', 'c.json', '--canonical', 'i.json', '--version']
     expect(() => parseCommand([...base, '0'])).toThrow(/positive integer/)

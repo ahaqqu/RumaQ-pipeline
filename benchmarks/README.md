@@ -113,8 +113,9 @@ The gold set is **hand-labelled from the sealed taxonomy text**, never from a
 model's answers: each item carries the expected slug and a one-line rationale
 quoting the bucket description it rests on. The names the taxonomy itself
 cannot decide (car air freshener is claimed by both `pewangi-ruangan` and
-`otomotif`; baby soap/shampoo and hair lotion straddle `popok-perlengkapan-bayi`
-and `alat-mandi`) are listed in `excluded` and are **not scored**. Two sealed
+`otomotif`; baby soap/shampoo straddles `popok-perlengkapan-bayi` and
+`alat-mandi`; a hair lotion fits neither bucket text cleanly) are listed in
+`excluded` and are **not scored**. Two sealed
 buckets (`alas-kaki`, `cocok-tanam`) have no unambiguous catalog entry in the
 frozen source and are therefore not represented rather than padded with a
 synthetic name. A new taxonomy version or a changed gold set is a new samples

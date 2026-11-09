@@ -14,11 +14,10 @@ import {
   CALIBRATION_TOLERANCE,
   calibrationOf,
   CONFIDENCE_FLOOR,
-  renderDecisionReport,
   selectionOf,
-  shortLabel,
   wilsonInterval,
 } from './decision-report.js'
+import { renderDecisionReport, shortLabel } from './decision-report-render.js'
 import { decisionRunFile } from './decision-samples.js'
 import { listDecisionRuns, writeDecisionRun } from './decision-store.js'
 import { stableJson } from './store.js'
@@ -42,6 +41,15 @@ describe('wilson interval', () => {
 
   it('returns null for an empty sample', () => {
     expect(wilsonInterval(0, 0)).toBeNull()
+  })
+
+  it('pins the published 95% bounds so a wrong quantile cannot pass', () => {
+    // The report's headline intervals. A different z (e.g. the 99% quantile)
+    // still satisfies "low > 0.9 < 0.95" above, but not these values.
+    expect(wilsonInterval(60, 60)!.low).toBeCloseTo(0.9398, 4)
+    const oneMiss = wilsonInterval(59, 60)!
+    expect(oneMiss.low).toBeCloseTo(0.9114, 4)
+    expect(oneMiss.high).toBeCloseTo(0.9971, 4)
   })
 })
 
@@ -90,6 +98,16 @@ describe('calibration', () => {
       '0.95–0.99': 1,
       '≥ 0.99': 1,
     })
+    // The table renders in this order; a reordered bucket array is a mis-sort
+    // even when every count is still right.
+    expect(calibration.buckets.map((bucket) => bucket.label)).toEqual([
+      '< 0.50',
+      '0.50–0.60',
+      '0.60–0.80',
+      '0.80–0.95',
+      '0.95–0.99',
+      '≥ 0.99',
+    ])
   })
 })
 
@@ -159,6 +177,7 @@ describe('selection rule', () => {
       runFile: '',
       baseline: false,
       resolvedModels: [],
+      providers: [],
       calls: 0,
       answered: 0,
       failed: 0,
@@ -210,6 +229,81 @@ describe('selection rule', () => {
     // c is cheaper but its interval does not overlap the best, so it is out.
     expect(selection.recommended?.modelSlug).toBe('b-cheap')
     expect(selection.cheapest?.modelSlug).toBe('c-separated')
+  })
+
+  it('never recommends an arm that skipped a gold item', () => {
+    const arms = [
+      arm({
+        model: 'a/complete',
+        accuracyPct: 98,
+        accuracyInterval: { lowPct: 91, highPct: 99.7, level: 0.95 },
+        costPerThousandUsd: 0.1,
+        goldAnswered: 60,
+        goldItems: 60,
+      }),
+      arm({
+        model: 'b/partial-cheapest',
+        accuracyPct: 100,
+        accuracyInterval: { lowPct: 20, highPct: 100, level: 0.95 },
+        costPerThousandUsd: 0.01,
+        goldAnswered: 1,
+        goldItems: 60,
+      }),
+    ]
+    const selection = selectionOf(arms)
+    // The cheap arm's 100% is one lucky answer, not a comparable accuracy.
+    expect(selection.recommended?.modelSlug).toBe('a-complete')
+    expect(selection.reason).toContain('incomplete gold coverage')
+    expect(selection.reason).toContain('b/partial-cheapest (1/60)')
+
+    const noneComplete = selectionOf([arms[1]!])
+    expect(noneComplete.recommended).toBeNull()
+    expect(noneComplete.reason).toMatch(/No arm answered every gold item/)
+  })
+
+  it('only counts misses the best arm did not share, and names the expected label', () => {
+    const miss = (id: string, name: string, answered: string, confidence: number) => ({
+      id,
+      name,
+      sourceEntryId: id,
+      expected: 'lainnya',
+      answered,
+      confidence,
+      rationale:
+        'lainnya: no bucket lists paper/stationery ("Tidak cocok dengan kategori mana pun di atas")',
+    })
+    const paper = miss('e1', 'Kertas Hvs A4 75gr', 'tissue-towel', 0.83)
+    const other = miss('e2', 'Kertas F4', 'tissue-towel', 0.71)
+    const best = arm({
+      model: 'a/best',
+      accuracyPct: 98.3,
+      accuracyInterval: { lowPct: 91.1, highPct: 99.7, level: 0.95 },
+      costPerThousandUsd: 0.1,
+      goldAnswered: 60,
+      goldItems: 60,
+      goldMisses: [paper],
+    })
+    const cheap = arm({
+      model: 'b/cheap',
+      accuracyPct: 96.7,
+      accuracyInterval: { lowPct: 89, highPct: 99.1, level: 0.95 },
+      costPerThousandUsd: 0.03,
+      goldAnswered: 60,
+      goldItems: 60,
+      goldMisses: [paper, other],
+    })
+    const selection = selectionOf([best, cheap])
+    expect(selection.recommended?.modelSlug).toBe('b-cheap')
+    // paper is shared, so only "other" is a miss the best arm did not make.
+    expect(selection.reason).toContain('missed 1 gold item(s)')
+    expect(selection.reason).toContain('Kertas F4')
+    expect(selection.reason).not.toContain('Kertas Hvs A4 75gr')
+    expect(selection.reason).toContain('the hand label is lainnya')
+    expect(selection.reason).toContain('no bucket lists paper/stationery')
+    // The rationale's own slug prefix is stripped, not printed twice.
+    expect(selection.reason).not.toContain('lainnya: lainnya:')
+    // The recommendation names the arm it is trading against.
+    expect(selection.reason).toContain('a/best')
   })
 })
 
@@ -356,6 +450,129 @@ describe('report assembly and rendering', () => {
       const second = buildDecisionReport({ root: repo.root, baseline: null })
       expect(renderDecisionReport(second)).toBe(firstText)
       expect(readFileSync(reportPath, 'utf8')).toBe(firstText)
+    } finally {
+      repo.cleanup()
+    }
+  })
+
+  it('scores accuracy over answered gold items and exposes the missing ones as coverage', () => {
+    const repo = makeDecisionRepo()
+    try {
+      const gold = repo.decision.gold.items[0]!
+      const run = decisionRunFixture({
+        samples: repo.decision,
+        model: 'a/partial',
+        answers: { [gold.sourceEntryId]: false },
+      })
+      writeDecisionRun(repo.root, run)
+      const report = buildDecisionReport({ root: repo.root, baseline: null })
+      const arm = report.arms[0]!
+      // One gold call failed: the denominator is the ANSWERED gold item (1), and
+      // the interval's n follows it. Counting all gold items would report 50%.
+      expect(arm.goldAnswered).toBe(1)
+      expect(arm.goldCorrect).toBe(1)
+      expect(arm.accuracyPct).toBe(100)
+      expect(arm.accuracyInterval!.lowPct).toBeCloseTo(20.65, 2)
+      expect(arm.coveragePct).toBeCloseTo(200 / 3, 6)
+      expect(renderDecisionReport(report)).toContain('read Coverage beside accuracy')
+    } finally {
+      repo.cleanup()
+    }
+  })
+
+  it('does not invent a baseline when the production default is not committed', () => {
+    const { repo } = makeRuns()
+    try {
+      const report = buildDecisionReport({
+        root: repo.root,
+        defaultModel: 'not/committed',
+      })
+      expect(report.productionDefault).toBe('not/committed')
+      expect(report.baseline).toBeNull()
+      expect(report.arms.every((arm) => !arm.baseline)).toBe(true)
+    } finally {
+      repo.cleanup()
+    }
+  })
+
+  it('refuses a run recorded against different sample bytes at the same version', () => {
+    const repo = makeDecisionRepo()
+    try {
+      const run = decisionRunFixture({ samples: repo.decision, model: 'x/y' })
+      writeDecisionRun(repo.root, {
+        ...run,
+        samples: { ...run.samples, manifestHash: 'deadbeef' },
+      })
+      expect(() => buildDecisionReport({ root: repo.root, baseline: null })).toThrow(
+        /samples manifest|different sample/
+      )
+    } finally {
+      repo.cleanup()
+    }
+  })
+
+  it('refuses a run that declares a different samples version', () => {
+    const repo = makeDecisionRepo()
+    try {
+      const run = decisionRunFixture({ samples: repo.decision, model: 'x/y' })
+      writeDecisionRun(repo.root, { ...run, samples: { ...run.samples, version: 2 } })
+      expect(() => buildDecisionReport({ root: repo.root, baseline: null })).toThrow(
+        /produced at samples v2/
+      )
+    } finally {
+      repo.cleanup()
+    }
+  })
+
+  it('prints the provider split when one arm was served by more than one provider', () => {
+    const repo = makeDecisionRepo()
+    try {
+      const run = decisionRunFixture({ samples: repo.decision, model: 'x/y' })
+      run.records[0]!.provider = 'Alpha'
+      run.records[1]!.provider = 'Beta'
+      run.records[2]!.provider = 'Beta'
+      writeDecisionRun(repo.root, run)
+      const markdown = renderDecisionReport(
+        buildDecisionReport({ root: repo.root, baseline: null })
+      )
+      expect(markdown).toContain('**Provider routing:**')
+      expect(markdown).toContain('Beta (2)')
+      expect(markdown).toContain('Alpha (1)')
+    } finally {
+      repo.cleanup()
+    }
+  })
+
+  it('names the production default so a recommendation is not read as a switch', () => {
+    const repo = makeDecisionRepo()
+    try {
+      writeDecisionRun(
+        repo.root,
+        decisionRunFixture({
+          samples: repo.decision,
+          model: 'perplexity/pplx-decider-v1.2',
+          cost: 0.00000348,
+        })
+      )
+      writeDecisionRun(
+        repo.root,
+        decisionRunFixture({
+          samples: repo.decision,
+          model: 'perplexity/pplx-decider-flash-v1.2',
+          cost: 0.00000174,
+        })
+      )
+      const markdown = renderDecisionReport(
+        buildDecisionReport({
+          root: repo.root,
+          baseline: null,
+          defaultModel: 'perplexity/pplx-decider-v1.2',
+        })
+      )
+      expect(markdown).toContain(
+        '**Production default:** `perplexity/pplx-decider-v1.2` stays the default.'
+      )
+      expect(markdown).toContain('does not switch the default by itself')
     } finally {
       repo.cleanup()
     }

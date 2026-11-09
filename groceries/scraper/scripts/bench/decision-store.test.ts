@@ -131,6 +131,38 @@ describe('append-only guard', () => {
     }
   })
 
+  it('refuses to append when the store pinned different sample bytes at the same version', () => {
+    const repo = makeDecisionRepo()
+    try {
+      const samples = repo.decision
+      writeDecisionRun(repo.root, decisionRunFixture({ samples, model: 'a/model' }))
+      // Same version, different manifest: `samples --force` re-sealed v1.
+      const resealed = { ...samples, manifestHash: 'deadbeef' }
+      expect(() => assertDecisionAppendable(repo.root, 'b/model', resealed, false)).toThrow(
+        /re-sealed at the same version|different draw/
+      )
+    } finally {
+      repo.cleanup()
+    }
+  })
+
+  it('refuses a store that mixes sample manifests at one version', () => {
+    const repo = makeDecisionRepo()
+    try {
+      const samples = repo.decision
+      const first = decisionRunFixture({ samples, model: 'a/model' })
+      const second = {
+        ...decisionRunFixture({ samples, model: 'b/model' }),
+        samples: { ...first.samples, manifestHash: 'deadbeef' },
+      }
+      writeDecisionRun(repo.root, first)
+      writeFileSync(decisionRunFile(repo.root, second.modelSlug), stableJson(second))
+      expect(() => listDecisionRuns(repo.root)).toThrow(/mixes samples manifests/)
+    } finally {
+      repo.cleanup()
+    }
+  })
+
   it('refuses a store that mixes samples versions', () => {
     const repo = makeDecisionRepo()
     try {

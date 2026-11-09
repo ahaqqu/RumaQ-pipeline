@@ -22,7 +22,6 @@ import {
   type DecisionSamples,
 } from './decision-samples.js'
 import type { DecisionRun } from './decision-store.js'
-import { stableJson } from './store.js'
 import type { UsageRecord } from './types.js'
 
 /** The alpha decisions endpoint production calls. */
@@ -36,11 +35,6 @@ export const DECISION_TIMEOUT_MS = 30_000
 
 /** A 200 whose body is larger than this is not a plausible decisions reply. */
 export const RAW_RESPONSE_MAX_BYTES = 64 * 1024
-
-/** One choice question exactly as production sends it. */
-export function decisionQuestion(): ReturnType<typeof kategoriQuestion> {
-  return kategoriQuestion()
-}
 
 /**
  * The exact request body production sends. Key order matters for the
@@ -440,15 +434,6 @@ export function decisionTotals(
     },
     latencyMs: { p50: percentile(latencies, 0.5), max: percentile(latencies, 1) },
   }
-}
-
-/**
- * Serialize a run exactly like the rest of the store: sorted keys, two-space
- * indent, trailing newline. Kept here so a test can assert the run file equals
- * `stableJson(run)` byte for byte.
- */
-export function serializeDecisionRun(run: unknown): string {
-  return stableJson(run)
 }
 
 export interface RunDecisionOptions {

@@ -15,18 +15,12 @@
 
 import path from 'node:path'
 
-import { BUCKETS } from '../../src/categorize/taxonomy.js'
-import {
-  DECISION_DIR,
-  decisionReportFile,
-  loadDecisionSamples,
-  type DecisionSamples,
-} from './decision-samples.js'
+import { loadDecisionSamples, type DecisionSamples } from './decision-samples.js'
 import type { DecisionProbe } from './decision-samples.js'
 import { percentile } from './text.js'
 import { listDecisionRuns, type DecisionRun } from './decision-store.js'
 import type { DecisionRecord } from './decision.js'
-import { BenchError, stableJson } from './store.js'
+import { BenchError } from './store.js'
 
 /** Both arms must clear this confidence for a row to count as "confident". */
 export const CONFIDENCE_FLOOR = 0.6
@@ -87,6 +81,8 @@ export interface DecisionArmSummary {
   runFile: string
   baseline: boolean
   resolvedModels: string[]
+  /** Which providers answered, and how many calls each — a run can be split. */
+  providers: Array<{ provider: string; answered: number }>
   calls: number
   answered: number
   failed: number
@@ -158,6 +154,8 @@ export interface DecisionReport {
   totalCalls: number
   totalCostUsd: number
   baseline: { model: string; modelSlug: string } | null
+  /** The configured production model, printed so a recommendation is not read as a switch. */
+  productionDefault: string | null
   arms: DecisionArmSummary[]
   pairs: DecisionPairSummary[]
   selection: DecisionSelection
@@ -167,7 +165,6 @@ export interface DecisionReport {
 /* Maths                                                                      */
 /* ------------------------------------------------------------------------- */
 
-/** Nearest-rank percentile of an unsorted sample; null for an empty sample. */
 /**
  * The Wilson score interval for a binomial proportion — the accuracy CI. It is
  * preferred to the normal approximation because the gold set is small (~60) and
@@ -288,12 +285,25 @@ function armSummary(
         right.confidence - left.confidence ||
         (left.name < right.name ? -1 : left.name > right.name ? 1 : 0)
     )
+  // Provider routing is per call, not per run: a provider may split one arm
+  // across serving backends. The header can only name one, so expose the split.
+  const providerCalls = new Map<string, number>()
+  for (const record of answers) {
+    if (record.provider)
+      providerCalls.set(record.provider, (providerCalls.get(record.provider) ?? 0) + 1)
+  }
+  const providers = [...providerCalls.entries()]
+    .map(([provider, count]) => ({ provider, answered: count }))
+    .sort(
+      (left, right) => right.answered - left.answered || (left.provider < right.provider ? -1 : 1)
+    )
   return {
     model: run.model,
     modelSlug: run.modelSlug,
     runFile: path.posix.join('runs', `${run.modelSlug}.json`),
     baseline,
     resolvedModels: run.totals.resolvedModels,
+    providers,
     calls: rows.length,
     answered: answers.length,
     failed: rows.length - answers.length,
@@ -396,17 +406,50 @@ function intervalsOverlap(left: Interval | null, right: Interval | null): boolea
  * accuracy interval overlaps the best arm's, the cheapest one wins. That is the
  * owner's rule ("if quality is similar, choose the cheaper") made explicit and
  * reproducible rather than eyeballed.
+ *
+ * An arm that did not answer every gold item is never eligible: its accuracy is
+ * measured over the answers it chose to give, so a model that skips its hard
+ * items would otherwise look perfect and cheap. The exclusion is printed.
  */
 export function selectionOf(arms: readonly DecisionArmSummary[]): DecisionSelection {
   type ScoredArm = DecisionArmSummary & { accuracyPct: number }
   type PricedArm = DecisionArmSummary & { costPerThousandUsd: number }
-  const scored = arms.filter((arm): arm is ScoredArm => arm.accuracyPct !== null)
+  const pricedArms = [...arms]
+    .filter((arm): arm is PricedArm => arm.costPerThousandUsd !== null)
+    .sort(
+      (a, b) => a.costPerThousandUsd - b.costPerThousandUsd || (a.modelSlug < b.modelSlug ? -1 : 1)
+    )
+  const cheapestArm = pricedArms[0]
+  const cheapest = cheapestArm
+    ? {
+        model: cheapestArm.model,
+        modelSlug: cheapestArm.modelSlug,
+        costPerThousandUsd: cheapestArm.costPerThousandUsd,
+      }
+    : null
+  const withAccuracy = arms.filter((arm): arm is ScoredArm => arm.accuracyPct !== null)
+  const scored = withAccuracy.filter((arm) => arm.goldAnswered >= arm.goldItems)
+  const partial = withAccuracy.filter((arm) => arm.goldAnswered < arm.goldItems)
+  const partialNote =
+    partial.length === 0
+      ? ''
+      : ` Excluded from selection for incomplete gold coverage: ${partial
+          .map((arm) => `${arm.model} (${arm.goldAnswered}/${arm.goldItems})`)
+          .join(', ')}.`
+  if (withAccuracy.length === 0) {
+    return {
+      bestAccuracy: null,
+      cheapest,
+      recommended: null,
+      reason: 'No arm answered a gold item, so there is no accuracy anchor to rank on.',
+    }
+  }
   if (scored.length === 0) {
     return {
       bestAccuracy: null,
-      cheapest: null,
+      cheapest,
       recommended: null,
-      reason: 'No arm answered a gold item, so there is no accuracy anchor to rank on.',
+      reason: `No arm answered every gold item, so no accuracy is comparable.${partialNote}`,
     }
   }
   const sorted = [...scored].sort(
@@ -427,25 +470,13 @@ export function selectionOf(arms: readonly DecisionArmSummary[]): DecisionSelect
         (a.modelSlug < b.modelSlug ? -1 : 1)
     )
   const bestAccuracy = { model: best.model, modelSlug: best.modelSlug }
-  const cheapestArm = [...arms]
-    .filter((arm): arm is PricedArm => arm.costPerThousandUsd !== null)
-    .sort(
-      (a, b) => a.costPerThousandUsd - b.costPerThousandUsd || (a.modelSlug < b.modelSlug ? -1 : 1)
-    )[0]
-  const cheapest = cheapestArm
-    ? {
-        model: cheapestArm.model,
-        modelSlug: cheapestArm.modelSlug,
-        costPerThousandUsd: cheapestArm.costPerThousandUsd,
-      }
-    : null
   const pick = priced[0]
   if (!pick) {
     return {
       bestAccuracy,
       cheapest,
       recommended: null,
-      reason: 'No priced arm with overlapping accuracy was found, so cost cannot break the tie.',
+      reason: `No priced arm with overlapping accuracy was found, so cost cannot break the tie.${partialNote}`,
     }
   }
   const sameAsBest = pick.modelSlug === best.modelSlug
@@ -453,13 +484,29 @@ export function selectionOf(arms: readonly DecisionArmSummary[]): DecisionSelect
     pick.accuracyInterval === null
       ? ''
       : ` (95% CI ${pick.accuracyInterval.lowPct.toFixed(1)}–${pick.accuracyInterval.highPct.toFixed(1)}%)`
-  const missed = pick.goldMisses[0]
+  // "the best arm did not" must be a set difference, not a count: a miss both
+  // arms share does not explain the accuracy gap.
+  const bestMissed = new Set(best.goldMisses.map((miss) => miss.sourceEntryId))
+  const extraMisses = pick.goldMisses.filter((miss) => !bestMissed.has(miss.sourceEntryId))
+  const missed = extraMisses[0]
+  // The rationale starts with its own "<slug>: " prefix; the sentence already
+  // names the expected slug, so strip it instead of printing "expected x: x: …".
+  const rationale = missed
+    ? missed.rationale.startsWith(`${missed.expected}: `)
+      ? missed.rationale.slice(missed.expected.length + 2)
+      : missed.rationale
+    : ''
   const risk =
     !sameAsBest && missed
-      ? ` Risk: the cheaper pick still missed ${pick.goldMisses.length} gold item(s) the best arm ` +
-        `did not (e.g. "${missed.name}" → ${missed.answered} at ${missed.confidence.toFixed(2)}); ` +
-        'if those taxonomy edges matter operationally, buy the extra accuracy.'
+      ? ` Risk: the cheaper pick missed ${extraMisses.length} gold item(s) the more accurate arm ` +
+        `answered correctly (e.g. "${missed.name}" → ${missed.answered} at ` +
+        `${missed.confidence.toFixed(2)}; the hand label is ${missed.expected} — ${rationale}); ` +
+        'if that edge matters operationally, the more accurate arm is the safer default.'
       : ''
+  const bestCoverage =
+    best.accuracyInterval === null
+      ? ''
+      : `: ${best.accuracyPct.toFixed(1)}%, 95% CI ${best.accuracyInterval.lowPct.toFixed(1)}–${best.accuracyInterval.highPct.toFixed(1)}%`
   return {
     bestAccuracy,
     cheapest,
@@ -467,8 +514,9 @@ export function selectionOf(arms: readonly DecisionArmSummary[]): DecisionSelect
     reason:
       (sameAsBest
         ? `${pick.model} has both the best measured gold accuracy${coverage} and the lowest price among the indistinguishable arms.`
-        : `${pick.model} is recommended: its gold accuracy${coverage} overlaps the best arm's interval, and it is the cheapest of those arms.`) +
-      risk,
+        : `${pick.model} is recommended: its gold accuracy${coverage} overlaps the best arm's interval (\`${best.model}\`${bestCoverage}), and it is the cheapest of those arms.`) +
+      risk +
+      partialNote,
   }
 }
 
@@ -480,10 +528,17 @@ export interface DecisionReportOptions {
   root: string
   /** Model id or run slug to mark as the baseline; null picks the default. */
   baseline?: string | null
-  /** Production default, used when no baseline is named. */
+  /** Production default. Marked as the baseline when none is named, never invented. */
   defaultModel?: string
 }
 
+/**
+ * The baseline is the arm the report colours as "the one in production". An
+ * explicit `--baseline` that is not committed is an error; a configured default
+ * that is not among the runs simply means the production model was not measured
+ * here — falling back to an arbitrary run would print "Baseline: yes" over an
+ * arm that is not the default.
+ */
 function findBaseline(
   runs: readonly DecisionRun[],
   wanted: string | null,
@@ -500,6 +555,7 @@ function findBaseline(
           runs.map((run) => run.model).join(', ')
       )
     }
+    return null
   }
   return runs[0]!
 }
@@ -513,6 +569,14 @@ export function buildDecisionReport(options: DecisionReportOptions): DecisionRep
       throw new BenchError(
         `decision report: run ${run.modelSlug} was produced at samples v${run.samples.version}, ` +
           `but the committed samples are v${samples.version}; a mixed store cannot be compared.`
+      )
+    }
+    if (run.samples.manifestHash !== samples.manifestHash) {
+      throw new BenchError(
+        `decision report: run ${run.modelSlug} was produced against samples manifest ` +
+          `${run.samples.manifestHash}, but the committed manifest is ${samples.manifestHash}; ` +
+          'the sample bytes changed at the same version, so the runs and the draw are not the ' +
+          'same evidence. Restore the samples or re-run every arm.'
       )
     }
     if (
@@ -572,384 +636,9 @@ export function buildDecisionReport(options: DecisionReportOptions): DecisionRep
     totalCalls: runs.reduce((sum, run) => sum + run.records.length, 0),
     totalCostUsd: arms.reduce((sum, arm) => sum + arm.costUsd, 0),
     baseline: baselineRun ? { model: baselineRun.model, modelSlug: baselineRun.modelSlug } : null,
+    productionDefault: options.defaultModel ?? null,
     arms,
     pairs,
     selection: selectionOf(arms),
   }
 }
-
-/* ------------------------------------------------------------------------- */
-/* Markdown rendering                                                         */
-/* ------------------------------------------------------------------------- */
-
-export function formatUsd(value: number | null): string {
-  if (value === null || !Number.isFinite(value)) return '—'
-  if (value === 0) return '$0'
-  const magnitude = Math.abs(value)
-  if (magnitude < 0.001) return `$${value.toFixed(6)}`
-  if (magnitude < 1) return `$${value.toFixed(4)}`
-  return `$${value.toFixed(2)}`
-}
-
-function pct(value: number | null): string {
-  return value === null ? '—' : `${value.toFixed(1)}%`
-}
-
-function ms(value: number | null): string {
-  return value === null ? '—' : `${Math.round(value)} ms`
-}
-
-function confidence(value: number | null): string {
-  return value === null ? '—' : value.toFixed(3)
-}
-
-function table(headers: readonly string[], rows: readonly (readonly string[])[]): string {
-  const head = `| ${headers.join(' | ')} |`
-  const rule = `| ${headers.map(() => '---').join(' | ')} |`
-  const body = rows.map((row) => `| ${row.join(' | ')} |`)
-  return [head, rule, ...body].join('\n')
-}
-
-/** A short, stable column label: the model id without the provider prefix. */
-export function shortLabel(model: string): string {
-  return model.replace(/^~/, '').split('/').pop() ?? model
-}
-
-function accuracyCell(arm: DecisionArmSummary): string {
-  if (arm.accuracyPct === null || arm.accuracyInterval === null) return '—'
-  return (
-    `${arm.accuracyPct.toFixed(1)}% (${arm.goldCorrect}/${arm.goldAnswered}; ` +
-    `95% CI ${arm.accuracyInterval.lowPct.toFixed(1)}–${arm.accuracyInterval.highPct.toFixed(1)}%)`
-  )
-}
-
-function agreementCell(pair: DecisionPairSummary): string {
-  if (pair.bothAnswered === 0) return '—'
-  return `${pair.agree}/${pair.bothAnswered} (${pair.agreementPct!.toFixed(1)}%)`
-}
-
-function confidentCell(pair: DecisionPairSummary): string {
-  if (pair.confidentBoth === 0) return '—'
-  return `${pair.confidentAgree}/${pair.confidentBoth} (${pair.confidentAgreementPct!.toFixed(1)}%)`
-}
-
-/** Render the report markdown. No clock, no locale, fixed decimals. */
-export function renderDecisionReport(report: DecisionReport): string {
-  const lines: string[] = []
-  const labels = new Map(report.arms.map((arm) => [arm.modelSlug, shortLabel(arm.model)]))
-  const nameOf = (slug: string): string => labels.get(slug) ?? slug
-
-  lines.push('# Decision benchmark report')
-  lines.push('')
-  lines.push(
-    'Generated offline from the committed samples (`benchmarks/decisions/samples/`) and run ' +
-      'files (`benchmarks/decisions/runs/`) — never hand-edited. The request is the production ' +
-      'categorization prompt (`kategoriQuestion()`), one HTTP attempt per name, no retries.'
-  )
-  lines.push('')
-  lines.push(
-    `- Samples **v${report.samples.version}** — **${report.samples.names}** drawn names ` +
-      `(seed \`${report.samples.seed}\`) + **${report.samples.goldItems}** hand-labelled gold ` +
-      `items (${report.samples.goldExcluded} excluded for taxonomy ambiguity).`
-  )
-  lines.push(
-    `- Taxonomy **${report.samples.taxonomyVersion}** (\`${report.samples.taxonomyHash}\`), one ` +
-      'choice over the 48 sealed buckets.'
-  )
-  lines.push(
-    `- Runs: **${report.runs}**, calls: **${report.totalCalls}**, measured spend: ` +
-      `**${formatUsd(report.totalCostUsd)}** (\`usage.cost\`).`
-  )
-  lines.push('')
-
-  lines.push('## Probe evidence')
-  lines.push('')
-  if (report.probes.length === 0) {
-    lines.push('No probe records are committed in the sample manifest.')
-  } else {
-    lines.push(
-      'The decisions endpoint accepts only decider endpoints; these were the probe attempts, ' +
-        'recorded in `samples/version.json` so the rejections are evidence, not folklore.'
-    )
-    lines.push('')
-    lines.push(
-      table(
-        ['Model', 'HTTP', 'Accepted', 'Resolved id', 'Provider message'],
-        report.probes.map((probe) => [
-          `\`${probe.model}\``,
-          String(probe.status),
-          probe.accepted ? 'yes' : 'no',
-          probe.resolvedModel ? `\`${probe.resolvedModel}\`` : '—',
-          probe.error ?? '—',
-        ])
-      )
-    )
-  }
-  lines.push('')
-
-  lines.push('## Arms')
-  lines.push('')
-  if (report.arms.length === 0) {
-    lines.push('No decision runs committed yet.')
-    lines.push('')
-    return `${lines.join('\n')}\n`
-  }
-  lines.push(
-    table(
-      [
-        'Model',
-        'Run file',
-        'Baseline',
-        'Resolved id',
-        'Calls ok',
-        'Coverage',
-        'Gold accuracy',
-        'Cost / 1,000',
-        'p50',
-        'p95',
-      ],
-      report.arms.map((arm) => [
-        `\`${arm.model}\``,
-        `\`${arm.runFile}\``,
-        arm.baseline ? 'yes' : '—',
-        arm.resolvedModels.length > 0
-          ? arm.resolvedModels.map((id) => `\`${id}\``).join(', ')
-          : '—',
-        `${arm.answered}/${arm.calls}`,
-        pct(arm.coveragePct),
-        accuracyCell(arm),
-        formatUsd(arm.costPerThousandUsd),
-        ms(arm.p50LatencyMs),
-        ms(arm.p95LatencyMs),
-      ])
-    )
-  )
-  lines.push('')
-  const unpriced = report.arms.reduce((sum, arm) => sum + arm.costMissing, 0)
-  if (unpriced > 0) {
-    lines.push(
-      `**Unpriced calls:** ${unpriced} answered call(s) returned no \`usage.cost\`; means and ` +
-        'cost per 1,000 exclude them rather than guessing.'
-    )
-    lines.push('')
-  }
-  lines.push(
-    'Gold accuracy is `correct / answered gold items`, with a 95% Wilson binomial interval. ' +
-      `${report.arms[0]!.goldItems} gold items make the interval wide: read overlapping intervals ` +
-      'as "not separated by this sample", not as a tie on quality.'
-  )
-  lines.push('')
-
-  lines.push('## Selection')
-  lines.push('')
-  const selection = report.selection
-  if (selection.recommended === null) {
-    lines.push(selection.reason)
-  } else {
-    lines.push(`**Recommendation: \`${selection.recommended.model}\`.** ${selection.reason}`)
-    if (selection.cheapest) {
-      lines.push('')
-      lines.push(
-        `Cheapest measured arm: \`${selection.cheapest.model}\` at ` +
-          `${formatUsd(selection.cheapest.costPerThousandUsd)} per 1,000 decisions` +
-          (selection.bestAccuracy
-            ? `; best measured gold accuracy: \`${selection.bestAccuracy.model}\`.`
-            : '.')
-      )
-    }
-  }
-  lines.push('')
-  lines.push(
-    'The rule is mechanical: the recommended arm is the cheapest among the arms whose 95% gold ' +
-      'accuracy interval overlaps the best arm\'s. That is "if quality is similar, choose the ' +
-      'cheaper" made explicit; when the intervals do not overlap the best-accuracy arm wins on ' +
-      'cost only if it is also the pick.'
-  )
-  lines.push('')
-
-  lines.push('## Agreement matrix (raw)')
-  lines.push('')
-  const rawRows = report.arms.map((rowArm) => [
-    shortLabel(rowArm.model),
-    ...report.arms.map((columnArm) => {
-      if (rowArm.modelSlug === columnArm.modelSlug) return '—'
-      const pair = report.pairs.find(
-        (candidate) =>
-          (candidate.left === rowArm.modelSlug && candidate.right === columnArm.modelSlug) ||
-          (candidate.left === columnArm.modelSlug && candidate.right === rowArm.modelSlug)
-      )
-      return pair ? agreementCell(pair) : '—'
-    }),
-  ])
-  lines.push(table(['Arm', ...report.arms.map((arm) => shortLabel(arm.model))], rawRows))
-  lines.push('')
-  lines.push(
-    `Cells are \`agree/both (percent)\` over the ${report.samples.names}-name draw, matched by ` +
-      'source entry id. A failed call or a missing answer is not a disagreement: it leaves the ' +
-      'denominator.'
-  )
-  lines.push('')
-
-  lines.push(`## Agreement matrix (both confidence ≥ ${CONFIDENCE_FLOOR.toFixed(2)})`)
-  lines.push('')
-  const confidentRows = report.arms.map((rowArm) => [
-    shortLabel(rowArm.model),
-    ...report.arms.map((columnArm) => {
-      if (rowArm.modelSlug === columnArm.modelSlug) return '—'
-      const pair = report.pairs.find(
-        (candidate) =>
-          (candidate.left === rowArm.modelSlug && candidate.right === columnArm.modelSlug) ||
-          (candidate.left === columnArm.modelSlug && candidate.right === rowArm.modelSlug)
-      )
-      return pair ? confidentCell(pair) : '—'
-    }),
-  ])
-  lines.push(table(['Arm', ...report.arms.map((arm) => shortLabel(arm.model))], confidentRows))
-  lines.push('')
-  lines.push(
-    'The confident view only counts rows where BOTH arms answered at or above the floor — a ' +
-      'low-confidence abstention is not a disagreement worth scoring.'
-  )
-  lines.push('')
-
-  lines.push('## Gold misses')
-  lines.push('')
-  lines.push(
-    'The absolute anchor is only useful if its misses are visible. These are the hand-labelled ' +
-      'items an arm got wrong, most confident first. A single confident miss on a taxonomy edge ' +
-      'is a real failure mode even when the headline accuracy is high.'
-  )
-  lines.push('')
-  const withMisses = report.arms.filter((arm) => arm.goldMisses.length > 0)
-  if (withMisses.length === 0) {
-    lines.push('No arm missed a gold item.')
-    lines.push('')
-  }
-  for (const arm of withMisses) {
-    lines.push(`### ${shortLabel(arm.model)} — ${arm.goldMisses.length} miss(es)`)
-    lines.push('')
-    lines.push(
-      table(
-        ['Name', 'Expected', 'Answered', 'Confidence', 'Taxonomy rationale'],
-        arm.goldMisses.map((miss) => [
-          miss.name.replace(/\|/g, '\\|'),
-          miss.expected,
-          miss.answered,
-          confidence(miss.confidence),
-          miss.rationale.replace(/\|/g, '\\|'),
-        ])
-      )
-    )
-    lines.push('')
-  }
-
-  lines.push('## Is confidence calibrated?')
-  lines.push('')
-  lines.push(
-    'Calibration is measured on the gold answers only (accuracy is known there). `ECE` is the ' +
-      `count-weighted gap between stated confidence and observed accuracy; ≤ ${CALIBRATION_TOLERANCE.toFixed(2)} ` +
-      'is reported as calibrated. A well-ranked but over-confident model can be useful and still ' +
-      'fail this check — the point is to know which it is.'
-  )
-  lines.push('')
-  for (const arm of report.arms) {
-    lines.push(`### ${shortLabel(arm.model)} — ${arm.model}`)
-    lines.push('')
-    lines.push(
-      table(
-        ['Confidence', 'Answers', 'Correct', 'Accuracy', 'Mean stated'],
-        arm.calibration.buckets.map((bucket) => [
-          bucket.label,
-          String(bucket.count),
-          String(bucket.correct),
-          pct(bucket.accuracyPct),
-          confidence(bucket.meanConfidence),
-        ])
-      )
-    )
-    lines.push('')
-    if (arm.calibration.ece === null) {
-      lines.push('No answered gold items: calibration is not measurable.')
-    } else {
-      lines.push(
-        `ECE **${arm.calibration.ece.toFixed(3)}** over ${arm.calibration.items} gold answer(s) — ` +
-          `**${arm.calibration.calibrated ? 'confidence is calibrated' : 'confidence is not calibrated'}** ` +
-          `at the ${CALIBRATION_TOLERANCE.toFixed(2)} tolerance.`
-      )
-    }
-    lines.push('')
-  }
-
-  lines.push('## Where the arms disagree')
-  lines.push('')
-  if (report.pairs.length === 0) {
-    lines.push('A single arm has no pair to disagree with.')
-    lines.push('')
-  }
-  for (const pair of report.pairs) {
-    lines.push(
-      `### ${nameOf(pair.left)} ↔ ${nameOf(pair.right)} — ` +
-        `${pair.disagreements.length}/${pair.bothAnswered} rows`
-    )
-    lines.push('')
-    if (pair.disagreements.length === 0) {
-      lines.push('No disagreements on the draw.')
-      lines.push('')
-      continue
-    }
-    lines.push(
-      table(
-        ['Name', nameOf(pair.left), nameOf(pair.right)],
-        pair.disagreements.map((row) => [
-          row.name.replace(/\|/g, '\\|'),
-          `${row.leftChoice} (${confidence(row.leftConfidence)})`,
-          `${row.rightChoice} (${confidence(row.rightConfidence)})`,
-        ])
-      )
-    )
-    lines.push('')
-    lines.push(
-      'Sorted by the lower of the two confidences, descending: the top rows are where both arms ' +
-        'were sure and still split.'
-    )
-    lines.push('')
-  }
-
-  lines.push('## How to read this')
-  lines.push('')
-  lines.push(
-    '- **Accuracy is gold-set accuracy.** The 500-name draw measures agreement, not truth; the ' +
-      'hand-labelled gold items are the only absolute anchor. Their rationales quote the ' +
-      'taxonomy, and the `excluded` entries are the names the taxonomy itself cannot decide ' +
-      '(they are never scored).'
-  )
-  lines.push(
-    '- **Cost is measured.** `usage.cost` from the provider, per answered call, × 1,000; a run ' +
-      'that failed calls shows it in coverage, not in a lower price.'
-  )
-  lines.push(
-    '- **One attempt per call.** A 429, a 5xx or a timeout is a failed row, never retried. Re-run ' +
-      'that model later if the failure rate is material.'
-  )
-  lines.push(
-    '- **Adding a model is two commands:** `./scripts/bench.sh run --task decision --model <id>` ' +
-      'then `./scripts/bench.sh report --task decision`. No old file is touched.'
-  )
-  return `${lines.join('\n')}\n`
-}
-
-/** Where a decision report is written by default. */
-export function decisionReportPath(root: string): string {
-  return decisionReportFile(root)
-}
-
-/** Repo-relative label of the decision directory (for messages). */
-export const DECISION_DIR_LABEL = DECISION_DIR
-
-/** A stable digest of a report's structured form (byte-stability tests). */
-export function reportDigest(report: DecisionReport): string {
-  return stableJson(report)
-}
-
-/** Buckets exported for tests that assert every gold slug is a taxonomy bucket. */
-export const DECISION_BUCKETS: readonly string[] = BUCKETS
