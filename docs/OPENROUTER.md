@@ -80,15 +80,32 @@ compare across spaces.
 ## Usage accounting
 
 Every billable reply folds the provider's `usage` block into
-`status.json`'s `ai.usage.{ocr,verifier,embedding}` — `calls`, `tokensIn`,
-`tokensOut`, `cost` (USD, 6-dp) and `costMissing` (replies that carried no
-cost, so a total is never silently incomplete). The accumulator is the status
-object's own field and status.json is written on every exit, so a failure later
-in the run keeps what was already spent. The journal prints one
-`[usage] ocr …; verifier …; embedding …` line when any call was made.
+`status.json`'s `ai.usage.{ocr,verifier,embedding,decision}` — `calls`,
+`tokensIn`, `tokensOut`, `cost` (USD, 6-dp) and `costMissing` (replies that
+carried no cost, so a total is never silently incomplete). The accumulator is
+the status object's own field and status.json is written on every exit, so a
+failure later in the run keeps what was already spent. The journal prints one
+`[usage] ocr …; verifier …; embedding …; decision …` line when any call was
+made.
 
-The strict run-report contract has no usage block, so this data rides
-`status.json` only; surfacing it in the report needs a contract PR in RumaQ.
+The stages share one accounting rule but two wires: the chat/embeddings
+endpoints of `util/openrouter.ts` report `prompt_tokens`/`completion_tokens`,
+while the decisions endpoint (`categorize/decision.ts`, OpenRouter's alpha
+API) reports `input_tokens`/`output_tokens`. Each client normalises its own
+wire into the same `OpenRouterUsage`, so the accumulator never has to know
+which endpoint a number came from.
+
+`decision` is the taxonomy classifier (issue #537): it runs on every run and
+made ~1,412 calls (~$0.06) on one 2026-11-09 night with no metering at all.
+It is metered like the rest — a cache hit makes no call and records nothing,
+and a 2xx the classifier could not use still counts (the reply was billed), so
+an unparseable answer's `DecisionError` carries its `usage` instead of
+discarding it.
+
+Since the RumaQ #537 contract revision the run report carries the same four
+stage entries as a typed `ai.usage` block (contract v0.3.0), so the night's
+spend reaches the backend instead of living only on the box.
+`docs/plan/pipeline-contract.md` §8.5 in RumaQ documents the report shape.
 
 ## Env migration (one-time, operator-owned)
 

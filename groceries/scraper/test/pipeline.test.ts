@@ -14,6 +14,7 @@ import { describe, expect, it } from 'vite-plus/test'
 import { Effect } from 'effect'
 
 import { tempStateDir } from './support/temp-dir.js'
+import type { DecisionClient } from '../src/categorize/decision.js'
 import { runPipeline, type PipelineOptions, type PipelineStatus } from '../src/pipeline.js'
 import { exitError, fakeBrowserLauncher, fakeChatClient, fakeEmbeddingClient } from './helpers.js'
 import { POST_DEADLINE_HEADROOM_MS } from '../src/deadlines.js'
@@ -654,6 +655,13 @@ describe('runPipeline', () => {
     expect(failedStatus.stores['superindo'].newImages).toBe(2)
     expect(failedStatus.stores['superindo'].pagesOcr).toBe(2)
     expect(failedStatus.stores['superindo'].pagesFailed).toBe(1)
+    // Issue #537: the OCR leg's failure is its own typed code, so a monitor
+    // tells "the vision call died" from "the listing 500'd" without reading
+    // the error sentence.
+    expect(failedStatus.stores['superindo'].failure).toMatchObject({
+      store: 'superindo',
+      code: 'ocr_failed',
+    })
     expect(failedStatus.monitoring.stores['superindo'].pages).toEqual({
       found: 12,
       ocr: 2,
@@ -919,6 +927,15 @@ describe('runPipeline', () => {
     const parsed = parse(runReportSchema, rawReport)
     expect(parsed).not.toHaveProperty('indexVersion')
     expect(parsed).not.toHaveProperty('products')
+    // Issue #537: the typed failures cover both kinds this night had — every
+    // store whose scrape raised (`other`) and the store-less entry for the
+    // publish abort itself.
+    const storeFailures = (rawReport.failures ?? []).filter((failure) => failure.store !== null)
+    expect(storeFailures.length).toBeGreaterThanOrEqual(1)
+    expect(storeFailures.every((failure) => failure.code === 'other')).toBe(true)
+    expect(rawReport.failures).toContainEqual(
+      expect.objectContaining({ store: null, code: 'publish_failed' })
+    )
   })
 
   it('embedding quota exhaustion aborts before publish and leaves clean state', async () => {
@@ -1060,6 +1077,11 @@ describe('runPipeline', () => {
     expect(reported[0]!.error).toContain('embedding_unavailable')
     expect(reported[0]!.match).toBeNull()
     expect(reported[0]!.publish).toBeNull()
+    // Issue #537: the abort is a run-level typed failure with NO owning store
+    // (one global match sweep), so the entry is store-less and the per-store
+    // map stays clean.
+    expect(reported[0]!.failures).toMatchObject([{ store: null, code: 'embedding_unavailable' }])
+    expect(reported[0]!.perStore['superindo']!.failure).toBeUndefined()
     const statusFile = JSON.parse(await readFile(path.join(stateDir, 'status.json'), 'utf8'))
     expect(statusFile.stage).toBe('match')
     expect(statusFile.failure).toMatchObject({ code: 'embedding_unavailable' })
@@ -1144,8 +1166,82 @@ describe('runPipeline', () => {
       expect(reported[0]!.perStore['lotte-mart']!.needsProxy).toBe(true)
       expect(reported[0]!.perStore['lotte-mart']!.error).toContain('LOTTE_PROXY_URL')
       expect(reported[0]!.perStore['superindo']!.error).toBeUndefined()
+      // Issue #537: the by-design skip is a typed `blocked` outcome too, so a
+      // consumer renders it from the field instead of the `needsProxy` marker
+      // or a grep of the error text. `blocked: true` = expected, non-failing.
+      expect(reported[0]!.perStore['lotte-mart']!.failure).toMatchObject({
+        store: 'lotte-mart',
+        code: 'blocked',
+        blocked: true,
+      })
+      expect(reported[0]!.failures).toMatchObject([
+        { store: 'lotte-mart', code: 'blocked', blocked: true },
+      ])
     } finally {
       harness.restoreProxy()
+    }
+  })
+
+  it('reds a night where EVERY store was blocked — nothing came through (pipeline #75)', async () => {
+    const stateDir = await tempStateDir('rumaq-pipeline')
+    const harness = await setupChallengedLotte()
+    const { reported, posted, publishFetch } = makeReportCapture()
+    // Both proxies are configured and BOTH tiers keep answering a challenge:
+    // Lotte's Incapsula interstitial (the harness's browser) and Superindo's
+    // F5 policy block (served as its listing body). This is the night
+    // pipeline #75's "blocked is not a failure" must NOT call green: no store
+    // came through, so nothing was published, and exiting 0 here would reset
+    // the monitor's last-success age on the worst run of the month.
+    const f5BlockPage =
+      '<html><head><title>Request Rejected</title></head><body>The requested URL was ' +
+      'rejected. Your support ID is: 1234567890</body></html>'
+    const previousSuperindoProxy = process.env.SUPERINDO_PROXY_URL
+    harness.setProxy('http://residential-proxy.example:8080')
+    process.env.SUPERINDO_PROXY_URL = 'http://residential-proxy.example:8080'
+    try {
+      const failure = await Effect.runPromiseExit(
+        runPipeline(
+          harness.options(stateDir, {
+            dryRun: false,
+            publishFetch,
+            ingestUrl: 'https://api.example.com/api/internal/ingest/prices',
+            ingestSecret: 's3cret',
+            fetch: makeFetchMock(f5BlockPage, f5BlockPage, fakeJpegBytes()),
+          })
+        )
+      )
+
+      // The night is red, and the free text says why in words.
+      expect(failure._tag).toBe('Failure')
+      const error = exitError(failure) as Error & { exitCode?: number }
+      expect(error.exitCode).toBe(1)
+      expect(error.message).toContain('every store was blocked')
+      expect(error.message).toContain('lotte-mart')
+      expect(error.message).toContain('superindo')
+      // Nothing reached the catalog.
+      expect(posted.flatMap((payload) => payload.items)).toHaveLength(0)
+      // The report is a FAILED night that still names both blocks — the typed
+      // fields, not the exit code, are where a monitor reads "what happened".
+      expect(reported).toHaveLength(1)
+      expect(reported[0]!.status).toBe('failed')
+      expect(reported[0]!.exitCode).toBe(1)
+      expect(reported[0]!.error).toContain('every store was blocked')
+      // Order follows the scope, so assert membership rather than position.
+      expect(reported[0]!.failures).toHaveLength(2)
+      expect(reported[0]!.failures).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ store: 'lotte-mart', code: 'blocked', blocked: true }),
+          expect.objectContaining({ store: 'superindo', code: 'blocked', blocked: true }),
+        ])
+      )
+      // A blocked run adds no synthetic run-level entry: the per-store mirror
+      // IS the failure (runLevelFailure returns null for `store_failed`).
+      expect((reported[0]!.failures ?? []).filter((entry) => entry.store === null)).toHaveLength(0)
+      expect(harness.browserClosed()).toBe(true)
+    } finally {
+      harness.restoreProxy()
+      if (previousSuperindoProxy === undefined) delete process.env.SUPERINDO_PROXY_URL
+      else process.env.SUPERINDO_PROXY_URL = previousSuperindoProxy
     }
   })
 
@@ -1180,6 +1276,13 @@ describe('runPipeline', () => {
       expect(reported[0]!.exitCode).toBe(0)
       expect(reported[0]!.perStore['superindo']!.needsProxy).toBe(true)
       expect(reported[0]!.perStore['superindo']!.error).toContain('SUPERINDO_PROXY_URL')
+      // Issue #537: one code for both tiers' bot challenges — a plain store's
+      // sniff and the browser tier's interstitial are the same outcome.
+      expect(reported[0]!.perStore['superindo']!.failure).toMatchObject({
+        store: 'superindo',
+        code: 'blocked',
+        blocked: true,
+      })
     } finally {
       if (previousProxy !== undefined) process.env.SUPERINDO_PROXY_URL = previousProxy
       else delete process.env.SUPERINDO_PROXY_URL
@@ -1344,31 +1447,54 @@ describe('runPipeline', () => {
     }
   })
 
-  it("isolates stores — one store failing never blocks the other stores' publish", async () => {
+  it('reports a proxy-configured challenge as a blocked store and keeps the night green (pipeline #75)', async () => {
     const stateDir = await tempStateDir('rumaq-pipeline')
     const harness = await setupChallengedLotte()
-    // With the Tier-3 proxy configured, a persisting challenge is a real
-    // failure again — a fatal BrowserTierRequired for that store alone.
+    // The Tier-3 proxy IS configured and the store still serves Incapsula:
+    // an external block of this egress, not a pipeline bug. Issue #537/#75:
+    // it is a typed per-store outcome — the run does not exit 1 over it when
+    // the other stores published (that failure was the old behaviour).
     harness.setProxy('http://residential-proxy.example:8080')
+    const { reported, posted, publishFetch } = makeReportCapture()
     try {
-      const failure = await Effect.runPromiseExit(
-        runPipeline(harness.options(stateDir, { dryRun: true }))
+      const status = await Effect.runPromise(
+        runPipeline(
+          harness.options(stateDir, {
+            dryRun: false,
+            publishFetch,
+            ingestUrl: 'https://api.example.com/api/internal/ingest/prices',
+            ingestSecret: 's3cret',
+          })
+        )
       )
 
-      // Superindo's snapshot still published (dry-run payload written with its
-      // items) even though lotte's store run died…
-      const payload: IngestPayloadV2 = JSON.parse(
-        await readFile(path.join(stateDir, 'payload-2026-10-24T23-00-05-000Z.json'), 'utf8')
-      )
-      expect(payload.items.map((item) => item.productKey)).toContain('gula-pasir----1-kg')
-
-      // …and the run itself fails non-zero AFTER publishing, naming the store.
-      expect(failure._tag).toBe('Failure')
-      const error = exitError(failure) as Error & { exitCode?: number }
-      expect(error.message).toContain('lotte-mart')
-      expect(error.message).toContain('BrowserTierRequired')
-      expect(error.exitCode).toBe(1)
+      // The other store's items published…
+      expect(status.stage).toBe('done')
+      expect(posted[0]!.items.map((item) => item.productKey)).toContain('gula-pasir----1-kg')
+      // …the blocked store is reported, with the free text kept for humans…
+      expect(status.stores['lotte-mart']!.failure).toMatchObject({
+        store: 'lotte-mart',
+        code: 'blocked',
+        blocked: true,
+      })
+      expect(status.stores['lotte-mart']!.error).toMatch(/^blocked:/)
+      // It is not the by-design needs-proxy skip: the proxy is configured, so
+      // this is a real (reported) block and not a missing credential.
+      expect(status.stores['lotte-mart']!.needsProxy).toBeUndefined()
       expect(harness.browserClosed()).toBe(true)
+      // …and the report is a SUCCESS carrying the typed outcome (exit 0).
+      expect(reported).toHaveLength(1)
+      expect(reported[0]!.status).toBe('success')
+      expect(reported[0]!.exitCode).toBe(0)
+      expect(reported[0]!.error).toBeNull()
+      expect(reported[0]!.perStore['lotte-mart']!.failure).toMatchObject({
+        store: 'lotte-mart',
+        code: 'blocked',
+        blocked: true,
+      })
+      expect(reported[0]!.failures).toMatchObject([
+        { store: 'lotte-mart', code: 'blocked', blocked: true },
+      ])
     } finally {
       harness.restoreProxy()
     }
@@ -2725,6 +2851,64 @@ describe('AI usage accounting in status.json (owner decision 2026-11-08)', () =>
     expect(status.ai.usage.ocr.calls).toBe(written.ai.usage['ocr']!.calls)
   })
 
+  // Issue #537: the decision classifier's spend used to be invisible — it ran
+  // unconditionally and recorded nothing. It now lands in `ai.usage.decision`
+  // on status.json AND on the run report, so a ~1,412-call night is a number
+  // the backend can show.
+  it("records the decision stage's spend on status.json and the run report (issue #537)", async () => {
+    const stateDir = await tempStateDir('rumaq-pipeline')
+    const katalogHtml = await readFile(
+      path.join(__dirname, 'fixtures/superindo/katalog-super-hemat.html'),
+      'utf8'
+    )
+    const koranHtml = await readFile(
+      path.join(__dirname, 'fixtures/superindo/promo-koran.html'),
+      'utf8'
+    )
+    const decisionUsage = { promptTokens: 348, completionTokens: 40, cost: 0.000014616 }
+    let decisionCalls = 0
+    const decisionClient: DecisionClient = {
+      classify() {
+        decisionCalls++
+        return Effect.succeed({ choice: 'beras', confidence: 0.97, usage: decisionUsage })
+      },
+    }
+    const { reported, publishFetch } = makeReportCapture()
+    const status = await Effect.runPromise(
+      runPipeline(
+        scopedOptions(stateDir, ['superindo'], {
+          dryRun: false,
+          fetch: makeFetchMock(katalogHtml, koranHtml, fakeJpegBytes()),
+          ocrClient: fakeChatClient(() => JSON.stringify(ocrItems)),
+          decisionClient,
+          publishFetch,
+          ingestUrl: 'https://api.example.com/api/internal/ingest/prices',
+          ingestSecret: 's3cret',
+        })
+      )
+    )
+    // One billable call per distinct name, metered per stage.
+    expect(decisionCalls).toBeGreaterThanOrEqual(1)
+    expect(status.ai.usage.decision).toMatchObject({
+      calls: decisionCalls,
+      tokensIn: 348 * decisionCalls,
+      tokensOut: 40 * decisionCalls,
+      costMissing: 0,
+    })
+    expect(status.ai.usage.decision.cost).toBeCloseTo(0.000014616 * decisionCalls, 5)
+    // The journal line names the stage too.
+    expect(status.monitoring!.ai.usage.decision.calls).toBe(decisionCalls)
+
+    // The report carries the SAME numbers, typed — this is the spend the
+    // backend can now show. makeReportCapture already parsed it with
+    // runReportSchema, so presence here also proves the contract accepts it.
+    expect(reported).toHaveLength(1)
+    const reportedUsage = reported[0]!.ai!.usage.decision
+    expect(reportedUsage).toEqual(status.ai.usage.decision)
+    expect(reported[0]!.ai!.usage.ocr.calls).toBeGreaterThanOrEqual(1)
+    expect(reported[0]!.failures).toBeUndefined()
+  })
+
   it('keeps the counts already spent when the run fails mid-way', async () => {
     const stateDir = await tempStateDir('rumaq-pipeline')
     const katalogHtml = await readFile(
@@ -2848,6 +3032,12 @@ describe('run deadlines (issues #54, #64)', () => {
       expect(status.deadlines!.fetchTimedOutStores).toEqual(['lotte-mart'])
       expect(status.stores['lotte-mart']!.failureClass).toBe('fetch timed out')
       expect(status.stores['lotte-mart']!.error).toMatch(/^fetch timed out:/)
+      // Issue #537: the typed form of the same outcome.
+      expect(status.stores['lotte-mart']!.failure).toMatchObject({
+        store: 'lotte-mart',
+        code: 'fetch_timed_out',
+      })
+      expect(status.stores['astro']!.failure).toBeUndefined()
       // The store died in its fetch leg: NO OCR page was attempted before the
       // budget aborted it. Assert the counter rather than ocrMs alone — an
       // in-flight OCR call also records ocrMs 0 while the fake clock is frozen.
@@ -2859,14 +3049,23 @@ describe('run deadlines (issues #54, #64)', () => {
       expect(status.stores['astro']!.failureClass).toBeUndefined()
       expect(status.stores['astro']!.itemsExtracted).toBe(3)
       expect(status.monitoring!.stores['lotte-mart']!.failureClass).toBe('fetch timed out')
-      // The strict run-report contract has no typed failure class, so the
-      // class must ride the free-text error — and the report must still
-      // validate (makeReportCapture parses runReportSchema on every POST).
+      // Issue #537: the report carries the class as a typed field now, next to
+      // the free-text error — and must still validate (makeReportCapture
+      // parses runReportSchema on every POST).
       expect(capture.reported).toHaveLength(1)
       expect(capture.reported[0]!.status).toBe('failed')
       expect(capture.reported[0]!.stage).toBe('publish')
       expect(capture.reported[0]!.error).toContain('store fetch(es) timed out')
       expect(capture.reported[0]!.perStore['lotte-mart']!.error).toMatch(/^fetch timed out:/)
+      expect(capture.reported[0]!.perStore['lotte-mart']!.failure).toMatchObject({
+        store: 'lotte-mart',
+        code: 'fetch_timed_out',
+      })
+      // The run-level summary mirrors it: a store failure owns no separate
+      // store-less entry (the per-store object IS the failure).
+      expect(capture.reported[0]!.failures).toMatchObject([
+        { store: 'lotte-mart', code: 'fetch_timed_out' },
+      ])
       expect(capture.posted[0]!.items.filter((item) => item.storeSlug === 'astro')).toHaveLength(3)
     } finally {
       if (previousProxy === undefined) delete process.env.LOTTE_PROXY_URL
@@ -2977,6 +3176,7 @@ describe('run deadlines (issues #54, #64)', () => {
       // not a deadline skip.
       expect(entry.failureClass).toBe('fetch timed out')
       expect(entry.error).toMatch(/^fetch timed out:/)
+      expect(entry.failure).toMatchObject({ store: 'superindo', code: 'fetch_timed_out' })
       expect(status.deadlines!.fetchTimedOutStores).toEqual(['superindo'])
       expect(status.deadlines!.hitAt).toBeUndefined()
       expect(status.deadlines!.skippedStores).toEqual([])
@@ -3028,6 +3228,7 @@ describe('run deadlines (issues #54, #64)', () => {
       const entry = status.stores['superindo']!
       expect(entry.failureClass).toBe('fetch timed out')
       expect(entry.error).toMatch(/^fetch timed out:/)
+      expect(entry.failure).toMatchObject({ code: 'fetch_timed_out' })
       expect(status.deadlines!.fetchTimedOutStores).toEqual(['superindo'])
       expect(status.deadlines!.hitAt).toBeUndefined()
     } finally {
@@ -3096,6 +3297,10 @@ describe('run deadlines (issues #54, #64)', () => {
       expect(status.stores['superindo']!.itemsExtracted).toBeGreaterThanOrEqual(1)
       expect(status.stores['astro']!.failureClass).toBe('deadline')
       expect(status.stores['astro']!.error).toMatch(/^deadline:/)
+      // Issue #537: `deadline` is its own typed code, distinguishable from a
+      // fetch timeout without parsing the error prefix.
+      expect(status.stores['astro']!.failure).toMatchObject({ store: 'astro', code: 'deadline' })
+      expect(status.stores['superindo']!.failure).toBeUndefined()
       expect(status.deadlines!.hitAt).toBeDefined()
       expect(status.deadlines!.skippedStores).toEqual(['astro'])
       expect(status.deadlines!.interruptedStore).toBeUndefined()
@@ -3162,6 +3367,10 @@ describe('run deadlines (issues #54, #64)', () => {
       expect(status.deadlines!.skippedStores).toEqual([])
       expect(status.stores['superindo']!.failureClass).toBe('deadline')
       expect(status.stores['superindo']!.error).toMatch(/^deadline:/)
+      expect(status.stores['superindo']!.failure).toMatchObject({
+        store: 'superindo',
+        code: 'deadline',
+      })
     } finally {
       await rm(stateDir, { recursive: true, force: true })
     }
@@ -3214,6 +3423,8 @@ describe('run deadlines (issues #54, #64)', () => {
       expect(status.deadlines!.skippedStores).toEqual([])
       expect(entry.failureClass).toBe('deadline')
       expect(entry.error).toMatch(/^deadline:/)
+      // The typed code follows the same precedence as the class.
+      expect(entry.failure).toMatchObject({ code: 'deadline' })
     } finally {
       await rm(stateDir, { recursive: true, force: true })
     }

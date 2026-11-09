@@ -530,7 +530,11 @@ not trust the IDs), `ingest receipt does not map the payload's productKeys`
 staged items), `backend indexVersion regressed between chunks` (the canonical
 index moved backwards mid-run; the same posture as §6.3), and `fetch timed
 out:` / `deadline:` (a store's fetch leg or the whole run hit its wall-clock
-budget; see the #54/#64 section below). A fatal 4xx also carries the backend's
+budget; see the #54/#64 section below). Issue #537 also types each of these on
+the run report (`failure.code` / the run-level `failures`), so a monitor reads
+a code instead of the sentence: `fetch_timed_out`, `deadline`, `blocked`,
+`ocr_failed`, `embedding_unavailable`, `publish_failed`, `other`. A fatal 4xx
+also carries the backend's
 own `{error, issues}` excerpt (≤400 chars), so the journal names the failing
 field path instead of only the status code.
 
@@ -618,13 +622,39 @@ the monitoring block mirrors the class per store, and the per-store `timing`
 block separates the legs (`fetchMs` vs `ocrMs`) so "busy OCR" (small fetch,
 large OCR) is distinguishable from "broken fetch" (fetch cut off at the
 budget, OCR zero). A deadline skip appears in `skippedStores`; a fetch timeout
-appears in `fetchTimedOutStores` — never in both. The strict run-report schema
-has no typed failure or deadline field, so the report carries the classes as
-free text: the per-store `error` (e.g. `fetch timed out: …`) and the run-level
-`error` (`Store failure(s) (N store fetch(es) timed out; M skipped at the run
-deadline): …`) next to `stage`/`exitCode`. A typed report field (failure
-class, deadlines block) is a **RumaQ-first contract follow-up** (add the field
-there, then re-vendor); this PR does not touch the contract.
+appears in `fetchTimedOutStores` — never in both.
+
+Since the RumaQ #537 contract revision the run report carries the class as a
+TYPED per-store `failure` object — `{ store, code, message, blocked? }`, where
+`code` is one of `fetch_timed_out`, `deadline`, `blocked`, `ocr_failed`,
+`embedding_unavailable`, `publish_failed`, `other` — plus the report's run-level
+`failures` summary (every per-store entry mirrored, and the store-less entries a
+run-level abort owns). The free text stays: the per-store `error` (e.g.
+`fetch timed out: …`) and the run-level `error` (`Store failure(s) (N store
+fetch(es) timed out; M skipped at the run deadline): …`) next to
+`stage`/`exitCode`. `status.json` keeps `failureClass` (its own vocabulary) and
+the full untruncated messages; the report copy's `failure.message` is truncated
+to the contract's cap so an over-long string cannot 400 the whole report.
+
+**A blocked store does not fail the night (pipeline #75).** A store that keeps
+answering a bot challenge (Incapsula on `lotte-mart`, a Trend Micro/F5
+interstitial on the plain tier) is an external block of this egress, not a
+pipeline bug. It is recorded as `failure.code: "blocked"` with `blocked: true`
+per store, mirrored in the report's run-level `failures`, and the run exits
+**0** when it otherwise published — the other stores' snapshot was fine, so the
+night is not a failure. The by-design needs-proxy skip keeps its behaviour too
+(green, `needsProxy: true`). Every other store failure still reds the run after
+publish (exit 1): a deadline, a fetch timeout and a failed OCR/listing leg mean
+the run's own work was cut short or broken, which is the operator's signal.
+
+The green is scoped to "the others published". A night where **every** store
+was blocked published nothing at all, and it exits **1**: the per-store blocks
+are named in the run-level `error` ("every store was blocked by a bot challenge
+— nothing published") and in the report's typed `failures`. A green exit there
+would advance the monitor's last-success age on a night that produced no data,
+which is the one night the operator most needs the alarm. A run whose stores
+are all needs-proxy skips stays green — that is the documented Tier-3 posture
+until the proxies are configured.
 
 **The stale-lock breaker.** The pipeline now writes its owner beside the
 flock: `<stateDir>/run.lock.json` carries `{ pid, startedAt, startedAtMs,

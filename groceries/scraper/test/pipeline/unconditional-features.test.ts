@@ -25,6 +25,7 @@ import type { CanonicalIndex } from '@rumaq/contract'
 import { runPipeline } from '../../src/pipeline.js'
 import { fakeChatClient } from '../helpers.js'
 import type { DecisionClient } from '../../src/categorize/decision.js'
+import { NO_USAGE } from '../../src/util/openrouter.js'
 import {
   canonicalIndexFixture,
   makeReportCapture,
@@ -62,7 +63,11 @@ function decisionStub() {
     classify(name) {
       calls.push(name)
       const answer = DECISION_ANSWERS[name]!
-      return Effect.succeed({ choice: answer.choice, confidence: answer.confidence })
+      return Effect.succeed({
+        choice: answer.choice,
+        confidence: answer.confidence,
+        usage: NO_USAGE,
+      })
     },
   }
   return { client, calls }

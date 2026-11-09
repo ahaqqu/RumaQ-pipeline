@@ -13,6 +13,7 @@ import type { RunTaxonomy } from '@rumaq/contract'
 
 import { nameHash, saveCategoryCache, type CategoryCache } from './cache.js'
 import type { DecisionClient } from './decision.js'
+import type { OpenRouterUsage } from '../util/openrouter.js'
 import { classifyByRules } from './rules.js'
 import { BUCKETS, TAXO_VERSION } from './taxonomy.js'
 import { parsePromo } from '../match/promo.js'
@@ -119,6 +120,15 @@ export interface ClassifyDeps {
   cache: CategoryCache
   cacheFile: string | null
   log?: (message: string) => void
+  /**
+   * Issue #537: every BILLABLE decision reply's usage — the classifier's spend,
+   * the stage that used to be metered nowhere. Reported for a successful
+   * answer AND for a billable reply the run could not use (an unparseable
+   * body, an out-of-domain choice): the money was spent either way, and the
+   * run's accumulator is the one place that cannot be lost on a later failure.
+   * A cache hit makes no call and reports nothing.
+   */
+  onUsage?: (usage: OpenRouterUsage) => void
   /** In-flight decision calls; defaults to CLASSIFY_CONCURRENCY (1..8). */
   concurrency?: number
 }
@@ -235,8 +245,14 @@ export function classifyItems(
         if (!decisionBreakerTripped) {
           const answered = yield* deps.decision.classify(name).pipe(
             Effect.map((answer) => ({ ok: true as const, answer })),
-            Effect.catch(() => Effect.succeed({ ok: false as const }))
+            Effect.catch((error) => Effect.succeed({ ok: false as const, usage: error.usage }))
           )
+          // Issue #537: billable replies are counted before the answer is
+          // judged — an out-of-domain choice or a rules fallback still cost a
+          // call, and a failure the provider charged for carries its usage on
+          // the error channel for exactly this line.
+          const answeredUsage = answered.ok ? answered.answer.usage : answered.usage
+          if (answeredUsage) deps.onUsage?.(answeredUsage)
           if (!answered.ok) {
             decisionFailures++
             // Trip once, on the crossing: other workers' in-flight calls may
