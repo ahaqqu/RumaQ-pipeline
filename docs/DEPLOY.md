@@ -683,7 +683,7 @@ so a restart 53 s into a 90 min run lost the work and left the
 scrape 409'd in between). The run is the unit of work; the agent is only its
 supervisor.
 
-Two halves make the restart harmless:
+Two halves keep the restart from leaving a stuck row:
 
 - **The run is spawned detached, with its stdio on a file** —
   `<stateDir>/runs/<command>.log` (the newest 20 are kept). A pipe belongs to
@@ -721,11 +721,36 @@ The sequence: the run writes `.end` and **keeps running**; the agent's tailer
 stops at `.end`, drains the file, posts the events, posts the finish from the
 run's own outcome, and only then writes `.drained`; the run sees the ack and
 exits without posting. If no ack arrives (a deploy killed the agent) the run
-posts the finish itself after a bounded wait — 15 s, 5 s on SIGTERM/SIGINT — so
-the row is always terminal, and the events are posted before it on both paths.
+posts the finish itself after a bounded wait — 15 s, 5 s on SIGTERM/SIGINT.
 A successful post is what triggers the ack: if the Worker refused the finish,
 the run retries on its own. A run with no log file (a direct CLI run, the
 nightly) never waits: nothing is tailing it.
+
+**What is guaranteed, precisely.** The wait is a _time bound, not a progress
+bound_: it bounds the run's patience, not the agent's posting.
+
+- **On every path: the terminal state, in order and exactly once.** The run
+  stops writing its log before any finish is posted (`.end` first), the Worker
+  accepts only `running → terminal`, so the events the row records precede its
+  finish and a second finish is a no-op. A deploy no longer leaves a stuck row:
+  the run closes its own row, or reports it from SIGTERM as `failed`, instead of
+  leaving it `running` for the Worker's 2 h sweep.
+- **Inside the ack window: the whole tail.** Only when the agent is alive and
+  its events POST is accepted within those 15 s (5 s on a signal). Production
+  `postTimeoutMs` is 30 s, so one stalled batch outlives the wait: the run
+  posts its own finish, the Worker's terminal guard refuses the agent's late
+  events (409, non-retryable), and the tail after the agent's death is lost
+  **by design** — silently, with `logTruncated` false, exactly as before this
+  PR. Nothing is reordered or duplicated; what is lost is the unposted tail.
+- **Not fixed here.** Without `KillMode=process` in
+  [ahaqqu/vps](https://github.com/ahaqqu/vps) the run still dies with the
+  agent's cgroup (the row is closed, the night's work is not), and a run that
+  crashes on its own still dies with its work.
+
+The progress-based ack — the agent publishes its flush progress and the run
+extends its wait while that marker is fresh, so an alive agent always wins the
+argument — is tracked in
+[ahaqqu/RumaQ-pipeline#81](https://github.com/ahaqqu/RumaQ-pipeline/issues/81).
 
 The agent's hard timeout (`RUN_DEADLINE_MS` + 30 min of publish headroom, 120
 min with the shipped defaults) is unchanged and authoritative: a timed-out
