@@ -3,7 +3,7 @@
 // (issue #373 checklist items 1/6/7). the decision model is always a stub here.
 
 import { describe, expect, it } from 'vite-plus/test'
-import { mkdtemp } from 'node:fs/promises'
+import { mkdtemp, readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
@@ -11,7 +11,10 @@ import { Effect } from 'effect'
 
 import { emptyCache, loadCategoryCache, nameHash } from '../../src/categorize/cache.js'
 import {
+  CLASSIFY_CONCURRENCY_DEFAULT,
+  CLASSIFY_CONCURRENCY_MAX,
   classifyItems,
+  resolveClassifyConcurrency,
   TAXONOMY_BREAKER_THRESHOLD,
   TAXONOMY_LOW_CONFIDENCE,
   type ClassifyItem,
@@ -31,6 +34,41 @@ function decisionStub(answers: Record<string, { choice: string; confidence: numb
     },
   }
   return { client, calls }
+}
+
+/**
+ * A stub whose every call takes `latencyMs`, recording how many were in flight
+ * at once. The latency is what makes the bounded pool observable: a serial pass
+ * never exceeds one in-flight call, and the wall clock is `names × latency`.
+ */
+function latencyStub(
+  latencyMs: number | ((name: string) => number),
+  answers: Record<string, { choice: string; confidence: number }> = {}
+) {
+  const calls: string[] = []
+  let inFlight = 0
+  let maxInFlight = 0
+  const client: DecisionClient = {
+    classify(name) {
+      calls.push(name)
+      inFlight++
+      maxInFlight = Math.max(maxInFlight, inFlight)
+      return Effect.gen(function* () {
+        yield* Effect.sleep(typeof latencyMs === 'number' ? latencyMs : latencyMs(name))
+        inFlight--
+        const answer = answers[name]
+        if (answer === undefined) {
+          return yield* Effect.fail({ _tag: 'DecisionError', message: 'stub failure' } as never)
+        }
+        return answer
+      }) as Effect.Effect<{ choice: string; confidence: number }, never>
+    },
+  }
+  return {
+    client,
+    calls,
+    maxInFlight: () => maxInFlight,
+  }
 }
 
 function item(name: string, storeSlug = 'superindo'): ClassifyItem {
@@ -163,6 +201,9 @@ describe('classifyItems (#373)', () => {
           decision: decision.client,
           cache: emptyCache('v0.2'),
           cacheFile: null,
+          // Serial so the exact streak bound is the assertion; the concurrent
+          // bound is pinned separately below.
+          concurrency: 1,
           log: (message) => logs.push(message),
         }
       )
@@ -185,7 +226,12 @@ describe('classifyItems (#373)', () => {
     const outcome = await Effect.runPromise(
       classifyItems(
         names.map((name) => item(name)),
-        { decision: decision.client, cache: emptyCache('v0.2'), cacheFile: null }
+        {
+          decision: decision.client,
+          cache: emptyCache('v0.2'),
+          cacheFile: null,
+          concurrency: 1,
+        }
       )
     )
     expect(decision.calls).toEqual(names.slice(0, 8))
@@ -302,7 +348,7 @@ describe('classifyItems (#373)', () => {
     const { storeTaxonomy } = await import('../../src/categorize/classify.js')
     const superindo = storeTaxonomy([item('Beras Ramos 5kg', 'superindo')], outcome.byName)
     expect(superindo).toEqual({
-      taxoVersion: 'v0.2',
+      taxoVersion: 'v0.3',
       classified: 1,
       cacheHits: 0,
       fallbackRules: 0,
@@ -311,6 +357,202 @@ describe('classifyItems (#373)', () => {
     })
     // A store with no items carries no taxonomy object.
     expect(storeTaxonomy([], outcome.byName)).toBeUndefined()
+  })
+})
+
+// The cold-pass cost (issue #373's taxonomy bump wipes category-cache.json, so
+// the next run re-decides every distinct name): on 2026-11-09 the production
+// catalogue measured 1,500 distinct names at ~0.85 s per serial decision call,
+// ≈21 minutes of the run. These tests pin the bounded pool that fixes it —
+// without changing a single answer — and the breaker that must keep bounding a
+// dead endpoint across workers rather than per worker.
+describe('classifyItems — bounded name pass (concurrency)', () => {
+  it('defaults to 4 in-flight calls and clamps an explicit/env value to 1..8', () => {
+    expect(CLASSIFY_CONCURRENCY_DEFAULT).toBe(4)
+    expect(CLASSIFY_CONCURRENCY_MAX).toBe(8)
+    expect(resolveClassifyConcurrency()).toBe(4)
+    expect(resolveClassifyConcurrency(1)).toBe(1)
+    expect(resolveClassifyConcurrency(4)).toBe(4)
+    expect(resolveClassifyConcurrency(99)).toBe(8)
+    expect(resolveClassifyConcurrency(0)).toBe(1)
+    expect(resolveClassifyConcurrency(-3)).toBe(1)
+    expect(resolveClassifyConcurrency(Number.NaN)).toBe(4)
+
+    // The env var is the production knob (systemd EnvironmentFile); a typo
+    // means "default", never "serialize" or "unbounded".
+    const previous = process.env.CLASSIFY_CONCURRENCY
+    try {
+      process.env.CLASSIFY_CONCURRENCY = '6'
+      expect(resolveClassifyConcurrency()).toBe(6)
+      process.env.CLASSIFY_CONCURRENCY = '99'
+      expect(resolveClassifyConcurrency()).toBe(8)
+      process.env.CLASSIFY_CONCURRENCY = '0'
+      expect(resolveClassifyConcurrency()).toBe(1)
+      process.env.CLASSIFY_CONCURRENCY = ''
+      expect(resolveClassifyConcurrency()).toBe(4)
+      process.env.CLASSIFY_CONCURRENCY = 'four'
+      expect(resolveClassifyConcurrency()).toBe(4)
+    } finally {
+      if (previous === undefined) delete process.env.CLASSIFY_CONCURRENCY
+      else process.env.CLASSIFY_CONCURRENCY = previous
+    }
+  })
+
+  it('overlaps calls (wall time scales with concurrency) and answers exactly like the serial path', async () => {
+    const names = Array.from({ length: 8 }, (_, i) => `Latency Thing ${i}`)
+    const answers = Object.fromEntries(
+      names.map((name, i) => [name, { choice: 'snack', confidence: 0.9 - i * 0.01 }])
+    )
+    const latencyMs = 25
+
+    const serial = latencyStub(latencyMs, answers)
+    const serialStart = performance.now()
+    const serialOutcome = await Effect.runPromise(
+      classifyItems(
+        names.map((name) => item(name)),
+        {
+          decision: serial.client,
+          cache: emptyCache('v0.3'),
+          cacheFile: null,
+          concurrency: 1,
+        }
+      )
+    )
+    const serialMs = performance.now() - serialStart
+
+    const bounded = latencyStub(latencyMs, answers)
+    const boundedStart = performance.now()
+    const boundedOutcome = await Effect.runPromise(
+      classifyItems(
+        names.map((name) => item(name)),
+        {
+          decision: bounded.client,
+          cache: emptyCache('v0.3'),
+          cacheFile: null,
+          concurrency: 4,
+        }
+      )
+    )
+    const boundedMs = performance.now() - boundedStart
+
+    // One call per distinct name either way — the pool changes the schedule,
+    // never the number of decisions.
+    expect(serial.calls).toHaveLength(names.length)
+    expect([...bounded.calls].sort()).toEqual([...serial.calls].sort())
+    expect(bounded.maxInFlight()).toBe(4)
+    expect(serial.maxInFlight()).toBe(1)
+
+    // Identical answers, flags and counters: `byName` is keyed by name and the
+    // second pass walks first-seen order, so the fast path cannot reorder them.
+    expect([...boundedOutcome.byName.entries()]).toEqual([...serialOutcome.byName.entries()])
+    expect(boundedOutcome.stats).toEqual(serialOutcome.stats)
+    expect(boundedOutcome.flags).toEqual(serialOutcome.flags)
+    expect(Object.entries(boundedOutcome.cache.entries)).toEqual(
+      Object.entries(serialOutcome.cache.entries)
+    )
+
+    // 8 calls × 25 ms: ~200 ms serial vs ~50 ms at 4 in flight. The margin is
+    // wide enough for a loaded CI box; the deterministic proof is maxInFlight.
+    expect(serialMs).toBeGreaterThanOrEqual(latencyMs * names.length * 0.9)
+    expect(boundedMs).toBeLessThan(serialMs * 0.7)
+  })
+
+  it('writes the same cache bytes whatever order the calls finish in', async () => {
+    const names = ['Slow Thing A', 'Slow Thing B', 'Slow Thing C', 'Slow Thing D']
+    const answers = Object.fromEntries(
+      names.map((name) => [name, { choice: 'snack', confidence: 0.9 }])
+    )
+    const dir = await mkdtemp(path.join(tmpdir(), 'rumaq-classify-'))
+    // Same names and answers, opposite completion orders: concurrency 1 with a
+    // uniform latency writes A,B,C,D; concurrency 1 on the reversed list writes
+    // D,C,B,A. The saved file must not care.
+    const forward = await Effect.runPromise(
+      classifyItems(
+        names.map((name) => item(name)),
+        {
+          // A finishes first, D last: the serial completion order.
+          decision: latencyStub((name) => names.indexOf(name) * 4, answers).client,
+          cache: emptyCache('v0.3'),
+          cacheFile: path.join(dir, 'forward.json'),
+          concurrency: 4,
+        }
+      )
+    )
+    const reverse = await Effect.runPromise(
+      classifyItems(
+        [...names].reverse().map((name) => item(name)),
+        {
+          // Dispatch order D,C,B,A but the completion order is A,D,C,B — the
+          // opposite of the dispatch order the first run recorded.
+          decision: latencyStub((name) => (names.length - names.indexOf(name)) * 4, answers).client,
+          cache: emptyCache('v0.3'),
+          cacheFile: path.join(dir, 'reverse.json'),
+          concurrency: 4,
+        }
+      )
+    )
+    const forwardText = await readFile(path.join(dir, 'forward.json'), 'utf8')
+    const reverseText = await readFile(path.join(dir, 'reverse.json'), 'utf8')
+    expect(reverseText).toBe(forwardText)
+    // Sorted hash keys, and each entry's fields in a fixed order.
+    const keys = Object.keys(JSON.parse(forwardText).entries)
+    expect(keys).toEqual([...keys].sort())
+    expect(Object.keys(JSON.parse(forwardText).entries[keys[0]!])).toEqual([
+      'category',
+      'taxoVersion',
+      'confidence',
+      'source',
+    ])
+    expect(forward.cacheSaveFailed).toBe(false)
+    expect(reverse.cacheSaveFailed).toBe(false)
+  })
+
+  it('the breaker counts failures across workers and stops the pass', async () => {
+    const names = Array.from({ length: 20 }, (_, i) => `Down Thing ${i}`)
+    const decision = decisionStub({}) // every call fails
+    const logs: string[] = []
+    const outcome = await Effect.runPromise(
+      classifyItems(
+        names.map((name) => item(name)),
+        {
+          decision: decision.client,
+          cache: emptyCache('v0.3'),
+          cacheFile: null,
+          concurrency: 4,
+          log: (message) => logs.push(message),
+        }
+      )
+    )
+    // A shared counter trips on the 5th consecutive failure; the calls already
+    // in flight when it trips are the only overshoot (≤ concurrency − 1).
+    expect(decision.calls.length).toBeGreaterThanOrEqual(TAXONOMY_BREAKER_THRESHOLD)
+    expect(decision.calls.length).toBeLessThanOrEqual(TAXONOMY_BREAKER_THRESHOLD + 4 - 1)
+    // The rest of the run still answers — from the rules head — and no name is
+    // lost to the trip.
+    for (const name of names) expect(outcome.byName.has(name)).toBe(true)
+    expect(outcome.stats.fallbackRules).toBe(names.length)
+    // One operator line, not one per worker.
+    expect(logs.filter((line) => line.includes('the rules head answers the rest'))).toHaveLength(1)
+  })
+
+  it('a dead endpoint with no concurrency override is still bounded by the default', async () => {
+    const names = Array.from({ length: 12 }, (_, i) => `Down Default ${i}`)
+    const decision = decisionStub({})
+    await Effect.runPromise(
+      classifyItems(
+        names.map((name) => item(name)),
+        {
+          decision: decision.client,
+          cache: emptyCache('v0.3'),
+          cacheFile: null,
+          log: () => {},
+        }
+      )
+    )
+    expect(decision.calls.length).toBeLessThanOrEqual(
+      TAXONOMY_BREAKER_THRESHOLD + CLASSIFY_CONCURRENCY_DEFAULT - 1
+    )
+    expect(decision.calls.length).toBeLessThan(names.length)
   })
 })
 
@@ -350,7 +592,7 @@ describe('classifyItems — sealed-domain guard (thermos A2, #373)', () => {
     expect(outcome.stats.fallbackRules).toBe(1)
     // The cache holds the rules answer — not the out-of-domain choice.
     expect(Object.values(outcome.cache.entries)).toEqual([
-      { category: 'beras', taxoVersion: 'v0.2', confidence: null, source: 'rules' },
+      { category: 'beras', taxoVersion: 'v0.3', confidence: null, source: 'rules' },
     ])
   })
 

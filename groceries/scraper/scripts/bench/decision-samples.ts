@@ -53,8 +53,24 @@ export const DECISION_SOURCE_FILE = 'benchmarks/samples/embedding-entries.json'
 /** The v1 draw: 500 names, stratified over the sealed rules head. */
 export const DECISION_SAMPLE_COUNT = 500
 
-/** The v1 draw seed. Changing it is a new samples version, never an edit. */
+/**
+ * The v1 draw seed. Changing it is a new samples version, never an edit — and
+ * it did NOT change at v2: that bump re-derived the draw because the sealed
+ * rules head moved three names between strata (taxonomy v0.3), not because the
+ * salt changed.
+ */
 export const DECISION_DRAW_SEED = 'rumaq-decision-v1-20261109'
+
+/**
+ * The defined decision sample versions. The manifest schema is identical; a
+ * version moves for a deliberate re-seal — v1 was the 500-name draw and gold
+ * set at taxonomy **v0.2**, v2 is the same schema re-sealed at **v0.3** (the
+ * three taxonomy boundaries resolved). v1 stays PARSEABLE — the generator reads
+ * it as `previous` and the report reads v1 run headers as superseded evidence —
+ * but only the committed version may start a new run, and `loadDecisionSamples`
+ * refuses a manifest whose taxonomy seal is not the production prompt.
+ */
+export const DECISION_SAMPLE_VERSIONS: readonly number[] = [1, 2]
 
 /** The unmatched stratum: the sealed rules head returns null for these names. */
 export const UNMATCHED_STRATUM = 'unmatched'
@@ -560,9 +576,11 @@ export function loadProbeFile(filePath: string): DecisionProbe[] {
 
 function parseVersionFile(raw: unknown, filePath: string): DecisionSamplesVersionFile {
   if (!isRecord(raw)) throw new BenchError(`decision samples: ${filePath} must be a JSON object`)
-  if (raw.version !== 1) {
+  const version = requireInt(raw.version, `${filePath} version`)
+  if (!DECISION_SAMPLE_VERSIONS.includes(version)) {
     throw new BenchError(
-      `decision samples: ${filePath} version must be 1, got ${String(raw.version)}`
+      `decision samples: ${filePath} version must be one of ` +
+        `${DECISION_SAMPLE_VERSIONS.join(', ')}, got ${String(raw.version)}`
     )
   }
   if (raw.task !== 'decision') {
@@ -614,7 +632,7 @@ function parseVersionFile(raw: unknown, filePath: string): DecisionSamplesVersio
   }
   const probes = parseProbes(raw.probes, `${filePath} probes`)
   return {
-    version: 1,
+    version,
     task: 'decision',
     created: requireString(raw.created, `${filePath} created`),
     draw,
@@ -840,8 +858,13 @@ export interface GeneratedDecisionSamples {
 /**
  * Regenerate `names.json` and `version.json` from the committed catalog. Gold
  * is hand-written and is NEVER generated: it is validated and sealed here.
- * Refuses an existing version unless `--force` — an append-only store cannot
- * have v1 mean two sample sets.
+ *
+ * A version defines a sample set and a set cannot be redefined: regenerating an
+ * EXISTING version needs `--force` (the old bytes stay in git history). Writing
+ * a NEW version is the documented bump and needs no force — but it replaces
+ * `version.json`, so the committed runs at the old version become superseded
+ * evidence and the store refuses to mix them with new runs until they are
+ * archived.
  */
 export function generateDecisionSamples(
   options: GenerateDecisionSamplesOptions
@@ -850,15 +873,16 @@ export function generateDecisionSamples(
   const versionPath = path.join(outDir, DECISION_VERSION_FILE)
   const namesPath = path.join(outDir, DECISION_NAMES_FILE)
   const goldPath = path.join(outDir, DECISION_GOLD_FILE)
-  if (options.version !== 1) {
+  if (!DECISION_SAMPLE_VERSIONS.includes(options.version)) {
     throw new BenchError(
-      `decision samples: version must be 1 (the only defined decision sample version), got ${options.version}`
+      `decision samples: version must be one of ${DECISION_SAMPLE_VERSIONS.join(', ')} ` +
+        `(the defined decision sample versions), got ${options.version}`
     )
   }
   let previous: DecisionSamplesVersionFile | null = null
   if (existsSync(versionPath)) {
     previous = parseVersionFile(readJson<unknown>(versionPath), versionPath)
-    if (!options.force) {
+    if (previous.version === options.version && !options.force) {
       throw new BenchError(
         `decision samples: ${versionPath} already exists (v${previous.version}); the sample set is ` +
           'sealed — pass --force to regenerate it deliberately (the old bytes stay in git history).'
@@ -891,7 +915,12 @@ export function generateDecisionSamples(
   const manifest: DecisionSamplesVersionFile = {
     version: options.version,
     task: 'decision',
-    created: options.created ?? previous?.created ?? new Date().toISOString(),
+    // A re-seal at the same version keeps the sample's original creation time; a
+    // version bump is a new sample set and gets its own.
+    created:
+      options.created ??
+      (previous !== null && previous.version === options.version ? previous.created : undefined) ??
+      new Date().toISOString(),
     draw: {
       seed,
       count,

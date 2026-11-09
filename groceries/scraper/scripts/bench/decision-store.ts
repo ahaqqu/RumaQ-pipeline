@@ -269,11 +269,21 @@ export interface DecisionAppendableTarget {
   filePath: string
   overwritten: boolean
   previousSamplesVersion: number | null
+  /**
+   * The samples version the committed runs were produced at when it is OLDER
+   * than the committed samples (a taxonomy bump re-sealed the sample). Such a
+   * store is not comparable with a run at the current version, so a real run is
+   * refused until the old set is archived; a dry run plans it and says so.
+   */
+  supersededStoreVersion: number | null
 }
 
 /**
  * The write guard, in the same order as the other tasks:
- *   1. samples version: a new run must match every committed decision run;
+ *   1. samples version: a new run must match every committed decision run. A
+ *      store whose runs are all at an OLDER version is superseded — a real run
+ *      is refused with the archive-first remedy, a dry run is allowed to plan
+ *      it and prints that it cannot be written yet;
  *   2. overwrite: an existing file for this model is refused without --force
  *      (a dry run is allowed to PLAN the overwrite);
  *   3. slug collision: two model ids with one file slug.
@@ -294,14 +304,27 @@ export function assertDecisionAppendable(
     )
   }
   const storeVersion = versions[0]
-  if (storeVersion !== undefined && storeVersion !== samples.version) {
+  const superseded = storeVersion !== undefined && storeVersion < samples.version
+  if (superseded) {
+    if (options.dryRun !== true) {
+      throw new BenchError(
+        `decision run store is at samples v${storeVersion}, superseded by v${samples.version}. ` +
+          'The runs are historical evidence, not comparable with a new run; archive them ' +
+          '(git rm benchmarks/decisions/runs/*.json) and re-run every arm at v2 — the store ' +
+          'refuses to mix sample versions.'
+      )
+    }
+  } else if (storeVersion !== undefined && storeVersion !== samples.version) {
     throw new BenchError(
       `decision run store is at samples v${storeVersion} but samples/version.json is v${samples.version}. ` +
         'A new run would be incomparable with the committed runs; archive/remove the old set first.'
     )
   }
+  // A version is not an identity: the manifest hash pins the exact bytes. At the
+  // SAME version a different hash means the sample was re-sealed underneath the
+  // runs — never a planned run. A superseded store is expected to differ.
   const storeManifest = existing[0]?.samples.manifestHash
-  if (storeManifest !== undefined && storeManifest !== samples.manifestHash) {
+  if (!superseded && storeManifest !== undefined && storeManifest !== samples.manifestHash) {
     throw new BenchError(
       `decision run store was produced against samples manifest ${storeManifest}, but ` +
         `samples/version.json is ${samples.manifestHash}. The samples were re-sealed at the same ` +
@@ -329,7 +352,12 @@ export function assertDecisionAppendable(
       )
     }
   }
-  return { filePath, overwritten, previousSamplesVersion }
+  return {
+    filePath,
+    overwritten,
+    previousSamplesVersion,
+    supersededStoreVersion: superseded ? storeVersion : null,
+  }
 }
 
 /** Write one run atomically with deterministic serialization. */

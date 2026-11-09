@@ -30,8 +30,32 @@ export const TAXONOMY_LOW_CONFIDENCE = 0.5
  * that hangs would otherwise stall the taxonomy stage for hours on a
  * cache-miss night. The breaker bounds that wait exactly like a missing key
  * does; it never skips the pass.
+ *
+ * Under concurrency the counter is SHARED by every worker and updated in
+ * completion order, so it counts the run's consecutive failures — not one
+ * worker's streak (a per-worker counter would need `threshold × concurrency`
+ * failures before a fully dead endpoint stopped anything). In-flight calls
+ * finish after it trips, so the bound is `threshold + concurrency - 1` calls.
  */
 export const TAXONOMY_BREAKER_THRESHOLD = 5
+
+/** Decision calls in flight at once when nothing overrides it. */
+export const CLASSIFY_CONCURRENCY_DEFAULT = 4
+
+/** The hard ceiling: more sockets than this buys nothing on one small endpoint. */
+export const CLASSIFY_CONCURRENCY_MAX = 8
+
+/**
+ * The effective name-pass concurrency: `deps.concurrency` (tests) >
+ * `CLASSIFY_CONCURRENCY` env > the default, clamped to 1..8. A blank, absent or
+ * non-numeric value means "default" — never "zero" and never "unbounded"; a box
+ * that exports a typo must not serialize the pass or open a socket per name.
+ */
+export function resolveClassifyConcurrency(override?: number): number {
+  const raw = override ?? Number.parseInt(process.env.CLASSIFY_CONCURRENCY ?? '', 10)
+  const value = Number.isFinite(raw) ? Math.trunc(raw) : CLASSIFY_CONCURRENCY_DEFAULT
+  return Math.min(CLASSIFY_CONCURRENCY_MAX, Math.max(1, value))
+}
 
 /** Where one name's answer came from this run. */
 export interface NameClassification {
@@ -95,6 +119,8 @@ export interface ClassifyDeps {
   cache: CategoryCache
   cacheFile: string | null
   log?: (message: string) => void
+  /** In-flight decision calls; defaults to CLASSIFY_CONCURRENCY (1..8). */
+  concurrency?: number
 }
 
 export interface ClassificationOutcome {
@@ -147,55 +173,65 @@ export function classifyItems(
       disagreements: 0,
     }
 
-    // Name-level pass: one answer per distinct name, in first-seen order.
+    // Name-level pass: one answer per distinct name, in first-seen order. That
+    // array is the ONLY ordering the pass relies on — the answers are then
+    // zipped back by position.
     const seen = new Map<string, ClassifyItem>()
     for (const item of items) {
       const name = item.product.name
       if (!seen.has(name)) seen.set(name, item)
     }
+    const order = [...seen.keys()]
 
     // Run-level breaker: consecutive decision-model failures trip it, and the
-    // rest of the run answers from rules instead of paying a serial timeout per
-    // name.
+    // rest of the run answers from rules instead of paying a timeout per name.
+    // The counter is shared by every worker and updated in completion order, so
+    // it counts the RUN's consecutive failures, not one worker's streak.
     let decisionFailures = 0
     let decisionBreakerTripped = false
 
-    for (const [name, firstItem] of seen) {
-      const key = nameHash(name)
-      const cached = cache.entries[key]
-      let classification: NameClassification = {
-        category: null,
-        confidence: null,
-        source: 'rules',
-        flagged: null,
-      }
+    /**
+     * Answer ONE distinct name: a model-sourced cache hit, or the rules head
+     * plus at most one decision call. `Effect.forEach` below runs a bounded
+     * number of these in flight; every write is keyed by the name (the cache
+     * by its hash), so overlap changes only how long the pass takes.
+     */
+    const answerName = (name: string): Effect.Effect<NameClassification, never> =>
+      Effect.gen(function* () {
+        const key = nameHash(name)
+        const cached = cache.entries[key]
+        let classification: NameClassification = {
+          category: null,
+          confidence: null,
+          source: 'rules',
+          flagged: null,
+        }
 
-      // A rules-sourced cache entry is an upgrade candidate: when the decision
-      // model is reachable the name re-classifies once properly (the canon's
-      // "each unique product name classified once"). A model-sourced entry is
-      // final.
-      if (cached && cached.source === 'model') {
-        // The cache stores the answer, not the review flag: recompute it so a
-        // doubtful category keeps riding the queue on every run, not just the
-        // run that first asked the decision model. Same precedence as the
-        // path above — a rules disagreement outranks low confidence.
-        const rulesCategory = classifyByRules(name)
-        let flagged: NameClassification['flagged'] = null
-        if (rulesCategory !== null && rulesCategory !== cached.category) {
-          flagged = 'disagreement'
-        } else if (cached.confidence !== null && cached.confidence < TAXONOMY_LOW_CONFIDENCE) {
-          flagged = 'low_confidence'
+        // A rules-sourced cache entry is an upgrade candidate: when the decision
+        // model is reachable the name re-classifies once properly (the canon's
+        // "each unique product name classified once"). A model-sourced entry is
+        // final.
+        if (cached && cached.source === 'model') {
+          // The cache stores the answer, not the review flag: recompute it so a
+          // doubtful category keeps riding the queue on every run, not just the
+          // run that first asked the decision model. Same precedence as the
+          // path below — a rules disagreement outranks low confidence.
+          const rulesCategory = classifyByRules(name)
+          let flagged: NameClassification['flagged'] = null
+          if (rulesCategory !== null && rulesCategory !== cached.category) {
+            flagged = 'disagreement'
+          } else if (cached.confidence !== null && cached.confidence < TAXONOMY_LOW_CONFIDENCE) {
+            flagged = 'low_confidence'
+          }
+          return {
+            category: cached.category,
+            confidence: cached.confidence,
+            source: 'cache',
+            flagged,
+          }
         }
-        classification = {
-          category: cached.category,
-          confidence: cached.confidence,
-          source: 'cache',
-          flagged,
-        }
-        stats.cacheHits++
-      } else {
+
         const rulesCategory = classifyByRules(name)
-        let decisionFailed = true
         if (!decisionBreakerTripped) {
           const answered = yield* deps.decision.classify(name).pipe(
             Effect.map((answer) => ({ ok: true as const, answer })),
@@ -203,7 +239,9 @@ export function classifyItems(
           )
           if (!answered.ok) {
             decisionFailures++
-            if (decisionFailures >= TAXONOMY_BREAKER_THRESHOLD) {
+            // Trip once, on the crossing: other workers' in-flight calls may
+            // still fail after this and must not repeat the log line.
+            if (!decisionBreakerTripped && decisionFailures >= TAXONOMY_BREAKER_THRESHOLD) {
               decisionBreakerTripped = true
               log(
                 `[taxonomy] decision calls failed ${decisionFailures} times in a row — the rules head answers the rest of this run`
@@ -227,7 +265,6 @@ export function classifyItems(
             )
           }
           if (answered.ok && inDomain) {
-            decisionFailed = false
             const { choice, confidence } = answered.answer
             // The disagreement guard (sealed rules head vs the decision
             // model): a rules hit that disagrees routes to review, never
@@ -245,31 +282,47 @@ export function classifyItems(
               confidence,
               source: 'model',
             }
+            return classification
           }
         }
-        if (decisionFailed) {
-          // Offline fallback (checklist item 7): the rules head answers; a
-          // no-hit name stays null — a guessed bucket is worse than none.
-          stats.fallbackRules++
-          classification = {
+        // Offline fallback (checklist item 7): the rules head answers; a
+        // no-hit name stays null — a guessed bucket is worse than none.
+        classification = {
+          category: rulesCategory,
+          confidence: null,
+          source: 'rules',
+          flagged: null,
+        }
+        if (rulesCategory !== null) {
+          cache.entries[key] = {
             category: rulesCategory,
+            taxoVersion: TAXO_VERSION,
             confidence: null,
             source: 'rules',
-            flagged: null,
-          }
-          if (rulesCategory !== null) {
-            cache.entries[key] = {
-              category: rulesCategory,
-              taxoVersion: TAXO_VERSION,
-              confidence: null,
-              source: 'rules',
-            }
           }
         }
-      }
+        return classification
+      })
 
+    // The bounded name pass: answers come back in FIRST-SEEN order whatever
+    // the completion order was (issue #373's "each unique product name
+    // classified once" is unchanged — one task per distinct name).
+    const answers = yield* Effect.forEach(order, answerName, {
+      concurrency: resolveClassifyConcurrency(deps.concurrency),
+    })
+
+    // Second, single-threaded pass: key the answers, count the stats and build
+    // the flags in first-seen order. Nothing here — and nothing in the cache
+    // save below — depends on which call finished first, so two runs of the
+    // same input write the same report and the same cache bytes.
+    for (let index = 0; index < order.length; index++) {
+      const name = order[index]!
+      const classification = answers[index]!
+      const firstItem = seen.get(name)!
       byName.set(name, classification)
       if (classification.category !== null) stats.classified++
+      if (classification.source === 'cache') stats.cacheHits++
+      if (classification.source === 'rules') stats.fallbackRules++
       if (classification.flagged === 'low_confidence') stats.lowConfidence++
       if (classification.flagged === 'disagreement') stats.disagreements++
 

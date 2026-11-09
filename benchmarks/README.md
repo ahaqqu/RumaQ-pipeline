@@ -1,9 +1,9 @@
 # Model benchmark — vision + embedding + decision (append-only)
 
-**Status: framework + frozen v1 samples + the 10 committed page images + 12
-vision and 5 embedding runs, plus the decision v1 samples and the committed
-decider runs (500-name draw + 60 hand-labelled gold items, 3 arms, 1,632 calls,
-$0.0895 measured).** Building the framework and committing the pages made no
+**Status: framework + frozen v1 vision/embedding samples + the 10 committed page
+images + 12 vision and 5 embedding runs, plus decision samples **v2** and the
+committed v1 decider runs (500-name draw + 60 hand-labelled gold items, 3 arms,
+1,632 calls, $0.0895 measured — kept as superseded history until the v2 re-run).** Building the framework and committing the pages made no
 live model call; the runs were executed afterwards (by the owner, with the
 exported key) and are committed as the evidence. Every test in
 the suite uses a fake client/fetch, and `status` makes no request. Three of the
@@ -69,12 +69,12 @@ benchmarks/
   runs/vision/<model-slug>.json   one committed file per model run
   runs/vision/<model-slug>-reasoning-<setting>.json  one per reasoning budget
   runs/embedding/<model-slug>.json
-  decisions/samples/version.json  decision v1 manifest: version, seed, draw rule,
+  decisions/samples/version.json  decision manifest (v2): version, seed, draw rule,
                                taxonomy version/hash, file hashes, probe evidence
   decisions/samples/names.json   500 drawn {id, name, sourceEntryId}
   decisions/samples/gold.json    60 hand-labelled items (name, expected slug,
-                               taxonomy-quoting rationale) + the exclusions for
-                               taxonomy ambiguity
+                               taxonomy-quoting rationale) + the five v0.2
+                               taxonomy-ambiguity exclusions (kept unscored)
   decisions/runs/<model-slug>.json  one committed decision arm
   decisions/report.md          generated offline; never hand-edited
   report.md                    generated offline; never hand-edited
@@ -96,12 +96,25 @@ times in the report without any run overwriting another, and the run file
 records the budget it sent (`reasoning`, absent for the default) so the report
 never has to guess from the file name.
 
-## Decision samples (v1)
+## Decision samples (v2)
+
+The committed decision sample is **v2**: the same schema and the same 500-name
+draw rule as v1, re-sealed at taxonomy **v0.3** (which resolved the car
+freshener, baby bath/shampoo and paper boundaries). Re-sealing re-derives
+`names.json` from the documented rule, so the v2 draw shares 496 of its 500
+names with v1; the 60 gold labels are unchanged but re-sealed to the new prompt
+hash, and the five `excluded` rows stay unscored so the anchor does not move.
+The three committed v1 run files are kept: the report reads each run's own
+sample seal, prints its row marked `v1 (superseded)` with the draw overlap, and
+says above the table that the v2 arms have not been run yet. A new run is
+refused while the store holds only older runs — archive them (`git rm`) and
+re-run every arm. See [DECISION-BENCH.md](../docs/DECISION-BENCH.md#sample-v2-the-taxonomy-bump-and-what-moved)
+for what moved and why.
 
 The decision draw is reproducible from the committed
 `benchmarks/samples/embedding-entries.json` alone: stratum =
 `classifyByRules(name) ?? "unmatched"` (the sealed rules head, not a model), one
-name per non-empty stratum, the remaining 453 allocated in proportion to
+name per non-empty stratum, the remaining 452 allocated in proportion to
 stratum size by largest remainder, and within a stratum ascending
 `sha256("<seed>:<sourceEntryId>")`. The seed and the rule are sealed in
 `decisions/samples/version.json`; `loadDecisionSamples` re-runs the draw and
@@ -111,11 +124,12 @@ records `sourceSha256` (the catalog snapshot) and the taxonomy version/hash
 
 The gold set is **hand-labelled from the sealed taxonomy text**, never from a
 model's answers: each item carries the expected slug and a one-line rationale
-quoting the bucket description it rests on. The names the taxonomy itself
-cannot decide (car air freshener is claimed by both `pewangi-ruangan` and
-`otomotif`; baby soap/shampoo straddles `popok-perlengkapan-bayi` and
-`alat-mandi`; a hair lotion fits neither bucket text cleanly) are listed in
-`excluded` and are **not scored**. Two sealed
+quoting the bucket description it rests on. The names the v0.2 taxonomy text could not
+decide (car air freshener was claimed by both `pewangi-ruangan` and `otomotif`;
+baby soap/shampoo straddled `popok-perlengkapan-bayi` and `alat-mandi`; a hair
+lotion fits neither bucket text cleanly) are listed in `excluded` and are **not
+scored** — v0.3 resolves four of them, but they stay unscored so the committed
+60-item anchor is byte-for-byte the one the v1 runs were measured against. Two sealed
 buckets (`alas-kaki`, `cocok-tanam`) have no unambiguous catalog entry in the
 frozen source and are therefore not represented rather than padded with a
 synthetic name. A new taxonomy version or a changed gold set is a new samples
@@ -134,7 +148,9 @@ version; scoring inputs are never edited in place.
 2. **One samples version per task store.** A new run is refused when the
    committed runs for that task were produced at a different
    `samples/version.json` version — a mixed store cannot be compared. The
-   report refuses a mixed store too. The decision task's store is
+   report refuses a mixed store too; it renders runs from an OLDER seal as
+   superseded evidence (marked, with the draw overlap) rather than deleting
+   them, and a real run is refused until that older set is archived. The decision task's store is
    `benchmarks/decisions/runs/` at `benchmarks/decisions/samples/version.json`.
 3. **The samples are frozen by hash.** `samples/version.json` carries a SHA-256
    for each sample file; every command verifies them before doing anything.

@@ -14,7 +14,12 @@ import {
   parseDecisionRunFile,
   writeDecisionRun,
 } from './decision-store.js'
-import { decisionModelSlug, decisionRunFile, loadDecisionSamples } from './decision-samples.js'
+import {
+  decisionModelSlug,
+  decisionRunFile,
+  generateDecisionSamples,
+  loadDecisionSamples,
+} from './decision-samples.js'
 import { decisionRunFixture, makeDecisionRepo, REPO_ROOT } from './decision-test-helpers.js'
 
 describe('decision run parsing', () => {
@@ -109,6 +114,31 @@ describe('append-only guard', () => {
       expect(dry.overwritten).toBe(true)
       expect(dry.previousSamplesVersion).toBe(1)
       expect(assertDecisionAppendable(repo.root, run.model, samples, true).overwritten).toBe(true)
+    } finally {
+      repo.cleanup()
+    }
+  })
+
+  it('refuses a real write into a superseded store but lets a dry run plan it', () => {
+    const repo = makeDecisionRepo()
+    try {
+      const stored = decisionRunFixture({ samples: repo.decision, model: 'x/y' })
+      writeDecisionRun(repo.root, stored)
+      // The samples move on (the documented bump) while the runs stay put.
+      generateDecisionSamples({
+        root: repo.root,
+        version: 2,
+        seed: 'test-seed',
+        count: 3,
+        created: '2026-02-02T00:00:00.000Z',
+      })
+      const samples = loadDecisionSamples(repo.root)
+      expect(() => assertDecisionAppendable(repo.root, 'a/model', samples, false)).toThrow(
+        /superseded by v2/
+      )
+      const dry = assertDecisionAppendable(repo.root, 'a/model', samples, false, { dryRun: true })
+      expect(dry.supersededStoreVersion).toBe(1)
+      expect(dry.overwritten).toBe(false)
     } finally {
       repo.cleanup()
     }
@@ -211,15 +241,22 @@ describe('committed run store', () => {
     }
   })
 
-  it('pins every committed run to the committed manifest bytes', () => {
+  it('pins every committed run to the v1 seal it was produced at, now superseded by v2', () => {
     const samples = loadDecisionSamples(REPO_ROOT)
     const versionPath = path.join(REPO_ROOT, 'benchmarks/decisions/samples/version.json')
     const manifestHash = createHash('sha256').update(readFileSync(versionPath)).digest('hex')
+    // The committed samples are v2 (taxonomy v0.3); the committed runs are the
+    // v1 evidence kept deliberately: they must still name the seal they were
+    // measured at, and that seal must not be the frozen one.
+    expect(samples.version).toBe(2)
+    expect(samples.taxonomy.version).toBe('v0.3')
     const runs = listDecisionRuns(REPO_ROOT)
-    expect(runs.length).toBeGreaterThan(0)
+    expect(runs.length).toBe(3)
     for (const run of runs) {
-      expect(run.samples).toEqual({ version: samples.version, manifestHash })
-      expect(run.taxonomy).toEqual(samples.taxonomy)
+      expect(run.samples.version).toBe(1)
+      expect(run.samples.manifestHash).not.toBe(manifestHash)
+      expect(run.taxonomy.version).toBe('v0.2')
+      expect(run.taxonomy.hash).not.toBe(samples.taxonomy.hash)
     }
   })
 

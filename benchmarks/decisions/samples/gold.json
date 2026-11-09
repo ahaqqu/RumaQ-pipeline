@@ -6,7 +6,7 @@
         "otomotif"
       ],
       "name": "Airpro Pengharum Mobil Divine Flare 10 ml",
-      "reason": "pewangi-ruangan explicitly claims \"Pengharum ruangan & mobil ... pewangi mobil\"; otomotif explicitly claims \"Perawatan mobil & motor: ... pengharum mobil\". The taxonomy text names the same product in two buckets, so either label would be defensible.",
+      "reason": "Resolved by v0.3: pewangi-ruangan owns car air fresheners and otomotif now carries \"BUKAN pengharum mobil (pewangi-ruangan)\". Kept unscored rather than promoted so the committed 60-item gold anchor the v1 runs were measured on does not move.",
       "sourceEntryId": "6914a789-aa99-4c36-810f-75dafd9b1615"
     },
     {
@@ -15,7 +15,7 @@
         "otomotif"
       ],
       "name": "BayFresh Hang n Go Pengharum Mobil Dark Ice",
-      "reason": "Same conflict as the other car air freshener: pewangi-ruangan lists \"hanging paper\" and \"pewangi mobil\" while otomotif lists \"pengharum mobil\"; the name says both \"Hang n Go\" and \"Pengharum Mobil\".",
+      "reason": "Same conflict, same resolution: v0.3 puts car air fresheners in pewangi-ruangan (\"Pengharum ruangan & mobil … pewangi mobil\", the LITTLE TREES exemplar) and excludes them from otomotif. Kept unscored with the other resolved boundary rows.",
       "sourceEntryId": "6e533f41-a496-4bb8-8191-84a4f539c970"
     },
     {
@@ -24,7 +24,7 @@
         "alat-mandi"
       ],
       "name": "Cussons Baby Deep Moisture Sabun Mandi & Sampo Bayi 600 ml",
-      "reason": "popok-perlengkapan-bayi names \"baby bath (ZWITSAL)\" while alat-mandi names \"Sabun mandi, sampo\"; a combined baby soap-and-shampoo fits both texts and neither excludes the other.",
+      "reason": "Resolved by v0.3: baby bath and baby shampoo stay in popok-perlengkapan-bayi and alat-mandi now carries \"BUKAN sabun mandi/sampo bayi (popok-perlengkapan-bayi)\". Kept unscored so the 60-item anchor does not move.",
       "sourceEntryId": "12ff03f0-ca77-4a5b-8205-40947c61a89b"
     },
     {
@@ -33,7 +33,7 @@
         "alat-mandi"
       ],
       "name": "Cussons Baby Mild & Gentle Sampo & Sabun Mandi Cair Bayi 600 ml",
-      "reason": "Same baby soap/shampoo boundary: the bucket texts do not say whether a baby wash belongs to \"baby bath\" (popok-perlengkapan-bayi) or to \"sabun mandi/sampo\" (alat-mandi).",
+      "reason": "Same baby bath/shampoo boundary, same resolution: v0.3 assigns it to popok-perlengkapan-bayi and excludes it from alat-mandi. Kept unscored with the other resolved boundary rows.",
       "sourceEntryId": "577459a5-9c96-43b1-a845-77bf76322ac4"
     },
     {
@@ -42,7 +42,7 @@
         "popok-perlengkapan-bayi"
       ],
       "name": "CUSSONS Hair Lotion Candlenut Celery",
-      "reason": "No bucket names hair lotion: alat-mandi lists \"lotion badan\" (body lotion) and popok-perlengkapan-bayi lists baby bath/babypowder/minyak telon, not a hair lotion. This is the hair-lotion boundary case, excluded rather than guessed.",
+      "reason": "Still unclaimed by v0.3: no bucket names a hair lotion (alat-mandi lists \"lotion badan\", popok-perlengkapan-bayi lists baby bath/babypowder/minyak telon). Excluded rather than guessed in either direction.",
       "sourceEntryId": "9a19f75b-cbf6-4773-8a2d-d805184a0dbe"
     }
   ],
@@ -366,7 +366,7 @@
       "expected": "lainnya",
       "id": "g046",
       "name": "Kertas Hvs A4 75gr",
-      "rationale": "lainnya: no bucket lists paper/stationery (\"Tidak cocok dengan kategori mana pun di atas\")",
+      "rationale": "lainnya: v0.3 lists paper/stationery positively (\"Tidak cocok dengan kategori mana pun di atas; kertas HVS/kertas printer dan alat tulis/stationery … masuk di sini\"), and tissue-towel excludes it (\"BUKAN kertas HVS/kertas printer/alat tulis (lainnya)\")",
       "sourceEntryId": "5eefde1e-18f0-44e5-983a-20bd58fb0b6c"
     },
     {
@@ -468,10 +468,10 @@
       "sourceEntryId": "73f84671-97ba-4c0a-9d19-f6206d14a596"
     }
   ],
-  "method": "Hand-labelled from the sealed taxonomy text (src/categorize/taxonomy.ts, v0.2). Each expected slug is decided by the bucket's own description; the rationale quotes it. No model answer was consulted while labelling, and no label is derived from a run. The excluded list holds catalog names whose taxonomy text conflicts (two buckets claim them); they are never scored. Two sealed buckets have no unambiguous catalog entry in the frozen source (alas-kaki: the only footwear-adjacent name is shoe glue; cocok-tanam: the catalog has no seed/fertiliser product), so they are not represented here rather than padded with a synthetic name.",
+  "method": "Hand-labelled from the sealed taxonomy text (src/categorize/taxonomy.ts). The 60 labels were written against v0.2 and re-sealed unchanged at v0.3, which resolves the three boundary conflicts the excluded rows name (car air freshener → pewangi-ruangan, baby bath/shampoo → popok-perlengkapan-bayi, paper → lainnya) without renaming, renumbering or reordering any bucket. Each expected slug is decided by the bucket’s own description; the rationale quotes it. No model answer was consulted while labelling, and no label is derived from a run. The excluded list holds catalog names whose v0.2 taxonomy text conflicted; four of them are now decided, but all five stay unscored so the committed 60-item anchor does not move for a run already measured against it. Two sealed buckets have no unambiguous catalog entry in the frozen source (alas-kaki: the only footwear-adjacent name is shoe glue; cocok-tanam: the catalog has no seed/fertiliser product), so they are not represented here rather than padded with a synthetic name.",
   "taxonomy": {
-    "hash": "sha256:a7b9e06dfb39d14525b81b0b10666f7b969b007a1a8e53faadd57badbcf857d6",
-    "version": "v0.2"
+    "hash": "sha256:85eae6c65662fc2eec3d2b38670f0b97d377999f8c10ed1eb377243b6025650b",
+    "version": "v0.3"
   },
   "version": 1
 }

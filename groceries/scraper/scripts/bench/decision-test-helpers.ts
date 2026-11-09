@@ -23,6 +23,7 @@ import {
 } from './decision.js'
 import type { DecisionRun } from './decision-store.js'
 import { decisionModelSlug } from './decision-samples.js'
+import { TAXO_VERSION } from '../../src/categorize/taxonomy.js'
 import { makeRepo, type RepoFixture } from './test-helpers.js'
 
 /** The real checkout root: the committed samples live here. */
@@ -50,7 +51,7 @@ export function defaultGold(entries: Array<{ id: string; name: string }>): Decis
   return {
     version: 1,
     method: 'test fixture',
-    taxonomy: { version: 'v0.2', hash: taxonomyHash() },
+    taxonomy: { version: TAXO_VERSION, hash: taxonomyHash() },
     items,
     excluded: [],
   }

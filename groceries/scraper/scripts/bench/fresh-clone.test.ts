@@ -1,6 +1,6 @@
-// The fresh-clone proof: `status` and a vision `--dry-run` must work on a
-// checkout that has nothing but git — no `$TMPDIR` cache, no lab fetch, no
-// `OPEN_ROUTER_KEY`. Before the pages were committed, the only copy lived in
+// The fresh-clone proof: `status`, a vision `--dry-run` and a decision
+// `--dry-run` must work on a checkout that has nothing but git — no `$TMPDIR`
+// cache, no lab fetch, no `OPEN_ROUTER_KEY`. Before the pages were committed, the only copy lived in
 // /tmp/ocr-pages and this test could not pass.
 //
 // It runs the REAL committed sample set (the repo root, not a fixture), so a
@@ -68,6 +68,23 @@ describe('fresh clone', () => {
       expect(dryText).toContain('benchmarks/samples/vision')
       expect(dryText).toContain('calls: 10 (no retries)')
       expect(dryText).toContain('dry run: no network, no key read, nothing written.')
+
+      // The decision plan reads the committed samples and the run store. The
+      // store is the kept v1 evidence, superseded by samples v2: the plan must
+      // still print (exit 0) and must name the blocker rather than silently
+      // planning a write the store would refuse.
+      const decision = io()
+      expect(
+        await runCli(
+          ['run', '--task', 'decision', '--model', 'perplexity/pplx-decider-v1.2', '--dry-run'],
+          deps(decision)
+        )
+      ).toBe(0)
+      const decisionText = decision.out.join('\n')
+      expect(decisionText).toContain('samples: v2')
+      expect(decisionText).toContain('taxonomy v0.3')
+      expect(decisionText).toMatch(/store: committed runs are samples v1, superseded by v2/)
+      expect(decisionText).toContain('dry run: no network, no key read, nothing written.')
 
       // Neither command may populate or touch the temp dir: there is nothing
       // to fetch, so a fetch step would have to create something here.

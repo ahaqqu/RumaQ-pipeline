@@ -80,6 +80,21 @@ export interface DecisionArmSummary {
   /** Repo-relative run file path, so a reader can open the evidence. */
   runFile: string
   baseline: boolean
+  /** The samples version the run was produced at (may predate the committed one). */
+  samplesVersion: number
+  /** The exact sample bytes that run recorded in its header. */
+  samplesManifestHash: string
+  /** The prompt identity the run was scored with, not necessarily the committed one. */
+  taxonomyVersion: string
+  taxonomyHash: string
+  /**
+   * True when the run predates the committed samples (older version or a
+   * different manifest). Its numbers are reproduced as committed historical
+   * evidence — never presented as a result at the current sample.
+   */
+  superseded: boolean
+  /** How many of the run's sample names are also in the COMMITTED draw. */
+  sampleOverlap: number
   resolvedModels: string[]
   /** Which providers answered, and how many calls each — a run can be split. */
   providers: Array<{ provider: string; answered: number }>
@@ -151,6 +166,8 @@ export interface DecisionReport {
   }
   probes: DecisionProbe[]
   runs: number
+  /** Committed runs produced at an earlier samples seal than the committed one. */
+  supersededRuns: number
   totalCalls: number
   totalCostUsd: number
   baseline: { model: string; modelSlug: string } | null
@@ -248,6 +265,7 @@ function armSummary(
   run: DecisionRun,
   samples: DecisionSamples,
   goldByEntry: ReadonlyMap<string, string>,
+  sampleEntryIds: ReadonlySet<string>,
   baseline: boolean
 ): DecisionArmSummary {
   const rows = run.records
@@ -302,6 +320,15 @@ function armSummary(
     modelSlug: run.modelSlug,
     runFile: path.posix.join('runs', `${run.modelSlug}.json`),
     baseline,
+    samplesVersion: run.samples.version,
+    samplesManifestHash: run.samples.manifestHash,
+    taxonomyVersion: run.taxonomy.version,
+    taxonomyHash: run.taxonomy.hash,
+    superseded:
+      run.samples.version !== samples.version || run.samples.manifestHash !== samples.manifestHash,
+    sampleOverlap: answers.filter(
+      (record) => record.sets.includes('sample') && sampleEntryIds.has(record.sourceEntryId)
+    ).length,
     resolvedModels: run.totals.resolvedModels,
     providers,
     calls: rows.length,
@@ -564,46 +591,69 @@ function findBaseline(
 export function buildDecisionReport(options: DecisionReportOptions): DecisionReport {
   const samples = loadDecisionSamples(options.root)
   const runs = listDecisionRuns(options.root)
+  const goldByEntry = new Map(
+    samples.gold.items.map((item) => [item.sourceEntryId, item.expected] as const)
+  )
+  const sampleEntryIds = new Set(samples.names.map((name) => name.sourceEntryId))
   for (const run of runs) {
-    if (run.samples.version !== samples.version) {
+    // A run from a NEWER seal than the committed samples means the checkout is
+    // inconsistent (samples rolled back under the runs) — never "superseded".
+    if (run.samples.version > samples.version) {
       throw new BenchError(
         `decision report: run ${run.modelSlug} was produced at samples v${run.samples.version}, ` +
-          `but the committed samples are v${samples.version}; a mixed store cannot be compared.`
+          `newer than the committed samples v${samples.version}; restore the matching samples or ` +
+          'archive the run. The store never mixes sample versions.'
       )
     }
-    if (run.samples.manifestHash !== samples.manifestHash) {
-      throw new BenchError(
-        `decision report: run ${run.modelSlug} was produced against samples manifest ` +
-          `${run.samples.manifestHash}, but the committed manifest is ${samples.manifestHash}; ` +
-          'the sample bytes changed at the same version, so the runs and the draw are not the ' +
-          'same evidence. Restore the samples or re-run every arm.'
-      )
+    const current =
+      run.samples.version === samples.version && run.samples.manifestHash === samples.manifestHash
+    if (current) {
+      if (
+        run.sets.sampleNames !== samples.names.length ||
+        run.sets.goldItems !== samples.gold.items.length
+      ) {
+        throw new BenchError(
+          `decision report: run ${run.modelSlug} says it covered ${run.sets.sampleNames} sampled / ` +
+            `${run.sets.goldItems} gold names, but the committed samples have ` +
+            `${samples.names.length} / ${samples.gold.items.length}; restore the run or the samples.`
+        )
+      }
+      if (
+        run.taxonomy.version !== samples.taxonomy.version ||
+        run.taxonomy.hash !== samples.taxonomy.hash
+      ) {
+        throw new BenchError(
+          `decision report: run ${run.modelSlug} was scored with taxonomy ` +
+            `${run.taxonomy.version} (${run.taxonomy.hash}), the samples pin ` +
+            `${samples.taxonomy.version} (${samples.taxonomy.hash}); re-run against the committed prompt.`
+        )
+      }
+      continue
     }
+    // A superseded run (an older samples seal) is printed as historical
+    // evidence. That is only honest while the LABELS it was scored against are
+    // still the committed ones: otherwise its accuracy would silently move to a
+    // different gold set, which is exactly the re-estimate this report refuses.
+    // The DRAW may differ — a taxonomy bump can move names between strata — and
+    // `arm.sampleOverlap` says by how much; it is printed next to the row.
+    const goldIds = new Set(
+      run.records
+        .filter((record) => record.sets.includes('gold'))
+        .map((record) => record.sourceEntryId)
+    )
     if (
-      run.sets.sampleNames !== samples.names.length ||
-      run.sets.goldItems !== samples.gold.items.length
+      goldIds.size !== samples.gold.items.length ||
+      [...goldIds].some((id) => !goldByEntry.has(id))
     ) {
       throw new BenchError(
-        `decision report: run ${run.modelSlug} says it covered ${run.sets.sampleNames} sampled / ` +
-          `${run.sets.goldItems} gold names, but the committed samples have ` +
-          `${samples.names.length} / ${samples.gold.items.length}; restore the run or the samples.`
-      )
-    }
-    if (
-      run.taxonomy.version !== samples.taxonomy.version ||
-      run.taxonomy.hash !== samples.taxonomy.hash
-    ) {
-      throw new BenchError(
-        `decision report: run ${run.modelSlug} was scored with taxonomy ` +
-          `${run.taxonomy.version} (${run.taxonomy.hash}), the samples pin ` +
-          `${samples.taxonomy.version} (${samples.taxonomy.hash}); re-run against the committed prompt.`
+        `decision report: superseded run ${run.modelSlug} (samples v${run.samples.version}) was ` +
+          'scored against a different gold set than the committed one; its accuracy cannot be ' +
+          'carried over. Restore the samples the run names, or archive the run and re-measure at ' +
+          `v${samples.version}.`
       )
     }
   }
   const baselineRun = findBaseline(runs, options.baseline ?? null, options.defaultModel)
-  const goldByEntry = new Map(
-    samples.gold.items.map((item) => [item.sourceEntryId, item.expected] as const)
-  )
   const ordered = [...runs].sort((left, right) => {
     if (baselineRun) {
       if (left.modelSlug === baselineRun.modelSlug) return -1
@@ -612,7 +662,7 @@ export function buildDecisionReport(options: DecisionReportOptions): DecisionRep
     return left.modelSlug < right.modelSlug ? -1 : left.modelSlug > right.modelSlug ? 1 : 0
   })
   const arms = ordered.map((run) =>
-    armSummary(run, samples, goldByEntry, run.modelSlug === baselineRun?.modelSlug)
+    armSummary(run, samples, goldByEntry, sampleEntryIds, run.modelSlug === baselineRun?.modelSlug)
   )
   const pairs: DecisionPairSummary[] = []
   for (let index = 0; index < ordered.length; index++) {
@@ -633,6 +683,7 @@ export function buildDecisionReport(options: DecisionReportOptions): DecisionRep
     },
     probes: samples.probes,
     runs: runs.length,
+    supersededRuns: arms.filter((arm) => arm.superseded).length,
     totalCalls: runs.reduce((sum, run) => sum + run.records.length, 0),
     totalCostUsd: arms.reduce((sum, arm) => sum + arm.costUsd, 0),
     baseline: baselineRun ? { model: baselineRun.model, modelSlug: baselineRun.modelSlug } : null,

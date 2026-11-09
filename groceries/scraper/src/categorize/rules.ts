@@ -1,9 +1,15 @@
-// Fallback rules head v0.2 (issue #373, sealed): ordered, FIRST HIT WINS.
-// Used only when the decision model is unavailable, plus as the disagreement guard. The
-// patterns and their order are the sealed week-0-bugfix state — do not
-// reorder or "improve": the frozen-output test pins the sealed behavior and
-// the eval numbers (71.8% coverage, 81.2% rules↔model agreement) describe THIS
-// table.
+// Fallback rules head v0.3 (issue #373, sealed): ordered, FIRST HIT WINS.
+// Used only when the decision model is unavailable, plus as the disagreement
+// guard. The rule ORDER is the sealed week-0-bugfix state — do not reorder or
+// "improve": the frozen-output test pins the sealed behavior and the eval
+// numbers (71.8% coverage, 81.2% rules↔model agreement) describe THIS table.
+//
+// v0.3 aligns the head with the three taxonomy boundaries the v0.2 text left
+// ambiguous, because the head doubles as the disagreement guard: left as it
+// was, every car freshener and every baby wash would flag as a rules↔model
+// disagreement on every run. No rule moved; three alternatives the taxonomy
+// now excludes from one bucket were re-homed on the bucket that owns them, and
+// stationery gained the catch-all answer the taxonomy gives it.
 
 import { BUCKETS } from './taxonomy.js'
 
@@ -44,7 +50,11 @@ export const RULES: ReadonlyArray<readonly [RegExp, string]> = [
   [/\bsusu\b|kental manis|krimer|evaporasi/, 'susu-uht'],
   [/milna|bubur bayi|biskuit bayi|cerelac|baby cereal|baby food/, 'makanan-bayi'],
   [
-    /popok|diaper|\bpants\b|telon|babypowder|baby powder|botol susu|pencuci botol|\bdot\b|pacifier|zwitsal|baby bath|bedak bayi|minyak bayi|swaddle/,
+    // v0.3: baby bath/shampoo/soap is baby care (the taxonomy's
+    // popok-perlengkapan-bayi), not adult `sabun mandi|sampo` — so these
+    // alternatives sit HERE, ahead of the alat-mandi rule, and a baby wash can
+    // never ride the adult-soap answer.
+    /popok|diaper|\bpants\b|telon|babypowder|baby powder|botol susu|pencuci botol|\bdot\b|pacifier|zwitsal|bedak bayi|minyak bayi|swaddle|sabun.*bayi|sampo.*bayi|shampoo.*bayi|baby (bath|wash|shampoo|sabun|sampo|hair ?&)/,
     'popok-perlengkapan-bayi',
   ],
   [/minyak goreng|minyak sawit|minyak kelapa|minyak kanji|bimoli|filma|palma\b/, 'minyak-goreng'],
@@ -70,7 +80,10 @@ export const RULES: ReadonlyArray<readonly [RegExp, string]> = [
   [/es krim|ice cream|gelato|sorbet|magnum/, 'es-krim-dessert'],
   [/soda kue|baking powder|agar[- ]agar|tepung/, 'tepung-bahan-kue'],
   [/bibit|benih|pupuk|media tanam/, 'cocok-tanam'],
-  [/car shampoo|tire gel|pengharum mobil/, 'otomotif'],
+  // v0.3: car air fresheners are fresheners, not car care — the taxonomy puts
+  // them in pewangi-ruangan and says so with a BUKAN clause here, so the head
+  // must not claim `pengharum mobil` either. The pewangi rule below answers it.
+  [/car shampoo|tire gel/, 'otomotif'],
   [
     /roti tawar|roti manis|\broti\b|bolu|donut|kue basah|pastry|croissant|brownie|bakery|\bcake\b|risol|lemper|getuk|nagasari/,
     'roti-bakery-cake',
@@ -114,6 +127,15 @@ export const RULES: ReadonlyArray<readonly [RegExp, string]> = [
   [/vest|t-shirt|kemeja|jaket|celana\b|baju|daster|kaos\b|topi|helm|seragam/, 'pakaian'],
   [/sandal|sepatu|slipper|crocs/, 'alas-kaki'],
   [/mainan|matchbox|hot wheels|diecast/, 'mainan'],
+  // v0.3: paper is stationery, not tissue — `lainnya` now owns it positively,
+  // so the head answers it instead of leaving the name unclassified (a null
+  // here would keep the paper→tissue disagreement invisible). LAST on purpose:
+  // a name any other rule claims keeps that answer (`handuk kertas` is still
+  // tissue-towel), and an unmatched name stays null, never guessed.
+  [
+    /kertas hvs|kertas printer|kertas a4|kertas f4|alat tulis|stationery|pulpen|pensil|spidol|buku tulis|map plastik/,
+    'lainnya',
+  ],
 ]
 
 /**

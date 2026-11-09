@@ -111,6 +111,28 @@ export function loadCategoryCache(
   )
 }
 
+/**
+ * The exact bytes the cache file holds: entry keys and entry fields in a fixed
+ * order. The classifier's name pass runs several decision calls in flight, so
+ * the in-memory `entries` object is populated in COMPLETION order — serializing
+ * it as-is would make category-cache.json churn between two runs of the same
+ * input and turn a no-op diff into noise. Sorted keys make the file a function
+ * of the answers only.
+ */
+function serializeCache(cache: CategoryCache): CategoryCache {
+  const entries: Record<string, CategoryCacheEntry> = {}
+  for (const key of Object.keys(cache.entries).sort()) {
+    const entry = cache.entries[key]!
+    entries[key] = {
+      category: entry.category,
+      taxoVersion: entry.taxoVersion,
+      confidence: entry.confidence,
+      source: entry.source,
+    }
+  }
+  return { taxoVersion: cache.taxoVersion, entries }
+}
+
 export function saveCategoryCache(
   cache: CategoryCache,
   cacheFile: string
@@ -120,7 +142,9 @@ export function saveCategoryCache(
   ).pipe(
     Effect.flatMap(() =>
       // Temp file + rename: an interrupted save can never truncate the cache.
-      io('write', cacheFile, () => writeFileAtomic(cacheFile, JSON.stringify(cache) + '\n'))
+      io('write', cacheFile, () =>
+        writeFileAtomic(cacheFile, JSON.stringify(serializeCache(cache)) + '\n')
+      )
     )
   )
 }

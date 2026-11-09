@@ -23,17 +23,18 @@ import {
 } from './decision-samples.js'
 import { stableJson } from './store.js'
 import { makeDecisionRepo, REPO_ROOT } from './decision-test-helpers.js'
+import { TAXO_VERSION } from '../../src/categorize/taxonomy.js'
 
 const sourcePath = path.join(REPO_ROOT, 'benchmarks/samples/embedding-entries.json')
 
 describe('committed decision samples', () => {
-  it('loads v1, verifies both hashes and reproduces the draw', () => {
+  it('loads v2, verifies both hashes and reproduces the documented draw', () => {
     const samples = loadDecisionSamples(REPO_ROOT)
-    expect(samples.version).toBe(1)
+    expect(samples.version).toBe(2)
     expect(samples.names).toHaveLength(500)
     expect(samples.gold.items).toHaveLength(60)
     expect(samples.gold.excluded).toHaveLength(5)
-    expect(samples.taxonomy.version).toBe('v0.2')
+    expect(samples.taxonomy.version).toBe('v0.3')
     expect(samples.taxonomy.hash).toBe(taxonomyHash())
     expect(new Set(samples.names.map((item) => item.id)).size).toBe(500)
     expect(new Set(samples.names.map((item) => item.sourceEntryId)).size).toBe(500)
@@ -46,7 +47,10 @@ describe('committed decision samples', () => {
 
   it('covers every stratum with at least one name and every gold slug is a bucket', () => {
     const samples = loadDecisionSamples(REPO_ROOT)
-    expect(Object.keys(samples.strata)).toHaveLength(47)
+    // v0.3 gives `lainnya` a positive stationery claim, so the draw reaches it:
+    // every bucket the catalogue can populate is covered (48 strata).
+    expect(Object.keys(samples.strata)).toHaveLength(48)
+    expect(samples.strata.lainnya).toBeGreaterThanOrEqual(1)
     for (const count of Object.values(samples.strata)) expect(count).toBeGreaterThan(0)
     for (const item of samples.gold.items) {
       expect(item.rationale.length).toBeGreaterThan(20)
@@ -154,6 +158,59 @@ describe('gold validation', () => {
 })
 
 describe('sample generation', () => {
+  it('refuses a version the schema does not define', () => {
+    const repo = makeDecisionRepo()
+    try {
+      expect(() =>
+        generateDecisionSamples({ root: repo.root, version: 3, seed: 'test-seed', count: 3 })
+      ).toThrow(/version must be one of 1, 2/)
+    } finally {
+      repo.cleanup()
+    }
+  })
+
+  it('bumps to v2 over a committed v1 manifest without --force, and keeps gold', () => {
+    const repo = makeDecisionRepo()
+    try {
+      // The fixture repo holds a v1 manifest; a version bump is a NEW sample
+      // set, not a redefinition of v1, so it needs no --force.
+      const generated = generateDecisionSamples({
+        root: repo.root,
+        version: 2,
+        seed: 'test-seed',
+        count: 3,
+        created: '2026-02-02T00:00:00.000Z',
+      })
+      expect(generated.version).toBe(2)
+      const loaded = loadDecisionSamples(repo.root)
+      expect(loaded.version).toBe(2)
+      expect(loaded.created).toBe('2026-02-02T00:00:00.000Z')
+      expect(loaded.gold.items).toHaveLength(2)
+      expect(loaded.taxonomy).toEqual({ version: TAXO_VERSION, hash: taxonomyHash() })
+    } finally {
+      repo.cleanup()
+    }
+  })
+
+  it('refuses a v1 manifest whose taxonomy the production prompt has moved past', () => {
+    const repo = makeDecisionRepo()
+    try {
+      // A v1 manifest still parses (the report needs to read history), but it
+      // cannot be loaded as the CURRENT samples once the taxonomy version moved:
+      // a v0.2 sample would score a different question.
+      const versionPath = path.join(repo.root, DECISION_SAMPLES_DIR, DECISION_VERSION_FILE)
+      const manifest = JSON.parse(readFileSync(versionPath, 'utf8')) as Record<string, unknown>
+      manifest.version = 1
+      manifest.taxonomy = { version: 'v0.2', hash: 'sha256:a7b9e06d' }
+      writeFileSync(versionPath, stableJson(manifest))
+      expect(() => loadDecisionSamples(repo.root)).toThrow(
+        /pins taxonomy v0\.2, production is v0\.3/
+      )
+    } finally {
+      repo.cleanup()
+    }
+  })
+
   it('refuses to redefine an existing version without --force', () => {
     const repo = makeDecisionRepo()
     try {
@@ -203,7 +260,7 @@ describe('sample generation', () => {
       expect(draw.seed).toBe('test-seed')
       expect(draw.count).toBe(3)
       expect(draw.source).toBe('benchmarks/samples/embedding-entries.json')
-      expect(manifest.taxonomy).toEqual({ version: 'v0.2', hash: taxonomyHash() })
+      expect(manifest.taxonomy).toEqual({ version: TAXO_VERSION, hash: taxonomyHash() })
       expect(manifest.hashes).toHaveProperty('names')
       expect(manifest.hashes).toHaveProperty('gold')
       expect(manifest.counts).toEqual({ names: 3, goldItems: 2, goldExcluded: 0 })

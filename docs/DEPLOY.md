@@ -319,12 +319,25 @@ the vendored schema + fixtures are in `contract/`).
   `benchmarks/decisions/report.md`) keeps v1.2 as the only arm with 60/60 gold
   answers at $0.0373 per 1,000; flash is half the price (59/60, its one miss is
   the confident paper→`tissue-towel` case) and Jev 2.9× (59/60, one
-  low-confidence car-shampoo taxonomy edge). The report's mechanical "cheapest overlapping CI" pick
-  is flash, with that risk printed next to it; the production default is
-  unchanged pending the owner's call. One paid call per name
-  per taxonomy version, cached by name hash in `category-cache.json`, and
-  publishes `category` + `taxoVersion` on every item (the owner accepted this
-  standing per-run cost on 2026-11-07). The cache source tag moved `'jev'` →
+  low-confidence car-shampoo taxonomy edge). Those are **v1 / taxonomy v0.2
+  numbers, kept as superseded evidence**: taxonomy **v0.3** resolves the car
+  freshener, baby bath/shampoo and paper boundaries, and samples **v2** pins the
+  new prompt, so the three arms must be re-run before the numbers describe the
+  shipped text — in particular flash's paper→tissue miss is exactly the edge
+  v0.3 now names explicitly. The report prints each old row marked `superseded`
+  and states the sample its numbers come from. The report's mechanical
+  "cheapest overlapping CI" pick is flash, with that risk printed next to it;
+  the production default is unchanged pending the owner's call. One paid call
+  per name per taxonomy version, cached by name hash in `category-cache.json`,
+  and publishes `category` + `taxoVersion` on every item (the owner accepted
+  this standing per-run cost on 2026-11-07). A `TAXO_VERSION` bump invalidates
+  the cache wholesale (one **cold pass**: 1,500 distinct names × ~0.85 s ≈ 21
+  minutes serial, ≈ $0.06); the pass is bounded-concurrent
+  (`CLASSIFY_CONCURRENCY`, default 4, clamped 1..8) so it costs **~5 minutes**
+  with identical answers, flags and cache bytes. The per-bucket invalidation
+  that would avoid the cold pass is deliberately not implemented — any bucket's
+  text can change any answer, so scoping it would keep stale answers decided
+  against the old prompt (see `docs/ARCHITECTURE.md`). The cache source tag moved `'jev'` →
   `'model'`; entries written by the previous classifier fail the load guard and
   re-classify once, so the first run after this deploy pays one extra call per
   cached name. There is no env gate: a leftover
