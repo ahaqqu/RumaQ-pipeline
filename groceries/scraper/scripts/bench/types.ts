@@ -8,10 +8,18 @@
 //   - the report is derived from committed run files and is never hand-edited.
 
 import type { RejectHistogram } from '../../src/ocr/parse.js'
+import type { ChatReasoning } from '../../src/util/openrouter.js'
 
 export type Task = 'vision' | 'embedding'
 
 export const TASKS: readonly Task[] = ['vision', 'embedding']
+
+/**
+ * A run's reasoning budget as the CLI, the run-file suffix and the report name
+ * it: `off` = `{ max_tokens: 0 }`, `low|medium|high` = `{ effort }`, `default` =
+ * the field was not sent (the provider's own budget).
+ */
+export type ReasoningLabel = 'default' | 'off' | 'low' | 'medium' | 'high'
 
 /** The three frozen sample files, keyed as `version.json.hashes` keys. */
 export interface SamplesHashes {
@@ -189,6 +197,12 @@ export interface VisionRun {
   /** The production prompt identity the run sent (imported, never retyped). */
   prompt: { id: string; hash: string }
   generation: { temperature: number; seed: number }
+  /**
+   * The reasoning budget this run sent, in the transport's wire shape
+   * (`util/openrouter.ts`). Absent means the run sent no `reasoning` field —
+   * the provider's default budget, which is what every pre-existing run did.
+   */
+  reasoning?: ChatReasoning
   /** Local pages root the images were read from (not a secret). */
   pagesDir: string
   startedAt: string

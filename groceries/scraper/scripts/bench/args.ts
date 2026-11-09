@@ -5,6 +5,8 @@
 // Accepted forms: `--flag value` and `--flag=value`; `--` ends flags.
 // Booleans never take a value. Unknown flags are refused rather than ignored.
 
+import type { ChatReasoning } from '../../src/util/openrouter.js'
+import { parseChatReasoning } from '../../src/util/openrouter.js'
 import { isTask, UsageError } from './store.js'
 import type { Task } from './types.js'
 
@@ -20,6 +22,11 @@ export type Command =
        * (`benchmarks/samples/vision/<store>/<period>/<filename>`).
        */
       pagesDir: string | null
+      /**
+       * Vision runs only: the reasoning budget sent with every page call.
+       * null = the field is not sent at all (the provider's default budget).
+       */
+      reasoning: ChatReasoning | null
     }
   | { kind: 'report'; baseline: string[]; out: string | null }
   | { kind: 'status' }
@@ -41,8 +48,11 @@ export const DEFAULT_SAMPLES_OUT = 'benchmarks/samples'
 export const USAGE = `Usage: ./scripts/bench.sh <command> [flags]
 
   run      --task vision|embedding --model <openrouter-id> [--force] [--dry-run]
-           [--pages-dir <dir>]         one bounded model run; writes
+           [--pages-dir <dir>] [--reasoning off|low|medium|high]
+                                       one bounded model run; writes
                                        benchmarks/runs/<task>/<model-slug>.json
+                                       (a vision run with --reasoning writes
+                                       <model-slug>-reasoning-<setting>.json)
   report   [--baseline <id>[,<id>]] [--out <file|->] [--baseline <id>...]
                                        offline report from committed run files
                                        (default out: benchmarks/report.md; - = stdout)
@@ -58,6 +68,9 @@ with no network and no key. --pages-dir <dir> overrides them with an OCR-lab
 checkout (<dir>/<store>/images/<period>/<filename>):
   ./scripts/ocr-lab.sh fetch --dest /tmp/ocr-pages --pages 10
 Live runs read OPEN_ROUTER_KEY from the caller's environment and never print it.
+--reasoning controls the model's thinking budget ("off" sends {max_tokens: 0},
+low/medium/high send {effort}); omitting it keeps the provider default and is
+what every committed run before this flag did.
 `
 
 interface Parsed {
@@ -176,6 +189,22 @@ function parseBaseline(value: string | undefined): string[] {
   return ids
 }
 
+/**
+ * `--reasoning off|low|medium|high` → the wire shape. `off` is the bench's word
+ * for OpenRouter's "do not reason" (`{ max_tokens: 0 }`); the other three are
+ * wire efforts. Every value goes through the transport's own schema, so a
+ * token the provider would reject fails here (exit 2, zero calls) instead of
+ * as a paid 400 on the first page.
+ */
+function parseReasoning(value: string): ChatReasoning {
+  if (value === 'off') return { max_tokens: 0 }
+  const parsed = parseChatReasoning({ effort: value })
+  if (parsed === null) {
+    throw new UsageError(`--reasoning must be one of off, low, medium, high; got "${value}"`)
+  }
+  return parsed
+}
+
 /** Parse argv (without the program name) into one validated command. */
 export function parseCommand(argv: readonly string[]): Command {
   const parsed = parseArgv(argv)
@@ -187,10 +216,16 @@ export function parseCommand(argv: readonly string[]): Command {
   switch (parsed.command) {
     case 'run': {
       assertNoPositionals(parsed)
-      assertKnownFlags(parsed, ['task', 'model', 'force', 'dry-run', 'pages-dir'])
+      assertKnownFlags(parsed, ['task', 'model', 'force', 'dry-run', 'pages-dir', 'reasoning'])
       const taskValue = requiredString(parsed, 'task')
       if (!isTask(taskValue)) {
         throw new UsageError(`--task must be "vision" or "embedding", got "${taskValue}"`)
+      }
+      const reasoningValue = stringFlag(parsed, 'reasoning')
+      if (reasoningValue !== undefined && taskValue !== 'vision') {
+        throw new UsageError(
+          '--reasoning applies only to --task vision; the embeddings endpoint has no reasoning field'
+        )
       }
       return {
         kind: 'run',
@@ -199,6 +234,7 @@ export function parseCommand(argv: readonly string[]): Command {
         force: booleanFlag(parsed, 'force'),
         dryRun: booleanFlag(parsed, 'dry-run'),
         pagesDir: stringFlag(parsed, 'pages-dir') ?? null,
+        reasoning: reasoningValue === undefined ? null : parseReasoning(reasoningValue),
       }
     }
     case 'report': {

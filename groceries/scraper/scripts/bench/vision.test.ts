@@ -3,6 +3,7 @@
 // 0, seed 42, no retyped prompt), and usage/parse defects are counted. Fake
 // transport only — no live call, no key beyond a placeholder.
 
+import { createHash } from 'node:crypto'
 import { existsSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 
@@ -18,7 +19,13 @@ import {
 } from '../../src/ocr/vision.js'
 import { createOpenRouterClient, OpenRouterError } from '../../src/util/openrouter.js'
 import { RAW_REPLY_MAX_BYTES, runVision } from './vision.js'
-import { DEFAULT_ENTRIES, DEFAULT_ITEMS, makeRepo, type PageFixture } from './test-helpers.js'
+import {
+  DEFAULT_ENTRIES,
+  DEFAULT_ITEMS,
+  DEFAULT_PAGES,
+  makeRepo,
+  type PageFixture,
+} from './test-helpers.js'
 
 const MODEL = 'google/gemini-3.8-flash'
 
@@ -130,6 +137,90 @@ describe('runVision request shape', () => {
       expect(run.generation).toEqual(deterministicConfig())
       expect(run.prompt).toEqual({ id: OCR_PROMPT_ID, hash: OCR_PROMPT_HASH })
       expect(run.modelSlug).toBe('google-gemini-3-8-flash')
+      // No reasoning budget asked for = no reasoning key sent or recorded.
+      expect('reasoning' in first).toBe(false)
+      expect(run.reasoning).toBeUndefined()
+    } finally {
+      repo.cleanup()
+    }
+  })
+
+  it('pins the default page body to the pre-reasoning bytes', async () => {
+    // The vision run replays the production OCR path: its request body must be
+    // exactly what the transport sent before `reasoning` existed. The digest is
+    // the one openrouter.test.ts pins for the same request.
+    const repo = makeRepo({
+      pages: [DEFAULT_PAGES[0]!],
+      entries: DEFAULT_ENTRIES,
+      items: DEFAULT_ITEMS,
+    })
+    try {
+      const raws: string[] = []
+      const fetch = async (_url: string, init?: RequestInit): Promise<Response> => {
+        raws.push(String(init?.body))
+        return jsonResponse(chatBody(JSON.stringify([VALID_ROW])))
+      }
+      const client = createOpenRouterClient({ apiKey: 'test-key', fetch, retries: 0 })
+      await runVision({
+        root: repo.root,
+        model: MODEL,
+        pagesDir: repo.pagesDir,
+        client,
+        now: fixedNow,
+        clock: () => 0,
+      })
+      expect(raws).toHaveLength(1)
+      const body = JSON.parse(raws[0]!) as Record<string, unknown>
+      expect('reasoning' in body).toBe(false)
+      // Pinned from the bench's request BEFORE reasoning existed: the prompt is
+      // IMPORTED, never retyped, so this digest covers prompt + data URL +
+      // temperature + seed in one assertion.
+      expect(createHash('sha256').update(raws[0]!).digest('hex')).toBe(
+        '57a719a3d6b1f1304fe8869fd7e4bf85998f9c95e106f8efd2cdc39449dccb83'
+      )
+    } finally {
+      repo.cleanup()
+    }
+  })
+
+  it('sends and records the reasoning budget on every page', async () => {
+    const repo = makeRepo()
+    try {
+      const raw: string[] = []
+      const fetch = async (_url: string, init?: RequestInit): Promise<Response> => {
+        raw.push(String(init?.body))
+        return jsonResponse(chatBody(JSON.stringify([VALID_ROW])))
+      }
+      const client = createOpenRouterClient({ apiKey: 'test-key', fetch, retries: 0 })
+      const run = await runVision({
+        root: repo.root,
+        model: MODEL,
+        pagesDir: repo.pagesDir,
+        client,
+        reasoning: { max_tokens: 0 },
+        now: fixedNow,
+        clock: () => 0,
+      })
+      expect(raw).toHaveLength(2)
+      for (const body of raw) {
+        expect((JSON.parse(body) as Record<string, unknown>).reasoning).toEqual({ max_tokens: 0 })
+      }
+      expect(run.reasoning).toEqual({ max_tokens: 0 })
+      // A budget variant is its own run file identity, not an overwrite.
+      expect(run.modelSlug).toBe('google-gemini-3-8-flash-reasoning-off')
+
+      const effort = await runVision({
+        root: repo.root,
+        model: MODEL,
+        pagesDir: repo.pagesDir,
+        client,
+        reasoning: { effort: 'low' },
+        now: fixedNow,
+        clock: () => 0,
+      })
+      expect(effort.reasoning).toEqual({ effort: 'low' })
+      expect(effort.modelSlug).toBe('google-gemini-3-8-flash-reasoning-low')
+      expect(raw[2]).toContain('"reasoning":{"effort":"low"}')
     } finally {
       repo.cleanup()
     }

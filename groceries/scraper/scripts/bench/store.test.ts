@@ -15,7 +15,11 @@ import {
   loadSamples,
   modelSlug,
   parseRunFile,
+  reasoningLabel,
+  reasoningOf,
   runFile,
+  runFileName,
+  runSlug,
   stableJson,
   writeJsonAtomic,
   writeTextAtomic,
@@ -69,6 +73,32 @@ describe('modelSlug', () => {
 
   it('refuses an id with no slug characters', () => {
     expect(() => modelSlug('///')).toThrow(/empty file slug/)
+  })
+})
+
+describe('run identity: one file per model AND reasoning setting', () => {
+  it('suffixes the slug only when a budget was sent', () => {
+    expect(runSlug('google/gemini-3.8-flash')).toBe('google-gemini-3-8-flash')
+    expect(runSlug('google/gemini-3.8-flash', { max_tokens: 0 })).toBe(
+      'google-gemini-3-8-flash-reasoning-off'
+    )
+    expect(runSlug('google/gemini-3.8-flash', { effort: 'low' })).toBe(
+      'google-gemini-3-8-flash-reasoning-low'
+    )
+    expect(runSlug('google/gemini-3.8-flash', { effort: 'high' })).toBe(
+      'google-gemini-3-8-flash-reasoning-high'
+    )
+    expect(runFileName('google/gemini-3.8-flash', { effort: 'medium' })).toBe(
+      'google-gemini-3-8-flash-reasoning-medium.json'
+    )
+    // Unset stays the bare model slug: no pre-existing run file moves.
+    expect(runFileName('google/gemini-3.8-flash')).toBe('google-gemini-3-8-flash.json')
+  })
+
+  it('labels the wire shape back to the CLI vocabulary', () => {
+    expect(reasoningLabel(undefined)).toBe('default')
+    expect(reasoningLabel({ max_tokens: 0 })).toBe('off')
+    expect(reasoningLabel({ effort: 'low' })).toBe('low')
   })
 })
 
@@ -403,6 +433,69 @@ describe('listRuns', () => {
       expect(listRuns(root, 'embedding')).toEqual([])
     } finally {
       cleanup()
+    }
+  })
+
+  it('keeps the default run and every reasoning variant as separate runs', () => {
+    const repo = makeRepo()
+    try {
+      writeRunFixture(repo.root, 'vision', visionRunFixture({ model: 'google/gemini-3.8-flash' }))
+      writeRunFixture(
+        repo.root,
+        'vision',
+        visionRunFixture({ model: 'google/gemini-3.8-flash', reasoning: { max_tokens: 0 } })
+      )
+      writeRunFixture(
+        repo.root,
+        'vision',
+        visionRunFixture({ model: 'google/gemini-3.8-flash', reasoning: { effort: 'low' } })
+      )
+      const runs = listRuns(repo.root, 'vision')
+      expect(runs.map((run) => run.modelSlug)).toEqual([
+        'google-gemini-3-8-flash-reasoning-low',
+        'google-gemini-3-8-flash-reasoning-off',
+        'google-gemini-3-8-flash',
+      ])
+      expect(runs.map((run) => reasoningLabel(reasoningOf(run)))).toEqual(['low', 'off', 'default'])
+      // Every run names the same model; only the budget distinguishes them.
+      expect(new Set(runs.map((run) => run.model))).toEqual(new Set(['google/gemini-3.8-flash']))
+    } finally {
+      repo.cleanup()
+    }
+  })
+
+  it('refuses a run whose reasoning field contradicts its slug', () => {
+    const repo = makeRepo()
+    try {
+      // A hand-edit: the header claims `off` but the model slug has no suffix.
+      const run = { ...visionRunFixture({ model: 'google/gemini-3.8-flash' }) }
+      writeJsonAtomic(
+        path.join(repo.root, 'benchmarks', 'runs', 'vision', `${run.modelSlug}.json`),
+        {
+          ...run,
+          reasoning: { max_tokens: 0 },
+        }
+      )
+      expect(() => listRuns(repo.root, 'vision')).toThrow(/does not match|derivedSlug|is "/)
+    } finally {
+      repo.cleanup()
+    }
+  })
+
+  it('refuses a reasoning shape the wire does not accept', () => {
+    const repo = makeRepo()
+    try {
+      const run = visionRunFixture({ model: 'google/gemini-3.8-flash' })
+      writeJsonAtomic(
+        path.join(repo.root, 'benchmarks', 'runs', 'vision', `${run.modelSlug}.json`),
+        {
+          ...run,
+          reasoning: { effort: 'extreme' },
+        }
+      )
+      expect(() => listRuns(repo.root, 'vision')).toThrow(/reasoning/)
+    } finally {
+      repo.cleanup()
     }
   })
 

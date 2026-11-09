@@ -46,6 +46,7 @@ import type {
   BenchRun,
   EmbeddingEntrySample,
   EmbeddingItemSample,
+  ReasoningLabel,
   Samples,
   SamplesCounts,
   SamplesHashes,
@@ -54,6 +55,8 @@ import type {
   VisionPageSample,
 } from './types.js'
 import { TASKS } from './types.js'
+import type { ChatReasoning } from '../../src/util/openrouter.js'
+import { chatReasoningSchema } from '../../src/util/openrouter.js'
 
 /** The benchmark directory, relative to the repo root. */
 export const BENCH_DIR = 'benchmarks'
@@ -187,16 +190,43 @@ export function modelSlug(model: string): string {
   return slug
 }
 
-export function runFileName(model: string): string {
-  return `${modelSlug(model)}.json`
+/** The report/CLI name of a reasoning budget; `default` = the field was unset. */
+export function reasoningLabel(reasoning: ChatReasoning | undefined): ReasoningLabel {
+  if (reasoning === undefined) return 'default'
+  return 'max_tokens' in reasoning ? 'off' : reasoning.effort
+}
+
+/** The reasoning a run recorded; undefined for a run that sent no budget. */
+export function reasoningOf(run: BenchRun): ChatReasoning | undefined {
+  return 'reasoning' in run ? run.reasoning : undefined
+}
+
+/**
+ * The file identity of ONE run: the model slug, plus `-reasoning-<setting>`
+ * when the run pinned a reasoning budget. Same model + another budget is a
+ * different run, so it gets a different file instead of overwriting the
+ * default run that the report's agreement baseline uses.
+ */
+export function runSlug(model: string, reasoning?: ChatReasoning): string {
+  const base = modelSlug(model)
+  return reasoning === undefined ? base : `${base}-reasoning-${reasoningLabel(reasoning)}`
+}
+
+export function runFileName(model: string, reasoning?: ChatReasoning): string {
+  return `${runSlug(model, reasoning)}.json`
 }
 
 export function runsDir(root: string, task: Task): string {
   return path.join(root, RUNS_DIR, task)
 }
 
-export function runFile(root: string, task: Task, model: string): string {
-  return path.join(runsDir(root, task), runFileName(model))
+export function runFile(
+  root: string,
+  task: Task,
+  model: string,
+  reasoning?: ChatReasoning
+): string {
+  return path.join(runsDir(root, task), runFileName(model, reasoning))
 }
 
 export function reportFile(root: string): string {
@@ -568,6 +598,9 @@ const visionRunSchema = object({
   ...runHeaderSchema,
   prompt: object({ id: string(), hash: string() }),
   generation: object({ temperature: number(), seed: number() }),
+  // The transport's own schema: a hand-edited run file cannot claim a
+  // reasoning shape the wire does not accept (`{effort: 'extreme'}`).
+  reasoning: optional(chatReasoningSchema),
   pagesDir: string(),
   pages: array(visionPageRunSchema),
   totals: object({
@@ -670,6 +703,17 @@ export function listRuns(root: string, task: Task): BenchRun[] {
         `${filePath} declares modelSlug "${run.modelSlug}"; the file name must match`
       )
     }
+    // The slug is derived from model + reasoning, so this catches a file whose
+    // header claims a budget its name does not — the identity the report's
+    // baseline selection and the store's overwrite guard both rely on.
+    const derivedSlug = runSlug(run.model, reasoningOf(run))
+    if (derivedSlug !== run.modelSlug) {
+      throw new BenchError(
+        `${filePath} declares modelSlug "${run.modelSlug}" but model "${run.model}" with ` +
+          `reasoning "${reasoningLabel(reasoningOf(run))}" is "${derivedSlug}"; fix the file or ` +
+          'rename it deliberately. The run store is append-only.'
+      )
+    }
     runs.push(run)
   }
   return runs
@@ -694,7 +738,9 @@ export interface AppendableTarget {
 /**
  * The store's write guard. Order matters:
  *   1. samples version — every run for the task must share ONE version;
- *   2. overwrite — an existing model file is refused without --force;
+ *   2. overwrite — an existing run file for the same model AND reasoning
+ *      setting is refused without --force (the same model at another reasoning
+ *      setting is a DIFFERENT file, so it is a new run, not a rewrite);
  *   3. slug collision — two different model ids with the same file slug.
  * A failed guard makes NO call and writes NOTHING.
  */
@@ -704,8 +750,9 @@ export function assertAppendable(
   model: string,
   samples: Samples,
   force: boolean,
-  options: { dryRun?: boolean } = {}
+  options: { dryRun?: boolean; reasoning?: ChatReasoning } = {}
 ): AppendableTarget {
+  const reasoning = options.reasoning
   const existing = listRuns(root, task)
   const versions = [...new Set(existing.map((run) => run.samples.version))].sort((a, b) => a - b)
   if (versions.length > 1) {
@@ -723,22 +770,27 @@ export function assertAppendable(
     )
   }
 
-  const filePath = runFile(root, task, model)
+  const filePath = runFile(root, task, model, reasoning)
   const overwritten = existsSync(filePath)
   let previousSamplesVersion: number | null = null
   if (overwritten) {
     const previous = parseRunFile(readJson<unknown>(filePath), filePath)
     previousSamplesVersion = previous.samples.version
-    if (previous.model !== model) {
+    if (
+      previous.model !== model ||
+      reasoningLabel(reasoningOf(previous)) !== reasoningLabel(reasoning)
+    ) {
       throw new BenchError(
-        `model slug collision: "${model}" and "${previous.model}" both map to ${filePath}; ` +
-          'rename one run file deliberately before running.'
+        `model slug collision: "${model}" at reasoning "${reasoningLabel(reasoning)}" and ` +
+          `"${previous.model}" at reasoning "${reasoningLabel(reasoningOf(previous))}" both map to ` +
+          `${filePath}; rename one run file deliberately before running.`
       )
     }
     if (!force && options.dryRun !== true) {
       throw new BenchError(
-        `refusing to overwrite ${path.relative(root, filePath)} (model "${model}" already ran at ` +
-          `samples v${previous.samples.version}); pass --force to re-run it.`
+        `refusing to overwrite ${path.relative(root, filePath)} (model "${model}" at reasoning ` +
+          `"${reasoningLabel(reasoning)}" already ran at samples v${previous.samples.version}); ` +
+          'pass --force to re-run it.'
       )
     }
   }
@@ -746,7 +798,7 @@ export function assertAppendable(
 }
 
 export function writeRun(root: string, run: BenchRun): string {
-  const filePath = runFile(root, run.task, run.model)
+  const filePath = runFile(root, run.task, run.model, reasoningOf(run))
   writeJsonAtomic(filePath, run)
   return filePath
 }
