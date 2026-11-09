@@ -177,9 +177,7 @@ describe('vision page manifest', () => {
       mutatePages(root, (pages) => {
         pages[0]!.path = '../../etc/passwd'
       })
-      expect(() => loadSamples(root)).toThrow(
-        /must be a repo-relative "benchmarks\/samples\/vision/
-      )
+      expect(() => loadSamples(root)).toThrow(/must be the committed path for samples v1/)
     } finally {
       cleanup()
     }
@@ -191,7 +189,19 @@ describe('vision page manifest', () => {
       mutatePages(root, (pages) => {
         pages[0]!.path = 'benchmarks/samples/vision/hypermart/20260101/other.jpg'
       })
-      expect(() => loadSamples(root)).toThrow(/repo-relative "benchmarks\/samples\/vision/)
+      expect(() => loadSamples(root)).toThrow(/must be the committed path for samples v1/)
+    } finally {
+      cleanup()
+    }
+  })
+
+  it("refuses a path in another samples version's directory", () => {
+    const { root, cleanup } = makeRepo()
+    try {
+      mutatePages(root, (pages) => {
+        pages[0]!.path = pages[0]!.path.replace('/vision/', '/vision/v2/')
+      })
+      expect(() => loadSamples(root)).toThrow(/must be the committed path for samples v1/)
     } finally {
       cleanup()
     }

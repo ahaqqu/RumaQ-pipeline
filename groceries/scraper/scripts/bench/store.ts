@@ -265,15 +265,24 @@ function parseVersionFile(raw: unknown, filePath: string): SamplesVersionFile {
   }
 }
 
-function parsePages(raw: unknown, filePath: string): VisionPageSample[] {
+/** The page identity fields are joined into `path`, so each must be one segment. */
+function requireSegment(value: unknown, what: string): string {
+  const text = requireString(value, what)
+  if (text === '.' || text === '..' || text.includes('/') || text.includes('\\')) {
+    throw new BenchError(`samples: ${what} must be a single path segment, got "${text}"`)
+  }
+  return text
+}
+
+function parsePages(raw: unknown, filePath: string, version: number): VisionPageSample[] {
   if (!Array.isArray(raw)) throw new BenchError(`samples: ${filePath} must be a JSON array`)
   const pages: VisionPageSample[] = raw.map((entry, index) => {
     if (!isRecord(entry)) throw new BenchError(`samples: ${filePath}[${index}] is not an object`)
     const page = {
       id: requireString(entry.id, `${filePath}[${index}].id`),
-      store: requireString(entry.store, `${filePath}[${index}].store`),
-      period: requireString(entry.period, `${filePath}[${index}].period`),
-      filename: requireString(entry.filename, `${filePath}[${index}].filename`),
+      store: requireSegment(entry.store, `${filePath}[${index}].store`),
+      period: requireSegment(entry.period, `${filePath}[${index}].period`),
+      filename: requireSegment(entry.filename, `${filePath}[${index}].filename`),
       sha256: requireString(entry.sha256, `${filePath}[${index}].sha256`),
     }
     const bytes = entry.bytes
@@ -281,20 +290,16 @@ function parsePages(raw: unknown, filePath: string): VisionPageSample[] {
       throw new BenchError(`samples: ${filePath}[${index}].bytes must be a positive integer`)
     }
     const pagePath = requireString(entry.path, `${filePath}[${index}].path`)
-    // The path is what a default run reads, so it is pinned to the committed
-    // page layout instead of trusted: no absolute paths, no `..`, and the
-    // trailing store/period/filename must match the four identity fields.
-    const suffix = `${page.store}/${page.period}/${page.filename}`
-    const segments = pagePath.split('/')
-    if (
-      pagePath.includes('\\') ||
-      segments.some((segment) => segment === '' || segment === '.' || segment === '..') ||
-      !pagePath.startsWith(`${VISION_PAGES_DIR}/`) ||
-      !pagePath.endsWith(`/${suffix}`)
-    ) {
+    // The path is what a default run reads, so it is derived, not trusted: the
+    // manifest version owns its directory (`vision/` for v1, `vision/v<n>/`
+    // later), so the only valid path is the one `visionPagePath` builds. That
+    // keeps a version's page bytes immutable and makes an absolute path, a
+    // `..` segment or a wrong-version directory impossible to sneak in.
+    const expectedPath = visionPagePath(version, page)
+    if (pagePath !== expectedPath) {
       throw new BenchError(
-        `samples: ${filePath}[${index}].path "${pagePath}" must be a repo-relative ` +
-          `"${VISION_PAGES_DIR}/…/${suffix}"`
+        `samples: ${filePath}[${index}].path "${pagePath}" must be the committed path for ` +
+          `samples v${version}: "${expectedPath}"`
       )
     }
     return { ...page, path: pagePath, bytes }
@@ -396,7 +401,8 @@ export function loadSamples(root: string): Samples {
 
   const pages = parsePages(
     parseSampleJson(files.visionPages, samplesFile(root, SAMPLE_FILES.visionPages)),
-    samplesFile(root, SAMPLE_FILES.visionPages)
+    samplesFile(root, SAMPLE_FILES.visionPages),
+    manifest.version
   )
   const items = parseItems(
     parseSampleJson(files.embeddingItems, samplesFile(root, SAMPLE_FILES.embeddingItems)),

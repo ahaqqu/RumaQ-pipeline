@@ -52,6 +52,16 @@ import type { UsageRecord, VisionPageRun, VisionPageSample, VisionRun } from './
 /** One HTTP attempt per page: the ladder/chain stays out of the measurement. */
 export const VISION_ATTEMPTS_PER_PAGE = 1
 
+/**
+ * Hard ceiling on one page's stored raw reply. A run file is committed forever,
+ * so a degenerate reply must not be able to inflate the repository. The lab
+ * replies for this sample are 2–10 KB; 64 KiB is ~6× the largest and far above
+ * a dense page's JSON. An over-cap reply is recorded as a failed page with the
+ * usage kept and the text dropped — truncating it would silently break the
+ * offline re-scoring the capture exists for.
+ */
+export const RAW_REPLY_MAX_BYTES = 64 * 1024
+
 export interface VisionRunOptions {
   root: string
   model: string
@@ -209,7 +219,26 @@ export async function runVision(options: VisionRunOptions): Promise<VisionRun> {
       const latencyMs = Math.max(0, Math.round(clock() - started))
       const usage: UsageRecord = { ...result.usage }
 
-      if (result.text.trim().length === 0) {
+      const replyBytes = Buffer.byteLength(result.text, 'utf8')
+      if (replyBytes > RAW_REPLY_MAX_BYTES) {
+        // A paid reply too large to keep: count the call, fail the page and
+        // drop the text (see RAW_REPLY_MAX_BYTES). Never write it to the store.
+        pageRun = {
+          ...identity,
+          ok: false,
+          error:
+            `OpenRouter OCR reply is ${replyBytes} bytes, over the ` +
+            `${RAW_REPLY_MAX_BYTES}-byte raw-reply cap`,
+          parsedRows: 0,
+          validRows: 0,
+          validItems: [],
+          invalidJson: false,
+          rejects: emptyRejectHistogram(),
+          usage,
+          latencyMs,
+          rawReply: null,
+        }
+      } else if (result.text.trim().length === 0) {
         // Same rule as the production path (`createOcr().ocrImage`): an empty
         // reply is a FAILED CALL, not a parse defect. Production meters the
         // usage BEFORE that check, so the call is paid for either way — keep

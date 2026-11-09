@@ -155,9 +155,11 @@ export interface VisionPageRun {
   /**
    * Schema 2 only: the reply text exactly as the provider returned it, so a
    * parser/prompt change can be re-scored offline without re-spending. `null`
-   * when no reply text arrived (the call failed); `""` when a paid reply was
-   * empty, which production counts as a failed call. Schema-1 runs committed
-   * before the capture existed have no such field and cannot be backfilled.
+   * when no reply text arrived (the call failed) or when it exceeded the
+   * raw-reply cap (`RAW_REPLY_MAX_BYTES`, a failed page whose text is dropped);
+   * `""` when a paid reply was empty, which production counts as a failed call.
+   * Schema-1 runs committed before the capture existed have no such field and
+   * cannot be backfilled.
    */
   rawReply?: string | null
 }

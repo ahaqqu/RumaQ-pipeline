@@ -3,7 +3,7 @@
 // so every test exercises the real store/loader without touching the committed
 // sample set.
 
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
@@ -25,6 +25,7 @@ import type {
   Task,
   UsageRecord,
   VisionPageRun,
+  VisionPageSample,
   VisionRun,
   VisionTotals,
 } from './types.js'
@@ -172,7 +173,21 @@ export function bumpSamples(root: string, version: number): Samples {
   const versionPath = path.join(root, 'benchmarks', 'samples', 'version.json')
   const current = JSON.parse(readFileSync(versionPath, 'utf8')) as SamplesVersionFile
   const next: SamplesVersionFile = { ...current, version }
-  // Keep the same sample bytes (hashes unchanged) — only the version moves.
+  // A version owns its page directory: move the same bytes to
+  // `vision/v<n>/…`, repoint the manifest and reseal it (the path is part of
+  // the hashed text). This is the README's v2 migration, not a bare renumber.
+  const pagesPath = path.join(root, 'benchmarks', 'samples', 'vision-pages.json')
+  const pages = JSON.parse(readFileSync(pagesPath, 'utf8')) as VisionPageSample[]
+  for (const page of pages) {
+    const from = path.join(root, ...page.path.split('/'))
+    page.path = visionPagePath(version, page)
+    const to = path.join(root, ...page.path.split('/'))
+    mkdirSync(path.dirname(to), { recursive: true })
+    renameSync(from, to)
+  }
+  const text = stableJson(pages)
+  writeTextAtomic(pagesPath, text)
+  next.hashes = { ...current.hashes, visionPages: `sha256:${sha256(text)}` }
   writeJsonAtomic(versionPath, next)
   return loadSamples(root)
 }

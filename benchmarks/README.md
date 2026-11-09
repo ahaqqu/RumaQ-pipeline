@@ -170,9 +170,11 @@ recorded in those runs is the pre-amendment manifest, which is honest
 provenance and remains in git history at the commit that produced the runs.
 Schema-1 run files still parse; see [Raw reply capture](#raw-reply-capture-run-schema-2).
 
-**Growth policy and size.** v1 adds 18,868,172 bytes of images. A fresh clone's
-pack grows from 4.8 MiB to ~21 MiB (the images are already compressed, so almost
-all of it is the sample; the earlier ~24 MB estimate was an upper bound). That is acceptable for one frozen 10-page sample, and it is the
+**Growth policy and size.** v1 adds 18,868,172 bytes of images. A full
+(`--no-local`, all-branch) bare clone's pack grows from **3.6 MiB to 21.2 MiB**
+(measured at this head by deleting this branch's ref from the clone and
+re-packing; the images are already compressed, so almost all of the 17.6 MiB
+delta is the sample — the earlier ~24 MB estimate was an upper bound). That is acceptable for one frozen 10-page sample, and it is the
 reason the pages are committed rather than fetched. **Revisit the decision when the sample set grows
 much larger** (for example hundreds of pages, many sample versions, or
 ~100 MB+ of images): the alternatives then are a content-addressed archive
@@ -184,11 +186,16 @@ committed version: a new version gets a new directory (see
 ## Raw reply capture (run schema 2)
 
 A vision run file now records `pages[].rawReply`: the provider's reply text
-exactly as returned, ≈20 KB per page (≈200 KB per 10-page run). `null` means no
-reply text arrived (the call failed); `""` means a paid empty reply, which
-production counts as a failed call. The field is additive and versioned: new
-runs declare `schema: 2`, and the parser still accepts `schema: 1` files, which
-must not carry the field. The report ignores it.
+exactly as returned, ≈20 KB per page (≈200 KB per 10-page run; the lab replies
+for this sample are 2–10 KB). A reply over the store's ceiling
+(`RAW_REPLY_MAX_BYTES`, 64 KiB) is recorded as a failed page and its text is
+**not** stored — truncating it would silently break the offline re-scoring this
+capture exists for, and the run store is committed forever. `null` means no
+reply text arrived (the call failed) or the reply was over the cap; `""` means a
+paid empty reply, which production counts as a failed call. The field is
+additive and versioned: new runs declare `schema: 2`, and the parser still
+accepts `schema: 1` files, which must not carry the field. The report ignores
+it.
 
 This exists so a future parser, validator or prompt change can be re-scored
 against the same replies offline — `pages[].rawReply` goes back through
@@ -451,7 +458,7 @@ already recorded.
    jq -r '.[] | "\(.path)\t\(.store)/images/\(.period)/\(.filename)"' \
      benchmarks/samples/vision-pages.json |
    while IFS=$'\t' read -r path source; do
-     mkdir -p "benchmarks/samples/vision/$(dirname "${path#benchmarks/samples/vision/}")"
+     mkdir -p "$(dirname "$path")"
      cp "/tmp/ocr-pages-v2/$source" "$path"
    done
    ```
@@ -466,7 +473,7 @@ already recorded.
 ## Tests and gates
 
 ```bash
-./scripts/test.sh bench          # offline tests, fake clients only
+./scripts/test.sh bench          # 138 offline tests, fake clients only
 ./scripts/bench.sh status        # samples integrity + store inventory, no key
 ./scripts/style.sh --check       # formatting, lint, type-check
 ./scripts/github/ci.sh           # the full CI sequence, offline model-wise

@@ -17,7 +17,7 @@ import {
   type VisionClient,
 } from '../../src/ocr/vision.js'
 import { createOpenRouterClient, OpenRouterError } from '../../src/util/openrouter.js'
-import { runVision } from './vision.js'
+import { RAW_REPLY_MAX_BYTES, runVision } from './vision.js'
 import { DEFAULT_ENTRIES, DEFAULT_ITEMS, makeRepo, type PageFixture } from './test-helpers.js'
 
 const MODEL = 'google/gemini-3.8-flash'
@@ -314,6 +314,48 @@ describe('runVision failure accounting', () => {
       expect(run.pages[0]!.usage.cost).toBe(0.0007)
       expect(run.totals.usage.cost).toBeCloseTo(0.0007 + 0.0007, 10)
       expect(run.totals.usage.costMissing).toBe(0)
+    } finally {
+      repo.cleanup()
+    }
+  })
+
+  it('drops a reply over the raw-reply cap instead of committing it', async () => {
+    const repo = makeRepo()
+    try {
+      let calls = 0
+      const client: VisionClient = {
+        chat: () => {
+          calls += 1
+          // Page 1: a pathological reply over the store's ceiling. Page 2: a
+          // normal reply, so the run is not "every page failed".
+          const text =
+            calls === 1 ? 'x'.repeat(RAW_REPLY_MAX_BYTES + 1) : JSON.stringify([VALID_ROW])
+          return Effect.succeed({
+            text,
+            model: MODEL,
+            finishReason: 'stop',
+            usage: { promptTokens: 10, completionTokens: 5, cost: 0.0002 },
+          })
+        },
+      }
+      const run = await runVision({
+        root: repo.root,
+        model: MODEL,
+        pagesDir: repo.pagesDir,
+        client,
+        now: fixedNow,
+        clock: () => 0,
+      })
+      expect(run.pages[0]!.ok).toBe(false)
+      expect(run.pages[0]!.error).toMatch(/over the 65536-byte raw-reply cap/)
+      // Not stored, and not silently truncated: a truncated reply cannot be
+      // re-scored, so the page is a recorded failure instead.
+      expect(run.pages[0]!.rawReply).toBeNull()
+      expect(run.pages[0]!.usage.cost).toBe(0.0002)
+      expect(run.pages[0]!.invalidJson).toBe(false)
+      expect(run.pages[1]!.rawReply).toBe(JSON.stringify([VALID_ROW]))
+      expect(run.totals.pagesOk).toBe(1)
+      expect(JSON.stringify(run).length).toBeLessThan(RAW_REPLY_MAX_BYTES)
     } finally {
       repo.cleanup()
     }
