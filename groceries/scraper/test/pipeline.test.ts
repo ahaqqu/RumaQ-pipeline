@@ -36,6 +36,7 @@ import {
   stubEmbedClient,
   stubDecisionClient,
   stubVerifyClient,
+  TEST_OPENROUTER_KEY,
 } from './pipeline/stubs.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
@@ -2979,6 +2980,11 @@ describe('AI usage accounting in status.json (owner decision 2026-11-08)', () =>
     expect(written.ai.usage['embedding']!.tokensIn).toBe(90 * written.ai.usage['embedding']!.calls)
     // The journal line is the operator's one-glance spend summary.
     expect(logs.some((line) => line.startsWith('[usage] ocr '))).toBe(true)
+    // Issue #58 review (B3): a successful run's journal must never echo the
+    // credential. The blocked-run test only covers the preflight path, so
+    // without this a success-path `log(OPEN_ROUTER_KEY)` mutation survived.
+    expect(logs.join('\n')).not.toContain(TEST_OPENROUTER_KEY)
+    expect(logs.join('\n')).not.toContain('sk-or-')
     // The live object and the persisted file are the same numbers.
     expect(status.ai.usage.ocr.calls).toBe(written.ai.usage['ocr']!.calls)
   })

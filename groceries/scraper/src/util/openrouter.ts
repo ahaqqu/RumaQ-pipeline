@@ -177,9 +177,10 @@ export function resolveOpenRouterBaseUrl(
 }
 
 /**
- * The effective key. Resolved per call (not at construction) so a run whose
- * calls all hit caches or never reaches a stage still boots without
- * `OPEN_ROUTER_KEY` — the same lazy contract the retired SDK bootstrap had.
+ * The effective key. Resolution stays per call for the library clients (so a
+ * unit test or the OCR lab can construct one without a key), but `runPipeline`
+ * preflights this at run start — issue #58, a run that cannot authenticate must
+ * fail before its first fetch rather than at the first paid call.
  */
 export function resolveOpenRouterKey(
   override?: string,

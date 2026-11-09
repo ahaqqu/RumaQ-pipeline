@@ -215,7 +215,9 @@ const AUTH_PROBE_TIMEOUT_MS = 10_000
 export async function probeOpenRouterAuth(
   doFetch: FetchLike,
   apiKey: string,
-  baseUrl: string = resolveOpenRouterBaseUrl()
+  // Required on purpose: a default here would re-read process.env and defeat
+  // the injected-env guarantee the self-check tests rely on.
+  baseUrl: string
 ): Promise<AuthProbeResult> {
   const endpoint = '/key'
   try {
@@ -228,7 +230,9 @@ export async function probeOpenRouterAuth(
       return { ok: true, detail: `GET ${endpoint} accepted the bearer credential` }
     }
     if (response.status === 401 || response.status === 403) {
-      return { ok: false, detail: 'the key is missing or rejected' }
+      // Name the credential: the box also carries GEMINI_API_KEY for the OCR
+      // lab, so "the key" alone is ambiguous in the deploy journal.
+      return { ok: false, detail: 'OPEN_ROUTER_KEY is missing or rejected' }
     }
     return { ok: false, detail: `GET ${endpoint} answered HTTP ${response.status}` }
   } catch (cause) {
@@ -385,9 +389,10 @@ export function runSelfCheck(options: SelfCheckOptions): Effect.Effect<CheckResu
       log(`selfcheck: ${safe.ok ? 'ok' : 'FAIL'} ${safe.name} — ${safe.detail}`)
     }
     push(checkEnv(options))
-    // Issue #58: the authenticated probe comes right after env — the deploy
-    // must red on a rejected key before spending a browser launch or a public
-    // catalog read that cannot prove the credential.
+    // Issue #58: the authenticated probe reports right after env, so a deploy
+    // whose key is rejected shows the credential verdict first in the journal.
+    // The remaining checks still run — one deploy run lists every broken gate,
+    // and the catalog check still catches retired/typo'd model ids.
     const auth = await checkOpenRouterAuth(options)
     if (auth) push(auth)
     push(await checkStateDir(options.stateDir))

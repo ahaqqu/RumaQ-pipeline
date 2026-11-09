@@ -131,8 +131,15 @@ missing credential: OPEN_ROUTER_KEY
   `failure.code: "missing_credential"` plus `failure.message` above.
 - `ai.credentials` is `{ ok: false, checkedAt: <ISO> }`. A model/catalog outage
   later in the run leaves `ai.credentials.ok: true` and fails at `ocr` /
-  `match` / `publish` instead, so the freshness gate and the Scrape Monitor can
-  tell a credential outage from a model outage from one file.
+  `match` / `publish` instead. The field is pipeline-private (`status.json`
+  only; the strict run report has no AI block), so it makes a **missing**
+  credential distinguishable from a model outage for whoever reads the file —
+  not for the freshness gate or the Scrape Monitor, neither of which reads
+  it. A present-but-rejected/revoked key also records `ok: true` and fails at
+  its first paid call **after** the fetch; only the deploy self-check's
+  `openrouter-auth` proves acceptance. Surfacing this signal in the report
+  needs a RumaQ-first contract PR (the same boundary `docs/OPENROUTER.md`
+  records for `ai.usage`).
 - Zero fetch attempts, zero browser pages, no per-store directory or state
   file. Direct/embedded runs write only the run-level `status.json`; the box's
   CLI additionally writes its usual run-lock sidecar before it can know the
@@ -162,8 +169,8 @@ missing credential: OPEN_ROUTER_KEY
 
 `openrouter-auth` answers `ok openrouter-auth — GET /key accepted the bearer
 credential` on 200. `401`/`403` prints the operator sentence `FAIL
-openrouter-auth — the key is missing or rejected`; any other status or a
-network failure prints its status (or the redacted transport cause). The
+openrouter-auth — OPEN_ROUTER_KEY is missing or rejected`; any other status or
+a network failure prints its status (or the redacted transport cause). The
 response body is never read or printed, and every self-check result and log
 line passes through `redactSecrets`, so neither the key nor a key-shaped string
 can appear in the journal. The catalog check is unchanged and still runs: auth

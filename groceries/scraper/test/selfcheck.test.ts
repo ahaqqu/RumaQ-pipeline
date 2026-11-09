@@ -263,8 +263,10 @@ describe('runSelfCheck — openrouter-auth probe (issue #58)', () => {
       const { results, logs } = await runAuthProbe(fetchRejected)
       const auth = authResult(results)!
       expect(auth.ok).toBe(false)
-      expect(auth.detail).toBe('the key is missing or rejected')
-      expect(logs).toContain('selfcheck: FAIL openrouter-auth — the key is missing or rejected')
+      expect(auth.detail).toBe('OPEN_ROUTER_KEY is missing or rejected')
+      expect(logs).toContain(
+        'selfcheck: FAIL openrouter-auth — OPEN_ROUTER_KEY is missing or rejected'
+      )
       // The catalog checks still run: auth proves the credential, not the ids.
       expect(results.map((result) => result.name)).toContain('openrouter-chain')
     }
@@ -294,6 +296,40 @@ describe('runSelfCheck — openrouter-auth probe (issue #58)', () => {
     expect(JSON.stringify(results)).not.toContain(key)
     expect(logs.join('\n')).not.toContain(key)
     expect(logs.join('\n')).toContain('[redacted]')
+  })
+
+  it('redacts a key-shaped catalog failure from the result and the log', async () => {
+    // Review B3: `push` is the single redaction gate for every check's detail.
+    // The transport test above only exercises the probe's own redaction, so
+    // deleting push()'s redactSecrets survived the suite before this case.
+    const key = 'sk-or-v1-catalog-secret'
+    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-selfcheck-'))
+    const logs: string[] = []
+    try {
+      const results = await Effect.runPromise(
+        runSelfCheck({
+          stateDir,
+          publish: false,
+          env: env({ OPEN_ROUTER_KEY: key }),
+          launcher: okLauncher,
+          openRouterFetch: authOk,
+          listModels: async () => {
+            throw new Error(`catalog refused Authorization: Bearer ${key}`)
+          },
+          log: (message) => logs.push(message),
+        })
+      )
+      const chain = results.find((result) => result.name === 'openrouter-chain')!
+      expect(chain.ok).toBe(false)
+      expect(chain.detail).toContain('OpenRouter models probe failed')
+      expect(chain.detail).toContain('[redacted]')
+      expect(chain.detail).not.toContain(key)
+      expect(JSON.stringify(results)).not.toContain(key)
+      expect(logs.join('\n')).not.toContain(key)
+      expect(logs.join('\n')).toContain('[redacted]')
+    } finally {
+      await rm(stateDir, { recursive: true, force: true })
+    }
   })
 
   it('a blank/whitespace key fails env and never calls the probe', async () => {

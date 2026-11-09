@@ -128,14 +128,16 @@ describe('runPipeline credential preflight (issue #58)', () => {
         code: MISSING_OPENROUTER_KEY_CODE,
         message: MISSING_OPENROUTER_KEY_MESSAGE,
       })
-      // Issue #58 optional item: the freshness gate can tell a credential
-      // outage from a model outage from status.json alone.
+      // Issue #58: the failure path records the preflight verdict too. The
+      // field is pipeline-private (no gate/monitor reads it yet); the report
+      // carries the reason as its error text.
       expect(status.ai.credentials).toEqual({ ok: false, checkedAt: '2026-11-09T02:14:07.000Z' })
       expect(status.stores['superindo']!.pagesFound).toBe(0)
       expect(status.stores['lotte-mart']!.newImages).toBe(0)
       expect(logs.some((line) => line.includes(MISSING_OPENROUTER_KEY_MESSAGE))).toBe(true)
       // The preflight never logs key material (it only has the env var name).
       expect(logs.join('\n')).not.toContain('sk-or-')
+      expect(logs.join('\n')).not.toContain(TEST_OPENROUTER_KEY)
       // The CLI's soft-nightly exception is keyed on the same predicate.
       expect(
         isMissingCredential(
@@ -143,6 +145,50 @@ describe('runPipeline credential preflight (issue #58)', () => {
         )
       ).toBe(false)
       expect(isMissingCredential(new Error('generic'))).toBe(false)
+    } finally {
+      await rm(stateDir, { recursive: true, force: true })
+    }
+  })
+
+  it('posts the typed failure with no key material when the run is live', async () => {
+    // Probe 2: the run report is the one place the failure leaves the box. It
+    // must carry the stable reason and never the credential.
+    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-preflight-report-'))
+    try {
+      const reports: { exitCode: number; status: string; stage: string; error: string }[] = []
+      const exit = await Effect.runPromiseExit(
+        runPipeline({
+          stateDir,
+          dryRun: false,
+          stores: ['superindo'],
+          openRouterApiKey: '  ',
+          ingestUrl: 'https://rumaq.test/api/internal/ingest/prices',
+          ingestSecret: 'test-secret',
+          publishFetch: async (url: string, init?: RequestInit) => {
+            if (url.endsWith('/api/internal/ingest/runs')) {
+              reports.push(JSON.parse(String(init?.body)) as (typeof reports)[number])
+              return new Response(JSON.stringify({ ok: true }), { status: 200 })
+            }
+            return new Response('unexpected', { status: 500 })
+          },
+          launcher: fakeBrowserLauncher('<html><body></body></html>').launcher,
+          embedClient: stubEmbedClient,
+          verifyClient: stubVerifyClient,
+          decisionClient: stubDecisionClient,
+          now: () => new Date('2026-11-09T02:14:07Z'),
+          sleep: async () => {},
+        })
+      )
+      expect(exitError(exit)).toBeInstanceOf(PipelineFailure)
+      expect(reports).toHaveLength(1)
+      expect(reports[0]).toMatchObject({
+        exitCode: 1,
+        status: 'failed',
+        stage: 'scrape',
+        error: MISSING_OPENROUTER_KEY_MESSAGE,
+      })
+      expect(JSON.stringify(reports)).not.toContain('sk-or-')
+      expect(JSON.stringify(reports)).not.toContain(TEST_OPENROUTER_KEY)
     } finally {
       await rm(stateDir, { recursive: true, force: true })
     }

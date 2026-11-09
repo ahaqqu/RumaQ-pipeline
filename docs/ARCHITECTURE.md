@@ -58,7 +58,9 @@ matching. Host configuration is operator-managed in
   report carries the reason as its `error` text next to the exit code and
   stage. A blank OpenRouter credential fails before any fetch:
   `missing_credential` with `ai.credentials.ok: false` and no store state,
-  which keeps a credential outage distinguishable from a model outage. Deadline
+  which keeps a missing credential distinguishable from a model outage (a
+  present-but-rejected key still fails later; only the deploy self-check
+  proves acceptance). Deadline
   outcomes are first-class: a store cut off by its budget is `store timed out`,
   a store skipped or interrupted by the run deadline is `deadline`, and
   status.json always carries the budgets plus
