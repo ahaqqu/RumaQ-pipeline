@@ -135,10 +135,16 @@ Expected:
 - `dims: 3072`, `reply: 'ok'`, both costs a small positive number.
 
 `OpenRouterError … status: 402` means the credit has not landed; `status: 401`
-means the key is wrong; `404` means the model id is not in the catalog (the
-post-deploy selfcheck probes the OCR chain _and_ `EMBEDDING_MODEL` against that
-catalog, so a green selfcheck already rules the 404 out for the configured
-ids).
+means the key is wrong; `404` means the model id is not in the listing that
+serves it. The post-deploy selfcheck reads **both** OpenRouter listings and
+checks each id against the one that can serve it: the OCR chain against the
+default `GET /api/v1/models` (the chat catalog), and `EMBEDDING_MODEL` against
+`GET /api/v1/models?output_modalities=embeddings` (the embeddings catalog). The
+default listing is filtered to chat models and omits every embedding-only id —
+`google/gemini-embedding-001` is servable and listed only under
+`output_modalities=embeddings` — so a green selfcheck rules the 404 out for the
+configured chain ids and for `EMBEDDING_MODEL`, and a red one names the listing
+it checked.
 
 ## Rollback
 
