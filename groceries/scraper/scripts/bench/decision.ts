@@ -515,6 +515,16 @@ export async function runDecision(options: RunDecisionOptions): Promise<Decision
     sampleNames: samples.names.length,
     goldItems: samples.gold.items.length,
   })
+  // Freeze the gold outcome with the run. A later re-seal may change the gold
+  // file; the archived row must keep the number it was measured at rather than
+  // be silently re-scored against the new labels.
+  const goldByEntry = new Map(
+    samples.gold.items.map((item) => [item.sourceEntryId, item.expected] as const)
+  )
+  const goldAnswers = answered.filter((record) => record.sets.includes('gold'))
+  const goldCorrect = goldAnswers.filter(
+    (record) => goldByEntry.get(record.sourceEntryId) === record.choice
+  ).length
   const run: DecisionRun = {
     schema: 1,
     task: 'decision',
@@ -522,6 +532,12 @@ export async function runDecision(options: RunDecisionOptions): Promise<Decision
     modelSlug: decisionModelSlug(model),
     resolvedModel: totals.resolvedModels[0] ?? null,
     provider: providers[0] ?? null,
+    goldSha256: samples.goldSha256,
+    goldMeasured: {
+      items: samples.gold.items.length,
+      answered: goldAnswers.length,
+      correct: goldCorrect,
+    },
     samples: { version: samples.version, manifestHash: samples.manifestHash },
     taxonomy: { version: samples.taxonomy.version, hash: samples.taxonomy.hash },
     endpoint: DECISION_URL,

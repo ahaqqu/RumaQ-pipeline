@@ -2,7 +2,7 @@
 // append-only guard, and the guarantee that every committed run file parses.
 
 import { createHash } from 'node:crypto'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 
 import { describe, expect, it } from 'vite-plus/test'
@@ -11,16 +11,23 @@ import { listRuns, stableJson } from './store.js'
 import {
   assertDecisionAppendable,
   listDecisionRuns,
+  listSupersededDecisionRuns,
   parseDecisionRunFile,
   writeDecisionRun,
 } from './decision-store.js'
 import {
   decisionModelSlug,
   decisionRunFile,
+  decisionSupersededFile,
   generateDecisionSamples,
   loadDecisionSamples,
 } from './decision-samples.js'
-import { decisionRunFixture, makeDecisionRepo, REPO_ROOT } from './decision-test-helpers.js'
+import {
+  decisionRunFixture,
+  makeDecisionRepo,
+  REPO_ROOT,
+  writeArchivedDecisionRun,
+} from './decision-test-helpers.js'
 
 describe('decision run parsing', () => {
   it('round-trips a fixture through the deterministic serializer', () => {
@@ -91,6 +98,45 @@ describe('decision run parsing', () => {
       const run = decisionRunFixture({ samples: repo.decision, model: 'x/y' })
       run.budget.cap = 1
       expect(() => parseDecisionRunFile(run, 'run.json')).toThrow(/above its planned\/cap budget/)
+    } finally {
+      repo.cleanup()
+    }
+  })
+
+  it('refuses a frozen gold block that does not describe the run', () => {
+    const repo = makeDecisionRepo()
+    try {
+      const base = decisionRunFixture({ samples: repo.decision, model: 'x/y' })
+      expect(base.goldMeasured).toMatchObject({ items: 2, answered: 2, correct: 2 })
+      const cases: Array<{
+        variant: string
+        edit: (run: typeof base) => unknown
+        message: RegExp
+      }> = [
+        {
+          variant: 'planned items',
+          edit: (run) => ({ ...run, goldMeasured: { ...run.goldMeasured!, items: 1 } }),
+          message: /froze 1 gold item\(s\) but planned 2/,
+        },
+        {
+          variant: 'answered items',
+          edit: (run) => ({ ...run, goldMeasured: { ...run.goldMeasured!, answered: 1 } }),
+          message: /froze 1 answered gold item\(s\) but its records hold 2/,
+        },
+        {
+          variant: 'impossible counts',
+          edit: (run) => ({ ...run, goldMeasured: { ...run.goldMeasured!, correct: 3 } }),
+          message: /frozen gold counts are impossible/,
+        },
+        {
+          variant: 'half the provenance',
+          edit: (run) => ({ ...run, goldMeasured: null }),
+          message: /carries only half the gold provenance/,
+        },
+      ]
+      for (const { variant, edit, message } of cases) {
+        expect(() => parseDecisionRunFile(edit(base), 'run.json'), variant).toThrow(message)
+      }
     } finally {
       repo.cleanup()
     }
@@ -229,8 +275,9 @@ describe('append-only guard', () => {
 })
 
 describe('committed run store', () => {
-  it('parses every committed decision run file', () => {
+  it('parses every committed decision run file, active and archived', () => {
     const runs = listDecisionRuns(REPO_ROOT)
+    expect(runs).toHaveLength(3)
     for (const run of runs) {
       expect(run.task).toBe('decision')
       expect(run.modelSlug).toBe(decisionModelSlug(run.model))
@@ -239,24 +286,133 @@ describe('committed run store', () => {
       // is told to ignore benchmarks/decisions/** for exactly this reason.
       expect(stableJson(run)).toBe(readFileSync(decisionRunFile(REPO_ROOT, run.modelSlug), 'utf8'))
     }
+    const archived = listSupersededDecisionRuns(REPO_ROOT)
+    expect(archived).toHaveLength(3)
+    for (const { run, file } of archived) {
+      expect(run.task).toBe('decision')
+      expect(run.modelSlug).toBe(decisionModelSlug(run.model))
+      expect(file).toMatch(/^superseded\/v1\/.+\.json$/)
+      expect(stableJson(run)).toBe(
+        readFileSync(path.join(REPO_ROOT, 'benchmarks/decisions', file), 'utf8')
+      )
+    }
   })
 
-  it('pins every committed run to the v1 seal it was produced at, now superseded by v2', () => {
+  it('measures v2 in the active store and keeps the v1 generation in the archive', () => {
     const samples = loadDecisionSamples(REPO_ROOT)
     const versionPath = path.join(REPO_ROOT, 'benchmarks/decisions/samples/version.json')
     const manifestHash = createHash('sha256').update(readFileSync(versionPath)).digest('hex')
-    // The committed samples are v2 (taxonomy v0.3); the committed runs are the
-    // v1 evidence kept deliberately: they must still name the seal they were
-    // measured at, and that seal must not be the frozen one.
+    // The committed samples are v2 (taxonomy v0.3). The active runs are the v2
+    // measurement; the v1 evidence is kept, byte-for-byte, under superseded/v1/.
     expect(samples.version).toBe(2)
     expect(samples.taxonomy.version).toBe('v0.3')
     const runs = listDecisionRuns(REPO_ROOT)
     expect(runs.length).toBe(3)
     for (const run of runs) {
+      expect(run.samples.version).toBe(2)
+      expect(run.samples.manifestHash).toBe(manifestHash)
+      expect(run.taxonomy.version).toBe('v0.3')
+      expect(run.taxonomy.hash).toBe(samples.taxonomy.hash)
+    }
+    const archived = listSupersededDecisionRuns(REPO_ROOT)
+    expect(archived.length).toBe(3)
+    for (const { run } of archived) {
       expect(run.samples.version).toBe(1)
       expect(run.samples.manifestHash).not.toBe(manifestHash)
       expect(run.taxonomy.version).toBe('v0.2')
       expect(run.taxonomy.hash).not.toBe(samples.taxonomy.hash)
+    }
+    // The same three arms were measured at both generations, not a different set.
+    expect(runs.map((run) => run.model).sort()).toEqual(
+      archived.map((entry) => entry.run.model).sort()
+    )
+    // Every committed run pins the gold bytes it was measured against: v2 rows
+    // the committed gold, v1 rows the archived v1 gold (f8e2bba4…), and each
+    // freezes the outcome instead of leaving it to be re-scored later.
+    expect(new Set(runs.map((run) => run.goldSha256))).toEqual(new Set([samples.goldSha256]))
+    expect(new Set(archived.map((entry) => entry.run.goldSha256))).toEqual(
+      new Set(['f8e2bba4d414624e0cce33f49a8f3820840c8644b3880585b370495309583eda'])
+    )
+    for (const run of [...runs, ...archived.map((entry) => entry.run)]) {
+      expect(run.goldMeasured).toMatchObject({ items: 60, answered: 60 })
+    }
+    const correctByModel = new Map(
+      [...runs, ...archived.map((entry) => entry.run)].map((run) => [
+        `${run.model}#v${run.samples.version}`,
+        run.goldMeasured?.correct,
+      ])
+    )
+    expect(correctByModel.get('perplexity/pplx-decider-v1.2#v2')).toBe(60)
+    expect(correctByModel.get('perplexity/pplx-decider-flash-v1.2#v2')).toBe(59)
+    expect(correctByModel.get('~typesafe/jev-latest#v2')).toBe(59)
+    expect(correctByModel.get('perplexity/pplx-decider-v1.2#v1')).toBe(60)
+    expect(correctByModel.get('perplexity/pplx-decider-flash-v1.2#v1')).toBe(59)
+    expect(correctByModel.get('~typesafe/jev-latest#v1')).toBe(59)
+    // N1: the v1 sample manifest is committed inside the archive, so the
+    // generation's provenance is checkable without reaching into git history.
+    const archivedManifest = readFileSync(
+      path.join(REPO_ROOT, 'benchmarks/decisions/superseded/v1/samples/version.json')
+    )
+    const archivedManifestHash = createHash('sha256').update(archivedManifest).digest('hex')
+    for (const { run } of archived) expect(run.samples.manifestHash).toBe(archivedManifestHash)
+  })
+
+  it('refuses an archived run filed under the wrong generation or slug', () => {
+    const repo = makeDecisionRepo()
+    try {
+      const run = decisionRunFixture({ samples: repo.decision, model: 'a/model' })
+      writeArchivedDecisionRun(repo.root, run)
+      expect(listSupersededDecisionRuns(repo.root)).toHaveLength(1)
+      // A v1 header in a v2 directory: the path is the generation the report
+      // links to, so the mismatch must fail rather than be relabelled.
+      writeArchivedDecisionRun(repo.root, run, { dirVersion: 2 })
+      expect(() => listSupersededDecisionRuns(repo.root)).toThrow(/archive directory v2/)
+      // A file name that is not the model slug.
+      writeFileSync(decisionSupersededFile(repo.root, 1, 'not-the-slug'), stableJson(run))
+      expect(() => listSupersededDecisionRuns(repo.root)).toThrow(/file name must match/)
+    } finally {
+      repo.cleanup()
+    }
+  })
+
+  it('refuses an archived run whose sample manifest is missing or does not pin it', () => {
+    const repo = makeDecisionRepo()
+    try {
+      const run = decisionRunFixture({ samples: repo.decision, model: 'a/model' })
+      const file = decisionSupersededFile(repo.root, 1, run.modelSlug)
+      mkdirSync(path.dirname(file), { recursive: true })
+      writeFileSync(file, stableJson(run))
+      expect(() => listSupersededDecisionRuns(repo.root)).toThrow(/sample manifest/)
+
+      writeArchivedDecisionRun(repo.root, run)
+      expect(listSupersededDecisionRuns(repo.root)).toHaveLength(1)
+      const manifestPath = path.join(
+        repo.root,
+        'benchmarks/decisions/superseded/v1/samples/version.json'
+      )
+      appendFileSync(manifestPath, '\n')
+      expect(() => listSupersededDecisionRuns(repo.root)).toThrow(
+        /archive manifest must pin the run/
+      )
+    } finally {
+      repo.cleanup()
+    }
+  })
+
+  it('refuses an archived gold pin that its generation manifest does not seal', () => {
+    const repo = makeDecisionRepo()
+    try {
+      const run = decisionRunFixture({ samples: repo.decision, model: 'a/model' })
+      writeArchivedDecisionRun(repo.root, run)
+      // The manifest is the authority for the gold seal: keep its bytes (the
+      // run's manifestHash still matches) and change only the run's pin.
+      run.goldSha256 = 'deadbeef'
+      writeFileSync(decisionSupersededFile(repo.root, 1, run.modelSlug), stableJson(run))
+      expect(() => listSupersededDecisionRuns(repo.root)).toThrow(
+        /archived gold file is not the one/
+      )
+    } finally {
+      repo.cleanup()
     }
   })
 

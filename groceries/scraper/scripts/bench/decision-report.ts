@@ -18,7 +18,7 @@ import path from 'node:path'
 import { loadDecisionSamples, type DecisionSamples } from './decision-samples.js'
 import type { DecisionProbe } from './decision-samples.js'
 import { percentile } from './text.js'
-import { listDecisionRuns, type DecisionRun } from './decision-store.js'
+import { listDecisionRuns, listSupersededDecisionRuns, type DecisionRun } from './decision-store.js'
 import type { DecisionRecord } from './decision.js'
 import { BenchError } from './store.js'
 
@@ -107,6 +107,10 @@ export interface DecisionArmSummary {
   goldItems: number
   goldAnswered: number
   goldCorrect: number
+  /** The gold file the run pinned at measurement time; null on legacy files. */
+  goldSha256: string | null
+  /** True when the pinned gold file is the committed gold file (same bytes). */
+  goldPinnedToCommitted: boolean
   /** correct / answered gold items; null when no gold item was answered. */
   accuracyPct: number | null
   accuracyInterval: Interval | null
@@ -168,8 +172,13 @@ export interface DecisionReport {
   runs: number
   /** Committed runs produced at an earlier samples seal than the committed one. */
   supersededRuns: number
+  /** Runs measured at the committed samples generation (the ones selection uses). */
+  measuredRuns: number
   totalCalls: number
   totalCostUsd: number
+  /** Calls/spend of the measured generation only; the rest is superseded history. */
+  measuredCalls: number
+  measuredCostUsd: number
   baseline: { model: string; modelSlug: string } | null
   /** The configured production model, printed so a recommendation is not read as a switch. */
   productionDefault: string | null
@@ -266,43 +275,94 @@ function armSummary(
   samples: DecisionSamples,
   goldByEntry: ReadonlyMap<string, string>,
   sampleEntryIds: ReadonlySet<string>,
-  baseline: boolean
+  baseline: boolean,
+  runFile: string
 ): DecisionArmSummary {
   const rows = run.records
   const answers = answered(rows)
   const priced = answers.filter((record) => record.usage.cost !== null)
   const totalCost = rows.reduce((sum, record) => sum + (record.usage.cost ?? 0), 0)
   const meanCost = priced.length > 0 ? totalCost / priced.length : null
+  const superseded =
+    run.samples.version !== samples.version || run.samples.manifestHash !== samples.manifestHash
   const goldAnswers = answers.filter((record) => record.sets.includes('gold'))
-  const goldCorrect = goldAnswers.filter(
-    (record) => goldByEntry.get(record.sourceEntryId) === record.choice
-  ).length
-  const interval = wilsonInterval(goldCorrect, goldAnswers.length)
+  const goldPinnedToCommitted = run.goldSha256 !== null && run.goldSha256 === samples.goldSha256
+  // A CURRENT run is scored against the committed labels (the caller has already
+  // enforced that its pin matches those bytes). A SUPERSEDED row is printed from
+  // the measurement frozen in its header, so a later gold re-seal cannot silently
+  // rewrite history. Per-item misses/calibration for a superseded row are only
+  // meaningful when its pinned gold is byte-identical to the committed one.
+  let goldItems: number
+  let goldAnswered: number
+  let goldCorrect: number
+  if (superseded) {
+    const measured = run.goldMeasured
+    if (measured === null) {
+      throw new BenchError(
+        `decision report: ${run.modelSlug} (samples v${run.samples.version}) has no frozen gold ` +
+          'measurement; restore its goldMeasured block before printing it as history.'
+      )
+    }
+    goldItems = measured.items
+    goldAnswered = measured.answered
+    goldCorrect = measured.correct
+    if (goldPinnedToCommitted) {
+      const recomputed = goldAnswers.filter(
+        (record) => goldByEntry.get(record.sourceEntryId) === record.choice
+      ).length
+      if (recomputed !== goldCorrect) {
+        throw new BenchError(
+          `decision report: ${run.modelSlug} froze ${goldCorrect}/${goldAnswered} correct but its ` +
+            `records yield ${recomputed} under the committed gold; the archived evidence is ` +
+            'internally inconsistent and is not printed.'
+        )
+      }
+    }
+  } else {
+    goldItems = samples.gold.items.length
+    goldAnswered = goldAnswers.length
+    goldCorrect = goldAnswers.filter(
+      (record) => goldByEntry.get(record.sourceEntryId) === record.choice
+    ).length
+    if (run.goldMeasured !== null && run.goldMeasured.correct !== goldCorrect) {
+      throw new BenchError(
+        `decision report: ${run.modelSlug} froze ${run.goldMeasured.correct} correct gold answer(s) ` +
+          `but its records yield ${goldCorrect} under the committed labels; refusing to print a ` +
+          'measurement the evidence does not support.'
+      )
+    }
+  }
+  const interval = wilsonInterval(goldCorrect, goldAnswered)
   const latencies = answers.map((record) => record.latencyMs)
+  const scoreable = !superseded || goldPinnedToCommitted
   const calibration = calibrationOf(
-    goldAnswers.map((record) => ({
-      confidence: record.confidence,
-      correct: goldByEntry.get(record.sourceEntryId) === record.choice,
-    }))
+    scoreable
+      ? goldAnswers.map((record) => ({
+          confidence: record.confidence,
+          correct: goldByEntry.get(record.sourceEntryId) === record.choice,
+        }))
+      : []
   )
-  const goldMisses: DecisionGoldMiss[] = goldAnswers
-    .filter((record) => goldByEntry.get(record.sourceEntryId) !== record.choice)
-    .map((record) => ({
-      id: record.goldId ?? record.id,
-      name: record.name,
-      sourceEntryId: record.sourceEntryId,
-      expected: goldByEntry.get(record.sourceEntryId) ?? '',
-      answered: record.choice,
-      confidence: record.confidence,
-      rationale:
-        samples.gold.items.find((item) => item.sourceEntryId === record.sourceEntryId)?.rationale ??
-        '',
-    }))
-    .sort(
-      (left, right) =>
-        right.confidence - left.confidence ||
-        (left.name < right.name ? -1 : left.name > right.name ? 1 : 0)
-    )
+  const goldMisses: DecisionGoldMiss[] = scoreable
+    ? goldAnswers
+        .filter((record) => goldByEntry.get(record.sourceEntryId) !== record.choice)
+        .map((record) => ({
+          id: record.goldId ?? record.id,
+          name: record.name,
+          sourceEntryId: record.sourceEntryId,
+          expected: goldByEntry.get(record.sourceEntryId) ?? '',
+          answered: record.choice,
+          confidence: record.confidence,
+          rationale:
+            samples.gold.items.find((item) => item.sourceEntryId === record.sourceEntryId)
+              ?.rationale ?? '',
+        }))
+        .sort(
+          (left, right) =>
+            right.confidence - left.confidence ||
+            (left.name < right.name ? -1 : left.name > right.name ? 1 : 0)
+        )
+    : []
   // Provider routing is per call, not per run: a provider may split one arm
   // across serving backends. The header can only name one, so expose the split.
   const providerCalls = new Map<string, number>()
@@ -318,14 +378,13 @@ function armSummary(
   return {
     model: run.model,
     modelSlug: run.modelSlug,
-    runFile: path.posix.join('runs', `${run.modelSlug}.json`),
+    runFile,
     baseline,
     samplesVersion: run.samples.version,
     samplesManifestHash: run.samples.manifestHash,
     taxonomyVersion: run.taxonomy.version,
     taxonomyHash: run.taxonomy.hash,
-    superseded:
-      run.samples.version !== samples.version || run.samples.manifestHash !== samples.manifestHash,
+    superseded,
     sampleOverlap: answers.filter(
       (record) => record.sets.includes('sample') && sampleEntryIds.has(record.sourceEntryId)
     ).length,
@@ -337,10 +396,12 @@ function armSummary(
     coveragePct: rows.length > 0 ? (answers.length / rows.length) * 100 : 0,
     sampleNames: samples.names.length,
     sampleAnswered: answers.filter((record) => record.sets.includes('sample')).length,
-    goldItems: samples.gold.items.length,
-    goldAnswered: goldAnswers.length,
+    goldItems,
+    goldAnswered,
     goldCorrect,
-    accuracyPct: goldAnswers.length > 0 ? (goldCorrect / goldAnswers.length) * 100 : null,
+    goldSha256: run.goldSha256,
+    goldPinnedToCommitted,
+    accuracyPct: goldAnswered > 0 ? (goldCorrect / goldAnswered) * 100 : null,
     accuracyInterval:
       interval === null
         ? null
@@ -590,7 +651,20 @@ function findBaseline(
 /** Build the whole report from the committed samples + run files. */
 export function buildDecisionReport(options: DecisionReportOptions): DecisionReport {
   const samples = loadDecisionSamples(options.root)
-  const runs = listDecisionRuns(options.root)
+  const active = listDecisionRuns(options.root)
+  const archived = listSupersededDecisionRuns(options.root)
+  // The ACTIVE store and the read-only archive can hold the same model at
+  // different generations. That is expected history: `runFile` (not the model
+  // alone) is what identifies a row on the page.
+  const fileOf = new Map<DecisionRun, string>()
+  for (const run of active) fileOf.set(run, path.posix.join('runs', `${run.modelSlug}.json`))
+  for (const entry of archived) fileOf.set(entry.run, entry.file)
+  const archivedRuns = new Set(archived.map((entry) => entry.run))
+  // Measured generation first: both baseline resolution and selection prefer the
+  // committed sample over an archived generation.
+  const runs = [...active, ...archived.map((entry) => entry.run)]
+  const isCurrent = (run: DecisionRun): boolean =>
+    run.samples.version === samples.version && run.samples.manifestHash === samples.manifestHash
   const goldByEntry = new Map(
     samples.gold.items.map((item) => [item.sourceEntryId, item.expected] as const)
   )
@@ -602,12 +676,31 @@ export function buildDecisionReport(options: DecisionReportOptions): DecisionRep
       throw new BenchError(
         `decision report: run ${run.modelSlug} was produced at samples v${run.samples.version}, ` +
           `newer than the committed samples v${samples.version}; restore the matching samples or ` +
-          'archive the run. The store never mixes sample versions.'
+          'move the run out of the committed evidence.'
       )
     }
-    const current =
-      run.samples.version === samples.version && run.samples.manifestHash === samples.manifestHash
+    const current = isCurrent(run)
+    if (current && archivedRuns.has(run)) {
+      throw new BenchError(
+        `decision report: ${fileOf.get(run)} is archived under superseded/ but was produced at the ` +
+          `committed samples v${samples.version}; current evidence belongs in runs/.`
+      )
+    }
     if (current) {
+      if (run.goldSha256 === null || run.goldMeasured === null) {
+        throw new BenchError(
+          `decision report: current run ${run.modelSlug} has no gold provenance ` +
+            '(goldSha256/goldMeasured); re-run the arm so its accuracy is pinned to the gold file it ' +
+            'was measured against.'
+        )
+      }
+      if (run.goldSha256 !== samples.goldSha256) {
+        throw new BenchError(
+          `decision report: run ${run.modelSlug} pinned gold ${run.goldSha256}, but the committed ` +
+            `gold file is ${samples.goldSha256}; the labels changed under a measured run. Re-run the ` +
+            'arm at the committed samples instead of re-scoring it.'
+        )
+      }
       if (
         run.sets.sampleNames !== samples.names.length ||
         run.sets.goldItems !== samples.gold.items.length
@@ -631,11 +724,19 @@ export function buildDecisionReport(options: DecisionReportOptions): DecisionRep
       continue
     }
     // A superseded run (an older samples seal) is printed as historical
-    // evidence. That is only honest while the LABELS it was scored against are
-    // still the committed ones: otherwise its accuracy would silently move to a
-    // different gold set, which is exactly the re-estimate this report refuses.
-    // The DRAW may differ — a taxonomy bump can move names between strata — and
-    // `arm.sampleOverlap` says by how much; it is printed next to the row.
+    // evidence. Its accuracy is the measurement frozen in the run header, not a
+    // re-score against the committed gold — the pinned gold file is what it was
+    // measured under. The DRAW may differ (a taxonomy bump can move names
+    // between strata) and `arm.sampleOverlap` says by how much. The existing
+    // gold-set check stays: the archived run must at least have been measured on
+    // the same 60 catalog entries, or its number is not about this anchor at all.
+    if (run.goldSha256 === null || run.goldMeasured === null) {
+      throw new BenchError(
+        `decision report: superseded run ${run.modelSlug} (samples v${run.samples.version}) has no ` +
+          'gold provenance pin; its accuracy cannot be carried over without being re-scored against ' +
+          'a later gold file. Restore its goldSha256/goldMeasured block from the measurement.'
+      )
+    }
     const goldIds = new Set(
       run.records
         .filter((record) => record.sets.includes('gold'))
@@ -655,21 +756,39 @@ export function buildDecisionReport(options: DecisionReportOptions): DecisionRep
   }
   const baselineRun = findBaseline(runs, options.baseline ?? null, options.defaultModel)
   const ordered = [...runs].sort((left, right) => {
+    const leftCurrent = isCurrent(left)
+    const rightCurrent = isCurrent(right)
+    if (leftCurrent !== rightCurrent) return leftCurrent ? -1 : 1
     if (baselineRun) {
-      if (left.modelSlug === baselineRun.modelSlug) return -1
-      if (right.modelSlug === baselineRun.modelSlug) return 1
+      if (left === baselineRun) return -1
+      if (right === baselineRun) return 1
+    }
+    if (!leftCurrent) {
+      return (
+        left.samples.version - right.samples.version ||
+        (left.modelSlug < right.modelSlug ? -1 : left.modelSlug > right.modelSlug ? 1 : 0)
+      )
     }
     return left.modelSlug < right.modelSlug ? -1 : left.modelSlug > right.modelSlug ? 1 : 0
   })
+  // Selection and pairwise agreement compare only runs measured at the committed
+  // sample; an archived generation is history. A checkout between the samples
+  // bump and the re-run has no current run, so the report falls back to history
+  // and says above the selection that the pick rests on superseded evidence.
+  const measuredRuns = ordered.filter(isCurrent)
+  const focusRuns = measuredRuns.length > 0 ? measuredRuns : ordered
   const arms = ordered.map((run) =>
-    armSummary(run, samples, goldByEntry, sampleEntryIds, run.modelSlug === baselineRun?.modelSlug)
+    armSummary(run, samples, goldByEntry, sampleEntryIds, run === baselineRun, fileOf.get(run)!)
   )
+  const armOf = new Map(ordered.map((run, index) => [run, arms[index]!] as const))
+  const focusArms = focusRuns.map((run) => armOf.get(run)!)
   const pairs: DecisionPairSummary[] = []
-  for (let index = 0; index < ordered.length; index++) {
-    for (let next = index + 1; next < ordered.length; next++) {
-      pairs.push(agreementBetween(ordered[index]!, ordered[next]!))
+  for (let index = 0; index < focusRuns.length; index++) {
+    for (let next = index + 1; next < focusRuns.length; next++) {
+      pairs.push(agreementBetween(focusRuns[index]!, focusRuns[next]!))
     }
   }
+  const measuredArms = arms.filter((arm) => !arm.superseded)
   return {
     task: 'decision',
     samples: {
@@ -684,12 +803,15 @@ export function buildDecisionReport(options: DecisionReportOptions): DecisionRep
     probes: samples.probes,
     runs: runs.length,
     supersededRuns: arms.filter((arm) => arm.superseded).length,
+    measuredRuns: measuredArms.length,
     totalCalls: runs.reduce((sum, run) => sum + run.records.length, 0),
     totalCostUsd: arms.reduce((sum, arm) => sum + arm.costUsd, 0),
+    measuredCalls: measuredArms.reduce((sum, arm) => sum + arm.calls, 0),
+    measuredCostUsd: measuredArms.reduce((sum, arm) => sum + arm.costUsd, 0),
     baseline: baselineRun ? { model: baselineRun.model, modelSlug: baselineRun.modelSlug } : null,
     productionDefault: options.defaultModel ?? null,
     arms,
     pairs,
-    selection: selectionOf(arms),
+    selection: selectionOf(focusArms),
   }
 }

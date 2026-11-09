@@ -41,6 +41,15 @@ import type { EmbeddingEntrySample } from './types.js'
 export const DECISION_DIR = 'benchmarks/decisions'
 export const DECISION_SAMPLES_DIR = 'benchmarks/decisions/samples'
 export const DECISION_RUNS_DIR = 'benchmarks/decisions/runs'
+/**
+ * Superseded runs, kept byte-for-byte as history under
+ * `superseded/v<samplesVersion>/<model-slug>.json`. The ACTIVE store
+ * (`runs/`) still holds exactly one samples generation — a run is written into
+ * it only at the committed samples — while this archive is read-only evidence
+ * the report prints marked `superseded`, with the draw overlap. `run` never
+ * writes here; moving a file in is a deliberate PR action.
+ */
+export const DECISION_SUPERSEDED_DIR = 'benchmarks/decisions/superseded'
 export const DECISION_REPORT_FILE = 'benchmarks/decisions/report.md'
 
 export const DECISION_NAMES_FILE = 'names.json'
@@ -85,6 +94,15 @@ export function decisionRunsDir(root: string): string {
 
 export function decisionRunFile(root: string, slug: string): string {
   return path.join(decisionRunsDir(root), `${slug}.json`)
+}
+
+export function decisionSupersededDir(root: string, samplesVersion?: number): string {
+  const base = path.join(root, DECISION_SUPERSEDED_DIR)
+  return samplesVersion === undefined ? base : path.join(base, `v${samplesVersion}`)
+}
+
+export function decisionSupersededFile(root: string, samplesVersion: number, slug: string): string {
+  return path.join(decisionSupersededDir(root, samplesVersion), `${slug}.json`)
 }
 
 export function decisionReportFile(root: string): string {
@@ -186,6 +204,11 @@ export interface DecisionSamples {
   probes: DecisionProbe[]
   /** SHA-256 of `version.json` when loaded; recorded in every run. */
   manifestHash: string
+  /**
+   * SHA-256 (hex) of the committed `gold.json` bytes; recorded in every run so
+   * a later re-seal cannot silently re-score an old measurement.
+   */
+  goldSha256: string
   names: DecisionNameSample[]
   gold: DecisionGoldFile
   /** Catalog entries in the order they appear in the committed source. */
@@ -692,6 +715,7 @@ export function loadDecisionSamples(root: string): DecisionSamples {
   }
   const manifest = parseVersionFile(versionJson, versionPath)
 
+  let goldSha256 = ''
   for (const [key, fileName] of [
     ['names', DECISION_NAMES_FILE],
     ['gold', DECISION_GOLD_FILE],
@@ -703,13 +727,14 @@ export function loadDecisionSamples(root: string): DecisionSamples {
     } catch (error) {
       throw new BenchError(`decision samples: cannot read ${filePath}: ${errorMessage(error)}`)
     }
-    const actual = `sha256:${sha256(text)}`
-    if (actual !== manifest.hashes[key]) {
+    const digest = sha256(text)
+    if (`sha256:${digest}` !== manifest.hashes[key]) {
       throw new BenchError(
-        `decision samples: ${filePath} does not match version.json (${manifest.hashes[key]} != ${actual}). ` +
+        `decision samples: ${filePath} does not match version.json (${manifest.hashes[key]} != sha256:${digest}). ` +
           'Regenerate the samples deliberately instead of editing them.'
       )
     }
+    if (key === 'gold') goldSha256 = digest
   }
 
   const sourcePath = path.resolve(root, manifest.draw.source)
@@ -829,6 +854,7 @@ export function loadDecisionSamples(root: string): DecisionSamples {
     strataCatalog: manifest.strataCatalog,
     probes: manifest.probes,
     manifestHash: sha256(versionRaw),
+    goldSha256,
     names,
     gold,
     entries,

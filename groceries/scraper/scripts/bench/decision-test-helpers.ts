@@ -3,12 +3,13 @@
 // decision sample set, so the real loaders, guards and report are exercised
 // without touching the committed evidence.
 
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 
 import {
   DECISION_GOLD_FILE,
   DECISION_SAMPLES_DIR,
+  decisionSupersededFile,
   generateDecisionSamples,
   loadDecisionSamples,
   taxonomyHash,
@@ -22,6 +23,7 @@ import {
   type DecisionSet,
 } from './decision.js'
 import type { DecisionRun } from './decision-store.js'
+import { stableJson } from './store.js'
 import { decisionModelSlug } from './decision-samples.js'
 import { TAXO_VERSION } from '../../src/categorize/taxonomy.js'
 import { makeRepo, type RepoFixture } from './test-helpers.js'
@@ -162,6 +164,10 @@ export function decisionRunFixture(options: DecisionRunFixtureOptions): Decision
     sampleNames: samples.names.length,
     goldItems: samples.gold.items.length,
   })
+  const goldAnswers = records.filter((record) => record.ok && record.sets.includes('gold'))
+  const goldCorrect = goldAnswers.filter(
+    (record) => gold.get(record.sourceEntryId) === record.choice
+  ).length
   return {
     schema: 1,
     task: 'decision',
@@ -169,6 +175,12 @@ export function decisionRunFixture(options: DecisionRunFixtureOptions): Decision
     modelSlug: decisionModelSlug(model),
     resolvedModel: totals.resolvedModels[0] ?? null,
     provider: 'fixture',
+    goldSha256: samples.goldSha256,
+    goldMeasured: {
+      items: samples.gold.items.length,
+      answered: goldAnswers.length,
+      correct: goldCorrect,
+    },
     samples: { version: samples.version, manifestHash: samples.manifestHash },
     taxonomy: { version: samples.taxonomy.version, hash: samples.taxonomy.hash },
     endpoint: 'https://openrouter.ai/api/alpha/decisions',
@@ -181,4 +193,31 @@ export function decisionRunFixture(options: DecisionRunFixtureOptions): Decision
     records,
     totals,
   }
+}
+
+/**
+ * Write an archived run plus the generation's committed sample manifest.
+ * The archive is evidence: `listSupersededDecisionRuns` refuses a run whose
+ * recorded manifestHash or gold pin does not match
+ * `superseded/v<n>/samples/version.json`, so tests must write both.
+ */
+export function writeArchivedDecisionRun(
+  root: string,
+  run: DecisionRun,
+  options: { dirVersion?: number; manifest?: string } = {}
+): string {
+  const version = options.dirVersion ?? run.samples.version
+  const dir = path.join(root, 'benchmarks/decisions/superseded', `v${version}`)
+  const file = decisionSupersededFile(root, version, run.modelSlug)
+  mkdirSync(path.dirname(file), { recursive: true })
+  const manifestPath = path.join(dir, 'samples', 'version.json')
+  if (options.manifest !== undefined) {
+    mkdirSync(path.dirname(manifestPath), { recursive: true })
+    writeFileSync(manifestPath, options.manifest)
+  } else if (!existsSync(manifestPath)) {
+    mkdirSync(path.dirname(manifestPath), { recursive: true })
+    copyFileSync(path.join(root, 'benchmarks/decisions/samples/version.json'), manifestPath)
+  }
+  writeFileSync(file, stableJson(run))
+  return file
 }

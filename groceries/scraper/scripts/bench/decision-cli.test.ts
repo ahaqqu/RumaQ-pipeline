@@ -3,7 +3,7 @@
 // byte-identically, and status verifies the samples offline. Every call goes
 // through an injected fake fetch.
 
-import { existsSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 
 import { describe, expect, it } from 'vite-plus/test'
@@ -11,7 +11,12 @@ import { describe, expect, it } from 'vite-plus/test'
 import { runCli, type CliDeps } from './main.js'
 import type { FetchLike } from './decision.js'
 import { decisionRunFile } from './decision-samples.js'
-import { makeDecisionRepo } from './decision-test-helpers.js'
+import { writeDecisionRun } from './decision-store.js'
+import {
+  decisionRunFixture,
+  makeDecisionRepo,
+  writeArchivedDecisionRun,
+} from './decision-test-helpers.js'
 
 interface Io {
   out: string[]
@@ -220,6 +225,43 @@ describe('decision CLI', () => {
       )
       expect(missingCode).toBe(1)
       expect(missing.err.join('\n')).toContain('cannot read')
+    } finally {
+      repo.cleanup()
+    }
+  })
+
+  it('flags the report stale when an archived run is missing from it', async () => {
+    const repo = makeDecisionRepo()
+    try {
+      writeDecisionRun(repo.root, decisionRunFixture({ samples: repo.decision, model: 'a/active' }))
+      const archived = decisionRunFixture({ samples: repo.decision, model: 'b/archived' })
+      writeArchivedDecisionRun(repo.root, archived)
+
+      const reportPath = path.join(repo.root, 'benchmarks/decisions/report.md')
+      // Naming the active run but not the archived one must be STALE: the
+      // archive is part of the evidence the page renders.
+      writeFileSync(reportPath, '# Decision benchmark report\n\n`runs/a-active.json`\n')
+      const stale = io()
+      expect(
+        await runCli(
+          ['status'],
+          deps(repo.root, stale, {
+            hasKey: () => {
+              throw new Error('status must not read the key')
+            },
+          })
+        )
+      ).toBe(0)
+      expect(stale.out.join('\n')).toContain('STALE')
+
+      writeFileSync(
+        reportPath,
+        '# Decision benchmark report\n\n`runs/a-active.json`\n' +
+          '`superseded/v1/b-archived.json`\n'
+      )
+      const fresh = io()
+      expect(await runCli(['status'], deps(repo.root, fresh))).toBe(0)
+      expect(fresh.out.join('\n')).toContain('(up to date)')
     } finally {
       repo.cleanup()
     }

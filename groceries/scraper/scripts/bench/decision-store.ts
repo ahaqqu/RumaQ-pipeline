@@ -3,15 +3,20 @@
 //
 // Invariants (same contract as the vision/embedding store):
 //   1. a run file is written once; `run` refuses an overwrite without --force,
-//      and a forced re-run warns on stderr naming the file it replaces;
-//   2. every run for the task shares ONE decision samples identity (version +
-//      manifest hash): a re-sealed v1 with different bytes is refused, not mixed;
+//      and a forced re-run warns on stderr naming the file it replaces. The one
+//      documented in-place change is the v2 gold-provenance backfill (PR #71):
+//      the records/totals/answers payload is unchanged (verified by a
+//      canonical-subset hash), so run identity is semantic, not the file sha256;
+//   2. every run in the ACTIVE store (`runs/`) shares ONE decision samples
+//      identity (version + manifest hash): a re-sealed generation is refused,
+//      not mixed. An earlier generation is kept under `superseded/v<n>/`,
+//      read-only history the report prints marked superseded;
 //   3. a file is parsed, never cast: a hand-edited or truncated run fails as a
 //      `bench:` error naming the offending field, not as a report crash;
 //   4. serialization is deterministic (sorted keys, trailing newline, atomic
 //      write), so regenerating a report never changes a run file.
 
-import { existsSync, readdirSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import path from 'node:path'
 
 import {
@@ -35,10 +40,11 @@ import {
   decisionModelSlug,
   decisionRunFile,
   decisionRunsDir,
+  decisionSupersededDir,
   type DecisionSamples,
 } from './decision-samples.js'
 import { decisionTotals, type DecisionRecord, type DecisionTotals } from './decision.js'
-import { BenchError, errorMessage, readJson, stableJson, writeJsonAtomic } from './store.js'
+import { BenchError, errorMessage, readJson, sha256, stableJson, writeJsonAtomic } from './store.js'
 
 /** The run file header every consumer relies on. */
 export interface DecisionRunHeader {
@@ -55,6 +61,20 @@ export interface DecisionRunHeader {
   resolvedModel: string | null
   /** Same ordering rule for the serving provider; records keep the per-call value. */
   provider: string | null
+  /**
+   * SHA-256 (hex) of the committed `gold.json` the run was measured against,
+   * recorded at write time. The key is required even when `null`: a file that
+   * omits it is refused, so a restored pre-pin row must be explicitly nulled
+   * (not left absent). The report refuses to print an archived or current row
+   * without the pin.
+   */
+  goldSha256: string | null
+  /**
+   * The gold outcome frozen at measurement time: planned items, answered items
+   * and correct answers under the gold file pinned above. A superseded row is
+   * printed from this block, never re-scored against a later gold file.
+   */
+  goldMeasured: { items: number; answered: number; correct: number } | null
   samples: { version: number; manifestHash: string }
   taxonomy: { version: string; hash: string }
   endpoint: string
@@ -137,6 +157,14 @@ const decisionRunSchema = object({
   modelSlug: pipe(string(), minLength(1)),
   resolvedModel: nullable(string()),
   provider: nullable(string()),
+  goldSha256: nullable(pipe(string(), minLength(1))),
+  goldMeasured: nullable(
+    object({
+      items: pipe(number(), integer(), minValue(0)),
+      answered: pipe(number(), integer(), minValue(0)),
+      correct: pipe(number(), integer(), minValue(0)),
+    })
+  ),
   samples: object({
     version: pipe(number(), integer(), minValue(1)),
     manifestHash: string(),
@@ -219,10 +247,40 @@ export function parseDecisionRunFile(raw: unknown, filePath: string): DecisionRu
         'does not support. Restore the file from git rather than editing it.'
     )
   }
+  // The gold provenance pin and the frozen measurement travel together. When
+  // present, the frozen counts must reconcile with the planned/answered gold
+  // records: a hand edit cannot quietly change a historical accuracy.
+  if ((run.goldSha256 === null) !== (run.goldMeasured === null)) {
+    throw new BenchError(
+      `${filePath} carries only half the gold provenance (goldSha256/goldMeasured); ` +
+        'both or neither must be present.'
+    )
+  }
+  if (run.goldMeasured !== null) {
+    const measured = run.goldMeasured
+    if (measured.items !== run.sets.goldItems) {
+      throw new BenchError(
+        `${filePath} froze ${measured.items} gold item(s) but planned ${run.sets.goldItems}; ` +
+          'the measurement block does not describe this run.'
+      )
+    }
+    if (measured.answered !== run.totals.goldAnswered) {
+      throw new BenchError(
+        `${filePath} froze ${measured.answered} answered gold item(s) but its records hold ` +
+          `${run.totals.goldAnswered}; the measurement block does not describe this run.`
+      )
+    }
+    if (measured.answered > measured.items || measured.correct > measured.answered) {
+      throw new BenchError(
+        `${filePath} frozen gold counts are impossible (correct ${measured.correct} of ` +
+          `answered ${measured.answered} of items ${measured.items}).`
+      )
+    }
+  }
   return run
 }
 
-/** All decision runs in file-name order (= model-slug order). */
+/** All ACTIVE decision runs in file-name order (= model-slug order). */
 export function listDecisionRuns(root: string): DecisionRun[] {
   const dir = decisionRunsDir(root)
   let names: string[]
@@ -263,6 +321,116 @@ export function listDecisionRuns(root: string): DecisionRun[] {
     )
   }
   return runs
+}
+
+/** One archived run plus its decisions-relative path (same base as `runs/`). */
+export interface DecisionSupersededRun {
+  run: DecisionRun
+  /** e.g. `superseded/v1/perplexity-pplx-decider-v1-2.json`. */
+  file: string
+}
+
+/**
+ * The read-only superseded archive: `superseded/v<n>/<model-slug>.json`.
+ *
+ * This exists because evidence is not garbage: a samples/taxonomy bump must be
+ * able to start a new measurement without deleting the old one. The archive is
+ * deliberately OUTSIDE the append-only active store, so `run`'s guard (one
+ * samples generation) and `--force` (same model at the same generation) keep
+ * their meaning; a file is moved here by a deliberate PR, never written by a
+ * run. Each file is parsed and cross-checked against its directory: the version
+ * in the path must be the version in the header, and the file name must be the
+ * model slug. The report refuses an archived run produced at the committed
+ * sample: that is active evidence, not history.
+ */
+export function listSupersededDecisionRuns(root: string): DecisionSupersededRun[] {
+  const base = decisionSupersededDir(root)
+  let directories: string[]
+  try {
+    directories = readdirSync(base, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory() && /^v\d+$/.test(entry.name))
+      .map((entry) => entry.name)
+      .sort((left, right) => Number(left.slice(1)) - Number(right.slice(1)))
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    if (code === 'ENOENT') return []
+    throw new BenchError(`cannot list ${base}: ${errorMessage(error)}`)
+  }
+  const archived: DecisionSupersededRun[] = []
+  for (const directory of directories) {
+    const version = Number(directory.slice(1))
+    const dir = path.join(base, directory)
+    const names = readdirSync(dir)
+      .filter((entry) => entry.endsWith('.json'))
+      .sort()
+    if (names.length === 0) continue
+    // The archive carries its own sample manifest, and it is evidence, not
+    // decoration: the manifest's bytes must be the runs' manifestHash, and its
+    // gold seal must be the gold file those runs pinned. An unpinned row (null)
+    // is left to the report to refuse; every pinned row must match the manifest.
+    const manifestPath = path.join(dir, 'samples', 'version.json')
+    let manifestText: string
+    try {
+      manifestText = readFileSync(manifestPath, 'utf8')
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      throw new BenchError(
+        code === 'ENOENT'
+          ? `${manifestPath} is missing; every archived generation must commit the sample ` +
+              'manifest that pins its runs (and its gold seal) beside the run files.'
+          : `cannot read ${manifestPath}: ${errorMessage(error)}`
+      )
+    }
+    const manifestSha = sha256(manifestText)
+    let goldSeal: unknown
+    try {
+      goldSeal = (JSON.parse(manifestText) as { hashes?: { gold?: unknown } }).hashes?.gold
+    } catch (error) {
+      throw new BenchError(`${manifestPath} is not JSON: ${errorMessage(error)}`)
+    }
+    if (typeof goldSeal !== 'string' || !/^sha256:[0-9a-f]{64}$/.test(goldSeal)) {
+      throw new BenchError(
+        `${manifestPath} has no hashes.gold sha256 seal; the archived generation must pin ` +
+          'the gold file its runs were measured against.'
+      )
+    }
+    const manifestGoldSha = goldSeal.slice('sha256:'.length)
+    for (const name of names) {
+      const filePath = path.join(dir, name)
+      const run = parseDecisionRunFile(readJson<unknown>(filePath), filePath)
+      if (run.samples.manifestHash !== manifestSha) {
+        throw new BenchError(
+          `${filePath} records samples manifest ${run.samples.manifestHash}, but ` +
+            `${manifestPath} is sha256:${manifestSha}; the archive manifest must pin the run ` +
+            'it sits beside.'
+        )
+      }
+      if (run.goldSha256 !== null && run.goldSha256 !== manifestGoldSha) {
+        throw new BenchError(
+          `${filePath} pins gold ${run.goldSha256}, but ${manifestPath} pins ` +
+            `${manifestGoldSha}; the archived gold file is not the one this run was measured ` +
+            'against.'
+        )
+      }
+      if (run.samples.version !== version) {
+        throw new BenchError(
+          `${filePath} declares samples v${run.samples.version}; the archive directory ${directory} ` +
+            'is the generation it must belong to. Move it to the matching directory deliberately.'
+        )
+      }
+      const expectedSlug = name.slice(0, -'.json'.length)
+      if (run.modelSlug !== expectedSlug) {
+        throw new BenchError(
+          `${filePath} declares modelSlug "${run.modelSlug}"; the file name must match`
+        )
+      }
+      archived.push({
+        run,
+        file: path.posix.join('superseded', directory, name),
+      })
+    }
+  }
+  return archived
 }
 
 export interface DecisionAppendableTarget {
