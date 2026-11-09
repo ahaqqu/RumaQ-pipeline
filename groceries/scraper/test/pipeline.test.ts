@@ -134,11 +134,11 @@ function scopedOptions(
 }
 
 /**
- * Scrub the model-chain env vars so a scenario always rides the shipped
- * 5-rung default regardless of the ambient shell (the config is read per
+ * Scrub the vision-model env vars so a scenario always rides the shipped
+ * single id regardless of the ambient shell (the config is read per
  * runPipeline call). Returns the restore function — call it in `finally`.
  */
-function scrubChainEnv(): () => void {
+function scrubModelEnv(): () => void {
   const names = ['OCR_MODEL', 'OCR_MODEL_CHAIN', 'OCR_VERIFIER_MODEL', 'OCR_VERIFIER_MODEL_CHAIN']
   const previous = names.map((name) => process.env[name])
   for (const name of names) delete process.env[name]
@@ -428,7 +428,7 @@ describe('runPipeline', () => {
     ).toEqual([])
   })
 
-  it('walks the whole model chain on daily quota, then isolates the store and still publishes (issue #347)', async () => {
+  it('a vision page that spends its ladder fails the store and the run — no fallback (fail closed)', async () => {
     const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
     const katalogHtml = await readFile(
       path.join(__dirname, 'fixtures/superindo/katalog-super-hemat.html'),
@@ -468,8 +468,9 @@ describe('runPipeline', () => {
       { name: 'Gula Pasir', brand: null, unit: '1 kg', price: 17000, promo: null, period: null },
     ]
     let ocrCalls = 0
-    // Every rung dies of daily quota — the whole chain walks (one call per
-    // rung; quota errors never retry), then the store isolates.
+    // Page A succeeds on the one model; page B's daily quota is fatal (a spent
+    // cap never retries), so the typed VisionModelError fails the page → the
+    // store → the run. No second model is ever tried.
     const ocrClient = fakeChatClient(() => {
       ocrCalls++
       if (ocrCalls > 1) {
@@ -480,7 +481,7 @@ describe('runPipeline', () => {
 
     const now = () => new Date('2026-10-24T23:00:05Z')
     const logs: string[] = []
-    const restoreEnv = scrubChainEnv()
+    const restoreEnv = scrubModelEnv()
     try {
       const failure = await Effect.runPromiseExit(
         runPipeline(
@@ -494,18 +495,18 @@ describe('runPipeline', () => {
         )
       )
 
-      // Whole-chain quota death is a PER-STORE failure now (design C1): exit 1
-      // with the enumerated ChainExhaustedError — not the old run-aborting
-      // exit 2, which is unreachable from OCR once the chain exists.
+      // A spent vision ladder is a PER-STORE failure (exit 1) with the typed
+      // error naming the id — not a silent degrade and not a quiet success.
       expect(failure._tag).toBe('Failure')
       const error = exitError(failure) as Error & { exitCode?: number }
       expect(error.message).toContain('superindo')
-      expect(error.message).toMatch(/all 5 chain rungs exhausted/)
-      expect(error.message).toMatch(/google\/gemini-3\.8-flash \(daily-quota 429\)/)
+      expect(error.message).toMatch(/VisionModelError|vision model google\/gemini-3\.8-flash/)
+      expect(error.message).toMatch(/no fallback, fail closed/)
       expect(error.exitCode).toBe(1)
-      // 1 success (image A) + 5 dead-rung detection calls for image B.
-      expect(ocrCalls).toBe(6)
-      expect(logs.filter((line) => line.includes('rung advanced'))).toHaveLength(4)
+      // Page A: one success. Page B: exactly ONE failed call — there is no
+      // chain to walk, so no detection calls are spent on other models.
+      expect(ocrCalls).toBe(2)
+      expect(logs.filter((line) => line.includes('rung advanced'))).toHaveLength(0)
 
       // The run CONTINUED past the dead store: the first image's progress
       // survived (its hash is in state.json, its items on disk)…
@@ -525,6 +526,7 @@ describe('runPipeline', () => {
         .map((line) => JSON.parse(line))
       expect(lines).toHaveLength(1)
       expect(lines[0]!.products[0]!.name).toBe('Gula Pasir')
+      expect(lines[0]!.ocrModel).toBe('google/gemini-3.8-flash')
 
       // …the run CONTINUED to publish: the dry-run payload went out after
       // the dead store — without its items (they ride its outbox file for
@@ -533,11 +535,10 @@ describe('runPipeline', () => {
         await readFile(path.join(stateDir, 'payload-2026-10-24T23-00-05-000Z.json'), 'utf8')
       )
       expect(payload.items).toEqual([])
-
-      // …and the store entry carries the audit trail: only rung 0 ever
-      // succeeded here; the failure path is where the other rungs died.
+      // …and the audit trail names the ONE model that was used.
       const statusFile = JSON.parse(await readFile(path.join(stateDir, 'status.json'), 'utf8'))
       expect(statusFile.stores['superindo'].modelsUsed).toEqual(['google/gemini-3.8-flash'])
+      expect(statusFile.ai.ocr.model).toBe('google/gemini-3.8-flash')
     } finally {
       restoreEnv()
     }
@@ -1428,7 +1429,7 @@ describe('runPipeline', () => {
     }
   })
 
-  it('keeps rung state across stores — the quota is key-scoped, not per-store (issue #347)', async () => {
+  it('carries the one modelsUsed id on the run report and leaves it absent where no OCR ran', async () => {
     const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
     const katalogHtml = await readFile(
       path.join(__dirname, 'fixtures/superindo/katalog-super-hemat.html'),
@@ -1438,160 +1439,7 @@ describe('runPipeline', () => {
       path.join(__dirname, 'fixtures/superindo/promo-koran.html'),
       'utf8'
     )
-    // Two brochure stores (config order: superindo first, hypermart second).
-    // Hypermart's hub serves its own JAWA-* carousel shape — the superindo
-    // fixture carries no hypermart-shaped images, so it needs its own HTML.
-    const hypermartHub =
-      '<html><body>' +
-      '<a href="https://www.hypermart.co.id/wp-content/uploads/2026/10/JAWA-1.jpg"></a>' +
-      '</body></html>'
-    const jpeg = fakeJpegBytes()
-    const fetchMock = async (url: string): Promise<Response> => {
-      if (url.includes('katalog-super-hemat')) return new Response(katalogHtml, { status: 200 })
-      if (url.includes('superindo.co.id') && url.includes('promo-koran')) {
-        return new Response(koranHtml, { status: 200 })
-      }
-      if (url.includes('hypermart.co.id/promo-koran')) {
-        return new Response(hypermartHub, { status: 200 })
-      }
-      // Every image URL (either store) serves the same fake JPEG.
-      return new Response(jpeg, { status: 200, headers: { 'content-type': 'image/jpeg' } })
-    }
-    // Rung 0 is quota-dead for the WHOLE run; every later rung works. The
-    // identical bytes collapse to one new image per store, so the call
-    // sequence is fully deterministic: superindo pays the detection call,
-    // advances, OCRs on rung 1; hypermart starts straight on rung 1.
-    const calls: { model: string }[] = []
-    const ocrClient = fakeChatClient((request) => {
-      calls.push({ model: request.model })
-      if (request.model === 'google/gemini-3.8-flash') {
-        throw new Error('429 Quota exceeded for quota metric GenerateRequests per day')
-      }
-      return JSON.stringify(ocrItems)
-    })
-    const logs: string[] = []
-    const restoreEnv = scrubChainEnv()
-    try {
-      const status = await Effect.runPromise(
-        runPipeline(
-          scopedOptions(stateDir, ['superindo', 'hypermart'], {
-            dryRun: true,
-            fetch: fetchMock,
-            ocrClient,
-            log: (message) => logs.push(message),
-          })
-        )
-      )
-
-      // Store 1 paid the detection call and advanced before its first item…
-      expect(calls[0]).toEqual({ model: 'google/gemini-3.8-flash' })
-      expect(calls[1]).toEqual({ model: 'google/gemini-3.7-flash' })
-      // …store 2's first (and only) OCR call already carries rung 1 — the
-      // per-run state must NOT reset between stores. Rung 0 is attempted
-      // exactly once in the entire run: store 2 never re-detects it.
-      expect(calls).toEqual([
-        { model: 'google/gemini-3.8-flash' },
-        { model: 'google/gemini-3.7-flash' },
-        { model: 'google/gemini-3.7-flash' },
-      ])
-
-      // Exactly ONE advance line for the whole run.
-      expect(logs.filter((line) => line.includes('[chain] ocr rung advanced'))).toHaveLength(1)
-
-      // Exit 0 and both stores publish; the audit trail shows each store on
-      // rung 1 (superindo's rung-0 call failed, so it is not "used").
-      expect(status.stage).toBe('done')
-      expect(status.stores['superindo']!.modelsUsed).toEqual(['google/gemini-3.7-flash'])
-      expect(status.stores['hypermart']!.modelsUsed).toEqual(['google/gemini-3.7-flash'])
-      const payload: IngestPayloadV2 = JSON.parse(
-        await readFile(path.join(stateDir, 'payload-2026-10-24T23-00-05-000Z.json'), 'utf8')
-      )
-      expect(payload.items.map((item) => item.storeSlug)).toContain('superindo')
-      expect(payload.items.map((item) => item.storeSlug)).toContain('hypermart')
-    } finally {
-      restoreEnv()
-    }
-  })
-
-  it('a rung-0-only daily 429 advances and the run stays green with the audit trail (issue #347)', async () => {
-    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
-    const katalogHtml = await readFile(
-      path.join(__dirname, 'fixtures/superindo/katalog-super-hemat.html'),
-      'utf8'
-    )
-    const koranHtml = await readFile(
-      path.join(__dirname, 'fixtures/superindo/promo-koran.html'),
-      'utf8'
-    )
-    // Two distinct brochure pages so the run has two NEW images.
-    const jpegA = fakeJpegBytes()
-    const jpegB = (() => {
-      const bytes = fakeJpegBytes()
-      bytes.fill(0xdd, 29)
-      return bytes
-    })()
-    const seenUrls = new Map<string, Uint8Array<ArrayBuffer>>()
-    const fetchMock = async (url: string): Promise<Response> => {
-      if (url.includes('katalog-super-hemat')) return new Response(katalogHtml, { status: 200 })
-      if (url.includes('promo-koran')) return new Response(koranHtml, { status: 200 })
-      if (!seenUrls.has(url)) seenUrls.set(url, seenUrls.size === 0 ? jpegA : jpegB)
-      return new Response(seenUrls.get(url)!, {
-        status: 200,
-        headers: { 'content-type': 'image/jpeg' },
-      })
-    }
-    let ocrCalls = 0
-    const ocrClient = fakeChatClient((request) => {
-      ocrCalls++
-      // Image A (call 1, rung 0) succeeds; every later rung-0 call dies
-      // of daily quota — rung 1+ are healthy all run long.
-      if (ocrCalls > 1 && request.model === 'google/gemini-3.8-flash') {
-        throw new Error('429 Quota exceeded for quota metric GenerateRequests per day')
-      }
-      return JSON.stringify(ocrItems)
-    })
-    const restoreEnv = scrubChainEnv()
-    try {
-      const status = await Effect.runPromise(
-        runPipeline(
-          scopedOptions(stateDir, ['superindo'], {
-            dryRun: true,
-            fetch: fetchMock,
-            ocrClient,
-          })
-        )
-      )
-      // The headline #347 behavior: a daily-quota 429 no longer aborts —
-      // the run exits 0 and the payload publishes.
-      expect(status.stage).toBe('done')
-      const payload: IngestPayloadV2 = JSON.parse(
-        await readFile(path.join(stateDir, 'payload-2026-10-24T23-00-05-000Z.json'), 'utf8')
-      )
-      expect(payload.items.length).toBeGreaterThan(0)
-      // The store actually rode BOTH rungs (image A on 3.8, image B on 3.7)
-      // — the ordered audit trail, not per-page noise.
-      expect(status.stores['superindo']!.modelsUsed).toEqual([
-        'google/gemini-3.8-flash',
-        'google/gemini-3.7-flash',
-      ])
-      expect(ocrCalls).toBe(3)
-    } finally {
-      restoreEnv()
-    }
-  })
-
-  it('carries modelsUsed on the run report and leaves it absent where no OCR ran (issue #347)', async () => {
-    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
-    const katalogHtml = await readFile(
-      path.join(__dirname, 'fixtures/superindo/katalog-super-hemat.html'),
-      'utf8'
-    )
-    const koranHtml = await readFile(
-      path.join(__dirname, 'fixtures/superindo/promo-koran.html'),
-      'utf8'
-    )
-    // Two distinct brochure pages: image A rides rung 0, image B advances
-    // to rung 1 (rung 0 dies of daily quota after the first success).
+    // Two distinct brochure pages: both ride the ONE configured model.
     const jpegA = fakeJpegBytes()
     const jpegB = (() => {
       const bytes = fakeJpegBytes()
@@ -1612,16 +1460,13 @@ describe('runPipeline', () => {
         headers: { 'content-type': 'image/jpeg' },
       })
     }
-    let ocrCalls = 0
+    const ocrModels: string[] = []
     const ocrClient = fakeChatClient((request) => {
-      ocrCalls++
-      if (ocrCalls > 1 && request.model === 'google/gemini-3.8-flash') {
-        throw new Error('429 Quota exceeded for quota metric GenerateRequests per day')
-      }
+      ocrModels.push(request.model)
       return JSON.stringify(ocrItems)
     })
     const { reported, publishFetch } = makeReportCapture()
-    const restoreEnv = scrubChainEnv()
+    const restoreEnv = scrubModelEnv()
     try {
       await Effect.runPromise(
         runPipeline(
@@ -1635,180 +1480,14 @@ describe('runPipeline', () => {
           })
         )
       )
-      expect(ocrCalls).toBe(3)
+      // Every page rode the same one id — there is no second model to name.
+      expect(ocrModels).toEqual(['google/gemini-3.8-flash', 'google/gemini-3.8-flash'])
       // The strict report schema accepted the additive per-store field…
       expect(reported).toHaveLength(1)
       expect(reported[0]!.status).toBe('success')
-      expect(reported[0]!.perStore['superindo']!.modelsUsed).toEqual([
-        'google/gemini-3.8-flash',
-        'google/gemini-3.7-flash',
-      ])
+      expect(reported[0]!.perStore['superindo']!.modelsUsed).toEqual(['google/gemini-3.8-flash'])
       // …and a catalog store (no OCR) carries no modelsUsed at all.
       expect(reported[0]!.perStore['astro']!.modelsUsed).toBeUndefined()
-    } finally {
-      restoreEnv()
-    }
-  })
-
-  it('appends one OCR-degradation warning to the report for multi-rung stores only (issue #357)', async () => {
-    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
-    const katalogHtml = await readFile(
-      path.join(__dirname, 'fixtures/superindo/katalog-super-hemat.html'),
-      'utf8'
-    )
-    const koranHtml = await readFile(
-      path.join(__dirname, 'fixtures/superindo/promo-koran.html'),
-      'utf8'
-    )
-    const lotteHtml = (
-      await readFile(path.join(__dirname, 'fixtures/lotte/all-promo-mart.html'), 'utf8')
-    ).replaceAll('./All Promo Mart_files/', 'https://www.lottemart.co.id/assets/')
-    // Distinct bytes per image URL — identical bytes would collapse into one
-    // image at the novelty gate (shared md5), leaving nothing to advance on.
-    const seenUrls = new Map<string, Uint8Array<ArrayBuffer>>()
-    const fetchMock = async (url: string): Promise<Response> => {
-      if (url.includes('katalog-super-hemat')) return new Response(katalogHtml, { status: 200 })
-      if (url.includes('promo-koran')) return new Response(koranHtml, { status: 200 })
-      // Astro (in scope) serves empty category pages — a no-OCR store.
-      if (url.includes('astronauts.id')) {
-        return new Response('<html><body></body></html>', { status: 200 })
-      }
-      // Lotte's listing rides the browser tier; every image URL serves its
-      // own distinct fake JPEG.
-      if (!seenUrls.has(url)) {
-        const bytes = fakeJpegBytes()
-        bytes.fill(0x10 + seenUrls.size, 29)
-        seenUrls.set(url, bytes)
-      }
-      return new Response(seenUrls.get(url)!, {
-        status: 200,
-        headers: { 'content-type': 'image/jpeg' },
-      })
-    }
-    let ocrCalls = 0
-    const ocrClient = fakeChatClient((request) => {
-      ocrCalls++
-      // Image A (call 1, rung 0) succeeds; every later rung-0 call dies
-      // of daily quota — rung 1+ are healthy all run long.
-      if (ocrCalls > 1 && request.model === 'google/gemini-3.8-flash') {
-        throw new Error('429 Quota exceeded for quota metric GenerateRequests per day')
-      }
-      return JSON.stringify(ocrItems)
-    })
-    const lotteBrowser = fakeBrowserLauncher(lotteHtml)
-    const { reported, publishFetch } = makeReportCapture()
-    const restoreEnv = scrubChainEnv()
-    try {
-      await Effect.runPromise(
-        runPipeline(
-          scopedOptions(stateDir, ['superindo', 'lotte-mart', 'astro'], {
-            dryRun: false,
-            launcher: lotteBrowser.launcher,
-            fetch: fetchMock,
-            ocrClient,
-            publishFetch,
-            ingestUrl: 'https://api.example.com/api/internal/ingest/prices',
-            ingestSecret: 's3cret',
-          })
-        )
-      )
-      // Superindo rode BOTH rungs (image A on 3.8, image B on 3.7) — exactly
-      // ONE warning naming the dead rung, its reason, and the final rung.
-      const superindo = reported[0]!.perStore['superindo']!
-      expect(superindo.modelsUsed).toEqual(['google/gemini-3.8-flash', 'google/gemini-3.7-flash'])
-      expect(superindo.warnings).toEqual([
-        'OCR chain degraded this run: google/gemini-3.8-flash (daily-quota 429); this store ended on google/gemini-3.7-flash',
-      ])
-      // Lotte started after the advance, so its own OCR rode a single rung —
-      // no false attribution: one rung is not a degraded ride (issue #357).
-      const lotte = reported[0]!.perStore['lotte-mart']!
-      expect(lotte.modelsUsed).toEqual(['google/gemini-3.7-flash'])
-      expect(lotte.warnings).toBeUndefined()
-      // The catalog store never OCR'd — no modelsUsed, no warning.
-      expect(reported[0]!.perStore['astro']!.modelsUsed).toBeUndefined()
-      expect(reported[0]!.perStore['astro']!.warnings).toBeUndefined()
-    } finally {
-      restoreEnv()
-    }
-  })
-
-  it('keeps the degradation warning inside the 500-char contract cap, counting elided deaths (issue #357)', async () => {
-    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
-    const katalogHtml = await readFile(
-      path.join(__dirname, 'fixtures/superindo/katalog-super-hemat.html'),
-      'utf8'
-    )
-    const koranHtml = await readFile(
-      path.join(__dirname, 'fixtures/superindo/promo-koran.html'),
-      'utf8'
-    )
-    // A 12-rung chain of long ids: image A rides rung 0; image B burns
-    // rungs 0-10 (each 503-saturated past its ladder) before rung 11 lands —
-    // eleven deaths, far past what one 500-char warning can enumerate.
-    const longChain = Array.from(
-      { length: 12 },
-      (_, i) => `gemini-3.8-flash-saturation-ride-${String(i).padStart(2, '0')}`
-    )
-    let ocrCalls = 0
-    const ocrClient = fakeChatClient((request) => {
-      ocrCalls++
-      // Image A (the first call) lands on rung 0; every LATER rung-0
-      // attempt 503-saturates, as do rungs 1-10; the tail rung lands.
-      if (request.model === longChain[0] && ocrCalls === 1) {
-        return JSON.stringify(ocrItems)
-      }
-      if (request.model === longChain[11]) {
-        return JSON.stringify(ocrItems)
-      }
-      throw new Error(
-        '{"error":{"code":503,"message":"The model is overloaded. Please try again later.","status":"UNAVAILABLE"}}'
-      )
-    })
-    const { reported, publishFetch } = makeReportCapture()
-    const restoreEnv = scrubChainEnv()
-    // Distinct bytes per image URL (the novelty gate) — two new images, so
-    // image B exists to burn the dead rungs on.
-    const seenUrls = new Map<string, Uint8Array<ArrayBuffer>>()
-    const fetchMock = async (url: string): Promise<Response> => {
-      if (url.includes('katalog-super-hemat')) return new Response(katalogHtml, { status: 200 })
-      if (url.includes('promo-koran')) return new Response(koranHtml, { status: 200 })
-      if (!seenUrls.has(url)) {
-        const bytes = fakeJpegBytes()
-        bytes.fill(0x20 + seenUrls.size, 29)
-        seenUrls.set(url, bytes)
-      }
-      return new Response(seenUrls.get(url)!, {
-        status: 200,
-        headers: { 'content-type': 'image/jpeg' },
-      })
-    }
-    try {
-      process.env.OCR_MODEL_CHAIN = longChain.join(',')
-      await Effect.runPromise(
-        runPipeline(
-          scopedOptions(stateDir, ['superindo'], {
-            dryRun: false,
-            fetch: fetchMock,
-            ocrClient,
-            publishFetch,
-            ingestUrl: 'https://api.example.com/api/internal/ingest/prices',
-            ingestSecret: 's3cret',
-          })
-        )
-      )
-      const warning = reported[0]!.perStore['superindo']!.warnings![0]!
-      // The report capture already parses the strict schema — this assertion
-      // states the cap the parse would otherwise only imply.
-      expect(warning.length).toBeLessThanOrEqual(500)
-      // The headline (the pin's death) is kept; the elided tail is counted…
-      expect(warning).toMatch(
-        /^OCR chain degraded this run: gemini-3\.8-flash-saturation-ride-00 \(503 saturation after ladder\)/
-      )
-      expect(warning).toMatch(/ … \(\+\d+ more deaths\)/)
-      // …and the store's final rung is named, never elided.
-      expect(warning.endsWith('; this store ended on gemini-3.8-flash-saturation-ride-11')).toBe(
-        true
-      )
     } finally {
       restoreEnv()
     }
@@ -2606,10 +2285,10 @@ describe('brochure uploads (issue #293)', () => {
 // PR #369) — the gate-off proof and the gate-on flows are not
 // brochure-upload concerns.
 describe('shadow-OCR audit (issue #367)', () => {
-  // Two distinct fresh pages riding the
-  // shipped default chain — the primary rung is gemini-3.8-flash and the
-  // shadow model defaults to the chain's SECOND rung (gemini-3.7-flash), so
-  // the client stub tells the calls apart by args.model.
+  // Two distinct fresh pages riding the shipped default model
+  // (google/gemini-3.8-flash). The vision fallback chain is retired, so a
+  // cross-model audit names its shadow with RUMAQ_OCR_AUDIT_MODEL — the
+  // client stub then tells the primary and shadow calls apart by args.model.
   function scrubAuditEnv(): () => void {
     const names = ['RUMAQ_OCR_AUDIT', 'RUMAQ_OCR_AUDIT_MODEL']
     const previous = names.map((name) => process.env[name])
@@ -2707,7 +2386,7 @@ describe('shadow-OCR audit (issue #367)', () => {
     const ocrClient = fakeChatClient((request) => {
       ocrCalls++
       if (request.model === 'google/gemini-3.7-flash') {
-        // The shadow rung: same name (matches), misread price, identical
+        // The shadow model: same name (matches), misread price, identical
         // original — one disagreement per sampled page.
         return {
           text: JSON.stringify([{ ...primaryOcrItems[0], price: 17500 }]),
@@ -2718,6 +2397,7 @@ describe('shadow-OCR audit (issue #367)', () => {
     const { reported, posted, publishFetch } = makeReportCapture()
     const restoreAudit = scrubAuditEnv()
     process.env.RUMAQ_OCR_AUDIT = 'all'
+    process.env.RUMAQ_OCR_AUDIT_MODEL = 'google/gemini-3.7-flash'
     try {
       const status = await Effect.runPromise(
         runPipeline(
@@ -2732,7 +2412,7 @@ describe('shadow-OCR audit (issue #367)', () => {
         )
       )
       // Two primary + two shadow calls — the shadow rides the SAME injected
-      // client but a DIFFERENT (second-rung) model, never the chain.
+      // client but the DIFFERENT model named by RUMAQ_OCR_AUDIT_MODEL.
       expect(ocrCalls).toBe(4)
       const audit = status.stores['superindo']!.audit!
       expect(audit.sampledPages).toBe(2)
@@ -2773,6 +2453,7 @@ describe('shadow-OCR audit (issue #367)', () => {
     const { reported, publishFetch } = makeReportCapture()
     const restoreAudit = scrubAuditEnv()
     process.env.RUMAQ_OCR_AUDIT = 'all'
+    process.env.RUMAQ_OCR_AUDIT_MODEL = 'google/gemini-3.7-flash'
     try {
       const status = await Effect.runPromise(
         runPipeline(
@@ -2788,8 +2469,8 @@ describe('shadow-OCR audit (issue #367)', () => {
       )
       // Two primary + two shadow samples, each retried ONCE on the 503
       // (issue #373 review item 3: a transient failure must not silently lose
-      // the sample) = 6 calls. No rung advances — the primary chain never saw
-      // the 503 — and the store's outcome is untouched.
+      // the sample) = 6 calls. The primary model never saw the 503, and the
+      // store's outcome is untouched.
       expect(ocrCalls).toBe(6)
       expect(status.stage).toBe('done')
       expect(reported[0]!.status).toBe('success')
@@ -2903,6 +2584,9 @@ describe('status ai + monitoring block (issue #373 review items 1, 3 and 4)', ()
     const { posted, publishFetch } = makeReportCapture()
     const restoreEnv = scrubMonitoringEnv()
     process.env.RUMAQ_OCR_AUDIT = 'all'
+    // A cross-model audit names its shadow explicitly now that the fallback
+    // chain (whose second rung used to be the default) is retired.
+    process.env.RUMAQ_OCR_AUDIT_MODEL = 'google/gemini-3.7-flash'
     try {
       const status = await Effect.runPromise(
         runPipeline(
@@ -2927,7 +2611,7 @@ describe('status ai + monitoring block (issue #373 review items 1, 3 and 4)', ()
         responseSchema: false,
         retries: 2,
       })
-      expect(status.ai.ocr.chain[0]).toBe('google/gemini-3.8-flash')
+      expect(status.ai.ocr.model).toBe('google/gemini-3.8-flash')
       expect(status.ai.verifier.temperature).toBe(0)
       expect(status.ai.verifier.seed).toBe(42)
 

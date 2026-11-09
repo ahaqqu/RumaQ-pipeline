@@ -294,17 +294,17 @@ same hash check applies).
 ### Vision — 5 models × 10 pages = 50 calls
 
 These are the five models in the first committed comparison set: the production
-head (the report's baseline) plus four cheap flash/nano models from other
-providers. Adding a `DEFAULT_VISION_MODEL_CHAIN` rung later costs one run and
-one re-report, exactly like any other model.
+model (the report's baseline) plus four cheap flash/nano models from other
+providers. Adding a candidate later costs one run and one re-report, exactly
+like any other model.
 
-| Role            | OpenRouter id              |
-| --------------- | -------------------------- |
-| Production head | `google/gemini-3.8-flash`  |
-| OpenAI small    | `openai/gpt-5-nano`        |
-| ByteDance small | `bytedance/seed-1.6-flash` |
-| Qwen flash      | `qwen/qwen3.7-flash`       |
-| Z.ai flash      | `z-ai/glm-5.3-flash`       |
+| Role             | OpenRouter id              |
+| ---------------- | -------------------------- |
+| Production model | `google/gemini-3.8-flash`  |
+| OpenAI small     | `openai/gpt-5-nano`        |
+| ByteDance small  | `bytedance/seed-1.6-flash` |
+| Qwen flash       | `qwen/qwen3.7-flash`       |
+| Z.ai flash       | `z-ai/glm-5.3-flash`       |
 
 ```bash
 for model in \

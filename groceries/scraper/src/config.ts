@@ -7,7 +7,6 @@ import { positiveIntEnv, resolveDeadlines, type RunDeadlines } from './deadlines
 import { allGates, type GateFlags } from './match/gates.js'
 import { embeddingCacheModel } from './match/embedding.js'
 import { DEFAULT_EMBEDDING_CACHE_MAX_MB } from './match/embedding-cache.js'
-import { parseModelChain } from './util/model-chain.js'
 
 export type FetchStrategy = 'plain' | 'browser'
 /**
@@ -40,8 +39,11 @@ export interface StoreConfig {
 
 export interface ScraperConfig {
   ocr: {
-    modelChain: string[]
-    verifierModelChain: string[]
+    /** The ONE model the OCR stage sends (OpenRouter wire id). */
+    model: string
+    /** The ONE model the match verifier sends (same id by default). */
+    verifierModel: string
+    /** Extra attempts after the first on the same id (retry ladder). */
     maxRetries: number
   }
   consolidation: {
@@ -127,24 +129,38 @@ export interface ScraperConfig {
 const env = (name: string, fallback: string): string => process.env[name] ?? fallback
 
 /**
- * The vision failover chain (issue #347), in order, as OpenRouter model ids.
- * The head is the quality pin — google/gemini-3.8-flash, the successor
- * Google's own deprecation error named (issue #306). The rungs behind it are
- * capacity: 3.7/3.5 exist per the owner's AI Studio cohort 2026-10-31 though
- * absent from Google's public docs page — a dead rung costs one call and is
- * skipped on 404 — and the lite tail carries the cheapest capacity.
- *
- * Every rung rides OpenRouter (owner decision 2026-11-08: one AI access
- * point, one billing/topup); the Google model ids are the same models, only
- * provider-prefixed, so quality does not change with the transport.
+ * A model-id env override: trimmed, and a blank/whitespace-only value counts
+ * as unset (the `storeProxyUrl` rule) so a systemd `EnvironmentFile` line
+ * like `OCR_MODEL=` cannot pin an empty id and kill every vision call.
  */
-export const DEFAULT_VISION_MODEL_CHAIN = [
-  'google/gemini-3.8-flash',
-  'google/gemini-3.7-flash',
-  'google/gemini-3.6-flash',
-  'google/gemini-3.5-flash',
-  'google/gemini-3.5-flash-lite',
-] as const
+const modelEnv = (name: string, fallback: string): string => {
+  const value = process.env[name]?.trim()
+  return value || fallback
+}
+
+/**
+ * The vision model — ONE id per surface, no fallback chain.
+ *
+ * The retired chain (issue #347: 3.8 → 3.7 → 3.6 → 3.5 → 3.5-lite) was written
+ * for OpenRouter's free tier, where a 429 on the primary meant "try another
+ * model or lose the night". Every call is paid now, and the owner's standing
+ * rule is fail closed rather than produce less accurate data ("wrong data is
+ * hard to fix, reingest is easier"). A silent degrade to a lite rung is the
+ * measured failure mode: 3.5-flash-lite covered 76.4% (107/140) of the
+ * baseline rows on the committed sample against 98.6% (138/140) for the 3.6
+ * rung and 100% for the 3.8 baseline (`benchmarks/report.md` §Agreement), and
+ * 3.1-flash-lite truncated names outright. So a retryable provider error
+ * (429/5xx/timeout) is retried on THIS id with backoff; when the ladder is
+ * spent the page, the store and the run fail visibly, and the next nightly
+ * re-ingests. Changing the model is a deliberate act: `OCR_MODEL` (and
+ * `OCR_VERIFIER_MODEL`) pin one id, validated against the OpenRouter chat
+ * catalog by the post-deploy self-check.
+ *
+ * `google/gemini-3.8-flash` is the successor Google's own deprecation error
+ * named (issue #306), reached through OpenRouter (owner decision 2026-11-08:
+ * one AI access point, one billing/topup).
+ */
+export const DEFAULT_VISION_MODEL = 'google/gemini-3.8-flash'
 
 /**
  * The embedding model's OpenRouter wire id. `qwen/qwen3-embedding-8b` was
@@ -208,21 +224,14 @@ export function loadConfig(): ScraperConfig {
   const embeddingModel = env('EMBEDDING_MODEL', DEFAULT_EMBEDDING_MODEL)
   return {
     ocr: {
-      // Chain precedence (parseModelChain): OCR_MODEL_CHAIN /
-      // OCR_VERIFIER_MODEL_CHAIN are the wholesale ordered override; an
-      // explicit scalar OCR_MODEL / OCR_VERIFIER_MODEL pins the chain to one
-      // rung — failover off, exactly the pre-#347 override behavior. The
-      // values are OpenRouter model ids (`provider/model`).
-      modelChain: parseModelChain(
-        process.env.OCR_MODEL_CHAIN,
-        process.env.OCR_MODEL,
-        DEFAULT_VISION_MODEL_CHAIN
-      ),
-      verifierModelChain: parseModelChain(
-        process.env.OCR_VERIFIER_MODEL_CHAIN,
-        process.env.OCR_VERIFIER_MODEL,
-        DEFAULT_VISION_MODEL_CHAIN
-      ),
+      // ONE id per vision surface (see DEFAULT_VISION_MODEL). `OCR_MODEL` /
+      // `OCR_VERIFIER_MODEL` are the deliberate override — trimmed, and a
+      // blank value means the shipped default (the storeProxyUrl rule). The
+      // retired `OCR_MODEL_CHAIN` / `OCR_VERIFIER_MODEL_CHAIN` are NOT read:
+      // a stale chain value in the box env changes nothing, which is exactly
+      // the point — a chain can no longer be re-introduced by accident.
+      model: modelEnv('OCR_MODEL', DEFAULT_VISION_MODEL),
+      verifierModel: modelEnv('OCR_VERIFIER_MODEL', DEFAULT_VISION_MODEL),
       maxRetries: 2,
     },
     consolidation: {

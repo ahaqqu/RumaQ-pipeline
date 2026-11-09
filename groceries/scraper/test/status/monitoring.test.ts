@@ -57,8 +57,8 @@ const CREDENTIALS = { ok: true, checkedAt: '2026-11-09T00:00:00.000Z' }
 
 const AI = buildAiConfig({
   credentials: CREDENTIALS,
-  ocrChain: ['google/gemini-3.8-flash', 'google/gemini-3.7-flash'],
-  verifierChain: ['google/gemini-3.8-flash'],
+  ocrModel: 'google/gemini-3.8-flash',
+  verifierModel: 'google/gemini-3.8-flash',
   ocrRetries: 2,
   verifierRetries: 3,
 })
@@ -142,12 +142,14 @@ describe('buildAiConfig (issue #373 review item 1)', () => {
     expect(AI.ocr.seed).toBe(DETERMINISTIC_SEED)
   })
 
-  it('records the prompt id/hash and the configured chain', () => {
+  it('records the prompt id/hash and the one configured model per stage', () => {
     expect(AI.ocr.promptId).toBe(OCR_PROMPT_ID)
     expect(AI.ocr.promptHash).toBe(OCR_PROMPT_HASH)
     expect(AI.ocr.model).toBe('google/gemini-3.8-flash')
-    expect(AI.ocr.chain).toEqual(['google/gemini-3.8-flash', 'google/gemini-3.7-flash'])
-    expect(AI.verifier.chain).toEqual(['google/gemini-3.8-flash'])
+    expect(AI.verifier.model).toBe('google/gemini-3.8-flash')
+    // A chain cannot be recorded because it cannot exist: the stage config
+    // is one model id (the fallback chain is retired, fail closed).
+    expect(Object.keys(AI.ocr)).not.toContain('chain')
   })
 
   it('records that no response schema is used, and each stage’s retries', () => {
@@ -163,8 +165,8 @@ describe('buildAiConfig (issue #373 review item 1)', () => {
     try {
       const config = buildAiConfig({
         credentials: CREDENTIALS,
-        ocrChain: ['gemini-3.8-flash'],
-        verifierChain: ['gemini-3.8-flash'],
+        ocrModel: 'gemini-3.8-flash',
+        verifierModel: 'gemini-3.8-flash',
         ocrRetries: 0,
         verifierRetries: 0,
       })
@@ -186,8 +188,8 @@ describe('buildAiConfig (issue #373 review item 1)', () => {
     try {
       const config = buildAiConfig({
         credentials: CREDENTIALS,
-        ocrChain: ['gemini-3.8-flash'],
-        verifierChain: ['gemini-3.8-flash'],
+        ocrModel: 'gemini-3.8-flash',
+        verifierModel: 'gemini-3.8-flash',
         ocrRetries: 0,
         verifierRetries: 0,
       })
@@ -204,8 +206,8 @@ describe('buildAiConfig (issue #373 review item 1)', () => {
     try {
       const config = buildAiConfig({
         credentials: CREDENTIALS,
-        ocrChain: ['gemini-3.8-flash'],
-        verifierChain: ['gemini-3.8-flash'],
+        ocrModel: 'gemini-3.8-flash',
+        verifierModel: 'gemini-3.8-flash',
         ocrRetries: 0,
         verifierRetries: 0,
       })
@@ -446,8 +448,8 @@ describe('AI usage accounting (owner decision 2026-11-08)', () => {
   it('exposes the accumulator on the ai config block, so status.json carries it', () => {
     const config = buildAiConfig({
       credentials: CREDENTIALS,
-      ocrChain: ['google/gemini-3.8-flash'],
-      verifierChain: ['google/gemini-3.8-flash'],
+      ocrModel: 'google/gemini-3.8-flash',
+      verifierModel: 'google/gemini-3.8-flash',
       ocrRetries: 2,
       verifierRetries: 3,
     })

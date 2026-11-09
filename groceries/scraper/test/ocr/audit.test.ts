@@ -90,17 +90,15 @@ describe('shouldSamplePage (issue #367)', () => {
 
 describe('resolveShadowModel (issue #367)', () => {
   it('prefers the RUMAQ_OCR_AUDIT_MODEL override', () => {
-    expect(resolveShadowModel(['a', 'b'], ' gemini-x ')).toBe('gemini-x')
+    expect(resolveShadowModel('gemini-3.8-flash', ' gemini-x ')).toBe('gemini-x')
   })
 
-  it('defaults to the OCR chain second rung', () => {
-    expect(resolveShadowModel(['gemini-3.8-flash', 'gemini-3.7-flash'], undefined)).toBe(
-      'gemini-3.7-flash'
-    )
+  it('defaults to the OCR model itself — the chain has no second rung to borrow', () => {
+    expect(resolveShadowModel('gemini-3.8-flash', undefined)).toBe('gemini-3.8-flash')
   })
 
-  it('falls back to the only rung of a pinned one-rung chain', () => {
-    expect(resolveShadowModel(['gemini-3.8-flash'], undefined)).toBe('gemini-3.8-flash')
+  it('treats a blank/whitespace override as unset', () => {
+    expect(resolveShadowModel('gemini-3.8-flash', '   ')).toBe('gemini-3.8-flash')
   })
 })
 

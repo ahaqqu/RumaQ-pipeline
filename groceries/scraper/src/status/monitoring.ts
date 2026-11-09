@@ -94,9 +94,8 @@ export function storeQuality(products: readonly ValidatedProduct[]): StoreQualit
 
 /** One AI stage's effective generation config, as sent AND as recorded. */
 export interface AiStageConfig {
-  /** The configured chain head — per-store `modelsUsed` records what ran. */
+  /** The one configured model id (per-store `modelsUsed` records what ran). */
   model: string
-  chain: string[]
   temperature: number
   seed: number
   /** Whether a structured-output schema was sent (false today). */
@@ -228,8 +227,8 @@ export interface AiConfig {
  * client actually sends.
  */
 export function buildAiConfig(input: {
-  ocrChain: readonly string[]
-  verifierChain: readonly string[]
+  ocrModel: string
+  verifierModel: string
   ocrRetries: number
   verifierRetries: number
   /** Issue #58: the run's transport preflight, read before any fetch. */
@@ -240,16 +239,14 @@ export function buildAiConfig(input: {
     ocr: {
       promptId: OCR_PROMPT_ID,
       promptHash: OCR_PROMPT_HASH,
-      model: input.ocrChain[0]!,
-      chain: [...input.ocrChain],
+      model: input.ocrModel,
       temperature: generation.temperature,
       seed: generation.seed,
       responseSchema: RESPONSE_SCHEMA_USED,
       retries: input.ocrRetries,
     },
     verifier: {
-      model: input.verifierChain[0]!,
-      chain: [...input.verifierChain],
+      model: input.verifierModel,
       temperature: generation.temperature,
       seed: generation.seed,
       responseSchema: RESPONSE_SCHEMA_USED,

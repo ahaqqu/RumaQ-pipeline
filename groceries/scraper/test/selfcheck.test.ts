@@ -13,7 +13,7 @@ import {
   runSelfCheck,
   type CatalogListing,
 } from '../src/selfcheck.js'
-import { DEFAULT_EMBEDDING_MODEL, DEFAULT_VISION_MODEL_CHAIN } from '../src/config.js'
+import { DEFAULT_EMBEDDING_MODEL, DEFAULT_VISION_MODEL } from '../src/config.js'
 import type { BrowserLauncher } from '../src/fetch/browser.js'
 import type { FetchLike } from '../src/fetch/strategy.js'
 
@@ -45,11 +45,11 @@ function env(over: Record<string, string> = {}): NodeJS.ProcessEnv {
 const authOk: FetchLike = async () =>
   new Response(JSON.stringify({ data: { label: 'test-key', limit: null } }), { status: 200 })
 
-// Injectable catalog probes (issue #347) — tests never touch the network.
-const CHAIN_IDS = [...DEFAULT_VISION_MODEL_CHAIN]
+// Injectable catalog probes — tests never touch the network.
+const VISION_IDS = [DEFAULT_VISION_MODEL]
 // The two listings are DISJOINT where it matters: the live default chat
 // listing does not carry `google/gemini-embedding-001` (it is embedding-only),
-// and the embeddings listing carries nothing the vision chain runs on. A
+// and the embeddings listing carries nothing the vision stage runs on. A
 // single "does this id exist anywhere" fixture is what let the false negative
 // ship, so every fixture below models both listings explicitly.
 function catalog(chat: string[], embeddings: string[]) {
@@ -58,19 +58,18 @@ function catalog(chat: string[], embeddings: string[]) {
   )
 }
 
-const listChatOnly = catalog(CHAIN_IDS, [DEFAULT_EMBEDDING_MODEL])
-const listPartial = catalog(CHAIN_IDS.slice(0, 2), [DEFAULT_EMBEDDING_MODEL])
+const listChatOnly = catalog(VISION_IDS, [DEFAULT_EMBEDDING_MODEL])
 const listNone = catalog(['google/gemini-2.0-flash', 'google/gemini-2.5-flash'], [])
 const listBoom = vi.fn(async () => {
   throw new Error('OpenRouter models HTTP 400')
 })
 
-function chainResult(results: { name: string; ok: boolean; detail: string }[]) {
-  return results.find((result) => result.name === 'openrouter-chain')!
+function modelResult(results: { name: string; ok: boolean; detail: string }[]) {
+  return results.find((result) => result.name === 'openrouter-model')!
 }
 
 describe('runSelfCheck', () => {
-  it('passes with env, writable state dir, a launching browser, and a visible chain', async () => {
+  it('passes with env, writable state dir, a launching browser, and a visible model', async () => {
     const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-selfcheck-'))
     try {
       const results = await Effect.runPromise(
@@ -89,10 +88,11 @@ describe('runSelfCheck', () => {
         'openrouter-auth',
         'state-dir',
         'browser',
-        'openrouter-chain',
+        'openrouter-model',
       ])
-      expect(chainResult(results)!.detail).toContain(
-        'all 5 chain ids in the OpenRouter chat catalog'
+      expect(modelResult(results)!.detail).toBe(
+        `vision ${DEFAULT_VISION_MODEL} in the chat catalog; ` +
+          `embedding ${DEFAULT_EMBEDDING_MODEL} in the embeddings catalog`
       )
     } finally {
       await rm(stateDir, { recursive: true, force: true })
@@ -115,7 +115,7 @@ describe('runSelfCheck', () => {
       const envCheck = results.find((result) => result.name === 'env')!
       expect(envCheck.ok).toBe(false)
       expect(envCheck.detail).toContain('OPEN_ROUTER_KEY')
-      // Without a key there is nothing to probe — the chain check is skipped
+      // Without a key there is nothing to probe — the model check is skipped
       // entirely (the env check already carries the failure).
       expect(results.map((result) => result.name)).toEqual(['env', 'state-dir', 'browser'])
       expect(listChatOnly).not.toHaveBeenCalled()
@@ -268,7 +268,7 @@ describe('runSelfCheck — openrouter-auth probe (issue #58)', () => {
         'selfcheck: FAIL openrouter-auth — OPEN_ROUTER_KEY is missing or rejected'
       )
       // The catalog checks still run: auth proves the credential, not the ids.
-      expect(results.map((result) => result.name)).toContain('openrouter-chain')
+      expect(results.map((result) => result.name)).toContain('openrouter-model')
     }
   })
 
@@ -319,11 +319,11 @@ describe('runSelfCheck — openrouter-auth probe (issue #58)', () => {
           log: (message) => logs.push(message),
         })
       )
-      const chain = results.find((result) => result.name === 'openrouter-chain')!
-      expect(chain.ok).toBe(false)
-      expect(chain.detail).toContain('OpenRouter models probe failed')
-      expect(chain.detail).toContain('[redacted]')
-      expect(chain.detail).not.toContain(key)
+      const model = results.find((result) => result.name === 'openrouter-model')!
+      expect(model.ok).toBe(false)
+      expect(model.detail).toContain('OpenRouter models probe failed')
+      expect(model.detail).toContain('[redacted]')
+      expect(model.detail).not.toContain(key)
       expect(JSON.stringify(results)).not.toContain(key)
       expect(logs.join('\n')).not.toContain(key)
       expect(logs.join('\n')).toContain('[redacted]')
@@ -354,14 +354,15 @@ describe('runSelfCheck — openrouter-auth probe (issue #58)', () => {
   })
 })
 
-// The OpenRouter catalog probe (issue #347): a rung the CHAT catalog does not
-// carry is a typo or a retired id, but a missing rung is still the DESIGNED
-// case (it skips on 404), so only zero known rungs or a probe transport
-// failure fail the deploy. The embedding id is checked against the OTHER
-// listing (the embeddings filter): the default listing hides embedding-only
-// models, and that false negative rolled the OpenRouter deploy back.
+// The OpenRouter catalog probe (issue #347 chain retired): the ONE configured
+// vision id must be in the CHAT catalog, and `EMBEDDING_MODEL` must be in the
+// embeddings-filtered one. There is no failover behind either id now, so a
+// missing id is a HARD failure, not a "skippable rung" — the deploy cannot
+// prove it runs. The embedding id is checked against the OTHER listing (the
+// embeddings filter): the default listing hides embedding-only models, and
+// that false negative rolled the OpenRouter deploy back.
 
-describe('runSelfCheck — openrouter-chain probe', () => {
+describe('runSelfCheck — openrouter-model probe', () => {
   it('passes when the embedding id is only in the embeddings-filtered listing', async () => {
     // The regression: `google/gemini-embedding-001` answers `POST /embeddings`
     // and the live `/models?output_modalities=embeddings` listing carries it,
@@ -376,21 +377,51 @@ describe('runSelfCheck — openrouter-chain probe', () => {
           env: env(),
           launcher: okLauncher,
           openRouterFetch: authOk,
-          listModels: catalog(CHAIN_IDS, [DEFAULT_EMBEDDING_MODEL]),
+          listModels: catalog(VISION_IDS, [DEFAULT_EMBEDDING_MODEL]),
         })
       )
-      const chain = chainResult(results)!
-      expect(chain.ok).toBe(true)
-      expect(chain.detail).toContain('all 5 chain ids in the OpenRouter chat catalog')
-      expect(chain.detail).toContain(
-        `embedding ${DEFAULT_EMBEDDING_MODEL} in the embeddings catalog`
+      const model = modelResult(results)!
+      expect(model.ok).toBe(true)
+      expect(model.detail).toBe(
+        `vision ${DEFAULT_VISION_MODEL} in the chat catalog; ` +
+          `embedding ${DEFAULT_EMBEDDING_MODEL} in the embeddings catalog`
       )
     } finally {
       await rm(stateDir, { recursive: true, force: true })
     }
   })
 
-  it('partial visibility stays ok and names the missing rungs', async () => {
+  it('the configured vision id absent from the chat catalog fails the deploy — hard, no fallback', async () => {
+    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-selfcheck-'))
+    try {
+      const results = await Effect.runPromise(
+        runSelfCheck({
+          stateDir,
+          publish: false,
+          env: env({ OCR_MODEL: 'google/gemini-9.9-flash' }),
+          launcher: okLauncher,
+          openRouterFetch: authOk,
+          listModels: catalog(VISION_IDS, [DEFAULT_EMBEDDING_MODEL]),
+        })
+      )
+      const model = modelResult(results)!
+      expect(model.ok).toBe(false)
+      expect(model.detail).toContain('google/gemini-9.9-flash')
+      expect(model.detail).toContain('(OCR_MODEL / OCR_VERIFIER_MODEL)')
+      expect(model.detail).toContain('OpenRouter chat catalog')
+      expect(model.detail).toContain('no fallback')
+      expect(model.detail).toContain('fail closed')
+      // The catalog sample names what the listing does carry.
+      expect(model.detail).toContain(`Catalog sample: ${DEFAULT_VISION_MODEL}`)
+      expect(results.some((result) => !result.ok)).toBe(true)
+    } finally {
+      await rm(stateDir, { recursive: true, force: true })
+    }
+  })
+
+  it('the shipped vision default absent from the chat catalog fails too', async () => {
+    // No override in play: the default id itself must be visible. There is no
+    // second rung to fall back to, so this is a dead nightly, not a warning.
     const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-selfcheck-'))
     try {
       const results = await Effect.runPromise(
@@ -400,15 +431,67 @@ describe('runSelfCheck — openrouter-chain probe', () => {
           env: env(),
           launcher: okLauncher,
           openRouterFetch: authOk,
-          listModels: listPartial,
+          listModels: listNone,
         })
       )
-      const chain = chainResult(results)!
-      expect(chain.ok).toBe(true)
-      expect(chain.detail).toContain(
-        `not in the OpenRouter chat catalog: ${DEFAULT_VISION_MODEL_CHAIN.slice(2).join(', ')}`
+      const model = modelResult(results)!
+      expect(model.ok).toBe(false)
+      expect(model.detail).toContain(DEFAULT_VISION_MODEL)
+      expect(model.detail).toContain('OCR_MODEL')
+      expect(model.detail).toContain('google/gemini-2.0-flash')
+    } finally {
+      await rm(stateDir, { recursive: true, force: true })
+    }
+  })
+
+  it('checks the OCR_MODEL override, not the shipped default', async () => {
+    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-selfcheck-'))
+    try {
+      const results = await Effect.runPromise(
+        runSelfCheck({
+          stateDir,
+          publish: false,
+          env: env({
+            OCR_MODEL: '  google/gemini-x  ',
+            OCR_VERIFIER_MODEL: 'google/gemini-x',
+          }),
+          launcher: okLauncher,
+          openRouterFetch: authOk,
+          listModels: catalog(['google/gemini-x'], [DEFAULT_EMBEDDING_MODEL]),
+        })
       )
-      expect(chain.detail).toContain('skip on 404')
+      const model = modelResult(results)!
+      expect(model.ok).toBe(true)
+      // Trimmed like loadConfig — the detail names the id actually sent.
+      expect(model.detail).toContain('vision google/gemini-x in the chat catalog')
+    } finally {
+      await rm(stateDir, { recursive: true, force: true })
+    }
+  })
+
+  it('ignores the retired OCR_MODEL_CHAIN — the chain env cannot satisfy the check', async () => {
+    // A stale chain value in the box env is not read by loadConfig and not
+    // read here: the default id is what is validated, so a chain pointing at
+    // ids the catalog carries cannot mask a missing default.
+    const probe = catalog(['google/gemini-x'], [DEFAULT_EMBEDDING_MODEL])
+    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-selfcheck-'))
+    try {
+      const results = await Effect.runPromise(
+        runSelfCheck({
+          stateDir,
+          publish: false,
+          env: env({ OCR_MODEL_CHAIN: 'google/gemini-x, google/gemini-y' }),
+          launcher: okLauncher,
+          openRouterFetch: authOk,
+          listModels: probe,
+        })
+      )
+      const model = modelResult(results)!
+      expect(model.ok).toBe(false)
+      expect(model.detail).toContain(DEFAULT_VISION_MODEL)
+      expect(model.detail).not.toContain('google/gemini-y')
+      // One read per listing, so each id is checked against the one it needs.
+      expect(probe.mock.calls.map(([listing]) => listing).sort()).toEqual(['chat', 'embeddings'])
     } finally {
       await rm(stateDir, { recursive: true, force: true })
     }
@@ -424,18 +507,17 @@ describe('runSelfCheck — openrouter-chain probe', () => {
           env: env({ EMBEDDING_MODEL: 'openai/text-embedding-3-large' }),
           launcher: okLauncher,
           openRouterFetch: authOk,
-          // The chain is fully known; the configured id is in neither listing.
-          listModels: catalog(CHAIN_IDS, ['cohere/embed-5-fast']),
+          listModels: catalog(VISION_IDS, ['cohere/embed-5-fast']),
         })
       )
-      const chain = chainResult(results)!
-      expect(chain.ok).toBe(false)
-      expect(chain.detail).toContain('openai/text-embedding-3-large')
-      expect(chain.detail).toContain('(EMBEDDING_MODEL)')
-      expect(chain.detail).toContain('OpenRouter embeddings catalog')
-      expect(chain.detail).toContain('output_modalities=embeddings')
-      expect(chain.detail).toContain('fail closed')
-      expect(chain.detail).toContain('override with EMBEDDING_MODEL')
+      const model = modelResult(results)!
+      expect(model.ok).toBe(false)
+      expect(model.detail).toContain('openai/text-embedding-3-large')
+      expect(model.detail).toContain('(EMBEDDING_MODEL)')
+      expect(model.detail).toContain('OpenRouter embeddings catalog')
+      expect(model.detail).toContain('output_modalities=embeddings')
+      expect(model.detail).toContain('fail closed')
+      expect(model.detail).toContain('override with EMBEDDING_MODEL')
       expect(results.some((result) => !result.ok)).toBe(true)
     } finally {
       await rm(stateDir, { recursive: true, force: true })
@@ -452,17 +534,17 @@ describe('runSelfCheck — openrouter-chain probe', () => {
           env: env(),
           launcher: okLauncher,
           openRouterFetch: authOk,
-          // A healthy chain, an embeddings listing that does not carry the
+          // A healthy vision id, an embeddings listing that does not carry the
           // shipped default: the deploy must still fail (no silent skip).
-          listModels: catalog(CHAIN_IDS, ['cohere/embed-5-fast']),
+          listModels: catalog(VISION_IDS, ['cohere/embed-5-fast']),
         })
       )
-      const chain = chainResult(results)!
-      expect(chain.ok).toBe(false)
-      expect(chain.detail).toContain(DEFAULT_EMBEDDING_MODEL)
-      expect(chain.detail).toContain('EMBEDDING_MODEL')
-      expect(chain.detail).toContain('fail closed')
-      expect(chain.detail).toContain('cohere/embed-5-fast')
+      const model = modelResult(results)!
+      expect(model.ok).toBe(false)
+      expect(model.detail).toContain(DEFAULT_EMBEDDING_MODEL)
+      expect(model.detail).toContain('EMBEDDING_MODEL')
+      expect(model.detail).toContain('fail closed')
+      expect(model.detail).toContain('cohere/embed-5-fast')
     } finally {
       await rm(stateDir, { recursive: true, force: true })
     }
@@ -480,13 +562,13 @@ describe('runSelfCheck — openrouter-chain probe', () => {
           env: env({ EMBEDDING_MODEL: 'google/gemini-3.8-flash' }),
           launcher: okLauncher,
           openRouterFetch: authOk,
-          listModels: catalog(CHAIN_IDS, [DEFAULT_EMBEDDING_MODEL]),
+          listModels: catalog(VISION_IDS, [DEFAULT_EMBEDDING_MODEL]),
         })
       )
-      const chain = chainResult(results)!
-      expect(chain.ok).toBe(false)
-      expect(chain.detail).toContain('google/gemini-3.8-flash')
-      expect(chain.detail).toContain('OpenRouter embeddings catalog')
+      const model = modelResult(results)!
+      expect(model.ok).toBe(false)
+      expect(model.detail).toContain('google/gemini-3.8-flash')
+      expect(model.detail).toContain('OpenRouter embeddings catalog')
     } finally {
       await rm(stateDir, { recursive: true, force: true })
     }
@@ -505,34 +587,10 @@ describe('runSelfCheck — openrouter-chain probe', () => {
           listModels: listChatOnly,
         })
       )
-      const chain = chainResult(results)!
-      expect(chain.ok).toBe(false)
-      expect(chain.detail).toContain('openai/text-embedding-3-large')
-      expect(chain.detail).not.toContain('  openai') // trimmed like loadConfig
-    } finally {
-      await rm(stateDir, { recursive: true, force: true })
-    }
-  })
-
-  it('zero known rungs fails the deploy and lists the catalog sample', async () => {
-    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-selfcheck-'))
-    try {
-      const results = await Effect.runPromise(
-        runSelfCheck({
-          stateDir,
-          publish: false,
-          env: env(),
-          launcher: okLauncher,
-          openRouterFetch: authOk,
-          listModels: listNone,
-        })
-      )
-      const chain = chainResult(results)!
-      expect(chain.ok).toBe(false)
-      expect(chain.detail).toContain('none of the 5 chain ids exist in the OpenRouter chat catalog')
-      expect(chain.detail).toContain('google/gemini-2.0-flash')
-      expect(chain.detail).toContain('OCR_MODEL_CHAIN')
-      expect(results.some((result) => !result.ok)).toBe(true)
+      const model = modelResult(results)!
+      expect(model.ok).toBe(false)
+      expect(model.detail).toContain('openai/text-embedding-3-large')
+      expect(model.detail).not.toContain('  openai') // trimmed like loadConfig
     } finally {
       await rm(stateDir, { recursive: true, force: true })
     }
@@ -551,10 +609,10 @@ describe('runSelfCheck — openrouter-chain probe', () => {
           listModels: listBoom,
         })
       )
-      const chain = chainResult(results)!
-      expect(chain.ok).toBe(false)
-      expect(chain.detail).toContain('OpenRouter models probe failed')
-      expect(chain.detail).toContain('OpenRouter models HTTP 400')
+      const model = modelResult(results)!
+      expect(model.ok).toBe(false)
+      expect(model.detail).toContain('OpenRouter models probe failed')
+      expect(model.detail).toContain('OpenRouter models HTTP 400')
     } finally {
       await rm(stateDir, { recursive: true, force: true })
     }
@@ -562,13 +620,13 @@ describe('runSelfCheck — openrouter-chain probe', () => {
 
   it('a catalog HTTP error on the embeddings listing keeps the existing failure path', async () => {
     // The chat listing answers; the filtered read is the one that 500s. The
-    // deploy still fails on the same `openrouter-chain` result, naming the
+    // deploy still fails on the same `openrouter-model` result, naming the
     // request that failed.
     const probe = vi.fn(async (listing: CatalogListing) => {
       if (listing === 'embeddings') {
         throw new Error('OpenRouter models HTTP 500 (GET /models?output_modalities=embeddings)')
       }
-      return [...CHAIN_IDS]
+      return [...VISION_IDS]
     })
     const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-selfcheck-'))
     try {
@@ -582,61 +640,11 @@ describe('runSelfCheck — openrouter-chain probe', () => {
           listModels: probe,
         })
       )
-      const chain = chainResult(results)!
-      expect(chain.ok).toBe(false)
-      expect(chain.detail).toContain('OpenRouter models probe failed')
-      expect(chain.detail).toContain('HTTP 500')
-      expect(chain.detail).toContain('output_modalities=embeddings')
-    } finally {
-      await rm(stateDir, { recursive: true, force: true })
-    }
-  })
-
-  it('a scalar pin collapses the chain and reports failover as disabled', async () => {
-    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-selfcheck-'))
-    try {
-      const results = await Effect.runPromise(
-        runSelfCheck({
-          stateDir,
-          publish: false,
-          env: env({ OCR_MODEL: 'google/gemini-3.8-flash' }),
-          launcher: okLauncher,
-          openRouterFetch: authOk,
-          listModels: listChatOnly,
-        })
-      )
-      const chain = chainResult(results)!
-      expect(chain.ok).toBe(true)
-      expect(chain.detail).toContain('failover disabled')
-    } finally {
-      await rm(stateDir, { recursive: true, force: true })
-    }
-  })
-
-  it('parses the effective chain from the injected env and checks it against the chat listing', async () => {
-    // A rung carried ONLY by the embeddings listing still counts as missing
-    // from the chain: the two listings are read separately, never unioned.
-    const probe = catalog(['google/gemini-x'], ['google/gemini-y', DEFAULT_EMBEDDING_MODEL])
-    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-selfcheck-'))
-    try {
-      const results = await Effect.runPromise(
-        runSelfCheck({
-          stateDir,
-          publish: false,
-          env: env({ OCR_MODEL_CHAIN: 'google/gemini-x, google/gemini-y' }),
-          launcher: okLauncher,
-          openRouterFetch: authOk,
-          listModels: probe,
-        })
-      )
-      const chain = chainResult(results)!
-      expect(chain.ok).toBe(true)
-      expect(chain.detail).toBe(
-        'not in the OpenRouter chat catalog: google/gemini-y — these rungs will skip on 404; ' +
-          `embedding ${DEFAULT_EMBEDDING_MODEL} in the embeddings catalog`
-      )
-      // One read per listing, so each id is checked against the one it needs.
-      expect(probe.mock.calls.map(([listing]) => listing).sort()).toEqual(['chat', 'embeddings'])
+      const model = modelResult(results)!
+      expect(model.ok).toBe(false)
+      expect(model.detail).toContain('OpenRouter models probe failed')
+      expect(model.detail).toContain('HTTP 500')
+      expect(model.detail).toContain('output_modalities=embeddings')
     } finally {
       await rm(stateDir, { recursive: true, force: true })
     }
@@ -645,7 +653,7 @@ describe('runSelfCheck — openrouter-chain probe', () => {
 
 // The default catalog probe: each listing is one unpaginated `{data:[{id}]}`
 // array (the Gemini ListModels endpoint this replaced paged at ~50 entries,
-// which is how a single-page read once hid later chain rungs — thermos A1,
+// which is how a single-page read once hid a configured id — thermos A1,
 // issue #347). The two listings differ by the `output_modalities` filter: the
 // default is the chat catalog and omits embedding-only models. The helper
 // takes the fetch impl, so these stay offline.

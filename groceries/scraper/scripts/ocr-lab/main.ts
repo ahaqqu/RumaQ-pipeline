@@ -76,7 +76,7 @@ import type { LabRunPlan, PageScore } from './types.js'
 
 /**
  * The lab's default model: a BARE Google AI Studio id, deliberately not the
- * pipeline's `DEFAULT_VISION_MODEL_CHAIN`. The lab talks Google's
+ * pipeline's `DEFAULT_VISION_MODEL`. The lab talks Google's
  * `generateContent` directly with `GEMINI_API_KEY`, and that endpoint takes
  * `gemini-3.8-flash`, not OpenRouter's `google/gemini-3.8-flash`. The nightly
  * pipeline moved its vision calls to OpenRouter (docs/OPENROUTER.md); this

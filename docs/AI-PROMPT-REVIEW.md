@@ -10,6 +10,17 @@ stored brochure pages. **0 model calls were made** (no `GEMINI_API_KEY` was in
 scope; see §10). No prompt was changed; the candidate prompt in
 `groceries/scraper/scripts/ocr-lab/prompts/` is a proposal read only by the lab.
 
+> **Postscript — the vision fallback chain is retired.** This review recommends
+> keeping the chain (item 5) because the free tier's quota failures made
+> failover the cheaper loss. Every call is paid now and the owner's standing
+> rule is fail closed rather than degrade, so the pipeline runs ONE vision
+> model with retries on the same id; the 2026-11-07 `rung advanced` evidence
+> below is therefore history, not current behaviour. The telemetry sections
+> (§5.3's shape, `modelsUsed`, the per-stage usage counters) remain the
+> monitoring vocabulary; `ocr_chain_exhausted` now means "the vision model
+> spent its retry ladder" (`VisionModelError`). See README §"Which models are
+> used, and why".
+
 ---
 
 ## 1. TL;DR

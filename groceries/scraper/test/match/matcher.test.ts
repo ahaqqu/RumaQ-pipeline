@@ -17,7 +17,6 @@ import {
   type MatchInputItem,
 } from '../../src/match/matcher.js'
 import type { ValidatedProduct } from '../../src/ocr/parse.js'
-import { createModelChain } from '../../src/util/model-chain.js'
 import { QuotaExhausted } from '../../src/util/retry.js'
 import { exitError, fakeChatClient, fakeEmbeddingClient } from '../helpers.js'
 
@@ -69,7 +68,7 @@ function deps(over: Partial<MatchDeps> = {}): MatchDeps {
   return {
     cfg: CFG,
     embeddingModel: 'test-embedding',
-    verifierChain: createModelChain(['test-verifier']),
+    verifierModel: 'test-verifier',
     verifierRetries: 2,
     storeNames: { superindo: 'Superindo', 'lotte-mart': 'Lotte' },
     // Embeddings are a hard dependency of matching now, so every scenario

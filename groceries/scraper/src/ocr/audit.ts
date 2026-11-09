@@ -56,15 +56,16 @@ export function shouldSamplePage(gate: AuditGate, freshPageIndex: number): boole
   return freshPageIndex % gate.every === 0
 }
 
-/** The shadow model for a run: RUMAQ_OCR_AUDIT_MODEL override, else the OCR
- * chain's second rung (a different model is the point — the diff then
- * measures cross-model agreement, not run-to-run variance). A one-rung chain
- * (an explicit pin) falls back to its only rung. */
-export function resolveShadowModel(
-  ocrChain: readonly string[],
-  override: string | undefined
-): string {
-  return override?.trim() || ocrChain[1] || ocrChain[0]!
+/**
+ * The shadow model for a run: `RUMAQ_OCR_AUDIT_MODEL` when set, else the OCR
+ * model itself. A DIFFERENT model is still the point — the diff then measures
+ * cross-model agreement rather than run-to-run variance — and with the vision
+ * fallback chain retired there is no second rung to borrow automatically, so
+ * an operator who wants a cross-model audit names one. The same-model default
+ * is a self-consistency check and is recorded honestly in status.json.
+ */
+export function resolveShadowModel(ocrModel: string, override: string | undefined): string {
+  return override?.trim() || ocrModel
 }
 
 /**
@@ -182,8 +183,8 @@ export interface ShadowOcrOptions {
 
 /**
  * The shadow OCR is a one-shot per PAGE with ONE transient retry (issue #373
- * review item 3): a pinned single model string (never a ModelChainState — no
- * rung can advance) and `retries: 1`, so a 503/timeout gets a second chance
+ * review item 3): one pinned model id (no fallback — none can advance) and
+ * `retries: 1`, so a 503/timeout gets a second chance
  * instead of silently losing the sample — the #367 audit lost 42 of 42
  * samples to transient failures with zero retries. Hard quota and model-gone
  * errors still fail fast inside withQuotaPolicy, and runShadowAudit swallows

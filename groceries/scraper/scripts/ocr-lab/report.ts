@@ -60,7 +60,12 @@ export function classifyFailure(message: string | null | undefined): FailureCode
     if (/embedding[^.]*quota|quota[^.]*embedding|Embedding quota/i.test(text)) {
       return 'embedding_quota'
     }
-    if (/ChainExhausted|all \d+ chain rungs exhausted/i.test(text)) return 'ocr_chain_exhausted'
+    // `ocr_chain_exhausted` keeps its historical monitor name; production's
+    // single-model successor is `VisionModelError` (the vision model spent its
+    // retry ladder — no fallback), and old status files still say chain.
+    if (/ChainExhausted|VisionModelError|all \d+ chain rungs exhausted/i.test(text)) {
+      return 'ocr_chain_exhausted'
+    }
     if (/quota|429/i.test(text)) return 'ocr_quota'
     if (/BrowserTierRequired|Incapsula|proxy is required/i.test(text)) return 'browser_tier'
     if (/HTTP 401|HTTP 403|rejected credentials/i.test(text)) return 'publish_auth'

@@ -110,7 +110,7 @@ The 2026-11-09T02:14:07Z first production run on the OpenRouter bundle spent
 the whole fetch (Superindo 13 pages / 2 new, Yogya 40 pages / 21 new — 36
 brochure pages and ~1 min of browser/proxy work) plus two OCR calls before
 OpenRouter answered `HTTP 401 Missing Authentication header`. The deploy
-self-check had gone green because `openrouter-chain` validates model **ids**
+self-check had gone green because `openrouter-model` validates model **ids**
 against the public `/models` catalog, which needs no credential. Two gates now
 close that hole.
 
@@ -165,7 +165,7 @@ missing credential: OPEN_ROUTER_KEY
 | `openrouter-auth`  | the credential is **accepted** — `GET {OPENROUTER_BASE_URL}/key` with the bearer key |
 | `state-dir`        | the run state directory is writable                                                  |
 | `browser`          | the installed chromium revision launches                                             |
-| `openrouter-chain` | the configured chat ids and `EMBEDDING_MODEL` exist in the two OpenRouter catalogs   |
+| `openrouter-model` | the configured vision ids and `EMBEDDING_MODEL` exist in the two OpenRouter catalogs |
 
 `openrouter-auth` answers `ok openrouter-auth — GET /key accepted the bearer
 credential` on 200. `401`/`403` prints the operator sentence `FAIL
@@ -200,7 +200,7 @@ the key in a repo, PR, shell history or ticket.
 4. **Verify the credential before trusting the night**:
    `systemctl start rumaq-scraper-selfcheck.service` and confirm
    `ok openrouter-auth — GET /key accepted the bearer credential` plus
-   `ok openrouter-chain`. If the deploy gate itself ran, a red
+   `ok openrouter-model`. If the deploy gate itself ran, a red
    `openrouter-auth` already blocks the swap.
 5. **Prove the nightly path**: trigger a scoped Superindo run from
    `/admin/scrape` (the Scrape Now agent runs the CLI with the same env, so it
@@ -291,9 +291,9 @@ the vendored schema + fixtures are in `contract/`).
   SDK and its `GEMINI_API_KEY` are gone from the pipeline: the box env only
   needs `OPEN_ROUTER_KEY` (the run now refuses to start without it — see
   [OpenRouter credential preflight](#openrouter-credential-preflight-and-key-rotation-issue-58)),
-  and the model knobs are `OCR_MODEL_CHAIN` /
-  `OCR_MODEL`, `OCR_VERIFIER_MODEL_CHAIN` / `OCR_VERIFIER_MODEL` and
-  `EMBEDDING_MODEL` (OpenRouter wire ids, `<provider>/<model>`). The embedding
+  and the model knobs are `OCR_MODEL`, `OCR_VERIFIER_MODEL` and
+  `EMBEDDING_MODEL` (OpenRouter wire ids, `<provider>/<model>`) — one id per
+  stage, no fallback chain. The embedding
   default is `qwen/qwen3-embedding-8b`; the disk cache is keyed by the model
   identity, so the switch **self-invalidates the gemini-era vectors once** —
   the first nightly after deploy re-embeds the cached names and then hits its
@@ -667,11 +667,11 @@ review). It is **measurement only** — shadow results never enter products,
 matching, publishing or the run report's contract fields — and it **never fails
 a store**.
 
-| env var                       | default             | meaning                                                                |
-| ----------------------------- | ------------------- | ---------------------------------------------------------------------- |
-| `RUMAQ_OCR_AUDIT`             | `off`               | `off` · `all` · `sample:N` (1-in-N fresh pages). Unrecognised = `off`. |
-| `RUMAQ_OCR_AUDIT_MODEL`       | chain's second rung | the shadow model (a different model is the point).                     |
-| `RUMAQ_OCR_AUDIT_MAX_SAMPLES` | `12`                | **per run**, spread across the stores in scope.                        |
+| env var                       | default       | meaning                                                                |
+| ----------------------------- | ------------- | ---------------------------------------------------------------------- |
+| `RUMAQ_OCR_AUDIT`             | `off`         | `off` · `all` · `sample:N` (1-in-N fresh pages). Unrecognised = `off`. |
+| `RUMAQ_OCR_AUDIT_MODEL`       | the OCR model | the shadow model (a different model makes the diff cross-model).       |
+| `RUMAQ_OCR_AUDIT_MAX_SAMPLES` | `12`          | **per run**, spread across the stores in scope.                        |
 
 The run cap is the point of the #367 repair: the old audit could spend every
 sample in one store (36 of its 42 lifetime samples were Indomaret pages from a

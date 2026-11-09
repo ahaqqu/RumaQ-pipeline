@@ -27,8 +27,8 @@
 //   - 402 (Payment Required: the credit ran out) and a spent-cap 429 are
 //     classified as quota exhaustion by `util/retry.ts`, which is what makes
 //     the stages' fail-closed paths (per-store isolation / run abort) fire;
-//   - a 404 or an invalid-model 400 is model-fatal, so the vision model chain
-//     advances to its next rung exactly as before.
+//   - a 404 or an invalid-model 400 is model-fatal, so the stage fails the
+//     page/store immediately instead of retrying a retired id.
 //
 // Retry ownership: the pipeline's three stages (OCR, verifier, embeddings)
 // each already own an attempt ladder (`withQuotaPolicy` — server retry hints,
@@ -88,8 +88,8 @@ export interface ChatImage {
 /**
  * The reasoning budget on the chat wire, in OpenRouter's normalised shape
  * (OpenRouter translates `reasoning` into each provider's own thinking
- * control, so one field covers Gemini's thinking budget and every fallback
- * rung's equivalent):
+ * control, so one field covers Gemini's thinking budget on the OCR and
+ * verifier stages alike):
  *
  *   - `{ max_tokens: 0 }` — do not reason at all;
  *   - `{ effort: 'low' | 'medium' | 'high' }` — bound the thinking budget.

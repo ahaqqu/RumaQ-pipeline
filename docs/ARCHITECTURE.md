@@ -242,7 +242,7 @@ page whose scrolling is slow loses the warm-up, never every crop.
 - Every model call (vision OCR, the match verifier and the embedding sweep)
   goes through OpenRouter, the single AI access point, and sends an explicit
   generation config: temperature 0 and a fixed seed (best-effort at the
-  provider). The effective config — model chain, temperature, seed, prompt
+  provider). The effective config — model, temperature, seed, prompt
   id/hash, response-schema flag, retries — is recorded in status.json's `ai`
   block, together with the decision wire that classified the run (OpenRouter's
   endpoint and the effective model), so a run is reproducible on paper even
@@ -304,13 +304,17 @@ page whose scrolling is slow loses the warm-up, never every crop.
   disagreements go to review.
 - Vision and the verifier call Google's models through OpenRouter; embeddings
   call `qwen/qwen3-embedding-8b` (chosen by the committed benchmark, with the
-  match cutoff re-derived from it). A fallback chain of vision models absorbs
-  quota, capacity and
-  model-retirement failures; the embedding model is a single model with no
-  fallback, so its quota exhaustion aborts the run instead of degrading the
-  matches. Provider spend is metered per stage (`ai.usage` in status.json) so a
-  night's cost is visible without opening the provider dashboard. LLM output is always
-  bounded by deterministic validation and review paths.
+  match cutoff re-derived from it). Every AI stage runs ONE model id: a
+  retryable failure (429/5xx/timeout) is retried on that id with backoff, and a
+  spent ladder fails the page/store/run visibly instead of degrading to an
+  older model — the owner's fail-closed rule (a failed night is retried, wrong
+  rows are harder to repair than a re-ingest). `OCR_MODEL` /
+  `OCR_VERIFIER_MODEL` / `EMBEDDING_MODEL` are the deliberate overrides, and
+  the post-deploy self-check validates the vision ids against the OpenRouter
+  chat catalogue. Provider spend is metered per stage (`ai.usage` in
+  status.json) so a night's cost is visible without opening the provider
+  dashboard. LLM output is always bounded by deterministic validation and
+  review paths.
 
 ## Delivery and consistency
 
