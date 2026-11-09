@@ -3,37 +3,56 @@
 **Run:** 2026-11-09 · 500-name frozen draw + 60 hand-labelled gold items × 3
 arms · **v2 measured: 1,623 arm calls** (3 × 541, 0 failed) + **v1 kept as
 history: 1,632 arm calls** (0 failed) · **v2 measured spend $0.0919** (v1
-$0.0895), from the committed `usage.cost`; the 19 probe calls are recorded but
-not cost-captured, out of the owner's $0.95 OpenRouter credit.
+$0.0895), from the committed `usage.cost`; the 19 model-id probes plus the
+3-call stationery probe are recorded but the model-id probes are not
+cost-captured, out of the owner's $0.95 OpenRouter credit.
 
-> **The current numbers are samples v2 / taxonomy v0.3** — 3 arms × 541 calls =
-> 1,623 calls, $0.0919, measured on 2026-11-09. The v1 / v0.2 run files are kept
-> under
-> [`benchmarks/decisions/superseded/v1/`](../benchmarks/decisions/superseded/v1/)
-> with their records, totals and answers unchanged; an additive provenance block
-> (`goldSha256` + frozen `goldMeasured`) was backfilled from those records, and
-> the v1 sample manifest is committed beside them at
-> `superseded/v1/samples/version.json`. The report prints each v1 row from the
-> frozen measurement with its draw overlap (494/500) and never re-scores or
-> ranks it. See
+> **The current numbers are frozen v2 measurements at samples v2 / taxonomy
+> v0.3** — 3 arms × 541 calls = 1,623 calls, $0.0919, measured on 2026-11-09. The
+> sample has since been re-sealed as **v3 / taxonomy v0.4** (the
+> `alat-tulis-kantor` stationery bucket). **v3 is unmeasured by owner decision:**
+> the owner chose to test the one changed item instead of re-running the
+> benchmark, so there is no v3 arm result and this page must not be read as one.
+> The v2 run files are kept under
+> [`benchmarks/decisions/superseded/v2/`](../benchmarks/decisions/superseded/v2/)
+> with their records, totals and answers unchanged, the v2 sample manifest
+> beside them at `superseded/v2/samples/version.json`, and the v1 / v0.2
+> generation under `superseded/v1/`. The report prints every old row from the
+> **measurement frozen in its own header** with its draw overlap (v2: 500/500,
+> v1: 494/500) and never re-scores or ranks it. See
+> [Sample v3](#sample-v3-the-stationery-bucket-unmeasured-by-decision) and
 > [Sample v2](#sample-v2-the-taxonomy-bump-and-what-moved).
 > **Task:** the production categorization question, built from the sealed
-> taxonomy (`kategoriQuestion()` — same instructions, same 48 bucket texts).
+> taxonomy (`kategoriQuestion()` — same instructions, 49 bucket texts at v0.4).
 > **Evidence (committed):** [`benchmarks/decisions/samples/`](../benchmarks/decisions/samples/)
-> (frozen draw, gold set, probe records) · [`benchmarks/decisions/runs/`](../benchmarks/decisions/runs/)
-> (one file per arm: 541 records at v2; the v1 544-record files live under
-> `superseded/v1/`) · [`report.md`](../benchmarks/decisions/report.md)
+> (frozen draw, gold set, seal notes, model-id probe records) ·
+> [`benchmarks/decisions/probes/`](../benchmarks/decisions/probes/)
+> (the 3-call stationery probe, raw request/response) ·
+> [`benchmarks/decisions/superseded/`](../benchmarks/decisions/superseded/)
+> (v1 and v2 run files; `runs/` is empty at v3) ·
+> [`report.md`](../benchmarks/decisions/report.md)
 > (generated offline, never hand-edited).
 
 ## Verdict
+
+**These answers describe the v2 / taxonomy v0.3 measurement.** They remain the
+arms' last measured evidence, but the committed sample is now v3 / v0.4 and no
+arm has been measured against it.
 
 | Question                     | Answer                                                                                                                                                                                                                                                                                                                                                          | Consequence                                                                                                               |
 | ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
 | Is quality similar?          | On the 60-item gold anchor at v2: `pplx-decider-v1.2` **60/60 (100 %)**, `pplx-decider-flash-v1.2` **59/60 (98.3 %)**, Jev **59/60 (98.3 %)**. The 95 % Wilson intervals overlap (94.0–100 % vs 91.1–99.7 %), so this sample does not separate them. Confident agreement on the 500-name draw is **93.4–96.6 %**.                                               | Not a measurable quality win for any arm; the cost and failure-mode differences decide.                                   |
 | Which is cheaper?            | **flash $0.0194** per 1,000 decisions, **v1.2 $0.0386**, **Jev $0.1118**. p50 latency: Jev **443 ms**, flash **528 ms**, v1.2 **773 ms**.                                                                                                                                                                                                                       | Flash is half the price of v1.2 and 5.8× cheaper than Jev.                                                                |
-| Did flash re-earn its place? | Accuracy is unchanged at 59/60, **but the miss moved**: v0.3 resolves the paper edge the v1 flash failed (`Kertas Hvs A4 75gr` → `tissue-towel` at 0.83 is gone), and the one remaining miss is `Carrera Sampo Mobil 800 ml` → `alat-mandi` at **0.43**, expected `otomotif`. The other 59 answers were correct.                                                | The old high-confidence paper failure is fixed by the taxonomy; the remaining edge is low-confidence and shared with Jev. |
+| Did flash re-earn its place? | Accuracy is unchanged at 59/60, **but the miss moved**: v0.3 parked paper in the catch-all, so the v1 flash failure (`Kertas Hvs A4 75gr` → `tissue-towel` at 0.83) is gone, and the one remaining miss is `Carrera Sampo Mobil 800 ml` → `alat-mandi` at **0.43**, expected `otomotif`. The other 59 answers were correct.                                     | The old high-confidence paper failure is fixed by the taxonomy; the remaining edge is low-confidence and shared with Jev. |
 | Is Jev worth 5.8× flash?     | No measured accuracy gain, but it is the fastest. Its only miss is now the same item as flash's (`Carrera Sampo Mobil` → `alat-mandi` at 0.48, expected `otomotif`). That miss is the taxonomy's own edge: `alat-mandi` names "sampo" and never excludes car shampoo, while `otomotif` names "car shampoo", so 0.48/0.52 is a tie-break, not a confident error. | Keep it as the latency alternative, not the default on cost.                                                              |
 | Is confidence usable?        | All three arms are calibrated at the 0.10 ECE tolerance (v1.2 0.046, flash 0.082, Jev 0.022) on 60 answers.                                                                                                                                                                                                                                                     | A confidence floor of 0.60 is meaningful; it raises agreement to ~95 %.                                                   |
+
+> **What v0.4 changes about the paper row.** The v2 arms answered
+> `Kertas Hvs A4 75gr` as `lainnya` (that was the v0.3 gold label). The v3 gold
+> label is now `alat-tulis-kantor`; a re-score would mark the frozen v2 answer
+> wrong, which is exactly why the report never re-scores an archived row. The
+> next measured run — not this one — will say whether the arms follow the new
+> bucket.
 
 **Report recommendation: `perplexity/pplx-decider-flash-v1.2`.** The rule is
 mechanical — the cheapest arm whose 95 % accuracy interval overlaps the best
@@ -41,11 +60,11 @@ arm's, and an arm that did not answer every gold item is not eligible at all —
 and the report prints the counter-weight in the same breath: flash's one miss is
 the car-shampoo edge at low confidence (0.43), which v0.3 did not resolve and
 Jev misses too, so an owner who wants that edge answered should buy v1.2's extra
-accuracy for +$0.0192 per 1,000. **v2 does not contradict keeping the
-production default** (`pplx-decider-v1.2` remains in
+accuracy for +$0.0192 per 1,000. **The v2 measurement does not contradict keeping
+the production default** (`pplx-decider-v1.2` remains in
 `src/categorize/decision.ts`): it is still the only arm at 60/60, and no
 interval separates it from the cheaper arms. The benchmark supplies the
-evidence, the owner makes the call.
+evidence, the owner makes the call; v3 supplies no ranking of its own.
 
 The earlier 200-name, agreement-only harness (removed in this PR) had
 recommended v1.2 over Jev on cost with 89.5 % raw / 97.5 % confident agreement.
@@ -58,7 +77,7 @@ measurable, not anecdotal, 59/60.
 - **Payload:** the exact production body — `JSON.stringify({ state: [name],
   model, questions: kategoriQuestion() })`. A test drives the production
   `createDecisionClient` and the bench client against the same fake fetch and
-  asserts the two request bodies are byte-identical. The 48 criteria and
+  asserts the two request bodies are byte-identical. The 49 criteria and
   instructions come from `src/categorize/taxonomy.ts`, never retyped.
 - **Endpoint:** `POST https://openrouter.ai/api/alpha/decisions`, one attempt
   per call, 30 s timeout, no retries. A failure is recorded as evidence; it is
@@ -70,7 +89,8 @@ measurable, not anecdotal, 59/60.
 - **Each run is one call set:** the 500-name draw plus the 60 gold items,
   deduplicated by catalog entry id. The v2 draw overlaps the gold set by 19, so
   a v2 run is 541 calls; the archived v1 draw overlapped it by 16 and was 544.
-  Every record keeps choice, confidence, the full 48-way
+  A v3 run would be the same 541 calls (the v3 draw is name-identical to v2).
+  Every record keeps choice, confidence, the full 49-way
   probability map, provider-resolved model id, latency, token/cost usage and
   the raw response body. Run headers keep the sample version + manifest hash,
   the taxonomy version/hash, endpoint, timeout, attempt count and planned/cap
@@ -84,19 +104,22 @@ every load and **`names.json` must match it byte for byte**:
 
 1. Stratum = `classifyByRules(name) ?? "unmatched"` — the sealed production
    rules head, not a model, so the draw cannot drift with a provider.
-2. One name per non-empty stratum (48 strata at v2: v0.3 gives `lainnya` a
-   positive stationery claim, so the two `Kertas Hvs` SKUs populate it), then
-   the remaining 452 places by largest remainder, proportional to stratum size
-   (ties: larger stratum, then codepoint order).
+2. One name per non-empty stratum (48 strata at v3: taxonomy v0.4 has 49
+   buckets, but `cocok-tanam` has no catalog entry and `lainnya` is empty now
+   that stationery owns `alat-tulis-kantor` — the two `Kertas Hvs` SKUs populate
+   the new bucket instead), then the remaining 452 places by largest remainder,
+   proportional to stratum size (ties: larger stratum, then codepoint order).
 3. Within a stratum, ascending `sha256("<seed>:<sourceEntryId>")`; the seed
    `rumaq-decision-v1-20261109` and the rule are sealed in `version.json`.
 4. Output is sorted by (stratum order, name, id) and numbered `n001…n500`.
 
 The result covers every bucket the catalog can populate except `cocok-tanam`,
-which has no catalog entry; `lainnya` only became reachable at v2 (see
-[Sample v2](#sample-v2-the-taxonomy-bump-and-what-moved)). The gold set reaches
-46 of the 48 buckets: `alas-kaki` and `cocok-tanam` are the two without a scored
-item (see below). `unmatched` names are kept, not
+which has no catalog entry; `lainnya` was reachable only while v0.3 parked
+stationery there (see
+[Sample v2](#sample-v2-the-taxonomy-bump-and-what-moved) and
+[Sample v3](#sample-v3-the-stationery-bucket-unmeasured-by-decision)). The gold set reaches
+46 of the 49 buckets: `alas-kaki`, `cocok-tanam` and `lainnya` are the three
+without a scored item at v3 (see below). `unmatched` names are kept, not
 hidden: a category the rules cannot place is a real name the decider still has
 to answer.
 
@@ -105,7 +128,7 @@ to answer.
 60 items (`g001…g060`) were labelled by hand from the sealed taxonomy text,
 each with the expected slug and a rationale quoting the bucket description it
 rests on. The labels are **not** any model's answers — otherwise the benchmark
-would measure agreement with itself. Coverage is 46 of the 48 buckets.
+would measure agreement with itself. Coverage is 46 of the 49 buckets at v3.
 
 The taxonomy itself is ambiguous at some edges, so five names are listed in
 `gold.json.excluded` and are **never scored**:
@@ -126,7 +149,16 @@ entry), and their disagreements are visible in the report. The exact excluded
 rows are neither scored nor counted anywhere. The exclusion keeps the absolute
 number honest about what the taxonomy can actually decide. `alas-kaki` and
 `cocok-tanam` have no unambiguous catalog entry and are not padded with a
-synthetic name.
+synthetic name. `lainnya` has no scored item at v3 because g046 — its only
+anchor — moved to `alat-tulis-kantor` when v0.4 gave stationery a real bucket.
+
+**One label moved at v0.4.** `Kertas Hvs A4 75gr` (g046) now expects
+`alat-tulis-kantor`, and the item records the expectation it replaced
+(`previousExpected: "lainnya"`). That is the only label change since v0.2: the
+other 59 ids and `expected` slugs are unchanged, and the move was a deliberate
+re-label from the taxonomy text, not a model answer or a re-score. The re-label
+changed the `gold.json` bytes, so the v2 runs (which pinned the v2 bytes) remain
+frozen measurements and are never re-scored against the committed gold.
 
 **Limits:** 60 answers give a wide interval (a perfect arm still has a 95 %
 lower bound of 94.0 %); a single miss moves accuracy by 1.7 points. The gold set
@@ -140,11 +172,12 @@ exactly, which is why it stays scored. v0.3 resolves the car-air-freshener half
 of that family (it now belongs to `pewangi-ruangan`); the `sampo mobil` half is
 **not** resolved — no bucket excludes it — so that label stays an edge and the
 miss is still printed.
-The 60 v2 gold ids and `expected` labels are the v1 labels unchanged; the
-`gold.json` **bytes** moved at the v2 re-seal (one rationale re-quoted), which is
-why each run pins the gold file it was measured against. That pin is also why the
-v1 accuracy numbers above are still directly comparable — they are printed from
-the frozen v1 measurement, not re-scored against the v2 bytes.
+The 60 v3 gold ids are the v1 labels — 59 unchanged, one deliberately re-labelled
+at v0.4. The `gold.json` **bytes** moved at the v2 re-seal (one rationale
+re-quoted) and again at v3 (the paper re-label), which is why each run pins the
+gold file it was measured against. That pin is also why the v1/v2 accuracy
+numbers above are still directly comparable — they are printed from the frozen
+measurement, not re-scored against later bytes.
 
 ## Sample v2: the taxonomy bump, and what moved
 
@@ -170,7 +203,9 @@ What moved, and what did not:
   none was quietly edited to match the new text. Four of the five `excluded`
   rows are now decidable (the bump is exactly what decides them), but they stay
   excluded so the committed 60-item anchor does not move under the runs already
-  measured against it; promoting them is a v3 decision, not a silent edit.
+  measured against it. v3 kept them excluded for the same reason: promoting
+  them would move the anchor without a measurement, and the owner did not ask
+  for it.
 - **The draw moved by 6 of 500 names.** `names.json` is re-derived from the
   documented rule, and the rule's stratum is the sealed **rules head**, which
   v0.3 also aligned: three alternatives re-homed with the taxonomy boundaries
@@ -207,10 +242,98 @@ sample tree is present.
 **The three arms were re-run at v2** (one run each, 541 calls, **$0.0919**,
 0 failures). The v1 files were moved — not deleted — to
 `benchmarks/decisions/superseded/v1/`, which the report reads as read-only
-history; `runs/` now holds the v2 generation and is the only directory `run`
-writes to. That split is what lets a samples bump start a new measurement
-without destroying the old evidence: the active store keeps its one-generation
-guard, while the archive stays in git and on the page.
+history; `runs/` then held the v2 generation (it was emptied again when v3 was
+sealed unmeasured — see [Sample v3](#sample-v3-the-stationery-bucket-unmeasured-by-decision))
+and is the only directory `run` writes to. That split is what lets a samples bump
+start a new measurement without destroying the old evidence: the active store
+keeps its one-generation guard, while the archive stays in git and on the page.
+
+## Sample v3: the stationery bucket, unmeasured by decision
+
+### Why a bucket beats a negation
+
+v0.3 had no stationery bucket. It made `tissue-towel` carry
+`BUKAN kertas HVS/kertas printer/alat tulis (lainnya)` and parked paper in the
+catch-all. The owner's objection is that a negation does not give stationery a
+home: it only stops one bucket claiming the name, and the decision then falls to
+`lainnya` — a category the app cannot really show — or to a model guess. A
+positive bucket gives the model a place to put the name and the app a category to
+display, and it needs no exclusion to win because no other bucket lists
+stationery.
+
+Taxonomy **v0.4** therefore:
+
+- adds bucket 49, `alat-tulis-kantor` ("Alat tulis & kertas kantor: kertas
+  HVS/printer (A4, F4), buku tulis, pulpen/pensil/spidol, map/ordner/plastik
+  map, staples/klip/isolasi, tinta/toner printer, amplop, nota/kwitansi");
+- removes the stationery `BUKAN` clause from `tissue-towel` (which keeps its
+  baby-wipes and handuk-mandi exclusions);
+- returns `lainnya` to its honest one-liner, `Tidak cocok dengan kategori mana
+  pun di atas`, with no stationery enumeration;
+- re-seals the prompt hash (`169d36ee…5c64b`) and invalidates the category cache
+  by design — an answer decided against v0.3 text must not masquerade as v0.4.
+
+The rules head follows: the last-resort stationery rule now answers
+`alat-tulis-kantor` instead of `lainnya`, stays **last** (so `handuk kertas`
+remains tissue-towel, a bundle keeps the earlier answer, and a toy whose name
+says "tempat pensil" stays `mainan`), and an unmatched name still returns null.
+
+### What moved in the seal
+
+- **`samples/version.json` is v3** with taxonomy v0.4 and the new prompt hash,
+  and a new `notes` field that records why the generation exists and that it is
+  unmeasured. Notes survive a re-seal unless replaced.
+- **`gold.json` re-labels exactly one item**: g046 `Kertas Hvs A4 75gr` now
+  expects `alat-tulis-kantor`, with `previousExpected: "lainnya"` recording the
+  v0.2/v0.3 expectation. The other 59 ids and slugs are unchanged.
+- **`names.json` is re-derived and comes out name-identical**: 500 of 500 drawn
+  names are the ones the v2 runs called. The two `Kertas Hvs` SKUs move from the
+  `lainnya` stratum to `alat-tulis-kantor` together, the stratum count stays 48
+  (`cocok-tanam` and `lainnya` are empty), and the largest-remainder allocation
+  lands on the same names. A v3 run would therefore be the same 541 calls as v2
+  (500 sampled + 60 gold, 19 overlapping) — it has simply not been run.
+- **The three v2 run files moved to `superseded/v2/`** with their records,
+  totals and answers untouched, and the v2 sample manifest at
+  `superseded/v2/samples/version.json` (sha `b0317e68…`), which is the manifest
+  hash each v2 run records. `runs/` is now empty: the active store holds no
+  generation, so the report marks every committed row superseded.
+- **No arm was measured at v3.** That is the owner's decision, not an omission
+  to be papered over: the instructions were "do not rerun the full benchmark,
+  just test this one item". The report prints `0 measured at v3`, a
+  "Unmeasured by decision" callout, and the v2 rows from their frozen headers.
+
+### The one-item probe
+
+The only live evidence for v0.4 is
+[`probes/2026-11-09-stationery-alat-tulis-kantor.json`](../benchmarks/decisions/probes/2026-11-09-stationery-alat-tulis-kantor.json):
+**3 calls** (cap 5, one HTTP attempt each, no retries), model
+`perplexity/pplx-decider-v1.2`, **$0.000118 total** from the committed
+`usage.cost`. Each call records the request body (the Authorization header is
+stored redacted and is not part of the pinned body) and the parsed response
+body, both pinned by SHA-256 over their committed JSON, so the probe can be
+re-verified offline without trusting this page:
+
+| Name                  | Expected                  | Decision answer           | Confidence | Rules head                |
+| --------------------- | ------------------------- | ------------------------- | ---------- | ------------------------- |
+| `Kertas Hvs A4 75gr`  | `alat-tulis-kantor`       | `alat-tulis-kantor`       | 0.995      | `alat-tulis-kantor`       |
+| `Handuk Kertas 2 ply` | `tissue-towel`            | `tissue-towel`            | 0.956      | `tissue-towel`            |
+| `Tisu Basah Bayi`     | `popok-perlengkapan-bayi` | `popok-perlengkapan-bayi` | 0.975      | `popok-perlengkapan-bayi` |
+
+The probe answers the changed item and two boundaries the change touches — the
+`handuk kertas` rule that must keep winning (the model agrees) and the baby-wipe
+boundary that must not slide into `alat-tulis-kantor` or `tissue-towel`. Three
+answers are not an accuracy estimate; they are a check that the new bucket is
+reachable and that the neighbouring boundaries did not move.
+
+**What a measured v3 would cost.** The next arms run is 3 × 541 = 1,623 calls
+(≈ $0.0919 at the v2 prices), and any production run after the bump pays one
+cold classification pass: ~1,500 distinct names at `CLASSIFY_CONCURRENCY=4`,
+about **5 minutes** and **≈ $0.06**, because v0.4 invalidates
+`category-cache.json` wholesale. Neither is spent by this change.
+
+**Rollback.** Reverting this PR restores taxonomy v0.3 and samples v2; the v2 run
+files are still committed under `superseded/v2/` and can be moved back into
+`runs/` unchanged, so the measurement history is not lost by a revert.
 
 ## Measured table (v2)
 
@@ -242,17 +365,23 @@ Gold misses at v2 (all of them):
 | flash | `Carrera Sampo Mobil 800 ml` | `otomotif` | `alat-mandi` | 0.43       |
 | Jev   | `Carrera Sampo Mobil 800 ml` | `otomotif` | `alat-mandi` | 0.48       |
 
-## Probes: the endpoint only accepts decider models
+## Probes: the endpoint, and the one-item stationery check
 
-19 probe calls (7 accepted, 12 rejected with HTTP 400 "Model … does not exist"),
-recorded with status and resolved id in `samples/version.json.probes` and
-rendered in the report. Accepted aliases: `pplx-decider-v1.2`,
+19 model-id probe calls (7 accepted, 12 rejected with HTTP 400 "Model … does not
+exist"), recorded with status and resolved id in `samples/version.json.probes`
+and rendered in the report. Accepted aliases: `pplx-decider-v1.2`,
 `pplx-decider-flash-v1.2`, `~typesafe/jev-latest`, their pinned dates and
 `~perplexity/pplx-decider-latest` (resolves to v1.2-20261016). The three pinned
 ids were probed but not run as extra arms: they resolve to the same models as
 the aliases above, and a duplicate arm would not add evidence. `google/gemini-3.8-flash`
 and the v1.3/v2/`-latest`/router guesses are rejected — the model namespace is
 the provider's, not a free choice.
+
+The v0.4 change adds a separate, one-item probe under
+`benchmarks/decisions/probes/` (3 calls, $0.000118): it is decision evidence
+about one changed name, not a model-id probe, so it lives beside the sample
+rather than inside `version.json.probes`. See
+[the probe](#the-one-item-probe).
 
 ## Reproduce
 
@@ -263,27 +392,30 @@ export OPEN_ROUTER_KEY=...               # caller's shell; the bench never reads
 ./scripts/bench.sh report --task decision
 ```
 
-`run` refuses an existing arm without `--force`; `--force` prints a warning and
-is for a deliberate redo of the same model at the same samples version.
-`--dry-run` prints the plan (calls, budget, no key read) and spends nothing.
-`report` reads only committed files and is byte-stable: running it twice
-produces the same bytes. `status` makes no request.
+The committed samples are **v3**, so that run is 541 calls at v3 / taxonomy v0.4
+and would replace the "unmeasured" state with the first v3 measurement. `run`
+refuses an existing arm without `--force`; `--force` prints a warning and is for
+a deliberate redo of the same model at the same samples version. `--dry-run`
+prints the plan (calls, budget, no key read) and spends nothing. `report` reads
+only committed files and is byte-stable: running it twice produces the same
+bytes. `status` makes no request.
 
 ## Adding a future model
 
 Exactly one run plus one re-report:
 
 ```sh
-./scripts/bench.sh run --task decision --model <provider/model>   # 541 calls at v2
+./scripts/bench.sh run --task decision --model <provider/model>   # 541 calls at v3
 ./scripts/bench.sh report --task decision                          # offline
 ```
 
 The run file lands at `benchmarks/decisions/runs/<model-slug>.json`; old arms
 are not re-run (the one in-place migration is recorded under Invariants). A new
-arm must use the committed samples **v2** (the active
+arm must use the committed samples **v3** (the active
 store refuses a different version **or a different manifest hash**, so a
 re-sealed version is refused rather than silently mixed) and is compared on the
-same gold set and draw. An earlier generation belongs in
+same gold set and draw. The first such run makes v3 measured and the report
+drops the "Unmeasured by decision" callout by itself. An earlier generation belongs in
 `benchmarks/decisions/superseded/v<n>/` — read-only history the report prints
 marked superseded — never mixed into `runs/`; a store whose active runs are all
 older is refused with that remedy, and `--dry-run` prints the blocker. If the
@@ -298,8 +430,9 @@ silently substituting a different model.
   client, response parser, run planner/executor. The payload is tested
   byte-identical to the production client.
 - `decision-samples.ts` — draw, gold validation, manifest sealing/loading,
-  probes; refuses edits that do not match the committed hashes and exposes the
-  gold file's sha256 for the per-run provenance pin.
+  model-id probes, seal notes, and the gold item's `previousExpected`; refuses
+  edits that do not match the committed hashes and exposes the gold file's
+  sha256 for the per-run provenance pin.
 - `decision-store.ts` — run schema, totals reconciliation, append-only guard,
   samples-version guard, slug collision, read-only superseded archive with its
   manifest/gold-seal verification, and the `goldSha256`/`goldMeasured` provenance

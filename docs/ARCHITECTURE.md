@@ -299,7 +299,7 @@ page whose scrolling is slow loses the warm-up, never every crop.
   counts the run's consecutive failures across workers, so a dead endpoint is
   bounded at `threshold + concurrency - 1` calls, not per worker.
   **Scoped/per-bucket invalidation is deliberately not implemented.** The
-  decision wire sends all 48 bucket texts as ONE prompt and the rules head
+  decision wire sends all 49 bucket texts as ONE prompt and the rules head
   compares an answer against one answer, so any bucket's wording can change
   any name's answer: invalidating only the buckets whose text moved would keep
   stale answers that were decided against the previous prompt — a correctness

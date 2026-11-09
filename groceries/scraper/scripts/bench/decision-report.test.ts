@@ -19,6 +19,8 @@ import {
 } from './decision-report.js'
 import { renderDecisionReport, shortLabel } from './decision-report-render.js'
 import {
+  DECISION_GOLD_FILE,
+  DECISION_SAMPLES_DIR,
   decisionRunFile,
   generateDecisionSamples,
   loadDecisionSamples,
@@ -508,6 +510,35 @@ describe('report assembly and rendering', () => {
     }
   })
 
+  it('does not blame a moved gold pin when a MEASURED run answered no gold item', () => {
+    const repo = makeDecisionRepo()
+    try {
+      // Every gold call fails. The run is still measured at the committed seal
+      // (its gold pin IS the committed gold), so the "gold pins are not the
+      // committed gold bytes" explanation would be a lie; per-arm "No answered
+      // gold items" is the honest line.
+      const answers = Object.fromEntries(
+        repo.decision.gold.items.map((item) => [item.sourceEntryId, false])
+      )
+      const run = decisionRunFixture({
+        samples: repo.decision,
+        model: 'perplexity/pplx-decider-v1.2',
+        answers,
+      })
+      writeDecisionRun(repo.root, run)
+      const report = buildDecisionReport({ root: repo.root, baseline: null })
+      const arm = report.arms[0]!
+      expect(report.measuredRuns).toBe(1)
+      expect(arm.goldPinnedToCommitted).toBe(true)
+      expect(arm.calibration.items).toBe(0)
+      const markdown = renderDecisionReport(report)
+      expect(markdown).not.toContain('gold pins are not the committed gold bytes')
+      expect(markdown).toContain('No answered gold items: calibration is not measurable.')
+    } finally {
+      repo.cleanup()
+    }
+  })
+
   it('does not invent a baseline when the production default is not committed', () => {
     const { repo } = makeRuns()
     try {
@@ -545,6 +576,58 @@ describe('report assembly and rendering', () => {
       expect(markdown).toContain('This recommendation rests on superseded evidence')
       // The numbers themselves are the committed ones, untouched.
       expect(report.arms[0]!.goldCorrect).toBe(2)
+    } finally {
+      repo.cleanup()
+    }
+  })
+
+  it('prints the seal notes, the gold re-label and the unmeasured warning', () => {
+    const repo = makeDecisionRepo()
+    try {
+      // Seal v2 over the fixture v1 and measure one arm there.
+      generateDecisionSamples({
+        root: repo.root,
+        version: 2,
+        seed: 'test-seed',
+        count: 3,
+        created: '2026-02-02T00:00:00.000Z',
+        notes: ['v2 was measured'],
+      })
+      const v2 = loadDecisionSamples(repo.root)
+      writeDecisionRun(
+        repo.root,
+        decisionRunFixture({ samples: v2, model: 'perplexity/pplx-decider-v1.2' })
+      )
+      // Re-seal v3 over a gold edit: g01 records the label it replaced, so the
+      // report can print the move without inferring it from a run.
+      const goldPath = path.join(repo.root, DECISION_SAMPLES_DIR, DECISION_GOLD_FILE)
+      const gold = JSON.parse(readFileSync(goldPath, 'utf8')) as {
+        items: Array<Record<string, unknown>>
+      }
+      gold.items[0]!.previousExpected = 'beras'
+      writeFileSync(goldPath, stableJson(gold))
+      generateDecisionSamples({
+        root: repo.root,
+        version: 3,
+        seed: 'test-seed',
+        count: 3,
+        created: '2026-03-03T00:00:00.000Z',
+        notes: ['v3 is unmeasured by decision'],
+      })
+      const report = buildDecisionReport({ root: repo.root, baseline: null })
+      expect(report.measuredRuns).toBe(0)
+      expect(report.samples.notes).toEqual(['v3 is unmeasured by decision'])
+      expect(report.samples.relabelled).toEqual([
+        { name: 'Susu UHT Coklat', expected: 'susu-uht', previousExpected: 'beras' },
+      ])
+      const markdown = renderDecisionReport(report)
+      expect(markdown).toContain('- **Seal note:** v3 is unmeasured by decision')
+      expect(markdown).toContain(
+        '- **Gold re-label:** `Susu UHT Coklat` now expects `susu-uht` (previously `beras`)'
+      )
+      expect(markdown).toContain('**Unmeasured by decision.**')
+      expect(markdown).toContain('**0 measured at v3**')
+      expect(markdown).toContain('Cheapest committed arm (history)')
     } finally {
       repo.cleanup()
     }

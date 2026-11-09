@@ -1,22 +1,32 @@
-// Taxonomy v0.3 — the FROZEN, owner-approved 48-bucket production taxonomy
+// Taxonomy v0.4 — the FROZEN, owner-approved 49-bucket production taxonomy
 // (issue #373, sealed 2026-11-01 at v0.2). The criteria text below is the
 // canonical text sent AS-IS as the decision wire's `questions.kategori.criteria`
 // record (slug → description; OpenRouter keys the criteria BY the allowed
 // choice) — no creative edits, no rewording, no bucket renames. Any change
-// here is a taxonomy version bump (v0.4+) with a replay-backfill, never an
+// here is a taxonomy version bump (v0.5+) with a replay-backfill, never an
 // in-place edit; the verbatim-suite pins this text by hash so drift fails CI.
 //
 // v0.3 (2026-11-09) resolves the three boundary conflicts the v0.2 text
 // carried, without renaming, renumbering or reordering a single bucket: a car
 // air freshener is a freshener (pewangi-ruangan), baby bath/shampoo is baby
-// care (popok-perlengkapan-bayi), and paper is stationery, not tissue
-// (lainnya). Each loser now carries an explicit `BUKAN` clause naming the
-// winner. The bump invalidates category-cache.json wholesale by design: a
-// v0.2 answer was decided against different criteria text and must never
-// masquerade as a v0.3 one.
+// care (popok-perlengkapan-bayi), and paper was parked in the catch-all
+// (lainnya). Each loser carried an explicit `BUKAN` clause naming the winner.
+//
+// v0.4 (2026-11-09) replaces the v0.3 stationery negation with a real bucket:
+// `alat-tulis-kantor` positively claims paper, notebooks, writing tools and
+// office supplies. The owner's reasoning is that a negation only moves the
+// decision to a catch-all — tissue-towel stops claiming paper, but something
+// still has to own it, and `lainnya` is not a category the app can show. A
+// positive bucket gives the model a place to put the name and the app a
+// category to display. So `tissue-towel` loses its
+// `BUKAN kertas HVS/kertas printer/alat tulis (lainnya)` clause, `lainnya`
+// returns to its honest catch-all one-liner, and `alat-tulis-kantor` needs no
+// `BUKAN` at all: no other bucket lists stationery, so the claim cannot race.
+// The bump invalidates category-cache.json wholesale by design: an answer
+// decided against v0.3 text must never masquerade as a v0.4 one.
 
 /** The sealed taxonomy version — stamped on observations and the run report. */
-export const TAXO_VERSION = 'v0.3'
+export const TAXO_VERSION = 'v0.4'
 
 /**
  * Bucket slug → canonical criteria. VERBATIM from #373 (the sealed block);
@@ -72,8 +82,10 @@ export const CRITERIA: Readonly<Record<string, string>> = {
     'Pengharum ruangan & mobil: air freshener spray/elektrik/refill, hanging paper, pewangi mobil (GLADE, STELLA, DAHLIA, DORFREE, LITTLE TREES); BUKAN parfum/deodoran badan (parfum-deodoran), BUKAN anti-nyamuk (pembasmi-serangga)',
   'perawatan-mulut': 'Pasta gigi, sikat gigi, mouthwash',
   pembalut: 'Pembalut & pantiliner (KOTEX, SOFTEX, CHARM)',
+  'alat-tulis-kantor':
+    'Alat tulis & kertas kantor: kertas HVS/printer (A4, F4), buku tulis, pulpen/pensil/spidol, map/ordner/plastik map, staples/klip/isolasi, tinta/toner printer, amplop, nota/kwitansi',
   'tissue-towel':
-    'Tissue, kitchen towel, tisu basah, handuk kertas; BUKAN kertas HVS/kertas printer/alat tulis (lainnya), BUKAN baby wipes/tisu bayi (popok-perlengkapan-bayi), BUKAN handuk mandi (alat-mandi)',
+    'Tissue, kitchen towel, tisu basah, handuk kertas; BUKAN baby wipes/tisu bayi (popok-perlengkapan-bayi), BUKAN handuk mandi (alat-mandi)',
   'cuci-baju': 'Deterjen, pelembut, pewangi pakaian, pemutih (RINSO, MOLTO, DOWNY)',
   'cuci-piring':
     'Sabun cuci piring, sponge/sabut spons (SUNLIGHT, MAMA LEMON, 3M); BUKAN snack sponge (OISHI), BUKAN sikat lantai (perlengkapan-rumah)',
@@ -92,11 +104,10 @@ export const CRITERIA: Readonly<Record<string, string>> = {
     'Kebutuhan cocok tanam: bibit/benih tanaman, tanaman hias, pupuk, media tanam; BUKAN sayuran segar (sayuran)',
   'pembasmi-serangga':
     'Pembasmi serangga & anti-nyamuk: spray/elektrik/bakar (BAYGON, HIT, VAPE, FUMAKILLA); BUKAN air freshener (pewangi-ruangan)',
-  lainnya:
-    'Tidak cocok dengan kategori mana pun di atas; kertas HVS/kertas printer dan alat tulis/stationery (pulpen, pensil, buku tulis) masuk di sini',
+  lainnya: 'Tidak cocok dengan kategori mana pun di atas',
 }
 
-/** The 48 sealed bucket slugs, in the CRITERIA declaration order. */
+/** The 49 sealed bucket slugs, in the CRITERIA declaration order. */
 export const BUCKETS: readonly string[] = Object.keys(CRITERIA)
 
 /**

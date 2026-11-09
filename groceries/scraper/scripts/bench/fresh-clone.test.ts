@@ -69,10 +69,10 @@ describe('fresh clone', () => {
       expect(dryText).toContain('calls: 10 (no retries)')
       expect(dryText).toContain('dry run: no network, no key read, nothing written.')
 
-      // The decision plan reads the committed samples and the run store. The
-      // active store holds the v2 measurement, so the production arm's plan must
-      // print (exit 0) and name the overwrite guard a real run would hit; the v1
-      // archive is history the report reads, never a reason to refuse the plan.
+      // The decision plan reads the committed samples and the run store. v3 is
+      // unmeasured by owner decision, so the plan is a NEW run (no overwrite
+      // guard) while the v1/v2 archives are history the report reads, never a
+      // reason to refuse the plan.
       const decision = io()
       expect(
         await runCli(
@@ -81,11 +81,11 @@ describe('fresh clone', () => {
         )
       ).toBe(0)
       const decisionText = decision.out.join('\n')
-      expect(decisionText).toContain('samples: v2')
-      expect(decisionText).toContain('taxonomy v0.3')
+      expect(decisionText).toContain('samples: v3')
+      expect(decisionText).toContain('taxonomy v0.4')
+      expect(decisionText).toContain('names: 500 sampled + 60 gold = 541 distinct calls')
       expect(decisionText).toContain(
-        'output: benchmarks/decisions/runs/perplexity-pplx-decider-v1-2.json ' +
-          '(exists; --force would overwrite it)'
+        'output: benchmarks/decisions/runs/perplexity-pplx-decider-v1-2.json (new)'
       )
       expect(decisionText).not.toContain('store: committed runs are')
       expect(decisionText).toContain('dry run: no network, no key read, nothing written.')

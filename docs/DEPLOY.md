@@ -315,19 +315,20 @@ the vendored schema + fixtures are in `contract/`).
   `DECISION_MODEL` switches it (`~typesafe/jev-latest` and
   `perplexity/pplx-decider-flash-v1.2` are the measured alternatives). The
   committed decision benchmark (2026-11-09: 500-name draw + 60 hand-labelled
-  gold items × 3 arms, 1,632 calls, $0.0895;
+  gold items × 3 arms at samples v2 / taxonomy v0.3: 1,623 calls, $0.0919;
   `benchmarks/decisions/report.md`) keeps v1.2 as the only arm with 60/60 gold
-  answers at $0.0373 per 1,000; flash is half the price (59/60, its one miss is
-  the confident paper→`tissue-towel` case) and Jev 2.9× (59/60, one
-  low-confidence car-shampoo taxonomy edge). Those are **v1 / taxonomy v0.2
-  numbers, kept as superseded evidence**: taxonomy **v0.3** resolves the car
-  freshener, baby bath/shampoo and paper boundaries, and samples **v2** pins the
-  new prompt, so the three arms must be re-run before the numbers describe the
-  shipped text — in particular flash's paper→tissue miss is exactly the edge
-  v0.3 now names explicitly. The report prints each old row marked `superseded`
-  and states the sample its numbers come from. The report's mechanical
-  "cheapest overlapping CI" pick is flash, with that risk printed next to it;
-  the production default is unchanged pending the owner's call. One paid call
+  answers at $0.0386 per 1,000; flash is half the price (59/60, its one miss is
+  the low-confidence car-shampoo taxonomy edge) and Jev 5.8× (59/60, the same
+  edge). Those are **v2 / taxonomy v0.3 measurements, now frozen history**:
+  taxonomy **v0.4** adds the `alat-tulis-kantor` stationery bucket (removing the
+  v0.3 `BUKAN kertas HVS…` negation) and samples **v3** pins the new prompt, but
+  the owner decided **not** to re-run the benchmark — a 3-call probe is the only
+  live evidence for the changed item. The report prints every old row marked
+  `superseded`, states the sample its numbers come from, and says plainly that
+  v3 is unmeasured; the arms must be re-run before the numbers describe the
+  shipped text. The report's mechanical "cheapest overlapping CI" pick is flash,
+  with that risk printed next to it; the production default is unchanged pending
+  the owner's call. One paid call
   per name per taxonomy version, cached by name hash in `category-cache.json`,
   and publishes `category` + `taxoVersion` on every item (the owner accepted
   this standing per-run cost on 2026-11-07). A `TAXO_VERSION` bump invalidates

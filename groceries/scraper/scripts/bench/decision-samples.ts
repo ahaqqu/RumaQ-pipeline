@@ -3,12 +3,18 @@
 // Layout (committed, append-only):
 //   benchmarks/decisions/samples/version.json  manifest: seed, draw rule,
 //                                              taxonomy version/hash, file
-//                                              hashes, counts, probe evidence
+//                                              hashes, counts, model-id probe
+//                                              evidence, seal notes
 //   benchmarks/decisions/samples/names.json    500 {id, name, sourceEntryId}
 //   benchmarks/decisions/samples/gold.json     ~60 hand-labelled {name,
-//                                              expected slug, rationale} plus
-//                                              the exclusions for taxonomy
+//                                              expected slug, rationale,
+//                                              previousExpected when re-labelled}
+//                                              plus the exclusions for taxonomy
 //                                              ambiguity
+//   benchmarks/decisions/probes/<date>-<topic>.json
+//                                              a deliberate live probe's raw
+//                                              request/response (one item, not
+//                                              a model-id probe and not a run)
 //
 // The draw is deterministic and reproducible from the COMMITTED catalog
 // (`benchmarks/samples/embedding-entries.json`), so a fresh clone can rebuild it
@@ -73,13 +79,15 @@ export const DECISION_DRAW_SEED = 'rumaq-decision-v1-20261109'
 /**
  * The defined decision sample versions. The manifest schema is identical; a
  * version moves for a deliberate re-seal — v1 was the 500-name draw and gold
- * set at taxonomy **v0.2**, v2 is the same schema re-sealed at **v0.3** (the
- * three taxonomy boundaries resolved). v1 stays PARSEABLE — the generator reads
- * it as `previous` and the report reads v1 run headers as superseded evidence —
- * but only the committed version may start a new run, and `loadDecisionSamples`
- * refuses a manifest whose taxonomy seal is not the production prompt.
+ * set at taxonomy **v0.2**, v2 the same schema re-sealed at **v0.3** (the three
+ * taxonomy boundaries resolved), and v3 re-sealed at **v0.4** (stationery
+ * promoted from the catch-all to its own `alat-tulis-kantor` bucket). v1 and
+ * v2 stay PARSEABLE — the generator reads the committed manifest as `previous`
+ * and the report reads archived run headers as superseded evidence — but only
+ * the committed version may start a new run, and `loadDecisionSamples` refuses
+ * a manifest whose taxonomy seal is not the production prompt.
  */
-export const DECISION_SAMPLE_VERSIONS: readonly number[] = [1, 2]
+export const DECISION_SAMPLE_VERSIONS: readonly number[] = [1, 2, 3]
 
 /** The unmatched stratum: the sealed rules head returns null for these names. */
 export const UNMATCHED_STRATUM = 'unmatched'
@@ -112,7 +120,7 @@ export function decisionReportFile(root: string): string {
 /**
  * The prompt identity every run records: the taxonomy version plus a SHA-256
  * over the exact `kategoriQuestion()` the request carries (instructions + the
- * 48 sealed criteria, in declaration order). Any wording edit moves the hash.
+ * 49 sealed criteria, in declaration order). Any wording edit moves the hash.
  */
 export function taxonomyHash(): string {
   return `sha256:${sha256(JSON.stringify(kategoriQuestion()))}`
@@ -132,6 +140,13 @@ export interface DecisionGoldItem {
   sourceEntryId: string
   /** The expected bucket slug, always one of `BUCKETS`. */
   expected: string
+  /**
+   * The label this item carried before a deliberate re-label, when it moved.
+   * It is recorded, not inferred: a re-labelled item says what it used to
+   * expect, so a reader can see the taxonomy edit that moved it. Absent on
+   * items that never moved.
+   */
+  previousExpected?: string
   /** One line quoting the taxonomy text the label rests on. */
   rationale: string
 }
@@ -190,6 +205,13 @@ export interface DecisionSamplesVersionFile {
   /** Catalog entries per stratum (the allocation's denominator). */
   strataCatalog: Record<string, number>
   probes: DecisionProbe[]
+  /**
+   * Free-text seal notes, in author order. They exist for facts a hash cannot
+   * carry — why this generation was sealed, and whether it was measured. v1/v2
+   * predate the field and read as `[]`; a re-seal preserves the previous notes
+   * unless new ones are supplied. Never generated from a clock or a model.
+   */
+  notes: string[]
 }
 
 /** The loaded, verified sample set. */
@@ -202,6 +224,7 @@ export interface DecisionSamples {
   strata: Record<string, number>
   strataCatalog: Record<string, number>
   probes: DecisionProbe[]
+  notes: string[]
   /** SHA-256 of `version.json` when loaded; recorded in every run. */
   manifestHash: string
   /**
@@ -434,6 +457,28 @@ function parseGold(raw: unknown, filePath: string): DecisionGoldFile {
         `decision samples: ${filePath} items[${index}] expected "${expected}" is not a taxonomy bucket`
       )
     }
+    // A re-label records where the item came from. Optional (a label that never
+    // moved has no previous), but when present it must be a real bucket and
+    // must actually differ — otherwise the field is decoration.
+    let previousExpected: string | undefined
+    if (entry.previousExpected !== undefined) {
+      previousExpected = requireString(
+        entry.previousExpected,
+        `${filePath} items[${index}].previousExpected`
+      )
+      if (!BUCKETS.includes(previousExpected)) {
+        throw new BenchError(
+          `decision samples: ${filePath} items[${index}].previousExpected "${previousExpected}" ` +
+            'is not a taxonomy bucket'
+        )
+      }
+      if (previousExpected === expected) {
+        throw new BenchError(
+          `decision samples: ${filePath} items[${index}] records previousExpected === expected ` +
+            `("${expected}"); only a label that moved carries a previous expectation`
+        )
+      }
+    }
     return {
       id: requireString(entry.id, `${filePath} items[${index}].id`),
       name: requireString(entry.name, `${filePath} items[${index}].name`),
@@ -442,6 +487,7 @@ function parseGold(raw: unknown, filePath: string): DecisionGoldFile {
         `${filePath} items[${index}].sourceEntryId`
       ),
       expected,
+      ...(previousExpected === undefined ? {} : { previousExpected }),
       rationale: requireString(entry.rationale, `${filePath} items[${index}].rationale`),
     }
   })
@@ -597,6 +643,22 @@ export function loadProbeFile(filePath: string): DecisionProbe[] {
   return parseProbes(readJson<unknown>(filePath), filePath)
 }
 
+/**
+ * The seal notes, whether from version.json or a `--notes` file: free text,
+ * author-ordered, never empty. They are the only place the manifest can say
+ * *why* a generation exists (a re-seal shipped without a re-run, a deliberate
+ * re-label); the report prints them verbatim so the claim is auditable.
+ */
+export function parseNotes(raw: unknown, what: string): string[] {
+  if (!Array.isArray(raw)) throw new BenchError(`decision samples: ${what} must be a JSON array`)
+  return raw.map((note, index) => requireString(note, `${what}[${index}]`))
+}
+
+/** Read a `--notes` JSON array of strings from disk. */
+export function loadNotesFile(filePath: string): string[] {
+  return parseNotes(readJson<unknown>(filePath), filePath)
+}
+
 function parseVersionFile(raw: unknown, filePath: string): DecisionSamplesVersionFile {
   if (!isRecord(raw)) throw new BenchError(`decision samples: ${filePath} must be a JSON object`)
   const version = requireInt(raw.version, `${filePath} version`)
@@ -654,6 +716,9 @@ function parseVersionFile(raw: unknown, filePath: string): DecisionSamplesVersio
     strataCatalog[slug] = requireInt(value, `${filePath} strataCatalog.${slug}`)
   }
   const probes = parseProbes(raw.probes, `${filePath} probes`)
+  // v1/v2 manifests predate the field; absent means "no seal notes", not a
+  // malformed manifest.
+  const notes = raw.notes === undefined ? [] : parseNotes(raw.notes, `${filePath} notes`)
   return {
     version,
     task: 'decision',
@@ -665,6 +730,7 @@ function parseVersionFile(raw: unknown, filePath: string): DecisionSamplesVersio
     strata,
     strataCatalog,
     probes,
+    notes,
   }
 }
 
@@ -853,6 +919,7 @@ export function loadDecisionSamples(root: string): DecisionSamples {
     strata: manifest.strata,
     strataCatalog: manifest.strataCatalog,
     probes: manifest.probes,
+    notes: manifest.notes,
     manifestHash: sha256(versionRaw),
     goldSha256,
     names,
@@ -871,6 +938,12 @@ export interface GenerateDecisionSamplesOptions {
   /** ISO timestamp; explicit keeps tests deterministic. */
   created?: string
   probes?: DecisionProbe[]
+  /**
+   * Seal notes (why this generation exists / whether it was measured). When
+   * omitted, a re-seal preserves the previous manifest's notes; pass `[]` to
+   * clear them deliberately.
+   */
+  notes?: string[]
   force?: boolean
 }
 
@@ -938,6 +1011,11 @@ export function generateDecisionSamples(
       compareCodepoint(left.probedAt, right.probedAt) ||
       left.status - right.status
   )
+  // Seal notes survive a re-seal unless the maintainer supplies new ones (or
+  // clears them with `[]`): the reason a generation exists outlives the bump.
+  // Validate them here as well as at load time — a note that cannot be read
+  // back must not be sealed into the manifest.
+  const notes = parseNotes(options.notes ?? previous?.notes ?? [], 'notes')
   const manifest: DecisionSamplesVersionFile = {
     version: options.version,
     task: 'decision',
@@ -973,6 +1051,7 @@ export function generateDecisionSamples(
     strata: drawn.strata,
     strataCatalog: drawn.strataCatalog,
     probes,
+    notes,
   }
 
   writeTextAtomic(namesPath, namesText)

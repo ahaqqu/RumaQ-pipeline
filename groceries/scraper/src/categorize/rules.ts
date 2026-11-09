@@ -1,15 +1,23 @@
-// Fallback rules head v0.3 (issue #373, sealed): ordered, FIRST HIT WINS.
+// Fallback rules head v0.4 (issue #373, sealed): ordered, FIRST HIT WINS.
 // Used only when the decision model is unavailable, plus as the disagreement
 // guard. The rule ORDER is the sealed week-0-bugfix state — do not reorder or
 // "improve": the frozen-output test pins the sealed behavior and the eval
 // numbers (71.8% coverage, 81.2% rules↔model agreement) describe THIS table.
 //
-// v0.3 aligns the head with the three taxonomy boundaries the v0.2 text left
+// v0.3 aligned the head with the three taxonomy boundaries the v0.2 text left
 // ambiguous, because the head doubles as the disagreement guard: left as it
 // was, every car freshener and every baby wash would flag as a rules↔model
 // disagreement on every run. No rule moved; three alternatives the taxonomy
 // now excludes from one bucket were re-homed on the bucket that owns them, and
 // stationery gained the catch-all answer the taxonomy gives it.
+//
+// v0.4 replaces that stationery catch-all with a real bucket. The taxonomy
+// grew `alat-tulis-kantor`, so the head answers stationery with it instead of
+// `lainnya`; `handuk kertas` still reaches tissue-towel and an unmatched name
+// still stays null. The rule stays LAST on purpose: an earlier rule's answer
+// wins, which is what keeps `Handuk Kertas` in tissue-towel and a toy whose
+// name says "tempat pensil" in mainan. (A negation only moved the decision to
+// the catch-all; a positive bucket is the answer the app can display.)
 //
 // Two edges the v0.2 texts already decided (and the gold set already labelled)
 // but the head contradicted are aligned the same way, no rule moved: baby wipes
@@ -142,14 +150,21 @@ export const RULES: ReadonlyArray<readonly [RegExp, string]> = [
   [/vest|t-shirt|kemeja|jaket|celana\b|baju|daster|kaos\b|topi|helm|seragam/, 'pakaian'],
   [/sandal|sepatu|slipper|crocs/, 'alas-kaki'],
   [/mainan|matchbox|hot wheels|diecast/, 'mainan'],
-  // v0.3: paper is stationery, not tissue — `lainnya` now owns it positively,
-  // so the head answers it instead of leaving the name unclassified (a null
-  // here would keep the paper→tissue disagreement invisible). LAST on purpose:
-  // a name any other rule claims keeps that answer (`handuk kertas` is still
-  // tissue-towel), and an unmatched name stays null, never guessed.
+  // v0.4: stationery owns its bucket. `alat-tulis-kantor` is a positive
+  // bucket with no competing claim, so the v0.3 negation is gone — paper no
+  // longer needs anyone to exclude it, it needs a place to land. LAST on
+  // purpose: a name any other rule claims keeps that answer (`handuk kertas`
+  // is still tissue-towel; the catalog's "Marvel Puzzle Tempat Pensil + Puzzle
+  // Mainan Anak Assorted" is still a toy, because `mainan` wins before
+  // `pensil`), and an unmatched name stays null, never guessed. Every v0.3
+  // alternative is re-homed here, not dropped: `kertas a4`/`kertas f4`/
+  // `alat tulis`/`stationery` stay in the pattern even though none of them
+  // spells "HVS" or "printer", because the bucket's own text names A4/F4 and
+  // "alat tulis". `\bmap\b` rather than bare `map`: "maple" is a flavour, not a
+  // folder (and `map plastik`/`plastik map` both still hit the word).
   [
-    /kertas hvs|kertas printer|kertas a4|kertas f4|alat tulis|stationery|pulpen|pensil|spidol|buku tulis|map plastik/,
-    'lainnya',
+    /kertas hvs|kertas printer|kertas a4|kertas f4|alat tulis|stationery|buku tulis|pulpen|pensil|spidol|\bmap\b|ordner|staples|tinta|toner|amplop|kwitansi/,
+    'alat-tulis-kantor',
   ],
 ]
 

@@ -1,0 +1,515 @@
+{
+  "schema": 1,
+  "capturedAt": "2026-11-09T12:26:17.313Z",
+  "purpose": "One-item evidence for the owner-directed taxonomy change: replace the v0.3 BUKAN kertas HVS negation with a positive alat-tulis-kantor bucket. The benchmark arms were deliberately NOT re-run.",
+  "endpoint": "https://openrouter.ai/api/alpha/decisions",
+  "model": "perplexity/pplx-decider-v1.2",
+  "taxonomy": {
+    "version": "v0.4",
+    "hash": "sha256:169d36eef7f2070a86f6bff2dcdcbf020dc6eb630d56045c517fb7b438d5c64b",
+    "buckets": 49
+  },
+  "budget": {
+    "capCalls": 5,
+    "calls": 3,
+    "spendUsd": 0.000118
+  },
+  "note": "Each request.body is the parsed JSON; bodySha256 is the SHA-256 of the exact bytes sent (JSON.stringify(body)). Each response.body is the parsed reply as committed; bodySha256 is the SHA-256 of JSON.stringify(body) \u2014 the wire text itself is not committed, so the response pin covers the committed reply body, not its original bytes. One HTTP attempt per call, no retries.",
+  "calls": [
+    {
+      "name": "Kertas Hvs A4 75gr",
+      "expected": "alat-tulis-kantor",
+      "rulesHead": "alat-tulis-kantor",
+      "request": {
+        "url": "https://openrouter.ai/api/alpha/decisions",
+        "method": "POST",
+        "headers": {
+          "Content-Type": "application/json",
+          "Authorization": "Bearer <redacted>"
+        },
+        "body": {
+          "state": [
+            "Kertas Hvs A4 75gr"
+          ],
+          "model": "perplexity/pplx-decider-v1.2",
+          "questions": {
+            "kategori": {
+              "type": "choice",
+              "instructions": "Klasifikasikan nama produk berikut ke dalam tepat satu kategori dari daftar. Jawab dengan slug kategori.",
+              "criteria": {
+                "sayuran": "Sayuran segar atau kemasan: cabe, paprika, wortel, bayam, kol, jamur, tauge, bawang, kentang, ubi, tahu/tempe; BUKAN cabe bubuk/bumbu masak (bumbu-bahan-masak), BUKAN snack rasa sayur (snack)",
+                "buah": "Buah segar atau kemasan: apel, jeruk, pisang, mangga, melon, anggur, pear/pir; BUKAN jus/minuman (minuman-lain), BUKAN sabun rasa jeruk (alat-mandi)",
+                "telur": "Telur ayam/puyuh segar kemasan; BUKAN snack bertelur (kacang telur \u2192 snack)",
+                "susu-uht": "Susu minum non-bayi: UHT, susu segar/pasteurisasi, susu bubuk dewasa/keluarga (DANCOW), kental manis, evaporasi; BUKAN susu formula/pertumbuhan bayi (susu-formula)",
+                "susu-formula": "Susu formula & pertumbuhan bayi (BEBELAC, SGM, NUTRILON, ENFAGROW, MORINAGA), termasuk format bubuk/UHT bayi; BUKAN susu bubuk dewasa (DANCOW \u2192 susu-uht), BUKAN pasta gigi ('FORMULA sikat gigi')",
+                "makanan-bayi": "Makanan/snack bayi: bubur bayi, Cerelac, MILNA puff; BUKAN susu formula (susu-formula)",
+                "popok-perlengkapan-bayi": "Popok bayi & dewasa, minyak telon, babypowder, baby bath (ZWITSAL), botol susu, dot, pencuci botol susu, tisu bayi/baby wipes",
+                "ayam-unggas": "Ayam/unggas segar atau olahan: dada, paha, utuh, organ/dalaman (ampela, ati, kaki/ceker), bebek; BUKAN nugget/sosis beku (makanan-beku)",
+                "sapi-beef": "Daging sapi segar/olahan (giling, wagyu, kornet)",
+                "ikan-seafood": "Ikan/seafood segar atau olahan; BUKAN produk beku (makanan-beku)",
+                "makanan-beku": "Makanan beku siap olah: sosis, bakso, nugget, dimsum, kentang goreng beku/french fries, udang lapis tepung, crab stick",
+                "makanan-siap-saji": "Makanan siap saji / READY TO EAT: nasi ayam geprek, nasi goreng, onigiri",
+                "makanan-hewan": "Makanan hewan, litter, pakan",
+                "beras": "Beras semua merek/kemasan",
+                "minyak-goreng": "Minyak goreng kemasan (sawit, kelapa, jagung)",
+                "mi-instan-pasta": "Mi instan/cup, bihun, sohun, kwetiau, spaghetti & makaroni kering (Indomie, Pop Mie, Barilla)",
+                "tepung-bahan-kue": "Tepung terigu/beras/maizena/tapioka/sagu, tepung bumbu, soda kue, baking powder, agar-agar",
+                "kacang-bijian": "Kacang untuk masak & biji-bijian: kacang hijau/merah/tanah, kedelai, chia, oat/havermut, muesli, granola; BUKAN kacang snack kemasan (snack \u2014 MR.P, GARUDA ATOM, DUA KELINCI), BUKAN minuman sari kacang (minuman-lain)",
+                "bumbu-bahan-masak": "Bumbu masak, kaldu, penyedap, santan, kari, cabe bubuk, gula, garam, pemanis",
+                "saus-kecap": "Saus, kecap, sambal, mayones",
+                "keju-yogurt": "Keju, cheese slice, yogurt, butter, margarine",
+                "snack": "Snack, biskuit, wafer, cokelat, keripik, kerupuk/crackers, emping, kacang snack kemasan",
+                "es-krim-dessert": "Es krim, gelato, puding (Walls, Campina, AICE)",
+                "roti-bakery-cake": "Roti tawar, kue/cake, bolu, kue tradisional Indonesia (risol, lemper, getuk, nagasari), pastry; BUKAN snack kemasan (snack)",
+                "suplemen-herbal-obat": "Vitamin, suplemen, obat bebas, herbal/jamu, minyak angin, madu, antiseptik (SANGOBION, BETADINE, CAP KAPAK); BUKAN susu/kacang rasa madu, BUKAN teh herbal kemasan minuman (teh-kopi)",
+                "teh-kopi": "Teh, kopi, minuman bubuk/sachet",
+                "minuman-lain": "Jus, isotonic, soda, sirup, minuman energi, air mineral",
+                "kosmetik": "Serum, sunscreen, moisturizer, bedak, skincare (SKINTIFIC, AZARINE, CETAPHIL)",
+                "alat-mandi": "Sabun mandi, sampo, conditioner, lotion badan, handuk mandi/handuk; BUKAN sabun mandi/sampo bayi (popok-perlengkapan-bayi), BUKAN pewangi ruangan/mobil (pewangi-ruangan), BUKAN parfum badan (parfum-deodoran), BUKAN skincare (kosmetik)",
+                "parfum-deodoran": "Parfum badan/manusia: parfum, eau de parfum, deodoran, body mist, cologne (BRAVEN, EVANGELINE, NIVEA, DOVE); BUKAN pewangi ruangan/mobil (pewangi-ruangan), BUKAN pewangi pakaian (cuci-baju)",
+                "pewangi-ruangan": "Pengharum ruangan & mobil: air freshener spray/elektrik/refill, hanging paper, pewangi mobil (GLADE, STELLA, DAHLIA, DORFREE, LITTLE TREES); BUKAN parfum/deodoran badan (parfum-deodoran), BUKAN anti-nyamuk (pembasmi-serangga)",
+                "perawatan-mulut": "Pasta gigi, sikat gigi, mouthwash",
+                "pembalut": "Pembalut & pantiliner (KOTEX, SOFTEX, CHARM)",
+                "alat-tulis-kantor": "Alat tulis & kertas kantor: kertas HVS/printer (A4, F4), buku tulis, pulpen/pensil/spidol, map/ordner/plastik map, staples/klip/isolasi, tinta/toner printer, amplop, nota/kwitansi",
+                "tissue-towel": "Tissue, kitchen towel, tisu basah, handuk kertas; BUKAN baby wipes/tisu bayi (popok-perlengkapan-bayi), BUKAN handuk mandi (alat-mandi)",
+                "cuci-baju": "Deterjen, pelembut, pewangi pakaian, pemutih (RINSO, MOLTO, DOWNY)",
+                "cuci-piring": "Sabun cuci piring, sponge/sabut spons (SUNLIGHT, MAMA LEMON, 3M); BUKAN snack sponge (OISHI), BUKAN sikat lantai (perlengkapan-rumah)",
+                "pembersih-rumah": "Pembersih lantai, kamar mandi, toilet (HARPIC), karbol wangi, porselen",
+                "elektronik": "Lampu, baterai, rice cooker, blender, kipas, charger, kabel",
+                "alat-makan": "Piring, gelas, tumbler, sendok, garpu, kotak makan/lunch box",
+                "perlengkapan-rumah": "Sapu, kantong sampah, keset, keranjang, gantungan, tempat sampah; BUKAN elektronik, BUKAN alat makan",
+                "pakaian": "Baju, vest, kaos, celana, topi",
+                "pakaian-dalam": "Pakaian dalam, celana dalam, celana menstruasi",
+                "alas-kaki": "Sandal, sepatu, slipper",
+                "mainan": "Mainan anak (diecast, puzzle)",
+                "otomotif": "Perawatan mobil & motor: car shampoo, tire gel; BUKAN pengharum mobil (pewangi-ruangan)",
+                "cocok-tanam": "Kebutuhan cocok tanam: bibit/benih tanaman, tanaman hias, pupuk, media tanam; BUKAN sayuran segar (sayuran)",
+                "pembasmi-serangga": "Pembasmi serangga & anti-nyamuk: spray/elektrik/bakar (BAYGON, HIT, VAPE, FUMAKILLA); BUKAN air freshener (pewangi-ruangan)",
+                "lainnya": "Tidak cocok dengan kategori mana pun di atas"
+              }
+            }
+          }
+        },
+        "bodySha256": "sha256:65ad3894aad5d4fccb5d0978e5ec95e3db247bc76b9087b87f6baeac47875745"
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "model": "perplexity/pplx-decider-v1.2-20261016",
+          "answers": {
+            "kategori": {
+              "type": "choice",
+              "choice": "alat-tulis-kantor",
+              "probabilities": {
+                "sayuran": 0.0004635055815887168,
+                "buah": 5.31037741589828e-05,
+                "telur": 3.011060240223261e-05,
+                "susu-uht": 2.5016587135190427e-05,
+                "susu-formula": 2.3407869797337367e-05,
+                "makanan-bayi": 2.1680289778058847e-05,
+                "popok-perlengkapan-bayi": 1.7636670048630518e-05,
+                "ayam-unggas": 8.021044404999954e-05,
+                "sapi-beef": 5.578537386458609e-05,
+                "ikan-seafood": 3.77362570602417e-05,
+                "makanan-beku": 3.377792565157286e-05,
+                "makanan-siap-saji": 3.290986403355306e-05,
+                "makanan-hewan": 2.145430414093737e-05,
+                "beras": 2.0283074484317554e-05,
+                "minyak-goreng": 1.8259520480068742e-05,
+                "mi-instan-pasta": 3.6254774749513766e-05,
+                "tepung-bahan-kue": 1.9558343015029742e-05,
+                "kacang-bijian": 2.3283308083294225e-05,
+                "bumbu-bahan-masak": 4.3964975597893705e-05,
+                "saus-kecap": 2.664874208642199e-05,
+                "keju-yogurt": 3.206370563514824e-05,
+                "snack": 3.388905817773603e-05,
+                "es-krim-dessert": 2.8995107384368463e-05,
+                "roti-bakery-cake": 3.037442844381946e-05,
+                "suplemen-herbal-obat": 3.026325308588854e-05,
+                "teh-kopi": 3.0940548023418744e-05,
+                "minuman-lain": 8.916114051479358e-05,
+                "kosmetik": 0.00012041122884548486,
+                "alat-mandi": 6.272430721479427e-05,
+                "parfum-deodoran": 8.084345500505068e-05,
+                "pewangi-ruangan": 0.00011544508441342783,
+                "perawatan-mulut": 0.00023112187451560168,
+                "pembalut": 0.00021394776134195425,
+                "alat-tulis-kantor": 0.9948405048672117,
+                "tissue-towel": 0.0006649153248244305,
+                "cuci-baju": 0.00023855946254353673,
+                "cuci-piring": 0.00023988609685413387,
+                "pembersih-rumah": 0.00013477812973642495,
+                "elektronik": 0.00010187861775823823,
+                "alat-makan": 8.773789933069117e-05,
+                "perlengkapan-rumah": 0.00021589769472555163,
+                "pakaian": 9.852734282486351e-05,
+                "pakaian-dalam": 0.0003547503660023615,
+                "alas-kaki": 7.1474018254487e-05,
+                "mainan": 3.2867011801623374e-05,
+                "otomotif": 4.6273022642294285e-05,
+                "cocok-tanam": 0.0001870349077668817,
+                "pembasmi-serangga": 0.00018853276359622164,
+                "lainnya": 0.00031161323931890803
+              },
+              "confidence": 0.9947330153852786
+            }
+          },
+          "usage": {
+            "input_tokens": 1966,
+            "output_tokens": 1,
+            "cost": 3.932e-05,
+            "is_byok": false,
+            "cost_details": {
+              "upstream_inference_cost": 3.932e-05,
+              "upstream_inference_prompt_cost": 3.932e-05,
+              "upstream_inference_completions_cost": 0
+            }
+          },
+          "id": "gen-dec-1794227175-PbwqZUbVtkILqKPf209j",
+          "provider": "Perplexity"
+        },
+        "bodySha256": "sha256:04447534adcd42cc79e585ebec0de7d69a0f0c0c8bf3b82041efdcc9d4ca2172",
+        "latencyMs": 1111
+      },
+      "choice": "alat-tulis-kantor",
+      "confidence": 0.9947330153852786,
+      "resolvedModel": "perplexity/pplx-decider-v1.2-20261016",
+      "provider": "Perplexity",
+      "usage": {
+        "promptTokens": 1966,
+        "completionTokens": 1,
+        "cost": 3.932e-05
+      }
+    },
+    {
+      "name": "Handuk Kertas 2 ply",
+      "expected": "tissue-towel",
+      "rulesHead": "tissue-towel",
+      "request": {
+        "url": "https://openrouter.ai/api/alpha/decisions",
+        "method": "POST",
+        "headers": {
+          "Content-Type": "application/json",
+          "Authorization": "Bearer <redacted>"
+        },
+        "body": {
+          "state": [
+            "Handuk Kertas 2 ply"
+          ],
+          "model": "perplexity/pplx-decider-v1.2",
+          "questions": {
+            "kategori": {
+              "type": "choice",
+              "instructions": "Klasifikasikan nama produk berikut ke dalam tepat satu kategori dari daftar. Jawab dengan slug kategori.",
+              "criteria": {
+                "sayuran": "Sayuran segar atau kemasan: cabe, paprika, wortel, bayam, kol, jamur, tauge, bawang, kentang, ubi, tahu/tempe; BUKAN cabe bubuk/bumbu masak (bumbu-bahan-masak), BUKAN snack rasa sayur (snack)",
+                "buah": "Buah segar atau kemasan: apel, jeruk, pisang, mangga, melon, anggur, pear/pir; BUKAN jus/minuman (minuman-lain), BUKAN sabun rasa jeruk (alat-mandi)",
+                "telur": "Telur ayam/puyuh segar kemasan; BUKAN snack bertelur (kacang telur \u2192 snack)",
+                "susu-uht": "Susu minum non-bayi: UHT, susu segar/pasteurisasi, susu bubuk dewasa/keluarga (DANCOW), kental manis, evaporasi; BUKAN susu formula/pertumbuhan bayi (susu-formula)",
+                "susu-formula": "Susu formula & pertumbuhan bayi (BEBELAC, SGM, NUTRILON, ENFAGROW, MORINAGA), termasuk format bubuk/UHT bayi; BUKAN susu bubuk dewasa (DANCOW \u2192 susu-uht), BUKAN pasta gigi ('FORMULA sikat gigi')",
+                "makanan-bayi": "Makanan/snack bayi: bubur bayi, Cerelac, MILNA puff; BUKAN susu formula (susu-formula)",
+                "popok-perlengkapan-bayi": "Popok bayi & dewasa, minyak telon, babypowder, baby bath (ZWITSAL), botol susu, dot, pencuci botol susu, tisu bayi/baby wipes",
+                "ayam-unggas": "Ayam/unggas segar atau olahan: dada, paha, utuh, organ/dalaman (ampela, ati, kaki/ceker), bebek; BUKAN nugget/sosis beku (makanan-beku)",
+                "sapi-beef": "Daging sapi segar/olahan (giling, wagyu, kornet)",
+                "ikan-seafood": "Ikan/seafood segar atau olahan; BUKAN produk beku (makanan-beku)",
+                "makanan-beku": "Makanan beku siap olah: sosis, bakso, nugget, dimsum, kentang goreng beku/french fries, udang lapis tepung, crab stick",
+                "makanan-siap-saji": "Makanan siap saji / READY TO EAT: nasi ayam geprek, nasi goreng, onigiri",
+                "makanan-hewan": "Makanan hewan, litter, pakan",
+                "beras": "Beras semua merek/kemasan",
+                "minyak-goreng": "Minyak goreng kemasan (sawit, kelapa, jagung)",
+                "mi-instan-pasta": "Mi instan/cup, bihun, sohun, kwetiau, spaghetti & makaroni kering (Indomie, Pop Mie, Barilla)",
+                "tepung-bahan-kue": "Tepung terigu/beras/maizena/tapioka/sagu, tepung bumbu, soda kue, baking powder, agar-agar",
+                "kacang-bijian": "Kacang untuk masak & biji-bijian: kacang hijau/merah/tanah, kedelai, chia, oat/havermut, muesli, granola; BUKAN kacang snack kemasan (snack \u2014 MR.P, GARUDA ATOM, DUA KELINCI), BUKAN minuman sari kacang (minuman-lain)",
+                "bumbu-bahan-masak": "Bumbu masak, kaldu, penyedap, santan, kari, cabe bubuk, gula, garam, pemanis",
+                "saus-kecap": "Saus, kecap, sambal, mayones",
+                "keju-yogurt": "Keju, cheese slice, yogurt, butter, margarine",
+                "snack": "Snack, biskuit, wafer, cokelat, keripik, kerupuk/crackers, emping, kacang snack kemasan",
+                "es-krim-dessert": "Es krim, gelato, puding (Walls, Campina, AICE)",
+                "roti-bakery-cake": "Roti tawar, kue/cake, bolu, kue tradisional Indonesia (risol, lemper, getuk, nagasari), pastry; BUKAN snack kemasan (snack)",
+                "suplemen-herbal-obat": "Vitamin, suplemen, obat bebas, herbal/jamu, minyak angin, madu, antiseptik (SANGOBION, BETADINE, CAP KAPAK); BUKAN susu/kacang rasa madu, BUKAN teh herbal kemasan minuman (teh-kopi)",
+                "teh-kopi": "Teh, kopi, minuman bubuk/sachet",
+                "minuman-lain": "Jus, isotonic, soda, sirup, minuman energi, air mineral",
+                "kosmetik": "Serum, sunscreen, moisturizer, bedak, skincare (SKINTIFIC, AZARINE, CETAPHIL)",
+                "alat-mandi": "Sabun mandi, sampo, conditioner, lotion badan, handuk mandi/handuk; BUKAN sabun mandi/sampo bayi (popok-perlengkapan-bayi), BUKAN pewangi ruangan/mobil (pewangi-ruangan), BUKAN parfum badan (parfum-deodoran), BUKAN skincare (kosmetik)",
+                "parfum-deodoran": "Parfum badan/manusia: parfum, eau de parfum, deodoran, body mist, cologne (BRAVEN, EVANGELINE, NIVEA, DOVE); BUKAN pewangi ruangan/mobil (pewangi-ruangan), BUKAN pewangi pakaian (cuci-baju)",
+                "pewangi-ruangan": "Pengharum ruangan & mobil: air freshener spray/elektrik/refill, hanging paper, pewangi mobil (GLADE, STELLA, DAHLIA, DORFREE, LITTLE TREES); BUKAN parfum/deodoran badan (parfum-deodoran), BUKAN anti-nyamuk (pembasmi-serangga)",
+                "perawatan-mulut": "Pasta gigi, sikat gigi, mouthwash",
+                "pembalut": "Pembalut & pantiliner (KOTEX, SOFTEX, CHARM)",
+                "alat-tulis-kantor": "Alat tulis & kertas kantor: kertas HVS/printer (A4, F4), buku tulis, pulpen/pensil/spidol, map/ordner/plastik map, staples/klip/isolasi, tinta/toner printer, amplop, nota/kwitansi",
+                "tissue-towel": "Tissue, kitchen towel, tisu basah, handuk kertas; BUKAN baby wipes/tisu bayi (popok-perlengkapan-bayi), BUKAN handuk mandi (alat-mandi)",
+                "cuci-baju": "Deterjen, pelembut, pewangi pakaian, pemutih (RINSO, MOLTO, DOWNY)",
+                "cuci-piring": "Sabun cuci piring, sponge/sabut spons (SUNLIGHT, MAMA LEMON, 3M); BUKAN snack sponge (OISHI), BUKAN sikat lantai (perlengkapan-rumah)",
+                "pembersih-rumah": "Pembersih lantai, kamar mandi, toilet (HARPIC), karbol wangi, porselen",
+                "elektronik": "Lampu, baterai, rice cooker, blender, kipas, charger, kabel",
+                "alat-makan": "Piring, gelas, tumbler, sendok, garpu, kotak makan/lunch box",
+                "perlengkapan-rumah": "Sapu, kantong sampah, keset, keranjang, gantungan, tempat sampah; BUKAN elektronik, BUKAN alat makan",
+                "pakaian": "Baju, vest, kaos, celana, topi",
+                "pakaian-dalam": "Pakaian dalam, celana dalam, celana menstruasi",
+                "alas-kaki": "Sandal, sepatu, slipper",
+                "mainan": "Mainan anak (diecast, puzzle)",
+                "otomotif": "Perawatan mobil & motor: car shampoo, tire gel; BUKAN pengharum mobil (pewangi-ruangan)",
+                "cocok-tanam": "Kebutuhan cocok tanam: bibit/benih tanaman, tanaman hias, pupuk, media tanam; BUKAN sayuran segar (sayuran)",
+                "pembasmi-serangga": "Pembasmi serangga & anti-nyamuk: spray/elektrik/bakar (BAYGON, HIT, VAPE, FUMAKILLA); BUKAN air freshener (pewangi-ruangan)",
+                "lainnya": "Tidak cocok dengan kategori mana pun di atas"
+              }
+            }
+          }
+        },
+        "bodySha256": "sha256:52d76fdb27e6e3f57e1b2f643dee852260b27200559f4a0b3ff00f3f381a280c"
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "model": "perplexity/pplx-decider-v1.2-20261016",
+          "answers": {
+            "kategori": {
+              "type": "choice",
+              "choice": "tissue-towel",
+              "probabilities": {
+                "sayuran": 0.0007813019867796072,
+                "buah": 0.00034493146876691535,
+                "telur": 0.0003347960361695657,
+                "susu-uht": 0.0002628709573243455,
+                "susu-formula": 0.00021182388635065282,
+                "makanan-bayi": 0.0002123805507893344,
+                "popok-perlengkapan-bayi": 0.002720817608568945,
+                "ayam-unggas": 0.0002694330103714095,
+                "sapi-beef": 0.0005883874916489824,
+                "ikan-seafood": 0.0002410719929707078,
+                "makanan-beku": 0.0003370408479364633,
+                "makanan-siap-saji": 0.00021702822367758586,
+                "makanan-hewan": 0.0001921765769236931,
+                "beras": 0.00015298743684000245,
+                "minyak-goreng": 0.0001988478479131588,
+                "mi-instan-pasta": 0.00031640173505630484,
+                "tepung-bahan-kue": 0.00022702619174486588,
+                "kacang-bijian": 0.0001556538630723376,
+                "bumbu-bahan-masak": 0.0002402277148810984,
+                "saus-kecap": 0.0002503656951957351,
+                "keju-yogurt": 0.00019431440301589172,
+                "snack": 0.00027505160431549544,
+                "es-krim-dessert": 0.0002388217410008639,
+                "roti-bakery-cake": 0.00021199576640269725,
+                "suplemen-herbal-obat": 0.0002934405523020495,
+                "teh-kopi": 0.00018994965280143874,
+                "minuman-lain": 0.00035008120423242906,
+                "kosmetik": 0.0002646598849205162,
+                "alat-mandi": 0.025551479207072406,
+                "parfum-deodoran": 0.00024762601709188783,
+                "pewangi-ruangan": 0.0003789966225906596,
+                "perawatan-mulut": 0.00028179468035112747,
+                "pembalut": 0.0005825919736708847,
+                "alat-tulis-kantor": 0.0006556954510643873,
+                "tissue-towel": 0.9572407141398719,
+                "cuci-baju": 0.0005795002196662199,
+                "cuci-piring": 0.000977599426525325,
+                "pembersih-rumah": 0.00030738568892899846,
+                "elektronik": 0.00023868108483377268,
+                "alat-makan": 0.0001753192236832596,
+                "perlengkapan-rumah": 0.00039059418231966237,
+                "pakaian": 0.0002641155783427663,
+                "pakaian-dalam": 0.0003116716248331583,
+                "alas-kaki": 0.00014767709991097763,
+                "mainan": 0.00021156269578308882,
+                "otomotif": 0.00019911380058007684,
+                "cocok-tanam": 0.00035051073245438507,
+                "pembasmi-serangga": 0.00026873834015352934,
+                "lainnya": 0.00036474627829824035
+              },
+              "confidence": 0.9563498956844525
+            }
+          },
+          "usage": {
+            "input_tokens": 1963,
+            "output_tokens": 1,
+            "cost": 3.926e-05,
+            "is_byok": false,
+            "cost_details": {
+              "upstream_inference_cost": 3.926e-05,
+              "upstream_inference_prompt_cost": 3.926e-05,
+              "upstream_inference_completions_cost": 0
+            }
+          },
+          "id": "gen-dec-1794227175-1lOQyGzSF4tXkPIF4kQ6",
+          "provider": "Perplexity"
+        },
+        "bodySha256": "sha256:76a2fac7796567e9002beb0dc5a41c657ccc48a9433eb7cca7862356e0505e12",
+        "latencyMs": 648
+      },
+      "choice": "tissue-towel",
+      "confidence": 0.9563498956844525,
+      "resolvedModel": "perplexity/pplx-decider-v1.2-20261016",
+      "provider": "Perplexity",
+      "usage": {
+        "promptTokens": 1963,
+        "completionTokens": 1,
+        "cost": 3.926e-05
+      }
+    },
+    {
+      "name": "Tisu Basah Bayi",
+      "expected": "popok-perlengkapan-bayi",
+      "rulesHead": "popok-perlengkapan-bayi",
+      "request": {
+        "url": "https://openrouter.ai/api/alpha/decisions",
+        "method": "POST",
+        "headers": {
+          "Content-Type": "application/json",
+          "Authorization": "Bearer <redacted>"
+        },
+        "body": {
+          "state": [
+            "Tisu Basah Bayi"
+          ],
+          "model": "perplexity/pplx-decider-v1.2",
+          "questions": {
+            "kategori": {
+              "type": "choice",
+              "instructions": "Klasifikasikan nama produk berikut ke dalam tepat satu kategori dari daftar. Jawab dengan slug kategori.",
+              "criteria": {
+                "sayuran": "Sayuran segar atau kemasan: cabe, paprika, wortel, bayam, kol, jamur, tauge, bawang, kentang, ubi, tahu/tempe; BUKAN cabe bubuk/bumbu masak (bumbu-bahan-masak), BUKAN snack rasa sayur (snack)",
+                "buah": "Buah segar atau kemasan: apel, jeruk, pisang, mangga, melon, anggur, pear/pir; BUKAN jus/minuman (minuman-lain), BUKAN sabun rasa jeruk (alat-mandi)",
+                "telur": "Telur ayam/puyuh segar kemasan; BUKAN snack bertelur (kacang telur \u2192 snack)",
+                "susu-uht": "Susu minum non-bayi: UHT, susu segar/pasteurisasi, susu bubuk dewasa/keluarga (DANCOW), kental manis, evaporasi; BUKAN susu formula/pertumbuhan bayi (susu-formula)",
+                "susu-formula": "Susu formula & pertumbuhan bayi (BEBELAC, SGM, NUTRILON, ENFAGROW, MORINAGA), termasuk format bubuk/UHT bayi; BUKAN susu bubuk dewasa (DANCOW \u2192 susu-uht), BUKAN pasta gigi ('FORMULA sikat gigi')",
+                "makanan-bayi": "Makanan/snack bayi: bubur bayi, Cerelac, MILNA puff; BUKAN susu formula (susu-formula)",
+                "popok-perlengkapan-bayi": "Popok bayi & dewasa, minyak telon, babypowder, baby bath (ZWITSAL), botol susu, dot, pencuci botol susu, tisu bayi/baby wipes",
+                "ayam-unggas": "Ayam/unggas segar atau olahan: dada, paha, utuh, organ/dalaman (ampela, ati, kaki/ceker), bebek; BUKAN nugget/sosis beku (makanan-beku)",
+                "sapi-beef": "Daging sapi segar/olahan (giling, wagyu, kornet)",
+                "ikan-seafood": "Ikan/seafood segar atau olahan; BUKAN produk beku (makanan-beku)",
+                "makanan-beku": "Makanan beku siap olah: sosis, bakso, nugget, dimsum, kentang goreng beku/french fries, udang lapis tepung, crab stick",
+                "makanan-siap-saji": "Makanan siap saji / READY TO EAT: nasi ayam geprek, nasi goreng, onigiri",
+                "makanan-hewan": "Makanan hewan, litter, pakan",
+                "beras": "Beras semua merek/kemasan",
+                "minyak-goreng": "Minyak goreng kemasan (sawit, kelapa, jagung)",
+                "mi-instan-pasta": "Mi instan/cup, bihun, sohun, kwetiau, spaghetti & makaroni kering (Indomie, Pop Mie, Barilla)",
+                "tepung-bahan-kue": "Tepung terigu/beras/maizena/tapioka/sagu, tepung bumbu, soda kue, baking powder, agar-agar",
+                "kacang-bijian": "Kacang untuk masak & biji-bijian: kacang hijau/merah/tanah, kedelai, chia, oat/havermut, muesli, granola; BUKAN kacang snack kemasan (snack \u2014 MR.P, GARUDA ATOM, DUA KELINCI), BUKAN minuman sari kacang (minuman-lain)",
+                "bumbu-bahan-masak": "Bumbu masak, kaldu, penyedap, santan, kari, cabe bubuk, gula, garam, pemanis",
+                "saus-kecap": "Saus, kecap, sambal, mayones",
+                "keju-yogurt": "Keju, cheese slice, yogurt, butter, margarine",
+                "snack": "Snack, biskuit, wafer, cokelat, keripik, kerupuk/crackers, emping, kacang snack kemasan",
+                "es-krim-dessert": "Es krim, gelato, puding (Walls, Campina, AICE)",
+                "roti-bakery-cake": "Roti tawar, kue/cake, bolu, kue tradisional Indonesia (risol, lemper, getuk, nagasari), pastry; BUKAN snack kemasan (snack)",
+                "suplemen-herbal-obat": "Vitamin, suplemen, obat bebas, herbal/jamu, minyak angin, madu, antiseptik (SANGOBION, BETADINE, CAP KAPAK); BUKAN susu/kacang rasa madu, BUKAN teh herbal kemasan minuman (teh-kopi)",
+                "teh-kopi": "Teh, kopi, minuman bubuk/sachet",
+                "minuman-lain": "Jus, isotonic, soda, sirup, minuman energi, air mineral",
+                "kosmetik": "Serum, sunscreen, moisturizer, bedak, skincare (SKINTIFIC, AZARINE, CETAPHIL)",
+                "alat-mandi": "Sabun mandi, sampo, conditioner, lotion badan, handuk mandi/handuk; BUKAN sabun mandi/sampo bayi (popok-perlengkapan-bayi), BUKAN pewangi ruangan/mobil (pewangi-ruangan), BUKAN parfum badan (parfum-deodoran), BUKAN skincare (kosmetik)",
+                "parfum-deodoran": "Parfum badan/manusia: parfum, eau de parfum, deodoran, body mist, cologne (BRAVEN, EVANGELINE, NIVEA, DOVE); BUKAN pewangi ruangan/mobil (pewangi-ruangan), BUKAN pewangi pakaian (cuci-baju)",
+                "pewangi-ruangan": "Pengharum ruangan & mobil: air freshener spray/elektrik/refill, hanging paper, pewangi mobil (GLADE, STELLA, DAHLIA, DORFREE, LITTLE TREES); BUKAN parfum/deodoran badan (parfum-deodoran), BUKAN anti-nyamuk (pembasmi-serangga)",
+                "perawatan-mulut": "Pasta gigi, sikat gigi, mouthwash",
+                "pembalut": "Pembalut & pantiliner (KOTEX, SOFTEX, CHARM)",
+                "alat-tulis-kantor": "Alat tulis & kertas kantor: kertas HVS/printer (A4, F4), buku tulis, pulpen/pensil/spidol, map/ordner/plastik map, staples/klip/isolasi, tinta/toner printer, amplop, nota/kwitansi",
+                "tissue-towel": "Tissue, kitchen towel, tisu basah, handuk kertas; BUKAN baby wipes/tisu bayi (popok-perlengkapan-bayi), BUKAN handuk mandi (alat-mandi)",
+                "cuci-baju": "Deterjen, pelembut, pewangi pakaian, pemutih (RINSO, MOLTO, DOWNY)",
+                "cuci-piring": "Sabun cuci piring, sponge/sabut spons (SUNLIGHT, MAMA LEMON, 3M); BUKAN snack sponge (OISHI), BUKAN sikat lantai (perlengkapan-rumah)",
+                "pembersih-rumah": "Pembersih lantai, kamar mandi, toilet (HARPIC), karbol wangi, porselen",
+                "elektronik": "Lampu, baterai, rice cooker, blender, kipas, charger, kabel",
+                "alat-makan": "Piring, gelas, tumbler, sendok, garpu, kotak makan/lunch box",
+                "perlengkapan-rumah": "Sapu, kantong sampah, keset, keranjang, gantungan, tempat sampah; BUKAN elektronik, BUKAN alat makan",
+                "pakaian": "Baju, vest, kaos, celana, topi",
+                "pakaian-dalam": "Pakaian dalam, celana dalam, celana menstruasi",
+                "alas-kaki": "Sandal, sepatu, slipper",
+                "mainan": "Mainan anak (diecast, puzzle)",
+                "otomotif": "Perawatan mobil & motor: car shampoo, tire gel; BUKAN pengharum mobil (pewangi-ruangan)",
+                "cocok-tanam": "Kebutuhan cocok tanam: bibit/benih tanaman, tanaman hias, pupuk, media tanam; BUKAN sayuran segar (sayuran)",
+                "pembasmi-serangga": "Pembasmi serangga & anti-nyamuk: spray/elektrik/bakar (BAYGON, HIT, VAPE, FUMAKILLA); BUKAN air freshener (pewangi-ruangan)",
+                "lainnya": "Tidak cocok dengan kategori mana pun di atas"
+              }
+            }
+          }
+        },
+        "bodySha256": "sha256:230d41aed6c8a010f6606e55f3f82eb52ed21385b9b112a39d7f780f07fee7ba"
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "model": "perplexity/pplx-decider-v1.2-20261016",
+          "answers": {
+            "kategori": {
+              "type": "choice",
+              "choice": "popok-perlengkapan-bayi",
+              "probabilities": {
+                "sayuran": 0.0004364357407618389,
+                "buah": 0.0003229481491557232,
+                "telur": 0.00030420712435893555,
+                "susu-uht": 0.00022929113438067007,
+                "susu-formula": 0.00020320307701960836,
+                "makanan-bayi": 0.0004274377274950959,
+                "popok-perlengkapan-bayi": 0.975065154772449,
+                "ayam-unggas": 0.00018330166075630126,
+                "sapi-beef": 0.00027396167025861714,
+                "ikan-seafood": 0.0002464014297988451,
+                "makanan-beku": 0.00021460971889109747,
+                "makanan-siap-saji": 0.0001816506305770107,
+                "makanan-hewan": 0.00013541595050817792,
+                "beras": 0.00014470639993756257,
+                "minyak-goreng": 0.000214464300558212,
+                "mi-instan-pasta": 0.00022318758406802196,
+                "tepung-bahan-kue": 0.0002744974054171515,
+                "kacang-bijian": 0.00017128304713283517,
+                "bumbu-bahan-masak": 0.00024155172852493957,
+                "saus-kecap": 0.00029098212941590926,
+                "keju-yogurt": 0.00020002342194078198,
+                "snack": 0.00021110727591143084,
+                "es-krim-dessert": 0.00023564574565639732,
+                "roti-bakery-cake": 0.00018817890153698035,
+                "suplemen-herbal-obat": 0.0001725153476365003,
+                "teh-kopi": 0.0003065781388830026,
+                "minuman-lain": 8.818367255819431e-05,
+                "kosmetik": 9.692857280554334e-05,
+                "alat-mandi": 0.0001428056541640939,
+                "parfum-deodoran": 6.536619870190306e-05,
+                "pewangi-ruangan": 0.00010313526471028705,
+                "perawatan-mulut": 7.80497550199167e-05,
+                "pembalut": 0.000241705889661376,
+                "alat-tulis-kantor": 7.274388442631925e-05,
+                "tissue-towel": 0.016756471547909584,
+                "cuci-baju": 0.00010332009625165734,
+                "cuci-piring": 0.00010014146208089967,
+                "pembersih-rumah": 8.479999054576264e-05,
+                "elektronik": 8.055272475901228e-05,
+                "alat-makan": 7.496405314343726e-05,
+                "perlengkapan-rumah": 0.00010030093457896483,
+                "pakaian": 0.00010052137294788359,
+                "pakaian-dalam": 7.042724793355792e-05,
+                "alas-kaki": 7.732438162004612e-05,
+                "mainan": 8.00054942454119e-05,
+                "otomotif": 7.714874294112136e-05,
+                "cocok-tanam": 7.960104704912756e-05,
+                "pembasmi-serangga": 7.281882955501445e-05,
+                "lainnya": 0.00015394296935954417
+              },
+              "confidence": 0.9745456788302084
+            }
+          },
+          "usage": {
+            "input_tokens": 1961,
+            "output_tokens": 1,
+            "cost": 3.922e-05,
+            "is_byok": false,
+            "cost_details": {
+              "upstream_inference_cost": 3.922e-05,
+              "upstream_inference_prompt_cost": 3.922e-05,
+              "upstream_inference_completions_cost": 0
+            }
+          },
+          "id": "gen-dec-1794227176-Dju7zvGIUqyMDN434IcM",
+          "provider": "Perplexity"
+        },
+        "bodySha256": "sha256:f0a25f83ff37c22fdb274f63a4aae6c2ac988d73c4f9e00c700db7ce8b9abce4",
+        "latencyMs": 912
+      },
+      "choice": "popok-perlengkapan-bayi",
+      "confidence": 0.9745456788302084,
+      "resolvedModel": "perplexity/pplx-decider-v1.2-20261016",
+      "provider": "Perplexity",
+      "usage": {
+        "promptTokens": 1961,
+        "completionTokens": 1,
+        "cost": 3.922e-05
+      }
+    }
+  ]
+}

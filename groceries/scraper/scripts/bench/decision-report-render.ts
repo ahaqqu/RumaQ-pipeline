@@ -88,7 +88,7 @@ export function renderDecisionReport(report: DecisionReport): string {
   )
   lines.push(
     `- Taxonomy **${report.samples.taxonomyVersion}** (\`${report.samples.taxonomyHash}\`), one ` +
-      'choice over the 48 sealed buckets.'
+      `choice over the ${report.samples.buckets} sealed buckets.`
   )
   if (report.supersededRuns > 0 && report.measuredRuns > 0) {
     lines.push(
@@ -99,10 +99,27 @@ export function renderDecisionReport(report: DecisionReport): string {
         `${formatUsd(report.totalCostUsd - report.measuredCostUsd)} history). Spend is ` +
         "the provider's `usage.cost`."
     )
+  } else if (report.supersededRuns > 0) {
+    // Every committed row predates the seal and nothing was measured at it:
+    // never print the history's spend as if it were this sample's result.
+    lines.push(
+      `- Runs: **${report.runs}** superseded (${report.totalCalls} calls, ` +
+        `**${formatUsd(report.totalCostUsd)}** history, \`usage.cost\`); ` +
+        `**0 measured at v${report.samples.version}**.`
+    )
   } else {
     lines.push(
       `- Runs: **${report.runs}**, calls: **${report.totalCalls}**, measured spend: ` +
         `**${formatUsd(report.totalCostUsd)}** (\`usage.cost\`).`
+    )
+  }
+  for (const note of report.samples.notes) {
+    lines.push(`- **Seal note:** ${note}`)
+  }
+  for (const item of report.samples.relabelled) {
+    lines.push(
+      `- **Gold re-label:** \`${item.name}\` now expects \`${item.expected}\` ` +
+        `(previously \`${item.previousExpected}\`), recorded in \`samples/gold.json\`.`
     )
   }
   lines.push('')
@@ -112,7 +129,26 @@ export function renderDecisionReport(report: DecisionReport): string {
   // checkout between a samples bump and the re-run) does the report fall back to
   // the superseded rows and say so.
   const measuredArms = report.arms.filter((arm) => !arm.superseded)
-  const focusArms = measuredArms.length > 0 ? measuredArms : report.arms
+  // Without a run at the committed seal, compare the newest measured generation
+  // on its own (the report has already chosen it); mixing generations would
+  // score a prompt change as a model disagreement.
+  const focusArms =
+    measuredArms.length > 0
+      ? measuredArms
+      : report.arms.filter((arm) => arm.samplesVersion === report.focusSamplesVersion)
+  if (measuredArms.length === 0 && supersededArms.length > 0) {
+    // The state between a re-seal and a re-run. Say it in one place, plainly,
+    // before any table can be mistaken for a current result.
+    lines.push(
+      `> **Unmeasured by decision.** No run exists at samples ` +
+        `**v${report.samples.version}** (taxonomy **${report.samples.taxonomyVersion}**): the ` +
+        're-seal was committed without re-measuring the arms. The rows below are frozen ' +
+        'measurements at the previous seal — printed as history, not as a result for the ' +
+        'committed prompt. A re-seal does not measure anything by itself, and this report does ' +
+        'not imply that it did.'
+    )
+    lines.push('')
+  }
   if (supersededArms.length > 0) {
     const allSuperseded = supersededArms.length === report.arms.length
     lines.push(
@@ -131,13 +167,32 @@ export function renderDecisionReport(report: DecisionReport): string {
         'introduced, and the report never re-scores them against the committed gold — not even ' +
         'after a later re-seal changes the gold bytes. ' +
         (allSuperseded
-          ? `No run at v${report.samples.version} exists yet — the v${report.samples.version} re-run of ` +
-            'these arms is a separate follow-up, so the selection below is the mechanical rule ' +
-            'applied to the old evidence: history, not a current result.'
+          ? `No run at v${report.samples.version} exists, so the selection below is the ` +
+            'mechanical rule applied to the old evidence: history, not a current result.'
           : `Rows marked superseded are history; only the v${report.samples.version} rows describe ` +
             'the committed sample.')
     )
     lines.push('')
+    if (allSuperseded && report.focusSamplesVersion !== report.samples.version) {
+      const older = [
+        ...new Set(
+          supersededArms
+            .map((arm) => arm.samplesVersion)
+            .filter((version) => version !== report.focusSamplesVersion)
+        ),
+      ].sort((left, right) => left - right)
+      lines.push(
+        `Agreement, calibration and selection below compare the ` +
+          `**v${report.focusSamplesVersion}** generation only — the newest committed ` +
+          'measurement. ' +
+          (older.length > 0
+            ? `The ${older.map((version) => `v${version}`).join(', ')} rows ran an earlier ` +
+              'prompt and draw; pairing them would score the taxonomy edit as a model ' +
+              'disagreement.'
+            : '')
+      )
+      lines.push('')
+    }
   }
 
   lines.push('## Probe evidence')
@@ -229,9 +284,9 @@ export function renderDecisionReport(report: DecisionReport): string {
           )
           .join('; ') +
         '. A superseded row prints the accuracy frozen at measurement time, never a re-score ' +
-        'against a later gold file. The v1 → v2 re-seal changed `gold.json` bytes — the same 60 ' +
-        'ids and `expected` labels, with one rationale re-quoted — so the v1 row keeps its v1 ' +
-        'measurement while the committed gold has moved.'
+        'against a later gold file. The gold pin is why: a later re-seal can move `gold.json` ' +
+        'bytes — a re-quoted rationale, or a deliberate re-label listed above — and an old row ' +
+        'keeps the measurement it actually made.'
     )
     lines.push('')
   }
@@ -293,12 +348,18 @@ export function renderDecisionReport(report: DecisionReport): string {
   } else {
     lines.push(`**Recommendation: \`${selection.recommended.model}\`.** ${selection.reason}`)
     if (selection.cheapest) {
+      // With no run at the committed seal, every arm is history: label the
+      // numbers as committed evidence, never as this sample's measurement.
+      const historyOnly = report.measuredRuns === 0
       lines.push('')
       lines.push(
-        `Cheapest measured arm: \`${selection.cheapest.model}\` at ` +
+        `${historyOnly ? 'Cheapest committed arm (history)' : 'Cheapest measured arm'}: ` +
+          `\`${selection.cheapest.model}\` at ` +
           `${formatUsd(selection.cheapest.costPerThousandUsd)} per 1,000 decisions` +
           (selection.bestAccuracy
-            ? `; best measured gold accuracy: \`${selection.bestAccuracy.model}\`.`
+            ? historyOnly
+              ? `; best committed gold accuracy (history): \`${selection.bestAccuracy.model}\`.`
+              : `; best measured gold accuracy: \`${selection.bestAccuracy.model}\`.`
             : '.')
       )
     }
@@ -377,7 +438,15 @@ export function renderDecisionReport(report: DecisionReport): string {
   )
   lines.push('')
   const withMisses = focusArms.filter((arm) => arm.goldMisses.length > 0)
-  if (withMisses.length === 0) {
+  if (withMisses.length === 0 && focusArms.every((arm) => !arm.goldPinnedToCommitted)) {
+    lines.push(
+      'Per-item misses are not reprinted for these rows: each was measured against a gold file ' +
+        'whose bytes are not the committed ones, so scoring its answers against the committed ' +
+        'labels would silently rewrite history. The frozen accuracy above is the measurement; the ' +
+        'committed labels (one re-labelled at v0.4) are not applied retroactively.'
+    )
+    lines.push('')
+  } else if (withMisses.length === 0) {
     lines.push('No arm missed a gold item.')
     lines.push('')
   }
@@ -408,6 +477,15 @@ export function renderDecisionReport(report: DecisionReport): string {
       'fail this check — the point is to know which it is.'
   )
   lines.push('')
+  if (focusArms.every((arm) => arm.calibration.items === 0 && !arm.goldPinnedToCommitted)) {
+    lines.push(
+      'Calibration is not measurable for these rows: it needs per-answer correctness, and their ' +
+        'gold pins are not the committed gold bytes. The report will not re-score them against ' +
+        'later labels, so there is no per-answer data to bucket here — the frozen accuracy above ' +
+        'is the evidence, not a reconstructed calibration.'
+    )
+    lines.push('')
+  }
   for (const arm of focusArms) {
     lines.push(`### ${shortLabel(arm.model)} — ${arm.model}`)
     lines.push('')

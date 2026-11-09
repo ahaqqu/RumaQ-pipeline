@@ -61,7 +61,7 @@ describe('payload is the production request', () => {
     expect(captured).toBe(decisionBody(name, MODEL))
   })
 
-  it('carries the sealed question: one choice, 48 criteria keys, record shape', () => {
+  it('carries the sealed question: one choice, 49 criteria keys, record shape', () => {
     const payload = decisionPayload('X', MODEL) as {
       state: string[]
       model: string
@@ -74,6 +74,7 @@ describe('payload is the production request', () => {
     expect(payload.questions.kategori.type).toBe('choice')
     expect(payload.questions.kategori.instructions).toBe(kategoriQuestion().kategori.instructions)
     expect(Object.keys(payload.questions.kategori.criteria)).toEqual([...BUCKETS])
+    expect(BUCKETS).toHaveLength(49)
   })
 })
 
