@@ -34,10 +34,24 @@ env -u OPEN_ROUTER_KEY TMPDIR="$BENCH_FRESH_TMP" \
   bash "$ROOT_DIR/scripts/bench.sh" run --task vision --model google/gemini-3.8-flash --dry-run
 env -u OPEN_ROUTER_KEY TMPDIR="$BENCH_FRESH_TMP" \
   bash "$ROOT_DIR/scripts/bench.sh" run --task decision --model perplexity/pplx-decider-v1.2 --dry-run
+env -u OPEN_ROUTER_KEY TMPDIR="$BENCH_FRESH_TMP" \
+  bash "$ROOT_DIR/scripts/bench.sh" run --task verifier --arm production-gemini \
+  --model google/gemini-3.8-flash --dry-run
 if [ -n "$(ls -A "$BENCH_FRESH_TMP")" ]; then
   echo "bench fresh-clone proof: the dry run wrote into TMPDIR ($BENCH_FRESH_TMP)" >&2
   exit 1
 fi
+
+echo "=== CI: verifier report freshness ==="
+# report.md is DERIVED from the frozen sample + committed run files: a fresh
+# offline render must reproduce the committed bytes. This turns "generated,
+# never hand-edited" into a check, and it also catches a renderer edit that was
+# not followed by a regeneration.
+BENCH_REPORT_TMP="$(mktemp -d)"
+trap 'rm -rf "$BENCH_FRESH_TMP" "$BENCH_REPORT_TMP"' EXIT
+env -u OPEN_ROUTER_KEY bash "$ROOT_DIR/scripts/bench.sh" report --task verifier --out - \
+  > "$BENCH_REPORT_TMP/report.md"
+diff -q "$BENCH_REPORT_TMP/report.md" "$ROOT_DIR/benchmarks/verifier/report.md"
 
 echo "=== CI: VPS deploy artifact ==="
 # Builds the exact archive deploy/groceries-vps.sh uploads and drives its

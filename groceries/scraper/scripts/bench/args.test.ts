@@ -18,6 +18,9 @@ describe('run command', () => {
         dryRun: false,
         pagesDir: null,
         reasoning: null,
+        arm: null,
+        maxCalls: null,
+        budgetUsd: null,
       }
     )
   })
@@ -40,6 +43,9 @@ describe('run command', () => {
       dryRun: true,
       pagesDir: '/tmp/pages',
       reasoning: null,
+      arm: null,
+      maxCalls: null,
+      budgetUsd: null,
     })
   })
 
@@ -50,7 +56,7 @@ describe('run command', () => {
 
   it('refuses an unknown task', () => {
     expect(() => parseCommand(['run', '--task', 'ocr', '--model', 'x/y'])).toThrow(
-      /--task must be "vision", "embedding" or "decision"/
+      /--task must be "vision", "embedding", "decision" or "verifier"/
     )
   })
 
@@ -111,8 +117,8 @@ describe('run command', () => {
 
   it('refuses an unknown flag instead of ignoring it', () => {
     expect(() =>
-      parseCommand(['run', '--task', 'vision', '--model', 'x/y', '--max-calls', '3'])
-    ).toThrow(/unknown flag --max-calls/)
+      parseCommand(['run', '--task', 'vision', '--model', 'x/y', '--turbo', '3'])
+    ).toThrow(/unknown flag --turbo/)
   })
 
   it('refuses a value on a boolean flag', () => {
@@ -142,6 +148,9 @@ describe('run command', () => {
       dryRun: false,
       pagesDir: null,
       reasoning: null,
+      arm: null,
+      maxCalls: null,
+      budgetUsd: null,
     })
   })
 
@@ -205,8 +214,95 @@ describe('report command', () => {
       out: null,
     })
     expect(() => parseCommand(['report', '--task', 'ocr'])).toThrow(
-      /--task for report must be "vision", "embedding" or "decision"/
+      /--task for report must be "vision", "embedding", "decision" or "verifier"/
     )
+  })
+})
+
+describe('verifier task', () => {
+  it('requires --arm for a verifier run and parses the arm/cap/budget', () => {
+    expect(() =>
+      parseCommand(['run', '--task', 'verifier', '--model', 'google/gemini-3.8-flash'])
+    ).toThrow(/--task verifier needs --arm/)
+    expect(
+      parseCommand([
+        'run',
+        '--task',
+        'verifier',
+        '--arm',
+        'decider',
+        '--model',
+        'perplexity/pplx-decider-v1.2',
+        '--max-calls',
+        '344',
+        '--budget-usd',
+        '0.60',
+      ])
+    ).toEqual({
+      kind: 'run',
+      task: 'verifier',
+      model: 'perplexity/pplx-decider-v1.2',
+      force: false,
+      dryRun: false,
+      pagesDir: null,
+      reasoning: null,
+      arm: 'decider',
+      maxCalls: 344,
+      budgetUsd: 0.6,
+    })
+  })
+
+  it('refuses a bad arm, a bad budget and verifier flags on another task', () => {
+    expect(() =>
+      parseCommand(['run', '--task', 'verifier', '--arm', 'gpt', '--model', 'x/y'])
+    ).toThrow(/--arm must be production-gemini or decider/)
+    expect(() =>
+      parseCommand([
+        'run',
+        '--task',
+        'verifier',
+        '--arm',
+        'decider',
+        '--model',
+        'x/y',
+        '--budget-usd',
+        'free',
+      ])
+    ).toThrow(/--budget-usd must be a positive USD amount/)
+    expect(() =>
+      parseCommand(['run', '--task', 'vision', '--model', 'x/y', '--arm', 'decider'])
+    ).toThrow(/--arm applies only to --task verifier/)
+  })
+
+  it('parses the verifier report and samples commands', () => {
+    expect(parseCommand(['report', '--task', 'verifier'])).toEqual({
+      kind: 'report-verifier',
+      baseline: [],
+      out: null,
+    })
+    expect(
+      parseCommand(['samples', '--task', 'verifier', '--version', '1', '--source', 'd1.json'])
+    ).toEqual({
+      kind: 'samples-verifier',
+      version: 1,
+      source: 'd1.json',
+      out: 'benchmarks/verifier/samples',
+    })
+    expect(() => parseCommand(['samples', '--task', 'verifier', '--version', '1'])).toThrow(
+      /--source is required/
+    )
+    expect(() =>
+      parseCommand([
+        'samples',
+        '--task',
+        'verifier',
+        '--version',
+        '1',
+        '--source',
+        'd1.json',
+        '--force',
+      ])
+    ).toThrow(/--force does not apply to --task verifier/)
   })
 })
 

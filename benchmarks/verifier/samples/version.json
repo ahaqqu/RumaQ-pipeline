@@ -1,0 +1,37 @@
+{
+  "counts": {
+    "byMatchMethod": {
+      "ai": 305,
+      "embedding": 12,
+      "exact": 27
+    },
+    "byReason": {
+      "price_ratio": 39,
+      "taxonomy": 305
+    },
+    "identityPairs": 28,
+    "pairs": 344,
+    "selfPairs": 316
+  },
+  "created": "2026-11-09T21:30:00.000Z",
+  "hashes": {
+    "pairs": "sha256:a4a2dcc3cb6825d75a9c3391ae67cd054ad29187ccc567242cc7fffe2f562857"
+  },
+  "notes": [
+    "The queue mixes two questions: 305 rows are taxonomy self-pairs (a classification flag, issue #373) and 39 are price_ratio flags; 28 of the 344 rows are genuine identity pairs (item key != entry key).",
+    "This snapshot has zero decided rows, so nothing here is a label; review_ai_verdicts rows are model-produced and are not labels either."
+  ],
+  "rules": {
+    "identityPair": "pair.itemProductKey !== pair.entryProductKey. A self-pair carries the same product key on both sides (a taxonomy classification flag, issue #373), so asking whether \"these two listings are the same product\" has one answer by construction; it is frozen, counted and still asked as a price-anchoring control, never scored as an identity question."
+  },
+  "source": {
+    "aiVerdicts": 10,
+    "database": "0591e773-0f1b-48c9-b931-8280a00b9068",
+    "decided": 0,
+    "query": "SELECT id, item_product_key, entry_product_key, pair_data, reason, match_method, confidence, run_started_at, first_flagged_at, last_flagged_at, flag_count FROM match_review_items WHERE status = 'pending' ORDER BY last_flagged_at DESC, id ASC;\nSELECT COUNT(*) AS decided FROM match_review_items WHERE status <> 'pending';\nSELECT COUNT(*) AS ai_verdicts FROM review_ai_verdicts",
+    "snapshotDate": "2026-11-09",
+    "status": "pending",
+    "table": "match_review_items"
+  },
+  "version": 1
+}

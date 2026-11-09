@@ -180,7 +180,12 @@ export interface VerifyOptions {
   onUsage?: (usage: OpenRouterUsage) => void
 }
 
-function parseAnswer(text: string | undefined | null): 'YES' | 'NO' | null {
+/**
+ * The verifier's reply → YES | NO | null. Exported (not copied) so the shadow
+ * benchmark derives its verdict with the SAME parser the production sweep uses;
+ * a prompt/parser change moves both together. Pure: no clock, no I/O.
+ */
+export function parseVerifyAnswer(text: string | undefined | null): 'YES' | 'NO' | null {
   const reply = (text ?? '').trim().toUpperCase()
   if (reply.includes('YES')) return 'YES'
   if (reply.includes('NO')) return 'NO'
@@ -323,7 +328,7 @@ export function verifyPairs(
         // A billable reply: meter it even when the text is unparseable — the
         // call was paid for either way.
         options.onUsage?.(response.usage)
-        return parseAnswer(response.text)
+        return parseVerifyAnswer(response.text)
       })
     )
 

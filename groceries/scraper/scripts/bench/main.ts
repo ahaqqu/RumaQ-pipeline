@@ -52,6 +52,29 @@ import {
 } from './decision-store.js'
 import { buildDecisionReport } from './decision-report.js'
 import { renderDecisionReport } from './decision-report-render.js'
+import {
+  runVerifier,
+  VERIFIER_COST_LIMIT_USD,
+  VERIFIER_PROBE_CALLS,
+  type VerifierRun,
+} from './verifier.js'
+import {
+  generateVerifierSamples,
+  loadVerifierProbes,
+  loadVerifierSamples,
+  verifierReportFile,
+  verifierSamplesFile,
+  VERIFIER_SAMPLES_DIR,
+  VERIFIER_VERSION_FILE,
+} from './verifier-samples.js'
+import {
+  assertVerifierAppendable,
+  listVerifierRuns,
+  verifierCommittedSpend,
+  writeVerifierRun,
+} from './verifier-store.js'
+import { loadVerifierReport } from './verifier-report.js'
+import { renderVerifierReport } from './verifier-report-render.js'
 import { EMBEDDING_BATCH_SIZE, planTexts, plannedBatchCount, runEmbedding } from './embedding.js'
 import { buildReport, renderReport } from './report.js'
 import { generateSamples } from './samples.js'
@@ -84,7 +107,10 @@ export interface CliDeps {
   clock?: () => number
   /** Key probe override; defaults to the production resolver. */
   hasKey?: () => boolean
-  /** Injected decision transport/clock: CLI tests never touch the network. */
+  /**
+   * Injected decision transport/clock: CLI tests never touch the network. The
+   * verifier's decider arm reuses the same transport (same decisions endpoint).
+   */
   decisionFetch?: FetchLike
   decisionClock?: () => number
 }
@@ -173,6 +199,7 @@ function printStatus(root: string, stdout: (line: string) => void): void {
     )
   }
   printDecisionStatus(root, stdout)
+  printVerifierStatus(root, stdout)
   stdout('No network call; no key read.')
 }
 
@@ -250,6 +277,64 @@ function printDecisionStatus(root: string, stdout: (line: string) => void): void
     stdout(
       `decision report: ${relative(root, report)} (${
         missing.length > 0 ? 'STALE — run ./scripts/bench.sh report --task decision' : 'up to date'
+      })`
+    )
+  }
+}
+
+/**
+ * Verifier samples + run inventory. A checkout before the queue was frozen
+ * prints `missing` instead of failing; once committed, the pairs hash, the
+ * manifest counts and the frozen split are verified here with no key and no
+ * network. The zero-label counts are printed because they are the report's
+ * hard caveat, not a detail.
+ */
+function printVerifierStatus(root: string, stdout: (line: string) => void): void {
+  const versionPath = verifierSamplesFile(root, VERIFIER_VERSION_FILE)
+  if (!existsSync(versionPath)) {
+    stdout(
+      `verifier samples: missing under ${relative(root, path.join(root, VERIFIER_SAMPLES_DIR))}/ — ` +
+        'freeze the queue with ./scripts/bench.sh samples --task verifier --version 1 ' +
+        '--source <d1-query-output.json>'
+    )
+    return
+  }
+  const samples = loadVerifierSamples(root)
+  stdout(
+    `verifier samples: v${samples.version} (${samples.counts.pairs} pending pairs, snapshot ` +
+      `${samples.source.snapshotDate}, created ${samples.created})`
+  )
+  stdout(
+    `  pairs                    ${samples.counts.identityPairs} identity + ` +
+      `${samples.counts.selfPairs} self-pair controls · ${Object.entries(samples.counts.byReason)
+        .map(([reason, count]) => `${reason} ${count}`)
+        .join(', ')}`
+  )
+  stdout(
+    `  labels                   ${samples.source.decided} decided row(s) · ` +
+      `${samples.source.aiVerdicts} model-produced verdict(s), not labels`
+  )
+  stdout('  integrity: ok — pairs.json matches version.json; the manifest counts reproduce')
+  const probes = loadVerifierProbes(root)
+  stdout(`  probes                   ${probes.length} committed question-shape probe(s)`)
+  const runs = listVerifierRuns(root)
+  const models = runs.map((run) => `${run.arm} (${run.model})`)
+  stdout(
+    `  verifier ${String(runs.length).padStart(2)} run(s)${models.length ? `: ${models.join(', ')}` : ''}`
+  )
+  const report = verifierReportFile(root)
+  if (!existsSync(report)) {
+    stdout(
+      `verifier report: ${relative(root, report)} (missing — run ./scripts/bench.sh report ` +
+        '--task verifier)'
+    )
+  } else {
+    const markdown = readFileSync(report, 'utf8')
+    const expected = runs.map((run) => `runs/${run.modelSlug}.json`)
+    const missing = expected.filter((file) => !markdown.includes(file))
+    stdout(
+      `verifier report: ${relative(root, report)} (${
+        missing.length > 0 ? 'STALE — run ./scripts/bench.sh report --task verifier' : 'up to date'
       })`
     )
   }
@@ -378,6 +463,143 @@ async function runDecisionCommand(cmd: RunCommand, deps: CliDeps): Promise<numbe
   return 0
 }
 
+function verifierSummary(run: VerifierRun): string[] {
+  const totals = run.totals
+  const latency = totals.latencyMs
+  return [
+    `calls ${totals.answered}/${totals.calls} ok · verdicts yes ${totals.verdicts.yes} / ` +
+      `no ${totals.verdicts.no} / unresolved ${totals.verdicts.unresolved}`,
+    `identity ${totals.identity.yes}/${totals.identity.no}/${totals.identity.unresolved} of ` +
+      `${totals.identity.total} · self-pair ${totals.self.yes}/${totals.self.no}/` +
+      `${totals.self.unresolved} of ${totals.self.total}`,
+    `cost $${totals.usage.cost.toFixed(6)}` +
+      (totals.usage.costMissing > 0
+        ? ` (${totals.usage.costMissing} answered call(s) unpriced)`
+        : '') +
+      ` · p50 ${latency.p50 ?? '—'} ms · p95 ${latency.p95 ?? '—'} ms`,
+    `spend gate: first ${run.budget.probeCalls} priced call(s) ` +
+      `$${run.budget.probeCostUsd.toFixed(6)} → projected $${run.budget.projectedCostUsd.toFixed(4)} ` +
+      `for ${run.budget.plannedCalls} (prior $${run.budget.priorSpendUsd.toFixed(4)} + this arm ` +
+      `≤ $${run.budget.limitUsd.toFixed(2)})`,
+    `resolved: ${run.resolvedModel ?? '—'}${run.provider === null ? '' : ` via ${run.provider}`}`,
+  ]
+}
+
+type VerifierTaskRun = RunCommand & { task: 'verifier' }
+
+function isVerifierRun(cmd: RunCommand): cmd is VerifierTaskRun {
+  return cmd.task === 'verifier'
+}
+
+function dryRunVerifier(
+  root: string,
+  cmd: VerifierTaskRun,
+  samples: ReturnType<typeof loadVerifierSamples>,
+  target: { filePath: string; overwritten: boolean },
+  priorSpendUsd: number,
+  limitUsd: number,
+  stdout: (line: string) => void
+): void {
+  const arm = cmd.arm
+  if (arm === null) throw new BenchError('internal: a verifier run reached the plan without an arm')
+  stdout(`plan: verifier · ${arm} · ${cmd.model}`)
+  stdout(
+    `samples: v${samples.version} · ${samples.counts.pairs} frozen pairs ` +
+      `(${samples.counts.identityPairs} identity + ${samples.counts.selfPairs} self-pair controls) · ` +
+      `snapshot ${samples.source.snapshotDate}`
+  )
+  stdout(
+    `labels: ${samples.source.decided} decided row(s) — the shadow measures agreement, not accuracy`
+  )
+  stdout(
+    `output: ${relative(root, target.filePath)} ` +
+      `(${target.overwritten ? 'exists; --force would overwrite it' : 'new'})`
+  )
+  stdout(
+    `calls: ${samples.counts.pairs} (one attempt each; hard cap ${cmd.maxCalls ?? samples.counts.pairs})`
+  )
+  stdout(
+    `spend: first ${VERIFIER_PROBE_CALLS} calls measured, then projected; committed verifier ` +
+      `spend $${priorSpendUsd.toFixed(4)} + this arm must stay ≤ $${limitUsd.toFixed(2)}`
+  )
+  stdout('dry run: no network, no key read, nothing written.')
+}
+
+/**
+ * Run one verifier arm. The order is the store's: freeze check → guard → key
+ * check → calls. A refusal costs zero calls, and a spend-gate trip writes no
+ * run file (the measured projection is in the error).
+ */
+async function runVerifierCommand(cmd: VerifierTaskRun, deps: CliDeps): Promise<number> {
+  const stdout = deps.stdout ?? ((line: string) => process.stdout.write(`${line}\n`))
+  const stderr = deps.stderr ?? ((line: string) => process.stderr.write(`${line}\n`))
+  const arm = cmd.arm
+  if (arm === null) {
+    throw new BenchError(
+      'internal: --task verifier parsed without an arm; the run has no transport to send'
+    )
+  }
+  const samples = loadVerifierSamples(deps.root)
+  const target = assertVerifierAppendable(deps.root, cmd.model, samples, cmd.force, {
+    dryRun: cmd.dryRun,
+  })
+  const priorSpendUsd = verifierCommittedSpend(deps.root)
+  const limitUsd = cmd.budgetUsd ?? VERIFIER_COST_LIMIT_USD
+  if (cmd.dryRun) {
+    dryRunVerifier(deps.root, cmd, samples, target, priorSpendUsd, limitUsd, stdout)
+    return 0
+  }
+  if (target.overwritten) {
+    stderr(
+      `warning: overwriting ${relative(deps.root, target.filePath)} — a run at samples ` +
+        `v${target.previousSamplesVersion ?? '?'} is being replaced; the old bytes survive only ` +
+        'in git history.'
+    )
+  }
+  const injected = arm === 'decider' ? deps.decisionFetch : deps.chatClient
+  const hasKey = deps.hasKey ?? (() => resolveOpenRouterKey() !== undefined)
+  if (injected === undefined && !hasKey()) {
+    throw new BenchError(
+      'OPEN_ROUTER_KEY is not set in this shell; the run would spend credit and cannot call. ' +
+        'Export the key in the caller environment (never via .env) or use --dry-run.'
+    )
+  }
+  const apiKey = injected !== undefined ? 'injected' : (resolveOpenRouterKey() ?? '')
+  if (arm === 'decider' && apiKey.length === 0) {
+    throw new BenchError('OPEN_ROUTER_KEY resolved empty; refusing to send unauthenticated calls')
+  }
+  stdout(
+    `run: verifier · ${arm} · ${cmd.model} · samples v${samples.version} · ` +
+      `${samples.counts.pairs} call(s) (${samples.counts.identityPairs} identity + ` +
+      `${samples.counts.selfPairs} self-pair controls)`
+  )
+  stdout(
+    `spend: one attempt per call, no retries; probe at ${VERIFIER_PROBE_CALLS}, budget ` +
+      `$${limitUsd.toFixed(2)} including $${priorSpendUsd.toFixed(4)} already committed`
+  )
+  const run = await runVerifier({
+    arm,
+    model: cmd.model,
+    samples,
+    ...(arm === 'decider'
+      ? { apiKey, ...(deps.decisionFetch ? { fetch: deps.decisionFetch } : {}) }
+      : { ...(deps.chatClient ? { client: deps.chatClient } : { client: defaultChatClient() }) }),
+    ...(deps.clock ? { clock: deps.clock } : {}),
+    ...(deps.now ? { now: deps.now } : {}),
+    ...(cmd.maxCalls === null ? {} : { maxCalls: cmd.maxCalls }),
+    costLimitUsd: limitUsd,
+    priorSpendUsd,
+    onRecord: (_record, done, total) => {
+      if (done % 50 === 0 || done === total) stdout(`… ${done}/${total} calls recorded`)
+    },
+  })
+  const written = writeVerifierRun(deps.root, run)
+  for (const line of verifierSummary(run)) stdout(line)
+  stdout(`run: wrote ${relative(deps.root, written)}`)
+  stdout('next: ./scripts/bench.sh report --task verifier')
+  return 0
+}
+
 type SampleTaskRun = RunCommand & { task: Task }
 
 function dryRun(
@@ -449,14 +671,15 @@ function isDecisionRun(cmd: RunCommand): cmd is RunCommand & { task: 'decision' 
  * narrowing explicit instead of casting at each call site.
  */
 function sampleTaskRun(cmd: RunCommand): SampleTaskRun {
-  if (cmd.task === 'decision') {
-    throw new BenchError('internal: a decision run reached the vision/embedding path')
+  if (cmd.task === 'decision' || cmd.task === 'verifier') {
+    throw new BenchError(`internal: a ${cmd.task} run reached the vision/embedding path`)
   }
   return { ...cmd, task: cmd.task }
 }
 
 async function runCommand(cmd: RunCommand, deps: CliDeps): Promise<number> {
   if (isDecisionRun(cmd)) return await runDecisionCommand(cmd, deps)
+  if (isVerifierRun(cmd)) return await runVerifierCommand(cmd, deps)
   const sampleCmd = sampleTaskRun(cmd)
   const stdout = deps.stdout ?? ((line: string) => process.stdout.write(`${line}\n`))
   const stderr = deps.stderr ?? ((line: string) => process.stderr.write(`${line}\n`))
@@ -584,6 +807,47 @@ export async function runCli(argv: readonly string[], deps: CliDeps): Promise<nu
         const out = command.out === null ? decisionReportFile(deps.root) : path.resolve(command.out)
         writeTextAtomic(out, markdown)
         stdout(`report: wrote ${relative(deps.root, out)}`)
+        return 0
+      }
+      case 'report-verifier': {
+        if (command.baseline.length > 0) {
+          throw new UsageError(
+            '--baseline does not apply to --task verifier: the report compares both arms'
+          )
+        }
+        const samples = loadVerifierSamples(deps.root)
+        const report = loadVerifierReport(deps.root, samples, loadVerifierProbes(deps.root))
+        const markdown = renderVerifierReport(report)
+        if (command.out === '-') {
+          stdout(markdown.trimEnd())
+          return 0
+        }
+        const out = command.out === null ? verifierReportFile(deps.root) : path.resolve(command.out)
+        writeTextAtomic(out, markdown)
+        stdout(`report: wrote ${relative(deps.root, out)}`)
+        return 0
+      }
+      case 'samples-verifier': {
+        const generated = generateVerifierSamples({
+          root: deps.root,
+          version: command.version,
+          sourcePath: path.resolve(command.source),
+          created: (deps.now?.() ?? new Date()).toISOString(),
+          outDir: path.resolve(command.out),
+        })
+        stdout(
+          `samples: wrote verifier v${generated.version} to ${path.resolve(command.out)} — ` +
+            `${generated.counts.identityPairs} identity + ${generated.counts.selfPairs} self-pair ` +
+            `controls (${generated.counts.pairs} frozen pending pairs)`
+        )
+        for (const file of generated.files) {
+          stdout(
+            `  ${file.fileName.padEnd(24)} ${String(file.bytes).padStart(8)} bytes  ${file.sha256}`
+          )
+        }
+        stdout(
+          'next: commit the samples; run both arms once at this version, then report --task verifier'
+        )
         return 0
       }
       case 'samples-decision': {
