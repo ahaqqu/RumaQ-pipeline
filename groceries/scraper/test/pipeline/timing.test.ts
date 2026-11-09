@@ -8,14 +8,15 @@
 // (fetch ladder backoff 2000+4000+8000 = 14000ms; the OCR quota policy's
 // 'retry in 3s' hint → (3+15)*1000 = 18000ms).
 
-import { mkdtemp, readFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { describe, expect, it } from 'vite-plus/test'
 import { Effect } from 'effect'
 import { safeParse } from 'valibot'
+
+import { tempStateDir } from '../support/temp-dir.js'
 
 import { runReportSchema } from '@rumaq/contract'
 
@@ -123,7 +124,7 @@ async function superindoAstroFetch(overrides: {
 
 describe('per-stage/per-store timing (issue #409)', () => {
   it('aggregates stage sums == per-store sums, on status.json and the report', async () => {
-    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-timing-'))
+    const stateDir = await tempStateDir('rumaq-timing')
     const jpeg = fakeJpegBytes()
     const fetchMock = await superindoAstroFetch({ jpeg })
     const capture = makeReportCapture()
@@ -223,7 +224,7 @@ describe('per-stage/per-store timing (issue #409)', () => {
   })
 
   it('a failed store freezes its partial timing; the run report still validates', async () => {
-    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-timing-'))
+    const stateDir = await tempStateDir('rumaq-timing')
     const jpeg = fakeJpegBytes()
     // Astro's category page 500s forever: the fetch ladder sleeps
     // 2000+4000+8000 = 14000ms before failing the store; the run continues.

@@ -2,13 +2,13 @@
 // round-trip, MD5 novelty, dedupe, filenames, size/dimension gates. The
 // fs-back functions are Effects — driven through Effect.runPromise.
 
-import { mkdtemp, mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 
 import { describe, expect, it } from 'vite-plus/test'
 import { Data, Effect } from 'effect'
 
+import { tempStateDir } from '../support/temp-dir.js'
 import { FetchTransport } from '../../src/fetch/errors.js'
 import {
   classifyImages,
@@ -24,10 +24,6 @@ import {
 } from '../../src/fetch/state.js'
 
 class Boom extends Data.TaggedError('Boom')<{ message: string }> {}
-
-async function tempDir(): Promise<string> {
-  return mkdtemp(path.join(tmpdir(), 'rumaq-scraper-'))
-}
 
 /** Minimal JPEG with an SOF0 frame carrying the given dimensions. */
 function fakeJpeg(width: number, height: number, padding = 0): Uint8Array {
@@ -61,13 +57,13 @@ function fakePng(width: number, height: number, padding = 0): Uint8Array {
 
 describe('state persistence', () => {
   it('loads empty state when no file exists', async () => {
-    const dir = await tempDir()
+    const dir = await tempStateDir('rumaq-scraper')
     const state = await Effect.runPromise(loadState(path.join(dir, 'state.json')))
     expect(state).toEqual({ lastRun: null, processed: [] })
   })
 
   it('saves and reloads state', async () => {
-    const dir = await tempDir()
+    const dir = await tempStateDir('rumaq-scraper')
     const stateFile = path.join(dir, 'state.json')
     await Effect.runPromise(
       saveState({ lastRun: '2026-05-14T12:00:00', processed: ['abc123'] }, stateFile)
@@ -78,7 +74,7 @@ describe('state persistence', () => {
   })
 
   it('compacts legacy object entries to bare md5 hashes on load', async () => {
-    const dir = await tempDir()
+    const dir = await tempStateDir('rumaq-scraper')
     const stateFile = path.join(dir, 'state.json')
     await writeFile(
       stateFile,
@@ -113,7 +109,7 @@ describe('state persistence', () => {
   })
 
   it('treats malformed JSON as a fresh start — never a dead nightly job', async () => {
-    const dir = await tempDir()
+    const dir = await tempStateDir('rumaq-scraper')
     const stateFile = path.join(dir, 'state.json')
     // E.g. a state.json truncated by a crash before saves became atomic:
     // rejecting here would exit-1 every timer tick until a human repairs
@@ -281,7 +277,7 @@ describe('imageMimeType', () => {
 
 describe('classifyImages', () => {
   async function setup() {
-    const imagesDir = await tempDir()
+    const imagesDir = await tempStateDir('rumaq-scraper')
     const big = fakeJpeg(640, 480, 60 * 1024) // passes size + dimension gates
     const fetcher = {
       fetchBytes: (url: string) => {
@@ -377,7 +373,7 @@ describe('classifyImages', () => {
   })
 
   it('carries the derived content type on new images (PNG must not be declared jpeg)', async () => {
-    const imagesDir = await tempDir()
+    const imagesDir = await tempStateDir('rumaq-scraper')
     const png = fakePng(800, 600, 60 * 1024)
     const fetcherPng = {
       fetchBytes: () => Effect.succeed({ bytes: png, contentType: 'application/octet-stream' }),
@@ -416,7 +412,7 @@ describe('classifyImages', () => {
     // with new bytes must classify NEW, and the second sighting of the new
     // bytes must classify existing. URL-keyed dedup would serve the previous
     // week's page for up to 7 days (322-design-arch §3; pinned, not built).
-    const imagesDir = await tempDir()
+    const imagesDir = await tempStateDir('rumaq-scraper')
     const weekly = fakeJpeg(800, 1000, 60 * 1024)
     const refreshed = fakeJpeg(800, 1000, 61 * 1024)
     let payload = weekly
@@ -463,7 +459,7 @@ describe('classifyImages', () => {
     // no fetchBytes (an image-gated download of the PDF URL would fail
     // NonImageContent), novelty keyed on the rendered bytes, filename from
     // page.filename with the md5 prefix, content type sniffed to image/png.
-    const imagesDir = await tempDir()
+    const imagesDir = await tempStateDir('rumaq-scraper')
     const rendered = fakePng(1240, 1754, 60 * 1024)
     let downloads = 0
     const fetcher = {
@@ -514,7 +510,7 @@ describe('classifyImages', () => {
     // format) and JPEG magic bytes. The upload target's contentType is
     // sniffed from the bytes, so filename extension and contentType must
     // agree — the stored object is served and re-PUT under one truth.
-    const imagesDir = await tempDir()
+    const imagesDir = await tempStateDir('rumaq-scraper')
     const renderedJpeg = fakeJpeg(1240, 1754, 60 * 1024)
     const fetcher = {
       fetchBytes: () => Effect.succeed({ bytes: new Uint8Array(0), contentType: null } as const),
@@ -543,7 +539,7 @@ describe('classifyImages', () => {
   it('names an md5-suffixed file from page.filename so same-basename renders never collide', async () => {
     // Week 2 refresh: same PDF URL, re-rendered bytes — the new md5 prefix
     // lands the file under a fresh name, last week's copy intact.
-    const imagesDir = await tempDir()
+    const imagesDir = await tempStateDir('rumaq-scraper')
     const fetcher = {
       fetchBytes: () => Effect.succeed({ bytes: new Uint8Array(0), contentType: null } as const),
     }
@@ -579,7 +575,7 @@ describe('pruneImages', () => {
   }
 
   it('removes date dirs older than the retention window and keeps the rest', async () => {
-    const root = await tempDir()
+    const root = await tempStateDir('rumaq-scraper')
     await seed(root)
     // 20261024 is exactly 7 days old here — kept (pruned only when older).
     const pruned = await Effect.runPromise(
@@ -594,7 +590,7 @@ describe('pruneImages', () => {
   })
 
   it('honors a custom maxAgeDays', async () => {
-    const root = await tempDir()
+    const root = await tempStateDir('rumaq-scraper')
     await seed(root)
     const pruned = await Effect.runPromise(
       pruneImages(root, { now: new Date('2026-11-01T00:00:00Z'), maxAgeDays: 3 })
@@ -605,7 +601,7 @@ describe('pruneImages', () => {
 
   it('returns [] when the images root does not exist', async () => {
     const pruned = await Effect.runPromise(
-      pruneImages(path.join(await tempDir(), 'nope', 'images'), {
+      pruneImages(path.join(await tempStateDir('rumaq-scraper'), 'nope', 'images'), {
         now: new Date('2026-11-01T00:00:00Z'),
       })
     )

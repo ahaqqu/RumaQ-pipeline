@@ -5,12 +5,12 @@
 // CLI entrypoint, so importing it would execute it).
 
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync, mkdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 
 import { afterAll, describe, expect, it } from 'vite-plus/test'
 
+import { tempStateDirSync } from '../support/temp-dir.js'
 import type { CallRecord, LabRunPlan } from '../../scripts/ocr-lab/types.js'
 
 const MAIN = path.resolve(import.meta.dirname, '../../scripts/ocr-lab/main.ts')
@@ -31,7 +31,7 @@ function fixture(
     generation?: Record<string, unknown>
   } = {}
 ): { runDir: string; pagesDir: string } {
-  const root = options.root ?? mkdtempSync(path.join(tmpdir(), 'ocr-lab-cli-'))
+  const root = options.root ?? tempStateDirSync('ocr-lab-cli')
   if (!options.root) fixtureRoots.push(root)
   const pagesDir = path.join(root, 'pages')
   const runDir = path.join(root, options.name ?? 'run')
@@ -193,7 +193,7 @@ describe.skipIf(!BUN_AVAILABLE)('ocr-lab CLI resume (dry run)', () => {
   })
 
   it('refuses a resume whose candidate prompt text changed since the run started', () => {
-    const root = mkdtempSync(path.join(tmpdir(), 'ocr-lab-candidate-'))
+    const root = tempStateDirSync('ocr-lab-candidate')
     fixtureRoots.push(root)
     const candidatePath = path.join(root, 'candidate.md')
     writeFileSync(candidatePath, '# candidate prompt v2\n')
@@ -208,7 +208,7 @@ describe.skipIf(!BUN_AVAILABLE)('ocr-lab CLI resume (dry run)', () => {
   })
 
   it('bare --resume targets the newest run under .ocr-lab/', () => {
-    const root = mkdtempSync(path.join(tmpdir(), 'ocr-lab-newest-'))
+    const root = tempStateDirSync('ocr-lab-newest')
     fixtureRoots.push(root)
     const older = fixture({ root, name: '.ocr-lab/run-20260101-000000' })
     const newer = fixture({ root, name: '.ocr-lab/run-20260202-000000' })

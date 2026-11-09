@@ -5,12 +5,13 @@
 // receipt outcome (per-store provisional count, canonical indexVersion,
 // {created, existing} summary) while the identity map stays in status.json.
 
-import { mkdtemp, readFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 
 import { describe, expect, it } from 'vite-plus/test'
 import { Effect } from 'effect'
+import { tempStateDir } from '../support/temp-dir.js'
+
 import type { CanonicalIndex, CanonicalProduct } from '@rumaq/contract'
 
 import { runPipeline } from '../../src/pipeline.js'
@@ -150,7 +151,7 @@ async function runWithIndex(
   options: { items?: typeof OCR_ITEMS; dryRun?: boolean } = {}
 ) {
   const items = options.items ?? OCR_ITEMS
-  const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-provisional-'))
+  const stateDir = await tempStateDir('rumaq-provisional')
   const capture = makeReportCapture({
     canonicalIndex: index,
     receipt: {

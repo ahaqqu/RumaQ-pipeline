@@ -4,14 +4,15 @@
 // uses, and a v2 outbox line replays into a valid v2 payload with its
 // provenance intact.
 
-import { mkdir, mkdtemp, writeFile } from 'node:fs/promises'
+import { mkdir, writeFile } from 'node:fs/promises'
 import { readFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
 import path from 'node:path'
 
 import { describe, expect, it } from 'vite-plus/test'
 import { Effect } from 'effect'
 import { safeParse } from 'valibot'
+import { tempStateDir } from '../support/temp-dir.js'
+
 import { canonicalIndexSchema, ingestReceiptSchema } from '@rumaq/contract'
 
 import {
@@ -114,7 +115,7 @@ describe('shared fixtures — the producer uses the same validation', () => {
 
 describe('outbox replay — a v2 batch replays into a valid v2 payload', () => {
   async function outboxStateDir(line: unknown): Promise<string> {
-    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-outbox-v2-'))
+    const stateDir = await tempStateDir('rumaq-outbox-v2')
     const storeDir = path.join(stateDir, 'superindo')
     await mkdir(storeDir, { recursive: true })
     await writeFile(

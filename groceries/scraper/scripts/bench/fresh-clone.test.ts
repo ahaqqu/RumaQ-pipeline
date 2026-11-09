@@ -8,13 +8,13 @@
 // `scripts/github/ci.sh` repeats the same commands through `bench.sh` with an
 // empty TMPDIR and no key.
 
-import { mkdtempSync, readdirSync, rmSync } from 'node:fs'
-import os from 'node:os'
+import { readdirSync, rmSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { describe, expect, it } from 'vite-plus/test'
 
+import { tempStateDirSync } from '../../test/support/temp-dir.js'
 import { runCli, type CliDeps } from './main.js'
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../..')
@@ -43,8 +43,8 @@ function deps(output: Io): CliDeps {
 
 describe('fresh clone', () => {
   it('runs status and a vision dry-run with an empty TMPDIR and no key', async () => {
-    // Create the empty dir BEFORE overriding TMPDIR (mkdtemp itself uses it).
-    const emptyTmp = mkdtempSync(path.join(os.tmpdir(), 'rumaq-fresh-clone-'))
+    // Create the empty dir BEFORE overriding TMPDIR (the helper itself uses it).
+    const emptyTmp = tempStateDirSync('rumaq-fresh-clone')
     const previousTmp = process.env.TMPDIR
     const previousKey = process.env.OPEN_ROUTER_KEY
     process.env.TMPDIR = emptyTmp

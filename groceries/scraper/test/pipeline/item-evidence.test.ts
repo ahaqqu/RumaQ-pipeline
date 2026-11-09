@@ -10,13 +10,14 @@
 //   - a replayed outbox line reuses its stored per-item URLs with NO second
 //     upload, and a legacy line without them replays exactly as before.
 
-import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { describe, expect, it } from 'vite-plus/test'
 import { Effect, Exit } from 'effect'
+
+import { tempStateDir } from '../support/temp-dir.js'
 
 import type { IngestPayloadV2 } from '@rumaq/contract'
 
@@ -165,7 +166,7 @@ function outboxLines(stateDir: string, stamp: string) {
 
 describe('item-card evidence (issue #29)', () => {
   it('uploads each crop once and points the payload at its object URL, campaign link intact', async () => {
-    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const stateDir = await tempStateDir('rumaq-pipeline')
     const { listing } = await fixtures()
     const campaign = parsePromoCampaigns(listing)[0]!
     const { puts, posted, publishFetch } = makeCapture()
@@ -211,7 +212,7 @@ describe('item-card evidence (issue #29)', () => {
     // render the same display name on one campaign page — a name-keyed object
     // made the second card's crop overwrite the first, so both observations
     // pointed at the survivor. The capture key is the identity.
-    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const stateDir = await tempStateDir('rumaq-pipeline')
     const campaign = 'https://alfagift.id/promo/Same-Name-Campaign'
     const listing = `<html><body><a href="${campaign}">campaign</a></body></html>`
     const detail =
@@ -272,7 +273,7 @@ describe('item-card evidence (issue #29)', () => {
     // The index alignment is the PR's highest-risk invariant: a raw item that
     // carries evidence but fails validation must DROP its URL too, or every
     // later item in the batch inherits its neighbour's crop.
-    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const stateDir = await tempStateDir('rumaq-pipeline')
     const campaign = 'https://alfagift.id/promo/Alignment-Campaign'
     const listing = `<html><body><a href="${campaign}">campaign</a></body></html>`
     const detail =
@@ -332,7 +333,7 @@ describe('item-card evidence (issue #29)', () => {
   })
 
   it('replays the stored evidence URLs without a second upload (crash before publish)', async () => {
-    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const stateDir = await tempStateDir('rumaq-pipeline')
     const { listing } = await fixtures()
     const campaign = parsePromoCampaigns(listing)[0]!
     const filmaFile = itemEvidenceFilename(campaign, FILMA_HREF)
@@ -402,7 +403,7 @@ describe('item-card evidence (issue #29)', () => {
     // so at most EVIDENCE_UPLOAD_BREAKER + EVIDENCE_UPLOAD_CONCURRENCY - 1
     // PUTs can ever be attempted, and the NEXT page attempts nothing at all
     // (its items are nulled without a request).
-    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const stateDir = await tempStateDir('rumaq-pipeline')
     const pageA = 'https://alfagift.id/promo/Breaker-Page-A'
     const pageB = 'https://alfagift.id/promo/Breaker-Page-B'
     const listing = `<html><body><a href="${pageA}">a</a><a href="${pageB}">b</a></body></html>`
@@ -497,7 +498,7 @@ describe('item-card evidence (issue #29)', () => {
     // EVIDENCE_UPLOAD_CONCURRENCY at a time — never more — and the URL list
     // stays positional: each item keeps ITS crop even when the PUTs complete
     // in the opposite order to the one they were scheduled in.
-    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const stateDir = await tempStateDir('rumaq-pipeline')
     const campaign = 'https://alfagift.id/promo/Pool-Campaign'
     const listing = `<html><body><a href="${campaign}">campaign</a></body></html>`
     const cardCount = EVIDENCE_UPLOAD_CONCURRENCY + 4
@@ -590,7 +591,7 @@ describe('item-card evidence (issue #29)', () => {
     // A dry run makes no PUT, and its outbox lines are never retired — so a
     // staged /api/brochures/ URL would ride the next LIVE run's replay and
     // publish evidence that 404s. The item keeps the campaign URL instead.
-    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const stateDir = await tempStateDir('rumaq-pipeline')
     const { listing, detail } = await fixtures()
     const campaign = parsePromoCampaigns(listing)[0]!
     const { puts, posted, publishFetch } = makeCapture()
@@ -631,7 +632,7 @@ describe('item-card evidence (issue #29)', () => {
 
   it('replays a legacy outbox line without per-item evidence exactly as before', async () => {
     // A line written before issue #29: no itemBrochureUrls key at all.
-    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const stateDir = await tempStateDir('rumaq-pipeline')
     const storeDir = path.join(stateDir, 'alfamart')
     const stamp = '2026-10-31T23:00:05.000Z'
     await mkdir(storeDir, { recursive: true })
@@ -748,7 +749,7 @@ describe('item-card evidence memory bound (issue #31)', () => {
       store,
       compactDate: '20261101',
       options: {
-        stateDir: await mkdtemp(path.join(tmpdir(), 'rumaq-memory-')),
+        stateDir: await tempStateDir('rumaq-memory'),
         dryRun: false,
         publishFetch,
         ingestUrl: 'https://api.example.com/api/internal/ingest/prices',
@@ -868,7 +869,7 @@ describe('item-card evidence memory bound (issue #31)', () => {
     // A page-level upload failure (here a permanent 4xx on page A) must stay
     // a warning: the fetch continues, page B still uploads, and every item
     // publishes — page A on its campaign URL, page B on its crop.
-    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const stateDir = await tempStateDir('rumaq-pipeline')
     const pageA = 'https://alfagift.id/promo/Failure-Page-A'
     const pageB = 'https://alfagift.id/promo/Failure-Page-B'
     const keysA = ['/p/failure-a-1-111', '/p/failure-a-2-222']

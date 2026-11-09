@@ -1,10 +1,10 @@
 // Shared fixtures for the benchmark test suite. Not a test file: it builds
-// throwaway repos under os.tmpdir() with the frozen-sample layout and run files,
-// so every test exercises the real store/loader without touching the committed
-// sample set.
+// throwaway repos under os.tmpdir() — the entrypoint's run-scoped TMPDIR when
+// the suite runs through scripts/test.sh — with the frozen-sample layout and
+// run files, so every test exercises the real store/loader without touching the
+// committed sample set.
 
-import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
-import os from 'node:os'
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 
 import {
@@ -33,6 +33,7 @@ import type {
 } from './types.js'
 import { emptyRejectHistogram, REJECT_REASONS, type RejectHistogram } from '../../src/ocr/parse.js'
 import type { ChatReasoning } from '../../src/util/openrouter.js'
+import { tempStateDirSync } from '../../test/support/temp-dir.js'
 
 export interface PageFixture {
   id?: string
@@ -103,7 +104,7 @@ export const DEFAULT_PAGES: PageFixture[] = [
  * serializer and hashed from the exact bytes, so `loadSamples` runs for real.
  */
 export function makeRepo(options: MakeRepoOptions = {}): RepoFixture {
-  const root = mkdtempSync(path.join(os.tmpdir(), 'rumaq-bench-'))
+  const root = tempStateDirSync('rumaq-bench')
   const pagesDir = path.join(root, 'pages')
   const pages = options.pages ?? DEFAULT_PAGES
   const items = options.items ?? DEFAULT_ITEMS

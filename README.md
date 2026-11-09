@@ -142,6 +142,7 @@ benchmarks/         append-only vision + embedding + decision model benchmark:
                     frozen samples, committed run files, generated report
                     (README inside)
 docs/               ARCHITECTURE.md (system architecture), DEPLOY.md (runbook),
+                    TESTING.md (test entrypoints and temp-dir hygiene),
                     DECISION-BENCH.md (decision benchmark and the measured
                     decider selection), plan/ (moved plans)
 ```
@@ -160,11 +161,17 @@ bun install
 ./scripts/test.sh contract-sync            # vendored-contract sync/gate tests
 ./scripts/test.sh bench                    # offline model-benchmark tests (vision,
                                            # embedding, decision)
+./scripts/test.sh tmp-dirs                 # the temp-dir guard's own tests
 ./scripts/style.sh                         # vp check --fix
 ./scripts/style.sh --check                 # CI-style check
 ./scripts/deploy.sh groceries vps --dry-run # build + verify the artifact only
 ./scripts/deploy.sh groceries vps           # ship to the box (self-check + doctor gated)
 ```
+
+Both entrypoints run everything inside one run-scoped `TMPDIR`, sweep the
+`rumaq-*` directories an older killed run left in the temp root, and fail the run
+when a state directory survived it (issue #70). Tests create state dirs with
+`tempStateDir()`, never with a raw `mkdtemp`. See `docs/TESTING.md`.
 
 The decision benchmark is part of the same append-only model benchmark:
 `./scripts/bench.sh run --task decision --model <id>` writes one committed run

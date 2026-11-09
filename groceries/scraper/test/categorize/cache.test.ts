@@ -3,8 +3,7 @@
 // saves, corrupt-file tolerance (the catalog/embedding-cache precedents).
 
 import { describe, expect, it } from 'vite-plus/test'
-import { mkdtemp, readFile, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 
 import { Effect } from 'effect'
@@ -16,6 +15,8 @@ import {
   saveCategoryCache,
 } from '../../src/categorize/cache.js'
 
+import { tempStateDir } from '../support/temp-dir.js'
+
 describe('category cache (#373)', () => {
   it('keys are sha-256 of the exact name', () => {
     const a = nameHash('Indomie Goreng 85g')
@@ -25,7 +26,7 @@ describe('category cache (#373)', () => {
   })
 
   it('saves and loads a round trip', async () => {
-    const dir = await mkdtemp(path.join(tmpdir(), 'rumaq-catcache-'))
+    const dir = await tempStateDir('rumaq-catcache')
     const file = path.join(dir, 'category-cache.json')
     const cache = emptyCache('v0.2')
     cache.entries[nameHash('Beras Ramos 5kg')] = {
@@ -48,7 +49,7 @@ describe('category cache (#373)', () => {
   })
 
   it('a taxoVersion bump invalidates wholesale', async () => {
-    const dir = await mkdtemp(path.join(tmpdir(), 'rumaq-catcache-'))
+    const dir = await tempStateDir('rumaq-catcache')
     const file = path.join(dir, 'category-cache.json')
     const cache = emptyCache('v0.2')
     cache.entries[nameHash('Beras Ramos 5kg')] = {
@@ -64,7 +65,7 @@ describe('category cache (#373)', () => {
   })
 
   it('ENOENT is a fresh cache and a corrupt file starts fresh, not a crash', async () => {
-    const dir = await mkdtemp(path.join(tmpdir(), 'rumaq-catcache-'))
+    const dir = await tempStateDir('rumaq-catcache')
     const missing = path.join(dir, 'missing.json')
     expect(await Effect.runPromise(loadCategoryCache(missing, 'v0.2'))).toEqual(emptyCache('v0.2'))
 
@@ -74,7 +75,7 @@ describe('category cache (#373)', () => {
   })
 
   it('junk entries are dropped, not fatal', async () => {
-    const dir = await mkdtemp(path.join(tmpdir(), 'rumaq-catcache-'))
+    const dir = await tempStateDir('rumaq-catcache')
     const file = path.join(dir, 'junk.json')
     await writeFile(
       file,

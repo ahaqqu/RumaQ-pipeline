@@ -4,10 +4,8 @@
 // job never touches OCR, the outbox, or any store.
 
 import { describe, expect, it } from 'vite-plus/test'
-import { mkdtemp } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import path from 'node:path'
 
+import { tempStateDir } from '../support/temp-dir.js'
 import { runBackfill } from '../../src/categorize/backfill.js'
 import type { DecisionClient } from '../../src/categorize/decision.js'
 import { Effect } from 'effect'
@@ -27,7 +25,7 @@ function decisionAllConfident() {
 
 describe('runBackfill (#373)', () => {
   it('drains the queue: classify each name, post bounded answers, stop when empty', async () => {
-    const dir = await mkdtemp(path.join(tmpdir(), 'rumaq-backfill-'))
+    const dir = await tempStateDir('rumaq-backfill')
     const pages = [
       {
         products: [
@@ -90,7 +88,7 @@ describe('runBackfill (#373)', () => {
   })
 
   it('a rules-only answer posts too (the decision model failing); a no-hit name stays unposted', async () => {
-    const dir = await mkdtemp(path.join(tmpdir(), 'rumaq-backfill-'))
+    const dir = await tempStateDir('rumaq-backfill')
     const decisionFailing: DecisionClient = {
       classify: () => Effect.fail({ _tag: 'DecisionError', message: 'down' } as never),
     }
@@ -135,7 +133,7 @@ describe('runBackfill (#373)', () => {
   })
 
   it('a failing write-back ends the job with a typed error (never spins)', async () => {
-    const dir = await mkdtemp(path.join(tmpdir(), 'rumaq-backfill-'))
+    const dir = await tempStateDir('rumaq-backfill')
     const decision = decisionAllConfident()
     const result = await Effect.runPromiseExit(
       runBackfill({
@@ -164,7 +162,7 @@ describe('runBackfill (#373)', () => {
   })
 
   it('missing credentials fail typed before any IO', async () => {
-    const dir = await mkdtemp(path.join(tmpdir(), 'rumaq-backfill-'))
+    const dir = await tempStateDir('rumaq-backfill')
     const previousUrl = process.env.RUMAQ_INGEST_URL
     const previousSecret = process.env.RUMAQ_INGEST_SECRET
     delete process.env.RUMAQ_INGEST_URL
@@ -181,7 +179,7 @@ describe('runBackfill (#373)', () => {
 
 describe('runBackfill — no-progress guard (thermos A1, #373)', () => {
   it('a full page of unclassifiable names stops after ONE pass — never spins into maxPasses', async () => {
-    const dir = await mkdtemp(path.join(tmpdir(), 'rumaq-backfill-'))
+    const dir = await tempStateDir('rumaq-backfill')
     let queueReads = 0
     let writeBacks = 0
     // the decision model down for every name; the rules head has no hit for either — the

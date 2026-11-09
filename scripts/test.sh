@@ -1,9 +1,54 @@
 #!/usr/bin/env bash
+# scripts/test.sh — the single entrypoint for every suite in this repo.
+#
+#   ./scripts/test.sh unit [groceries-scraper] [args…]
+#   ./scripts/test.sh bench [args…]
+#   ./scripts/test.sh deploy-artifact [args…]
+#   ./scripts/test.sh contract-sync [args…]
+#   ./scripts/test.sh tmp-dirs [args…]
+#
+# Temp-dir hygiene (RumaQ-pipeline issue #70). Every invocation runs inside ONE
+# run-scoped TMPDIR, created here and removed on EXIT/INT/TERM, and before the
+# suite starts it sweeps the `rumaq-*` directories an earlier killed run left in
+# the temp root:
+#
+#   TMPDIR=$(mktemp -d "${TMPDIR:-/tmp}/rumaq-run-XXXXXX")
+#   trap remove EXIT INT TERM
+#   sweep rumaq-* older than 3 h  (never today's run; the window is the bound)
+#   run the suite
+#   assert the run TMPDIR is empty, listing what is left if it is not
+#
+# Why it is worth the ceremony: the suite used to create ~150 state dirs per
+# run and remove them in each test's own cleanup. A killed, timed-out or
+# `beforeAll`-failing run skipped that cleanup, and by 2026-11-09 ~14.8k leaked
+# `/tmp/rumaq-*` dirs (~2.3 GB) had exhausted the `/tmp` tmpfs user quota —
+# EDQUOT broke writes and process spawning on the laptop. Now a killed run
+# leaves at most one directory (swept by a later run), and any leak that
+# survives a green suite fails the run with the offending paths listed instead
+# of growing the pile silently. Escape hatches while debugging:
+# RUMAQ_TMP_ALLOW_LEFTOVERS=1 (warn instead of fail) and RUMAQ_KEEP_TMPDIR=1
+# (keep the run directory). See docs/TESTING.md and scripts/lib/tmp.sh.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+# shellcheck source=lib/tmp.sh
+. "$ROOT_DIR/scripts/lib/tmp.sh"
+
 SUITE="${1:-unit}"
 shift || true
+
+case "$SUITE" in
+  unit | decision-bench | bench | deploy-artifact | contract-sync | tmp-dirs) ;;
+  *)
+    echo "Usage: $0 [unit [groceries-scraper]|decision-bench|bench|deploy-artifact|contract-sync|tmp-dirs]"
+    exit 1
+    ;;
+esac
+
+# Reclaim what earlier killed runs left behind, then fence this run off in its
+# own TMPDIR so its own leftovers die with it.
+rumaq_tmp_sweep
+rumaq_tmp_enter_scope
 
 case "$SUITE" in
   unit)
@@ -11,30 +56,43 @@ case "$SUITE" in
     if [[ "${1:-}" == "groceries-scraper" ]]; then
       shift
     fi
-    cd "$ROOT_DIR" && exec bunx vp test --project groceries-scraper "$@"
+    cd "$ROOT_DIR" && bunx vp test --project groceries-scraper "$@"
+    ;;
+  decision-bench)
+    # Offline unit tests for scripts/decision-bench/: the payload builder, the
+    # report math and the retry/call-cap runner. Fake fetch only — no live
+    # calls, no key required.
+    cd "$ROOT_DIR" && bunx vp test --project decision-bench "$@"
     ;;
   bench)
     # Offline unit tests for groceries/scraper/scripts/bench/: the append-only store guards, CLI
-    # parsing, vision request shape/parser reuse, embedding math, decision
-    # payload/report/gold maths and the report math. Fake clients only — no live
-    # calls, no key required.
-    cd "$ROOT_DIR" && exec bunx vp test --project bench "$@"
+    # parsing, vision request shape/parser reuse, embedding math and the report
+    # math. Fake clients only — no live calls, no key required.
+    cd "$ROOT_DIR" && bunx vp test --project bench "$@"
     ;;
   deploy-artifact)
     # Builds the exact archive deploy/groceries-vps.sh uploads and drives its
     # verifier with handcrafted bad tars (symlinks, browsers/, missing
     # bundles, oversized, ..): these failures would otherwise surface on the
     # box after the upload.
-    exec bash "$ROOT_DIR/scripts/test/vps-deploy.sh" "$@"
+    bash "$ROOT_DIR/scripts/test/vps-deploy.sh" "$@"
     ;;
   contract-sync)
     # Offline tests for the vendored-contract sync and CI gate: fixtures are
     # vendored byte-for-byte, deleted fixtures disappear, and both gate modes
     # catch changed/removed/extra fixtures without touching GitHub.
-    exec bash "$ROOT_DIR/scripts/test/contract-sync.sh" "$@"
+    bash "$ROOT_DIR/scripts/test/contract-sync.sh" "$@"
     ;;
-  *)
-    echo "Usage: $0 [unit [groceries-scraper]|bench|deploy-artifact|contract-sync]"
-    exit 1
+  tmp-dirs)
+    # The temp-dir guard's own tests (issue #70): the sweep's age filter, the
+    # empty-TMPDIR assertion, the run scope, what a SIGKILLed run leaves behind,
+    # and both entrypoints end to end. This suite runs a nested green suite, so
+    # it also proves the scope nests.
+    bash "$ROOT_DIR/scripts/test/tmp-dirs.sh" "$@"
     ;;
 esac
+
+# A green suite that still holds temp entries is a leak: fail here, where it is
+# one line of output, instead of after a few thousand more runs exhaust the
+# user's tmpfs quota. The EXIT trap removes the directory either way.
+rumaq_tmp_assert_clean

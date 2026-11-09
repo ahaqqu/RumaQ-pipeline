@@ -6,13 +6,14 @@
 // one payload.
 
 import { readFileSync } from 'node:fs'
-import { mkdtemp, readFile, writeFile, mkdir } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { readFile, writeFile, mkdir } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { describe, expect, it } from 'vite-plus/test'
 import { Effect } from 'effect'
+
+import { tempStateDir } from '../support/temp-dir.js'
 
 import type { IngestPayloadV2 } from '@rumaq/contract'
 
@@ -173,7 +174,7 @@ async function readXState(stateDir: string): Promise<{
 
 describe('hari-hari hybrid E2E (issue #375)', () => {
   it('publishes text-tweet prices and OCR page scans from one profile fetch, watermark saved', async () => {
-    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-harihari-'))
+    const stateDir = await tempStateDir('rumaq-harihari')
     const browser = hariHariBrowser(loadFixture('profile.html'))
     const status = await Effect.runPromise(runPipeline(baseOptions(stateDir, browser.launcher)))
 
@@ -210,7 +211,7 @@ describe('hari-hari hybrid E2E (issue #375)', () => {
     // the same per-run uploader as the catalog flow, and each text item's
     // brochureUrl is its own object under the PROFILE page's capture key —
     // keyed by the tweet deep link, exactly as #29 hashed it.
-    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-harihari-'))
+    const stateDir = await tempStateDir('rumaq-harihari')
     const profile = loadFixture('profile.html')
     const ids = parseStatusIds(profile)
     expect(ids.length).toBeGreaterThan(0)
@@ -274,7 +275,7 @@ describe('hari-hari hybrid E2E (issue #375)', () => {
   })
 
   it('spends the day on the first run — the same-day rerun never touches the network', async () => {
-    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-harihari-'))
+    const stateDir = await tempStateDir('rumaq-harihari')
     const first = hariHariBrowser(loadFixture('profile.html'))
     await Effect.runPromise(runPipeline(baseOptions(stateDir, first.launcher)))
     const navigationsAfterFirst = first.state.navigations.length
@@ -311,7 +312,7 @@ describe('hari-hari hybrid E2E (issue #375)', () => {
   })
 
   it('raises the window-gap warning when the window cannot reach the watermark', async () => {
-    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-harihari-'))
+    const stateDir = await tempStateDir('rumaq-harihari')
     // A previous run's watermark sits BELOW today's window's oldest id —
     // only possible if tweets were missed between the runs (the window
     // failed to reach back to the previous position).
@@ -335,7 +336,7 @@ describe('hari-hari hybrid E2E (issue #375)', () => {
   })
 
   it('treats the login wall as a blocked day — green run, watermark kept, day spent', async () => {
-    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-harihari-'))
+    const stateDir = await tempStateDir('rumaq-harihari')
     await mkdir(path.join(stateDir, 'hari-hari'), { recursive: true })
     await writeFile(
       path.join(stateDir, 'hari-hari', 'x-state.json'),
@@ -361,7 +362,7 @@ describe('hari-hari hybrid E2E (issue #375)', () => {
   })
 
   it('warns when an embed failure leaves the window unprocessed (review A1)', async () => {
-    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-harihari-'))
+    const stateDir = await tempStateDir('rumaq-harihari')
     // Run 1: Tomat Bandung's embed 404s (browser-tier garbage) — its id
     // lands in failedEmbedIds.
     const first = hariHariBrowser(loadFixture('profile.html'), '2116385554065702969')
