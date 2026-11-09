@@ -38,6 +38,7 @@ import {
   pipe,
   safeParse,
   string,
+  union,
   variant,
 } from 'valibot'
 
@@ -59,6 +60,34 @@ export const BENCH_DIR = 'benchmarks'
 export const SAMPLES_DIR = 'benchmarks/samples'
 export const RUNS_DIR = 'benchmarks/runs'
 export const REPORT_FILE = 'benchmarks/report.md'
+
+/**
+ * The committed page bytes — the vision sample, not a cache. A vision run
+ * reads these files by default (see `visionPageImagePath`), so a fresh clone can
+ * reproduce the benchmark with no lab fetch and no network. `path` in
+ * `vision-pages.json` is relative to the repo root and sits under this
+ * directory.
+ */
+export const VISION_PAGES_DIR = 'benchmarks/samples/vision'
+
+/**
+ * Repo-relative path of one committed page. v1 is the original layout
+ * (`vision/<store>/<period>/<filename>`); a later samples version keeps its
+ * own immutable page set under `vision/v<n>/…`, so amending v1 never moves the
+ * bytes an old run recorded.
+ */
+export function visionPagePath(
+  version: number,
+  page: Pick<VisionPageSample, 'store' | 'period' | 'filename'>
+): string {
+  return path.posix.join(
+    VISION_PAGES_DIR,
+    version >= 2 ? `v${version}` : '',
+    page.store,
+    page.period,
+    page.filename
+  )
+}
 
 /** File name of each frozen sample inside `benchmarks/samples/`. */
 export const SAMPLE_FILES = {
@@ -85,10 +114,6 @@ export class UsageError extends Error {
 
 export function sha256(data: string | Uint8Array): string {
   return createHash('sha256').update(data).digest('hex')
-}
-
-export function sha256File(filePath: string): string {
-  return sha256(readFileSync(filePath))
 }
 
 /** Recursively sort object keys so serialized output has a stable byte order. */
@@ -240,17 +265,44 @@ function parseVersionFile(raw: unknown, filePath: string): SamplesVersionFile {
   }
 }
 
-function parsePages(raw: unknown, filePath: string): VisionPageSample[] {
+/** The page identity fields are joined into `path`, so each must be one segment. */
+function requireSegment(value: unknown, what: string): string {
+  const text = requireString(value, what)
+  if (text === '.' || text === '..' || text.includes('/') || text.includes('\\')) {
+    throw new BenchError(`samples: ${what} must be a single path segment, got "${text}"`)
+  }
+  return text
+}
+
+function parsePages(raw: unknown, filePath: string, version: number): VisionPageSample[] {
   if (!Array.isArray(raw)) throw new BenchError(`samples: ${filePath} must be a JSON array`)
   const pages: VisionPageSample[] = raw.map((entry, index) => {
     if (!isRecord(entry)) throw new BenchError(`samples: ${filePath}[${index}] is not an object`)
-    return {
+    const page = {
       id: requireString(entry.id, `${filePath}[${index}].id`),
-      store: requireString(entry.store, `${filePath}[${index}].store`),
-      period: requireString(entry.period, `${filePath}[${index}].period`),
-      filename: requireString(entry.filename, `${filePath}[${index}].filename`),
+      store: requireSegment(entry.store, `${filePath}[${index}].store`),
+      period: requireSegment(entry.period, `${filePath}[${index}].period`),
+      filename: requireSegment(entry.filename, `${filePath}[${index}].filename`),
       sha256: requireString(entry.sha256, `${filePath}[${index}].sha256`),
     }
+    const bytes = entry.bytes
+    if (typeof bytes !== 'number' || !Number.isInteger(bytes) || bytes <= 0) {
+      throw new BenchError(`samples: ${filePath}[${index}].bytes must be a positive integer`)
+    }
+    const pagePath = requireString(entry.path, `${filePath}[${index}].path`)
+    // The path is what a default run reads, so it is derived, not trusted: the
+    // manifest version owns its directory (`vision/` for v1, `vision/v<n>/`
+    // later), so the only valid path is the one `visionPagePath` builds. That
+    // keeps a version's page bytes immutable and makes an absolute path, a
+    // `..` segment or a wrong-version directory impossible to sneak in.
+    const expectedPath = visionPagePath(version, page)
+    if (pagePath !== expectedPath) {
+      throw new BenchError(
+        `samples: ${filePath}[${index}].path "${pagePath}" must be the committed path for ` +
+          `samples v${version}: "${expectedPath}"`
+      )
+    }
+    return { ...page, path: pagePath, bytes }
   })
   if (pages.length === 0) throw new BenchError(`samples: ${filePath} is empty`)
   return pages
@@ -349,7 +401,8 @@ export function loadSamples(root: string): Samples {
 
   const pages = parsePages(
     parseSampleJson(files.visionPages, samplesFile(root, SAMPLE_FILES.visionPages)),
-    samplesFile(root, SAMPLE_FILES.visionPages)
+    samplesFile(root, SAMPLE_FILES.visionPages),
+    manifest.version
   )
   const items = parseItems(
     parseSampleJson(files.embeddingItems, samplesFile(root, SAMPLE_FILES.embeddingItems)),
@@ -418,9 +471,9 @@ export function loadSamples(root: string): Samples {
 // A run file is a committed artifact a human can edit, a merge can mangle or a
 // partial commit can truncate. It is therefore an INPUT, not a trusted TS value:
 // everything the store guard and the report dereference is validated here, so a
-// broken file fails as `bench: <file> is not a schema-1 run: samples — Invalid
-// key …` (exit 1) instead of a stack trace from `undefined`. Shape-only on
-// purpose: the schema names the fields consumers read, not every byte the
+// broken file fails as `bench: <file> is not a schema-1/schema-2 run: samples —
+// Invalid key …` (exit 1) instead of a stack trace from `undefined`. Shape-only
+// on purpose: the schema names the fields consumers read, not every byte the
 // writer emits.
 
 const usageRecordSchema = object({
@@ -474,6 +527,10 @@ const visionPageRunSchema = object({
   rejects: rejectsSchema,
   usage: usageRecordSchema,
   latencyMs: number(),
+  // Schema 2 only (see `parseRunFile`). `null` means no reply text arrived
+  // (the call failed); `""` is a paid empty reply, which production counts as
+  // a failed call too. Kept optional here so schema-1 files keep parsing.
+  rawReply: optional(nullable(string())),
 })
 
 const embeddingBatchRunSchema = object({
@@ -506,7 +563,7 @@ const runHeaderSchema = {
 }
 
 const visionRunSchema = object({
-  schema: literal(1),
+  schema: union([literal(1), literal(2)]),
   task: literal('vision'),
   ...runHeaderSchema,
   prompt: object({ id: string(), hash: string() }),
@@ -550,18 +607,43 @@ const embeddingRunSchema = object({
 
 const benchRunSchema = variant('task', [visionRunSchema, embeddingRunSchema])
 
-/** Parse one run file, naming the offending field when it does not validate. */
+/**
+ * Parse one run file, naming the offending field when it does not validate.
+ *
+ * Vision schema 2 adds `rawReply` per page so a parser/prompt change can be
+ * re-scored offline. Schema 1 is still accepted (runs committed before the
+ * capture existed), but the two shapes may not be mixed inside one file:
+ * schema 2 must carry `rawReply` on every page, schema 1 must not.
+ */
 export function parseRunFile(raw: unknown, filePath: string): BenchRun {
   const parsed = safeParse(benchRunSchema, raw)
   if (!parsed.success) {
     const issue = parsed.issues[0]
     const at = issue.path?.map((item) => String(item.key)).join('.') ?? ''
     throw new BenchError(
-      `${filePath} is not a schema-1 benchmark run: ${at || '(root)'} — ` +
+      `${filePath} is not a schema-1/schema-2 benchmark run: ${at || '(root)'} — ` +
         `${issue.message}. Fix or restore the file from git; the run store is append-only.`
     )
   }
-  return parsed.output
+  const run = parsed.output
+  if (run.task === 'vision') {
+    const missing = run.pages.filter((page) => page.rawReply === undefined)
+    const present = run.pages.filter((page) => page.rawReply !== undefined)
+    if (run.schema === 2 && missing.length > 0) {
+      throw new BenchError(
+        `${filePath} declares vision schema 2 but page "${missing[0]!.id}" has no rawReply. ` +
+          'Schema 2 pages always carry the raw reply (null when the call returned none); ' +
+          'restore the file from git rather than editing it by hand.'
+      )
+    }
+    if (run.schema === 1 && present.length > 0) {
+      throw new BenchError(
+        `${filePath} declares vision schema 1 but page "${present[0]!.id}" carries rawReply. ` +
+          'The capture is an additive schema-2 field; a schema-1 file must not carry it.'
+      )
+    }
+  }
+  return run
 }
 
 /** All committed runs for one task, in file-name order (= model-slug order). */

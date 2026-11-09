@@ -2,19 +2,20 @@
 // deliberate version bump (or the generator drifts), this test fails before any
 // model run can produce an incomparable result.
 
+import { existsSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { describe, expect, it } from 'vite-plus/test'
 
-import { loadSamples } from './store.js'
+import { loadSamples, sha256, VISION_PAGES_DIR, visionPagePath } from './store.js'
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../..')
 
 describe('committed samples', () => {
   const samples = loadSamples(repoRoot)
 
-  it('is v1 with the documented counts', () => {
+  it('is v1 (amended in place: identity unchanged, page metadata added)', () => {
     expect(samples.version).toBe(1)
     expect(samples.counts).toEqual({
       visionPages: 10,
@@ -32,6 +33,25 @@ describe('committed samples', () => {
       new Set(samples.pages.map((page) => `${page.store}/${page.period}/${page.filename}`)).size
     ).toBe(10)
     for (const page of samples.pages) expect(page.sha256).toMatch(/^[0-9a-f]{64}$/)
+  })
+
+  // The fresh-clone contract: the pages are IN the repo, and the manifest
+  // describes exactly those bytes. No lab fetch, no network, no $TMPDIR.
+  it('points every vision page at a committed file with the recorded size and sha256', () => {
+    let total = 0
+    for (const page of samples.pages) {
+      expect(page.path).toBe(visionPagePath(1, page))
+      expect(page.path.startsWith(`${VISION_PAGES_DIR}/`)).toBe(true)
+      const filePath = path.join(repoRoot, ...page.path.split('/'))
+      expect(existsSync(filePath)).toBe(true)
+      const bytes = readFileSync(filePath)
+      expect(bytes.byteLength).toBe(page.bytes)
+      expect(sha256(bytes)).toBe(page.sha256)
+      total += page.bytes
+    }
+    // The v1 page set is frozen: this is the committed byte weight the README
+    // quotes (~18 MiB of brochure scans, the sample itself).
+    expect(total).toBe(18_868_172)
   })
 
   it('carries 82 real variants (26 hard) that all point at canonical entries', () => {

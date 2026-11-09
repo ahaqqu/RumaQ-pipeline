@@ -2,7 +2,7 @@
 // refusals cost zero calls, a live run writes exactly one file, and report /
 // status work offline. Fake clients only — no network.
 
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 
 import { Effect } from 'effect'
@@ -93,6 +93,48 @@ describe('dry runs', () => {
     }
   })
 
+  it('verifies the committed pages on a dry run with no --pages-dir', async () => {
+    const repo = makeRepo()
+    try {
+      const output = io()
+      const code = await runCli(
+        ['run', '--task', 'vision', '--model', 'google/gemini-3.8-flash', '--dry-run'],
+        deps(repo.root, output, {
+          hasKey: () => {
+            throw new Error('dry-run must not read the key')
+          },
+        })
+      )
+      expect(code).toBe(0)
+      const text = output.out.join('\n')
+      expect(text).toContain('pages: 2/2 verified')
+      expect(text).toContain('benchmarks/samples/vision')
+      expect(text).toContain('dry run: no network, no key read, nothing written.')
+    } finally {
+      repo.cleanup()
+    }
+  })
+
+  it('fails a dry run loudly when a committed page byte changed', async () => {
+    const repo = makeRepo()
+    try {
+      const page = repo.samples.pages[0]!
+      const filePath = path.join(repo.root, ...page.path.split('/'))
+      const bytes = readFileSync(filePath)
+      bytes[0] = bytes[0]! ^ 0xff
+      writeFileSync(filePath, bytes)
+      const output = io()
+      const code = await runCli(
+        ['run', '--task', 'vision', '--model', 'google/gemini-3.8-flash', '--dry-run'],
+        deps(repo.root, output)
+      )
+      expect(code).toBe(1)
+      expect(output.err.join('\n')).toMatch(/does not match the frozen sample/)
+    } finally {
+      repo.cleanup()
+    }
+  })
+
   it('prints the planned embedding batch count (items + entries, batches of 100)', async () => {
     const repo = makeRepo()
     try {
@@ -134,6 +176,11 @@ describe('live runs', () => {
       expect(text).toContain('pages 2/2 ok')
       expect(text).toContain('run: wrote benchmarks/runs/vision/google-gemini-3-8-flash.json')
       expect(text).toContain('next: ./scripts/bench.sh report')
+      const written = JSON.parse(
+        readFileSync(runFile(repo.root, 'vision', 'google/gemini-3.8-flash'), 'utf8')
+      ) as { schema: number; pages: { rawReply?: string }[] }
+      expect(written.schema).toBe(2)
+      expect(written.pages.map((page) => page.rawReply)).toEqual(['[]', '[]'])
     } finally {
       repo.cleanup()
     }
@@ -304,6 +351,7 @@ describe('report and status', () => {
       expect(code).toBe(0)
       const text = output.out.join('\n')
       expect(text).toContain('integrity: ok')
+      expect(text).toContain('vision pages             2/2 verified')
       expect(text).toContain('No network call; no key read.')
     } finally {
       repo.cleanup()
@@ -341,7 +389,7 @@ describe('report and status', () => {
       const output = io()
       expect(await runCli(['report', '--out', '-'], deps(repo.root, output))).toBe(1)
       const err = output.err.join('\n')
-      expect(err).toMatch(/handmade\.json is not a schema-1 benchmark run/)
+      expect(err).toMatch(/handmade\.json is not a schema-1\/schema-2 benchmark run/)
       // The field is named; before this guard the same file crashed with
       // `undefined is not an object (evaluating 'run.samples.version')`.
       expect(err).toMatch(/samples — Invalid key/)

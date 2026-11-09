@@ -1,70 +1,90 @@
 [
   {
+    "bytes": 583281,
     "filename": "JAWA-10_e54cbfd8.jpg",
     "id": "p01",
+    "path": "benchmarks/samples/vision/hypermart/20261106/JAWA-10_e54cbfd8.jpg",
     "period": "20261106",
     "sha256": "9f366a5d17a2f9e4be7fe5696aea316343521b53d165db8d971e487de6f99500",
     "store": "hypermart"
   },
   {
+    "bytes": 589643,
     "filename": "JAWA-6_43ba6aaa.jpg",
     "id": "p02",
+    "path": "benchmarks/samples/vision/hypermart/20261106/JAWA-6_43ba6aaa.jpg",
     "period": "20261106",
     "sha256": "eca77e5e58c5d64b163ce0a189226b1c30d9a4852e067e0c8ce32c108ad553bb",
     "store": "hypermart"
   },
   {
+    "bytes": 746573,
     "filename": "JAWA-9_d1b3e86b.jpg",
     "id": "p03",
+    "path": "benchmarks/samples/vision/hypermart/20261106/JAWA-9_d1b3e86b.jpg",
     "period": "20261106",
     "sha256": "1678d36473c73b4a660373b6bc6dd9df206ad0280cd1b3265e06eba049490917",
     "store": "hypermart"
   },
   {
+    "bytes": 4305873,
     "filename": "HMI-5Nov-page-02_2ecce203.png",
     "id": "p04",
+    "path": "benchmarks/samples/vision/indomaret/20261106/HMI-5Nov-page-02_2ecce203.png",
     "period": "20261106",
     "sha256": "2495827a1194f42d6642dfcff623c129d2e58c98794f4e5cfae8df02314c6570",
     "store": "indomaret"
   },
   {
+    "bytes": 3923431,
     "filename": "PalingMurah-5Nov-page-02_04ead9b0.png",
     "id": "p05",
+    "path": "benchmarks/samples/vision/indomaret/20261106/PalingMurah-5Nov-page-02_04ead9b0.png",
     "period": "20261106",
     "sha256": "e3e335592fa3a447057f2b60114d68742aecf568fa17edb13e79b937ece48cae",
     "store": "indomaret"
   },
   {
+    "bytes": 293213,
     "filename": "6ae9903629364HEMAT_E_45_(1)_DKI_da427fab.jpg",
     "id": "p06",
+    "path": "benchmarks/samples/vision/superindo/20261106/6ae9903629364HEMAT_E_45_(1)_DKI_da427fab.jpg",
     "period": "20261106",
     "sha256": "9020a12f764eef0b51fd0d36ff9e990f4cf68031ba61b13d76f9ff866508a105",
     "store": "superindo"
   },
   {
+    "bytes": 293015,
     "filename": "6ae990362e08fHEMAT_E_45_(7)_DKI_acb49498.jpg",
     "id": "p07",
+    "path": "benchmarks/samples/vision/superindo/20261106/6ae990362e08fHEMAT_E_45_(7)_DKI_acb49498.jpg",
     "period": "20261106",
     "sha256": "8867fba56f529accf8f967c217cdb0af94769252b1b9258ea1f51f0c95c00885",
     "store": "superindo"
   },
   {
+    "bytes": 3791419,
     "filename": "Harher_IGs-01_cefd87e8.jpg",
     "id": "p08",
+    "path": "benchmarks/samples/vision/yogya/20261107/Harher_IGs-01_cefd87e8.jpg",
     "period": "20261107",
     "sha256": "7863527e1f486dd558186836debc5a46071991f6ec13a9de2a71affbc3b41891",
     "store": "yogya"
   },
   {
+    "bytes": 3930752,
     "filename": "Harher_IGs-10_fff7ecac.jpg",
     "id": "p09",
+    "path": "benchmarks/samples/vision/yogya/20261107/Harher_IGs-10_fff7ecac.jpg",
     "period": "20261107",
     "sha256": "0163340e99c8d514a0050f390772fcda441f9090cb0888c4dc7b06a4e9c3aaa5",
     "store": "yogya"
   },
   {
+    "bytes": 410972,
     "filename": "SET-PDF_Template-AI-EDISI-23_2026-NASIONAL-27_f22ecc09.jpg",
     "id": "p10",
+    "path": "benchmarks/samples/vision/yogya/20261107/SET-PDF_Template-AI-EDISI-23_2026-NASIONAL-27_f22ecc09.jpg",
     "period": "20261107",
     "sha256": "1da0492da587761007c79568fc5b1e7b71b9f6310d22053375985f98177c18e8",
     "store": "yogya"

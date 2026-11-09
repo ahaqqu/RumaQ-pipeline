@@ -3,11 +3,18 @@
 // so every test exercises the real store/loader without touching the committed
 // sample set.
 
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-import { loadSamples, sha256, stableJson, writeJsonAtomic, writeTextAtomic } from './store.js'
+import {
+  loadSamples,
+  sha256,
+  stableJson,
+  visionPagePath,
+  writeJsonAtomic,
+  writeTextAtomic,
+} from './store.js'
 import type {
   EmbeddingItemRun,
   EmbeddingRun,
@@ -18,6 +25,7 @@ import type {
   Task,
   UsageRecord,
   VisionPageRun,
+  VisionPageSample,
   VisionRun,
   VisionTotals,
 } from './types.js'
@@ -28,7 +36,7 @@ export interface PageFixture {
   store: string
   period: string
   filename: string
-  /** Exact bytes written to the local pages dir (its sha256 becomes the sample). */
+  /** Exact bytes written to the local pages dir AND the committed sample dir. */
   bytes: Uint8Array
 }
 
@@ -98,15 +106,23 @@ export function makeRepo(options: MakeRepoOptions = {}): RepoFixture {
   const items = options.items ?? DEFAULT_ITEMS
   const entries = options.entries ?? DEFAULT_ENTRIES
 
+  const version = options.version ?? 1
   const pageSamples = pages.map((page, index) => {
-    const filePath = path.join(pagesDir, page.store, 'images', page.period, page.filename)
-    mkdirSync(path.dirname(filePath), { recursive: true })
-    writeFileSync(filePath, page.bytes)
+    // Two copies of the same bytes: the lab layout a `--pages-dir` override
+    // reads, and the committed layout a default run reads.
+    const labPath = path.join(pagesDir, page.store, 'images', page.period, page.filename)
+    const committedPath = path.join(root, ...visionPagePath(version, page).split('/'))
+    mkdirSync(path.dirname(labPath), { recursive: true })
+    writeFileSync(labPath, page.bytes)
+    mkdirSync(path.dirname(committedPath), { recursive: true })
+    writeFileSync(committedPath, page.bytes)
     return {
       id: page.id ?? `p${String(index + 1).padStart(2, '0')}`,
       store: page.store,
       period: page.period,
       filename: page.filename,
+      path: visionPagePath(version, page),
+      bytes: page.bytes.byteLength,
       sha256: sha256(page.bytes),
     }
   })
@@ -135,7 +151,7 @@ export function makeRepo(options: MakeRepoOptions = {}): RepoFixture {
     hashes[key] = `sha256:${sha256(text)}`
   }
   const versionFile: SamplesVersionFile = {
-    version: options.version ?? 1,
+    version,
     tasks: ['vision', 'embedding'],
     hashes,
     counts,
@@ -157,7 +173,21 @@ export function bumpSamples(root: string, version: number): Samples {
   const versionPath = path.join(root, 'benchmarks', 'samples', 'version.json')
   const current = JSON.parse(readFileSync(versionPath, 'utf8')) as SamplesVersionFile
   const next: SamplesVersionFile = { ...current, version }
-  // Keep the same sample bytes (hashes unchanged) — only the version moves.
+  // A version owns its page directory: move the same bytes to
+  // `vision/v<n>/…`, repoint the manifest and reseal it (the path is part of
+  // the hashed text). This is the README's v2 migration, not a bare renumber.
+  const pagesPath = path.join(root, 'benchmarks', 'samples', 'vision-pages.json')
+  const pages = JSON.parse(readFileSync(pagesPath, 'utf8')) as VisionPageSample[]
+  for (const page of pages) {
+    const from = path.join(root, ...page.path.split('/'))
+    page.path = visionPagePath(version, page)
+    const to = path.join(root, ...page.path.split('/'))
+    mkdirSync(path.dirname(to), { recursive: true })
+    renameSync(from, to)
+  }
+  const text = stableJson(pages)
+  writeTextAtomic(pagesPath, text)
+  next.hashes = { ...current.hashes, visionPages: `sha256:${sha256(text)}` }
   writeJsonAtomic(versionPath, next)
   return loadSamples(root)
 }
@@ -196,6 +226,8 @@ export function visionPage(overrides: Partial<VisionPageRun> & { id: string }): 
 export interface VisionRunInput {
   model: string
   version?: number
+  /** Defaults to 1: the pre-capture shape the committed runs use. */
+  schema?: 1 | 2
   pages?: VisionPageRun[]
   totals?: Partial<VisionTotals>
   startedAt?: string
@@ -210,7 +242,7 @@ export function visionRunFixture(input: VisionRunInput): VisionRun {
     rejects.other += page.rejects.other
   }
   return {
-    schema: 1,
+    schema: input.schema ?? 1,
     task: 'vision',
     model: input.model,
     modelSlug: slugOf(input.model),

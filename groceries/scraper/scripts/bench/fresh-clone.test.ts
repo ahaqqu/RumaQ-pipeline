@@ -1,0 +1,82 @@
+// The fresh-clone proof: `status` and a vision `--dry-run` must work on a
+// checkout that has nothing but git — no `$TMPDIR` cache, no lab fetch, no
+// `OPEN_ROUTER_KEY`. Before the pages were committed, the only copy lived in
+// /tmp/ocr-pages and this test could not pass.
+//
+// It runs the REAL committed sample set (the repo root, not a fixture), so a
+// missing page, a drifted manifest or a reintroduced fetch step fails here.
+// `scripts/github/ci.sh` repeats the same commands through `bench.sh` with an
+// empty TMPDIR and no key.
+
+import { mkdtempSync, readdirSync, rmSync } from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+import { describe, expect, it } from 'vite-plus/test'
+
+import { runCli, type CliDeps } from './main.js'
+
+const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../..')
+const MODEL = 'google/gemini-3.8-flash'
+
+interface Io {
+  out: string[]
+  err: string[]
+}
+
+function io(): Io {
+  return { out: [], err: [] }
+}
+
+function deps(output: Io): CliDeps {
+  return {
+    root: repoRoot,
+    stdout: (line) => output.out.push(line),
+    stderr: (line) => output.err.push(line),
+    // Neither command may resolve a key; if one does, fail loudly.
+    hasKey: () => {
+      throw new Error('a fresh-clone offline command must not read OPEN_ROUTER_KEY')
+    },
+  }
+}
+
+describe('fresh clone', () => {
+  it('runs status and a vision dry-run with an empty TMPDIR and no key', async () => {
+    // Create the empty dir BEFORE overriding TMPDIR (mkdtemp itself uses it).
+    const emptyTmp = mkdtempSync(path.join(os.tmpdir(), 'rumaq-fresh-clone-'))
+    const previousTmp = process.env.TMPDIR
+    const previousKey = process.env.OPEN_ROUTER_KEY
+    process.env.TMPDIR = emptyTmp
+    delete process.env.OPEN_ROUTER_KEY
+    try {
+      const status = io()
+      expect(await runCli(['status'], deps(status))).toBe(0)
+      const statusText = status.out.join('\n')
+      expect(statusText).toContain('runs:')
+      expect(statusText).toContain('integrity: ok')
+      expect(statusText).toContain('vision pages             10/10 verified')
+      expect(statusText).toContain('No network call; no key read.')
+
+      const dry = io()
+      expect(
+        await runCli(['run', '--task', 'vision', '--model', MODEL, '--dry-run'], deps(dry))
+      ).toBe(0)
+      const dryText = dry.out.join('\n')
+      expect(dryText).toContain('samples: v1')
+      expect(dryText).toContain('pages: 10/10 verified')
+      expect(dryText).toContain('benchmarks/samples/vision')
+      expect(dryText).toContain('calls: 10 (no retries)')
+      expect(dryText).toContain('dry run: no network, no key read, nothing written.')
+
+      // Neither command may populate or touch the temp dir: there is nothing
+      // to fetch, so a fetch step would have to create something here.
+      expect(readdirSync(emptyTmp)).toEqual([])
+    } finally {
+      if (previousTmp === undefined) delete process.env.TMPDIR
+      else process.env.TMPDIR = previousTmp
+      if (previousKey !== undefined) process.env.OPEN_ROUTER_KEY = previousKey
+      rmSync(emptyTmp, { recursive: true, force: true })
+    }
+  })
+})

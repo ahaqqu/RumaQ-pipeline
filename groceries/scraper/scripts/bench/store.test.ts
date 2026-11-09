@@ -14,6 +14,7 @@ import {
   listRuns,
   loadSamples,
   modelSlug,
+  parseRunFile,
   runFile,
   stableJson,
   writeJsonAtomic,
@@ -23,6 +24,7 @@ import {
   bumpSamples,
   embeddingRunFixture,
   makeRepo,
+  visionPage,
   visionRunFixture,
   writeRunFixture,
 } from './test-helpers.js'
@@ -137,6 +139,122 @@ function sha256Of(text: string): string {
   // Local copy of the store's digest so the test can build a consistent manifest.
   return createHash('sha256').update(text).digest('hex')
 }
+
+/** Rewrite one committed page field and reseal the manifest, so ONLY the
+ * path/bytes guard under test can fail. */
+function mutatePages(
+  root: string,
+  mutate: (pages: { path: string; bytes: number }[]) => void
+): void {
+  const pagesPath = path.join(root, 'benchmarks', 'samples', 'vision-pages.json')
+  const pages = JSON.parse(readFileSync(pagesPath, 'utf8')) as {
+    path: string
+    bytes: number
+  }[]
+  mutate(pages)
+  const text = stableJson(pages)
+  writeTextAtomic(pagesPath, text)
+  const versionPath = path.join(root, 'benchmarks', 'samples', 'version.json')
+  const manifest = JSON.parse(readFileSync(versionPath, 'utf8')) as SamplesVersionFile
+  manifest.hashes.visionPages = `sha256:${sha256Of(text)}`
+  writeJsonAtomic(versionPath, manifest)
+}
+
+describe('vision page manifest', () => {
+  it('accepts the committed layout and records a positive byte size', () => {
+    const { samples, cleanup } = makeRepo()
+    try {
+      expect(samples.pages[0]!.path).toMatch(/^benchmarks\/samples\/vision\//)
+      expect(samples.pages[0]!.bytes).toBeGreaterThan(0)
+    } finally {
+      cleanup()
+    }
+  })
+
+  it('refuses a page path outside the committed vision directory', () => {
+    const { root, cleanup } = makeRepo()
+    try {
+      mutatePages(root, (pages) => {
+        pages[0]!.path = '../../etc/passwd'
+      })
+      expect(() => loadSamples(root)).toThrow(/must be the committed path for samples v1/)
+    } finally {
+      cleanup()
+    }
+  })
+
+  it('refuses a page path whose trailing identity disagrees with the fields', () => {
+    const { root, cleanup } = makeRepo()
+    try {
+      mutatePages(root, (pages) => {
+        pages[0]!.path = 'benchmarks/samples/vision/hypermart/20260101/other.jpg'
+      })
+      expect(() => loadSamples(root)).toThrow(/must be the committed path for samples v1/)
+    } finally {
+      cleanup()
+    }
+  })
+
+  it("refuses a path in another samples version's directory", () => {
+    const { root, cleanup } = makeRepo()
+    try {
+      mutatePages(root, (pages) => {
+        pages[0]!.path = pages[0]!.path.replace('/vision/', '/vision/v2/')
+      })
+      expect(() => loadSamples(root)).toThrow(/must be the committed path for samples v1/)
+    } finally {
+      cleanup()
+    }
+  })
+
+  it('refuses a non-positive byte size', () => {
+    const { root, cleanup } = makeRepo()
+    try {
+      mutatePages(root, (pages) => {
+        pages[0]!.bytes = 0
+      })
+      expect(() => loadSamples(root)).toThrow(/bytes must be a positive integer/)
+    } finally {
+      cleanup()
+    }
+  })
+})
+
+describe('parseRunFile', () => {
+  it('accepts a schema-1 vision run with no rawReply (the committed history)', () => {
+    const run = visionRunFixture({ model: 'google/gemini-3.8-flash' })
+    expect(run.schema).toBe(1)
+    expect(parseRunFile(run, 'run.json').schema).toBe(1)
+  })
+
+  it('accepts schema 2 when every page carries the raw reply', () => {
+    const run = visionRunFixture({
+      model: 'google/gemini-3.8-flash',
+      schema: 2,
+      pages: [visionPage({ id: 'p01', rawReply: '[]' })],
+    })
+    const parsed = parseRunFile(run, 'run.json')
+    expect(parsed.schema).toBe(2)
+    expect(parsed.task === 'vision' && parsed.pages[0]!.rawReply).toBe('[]')
+  })
+
+  it('refuses schema 2 with a page that has no rawReply key', () => {
+    const run = visionRunFixture({
+      model: 'google/gemini-3.8-flash',
+      schema: 2,
+      pages: [visionPage({ id: 'p01' })],
+    })
+    expect(() => parseRunFile(run, 'run.json')).toThrow(/declares vision schema 2 .* rawReply/)
+  })
+
+  it('refuses a schema-1 file that carries the schema-2 field', () => {
+    const run = visionRunFixture({
+      model: 'google/gemini-3.8-flash',
+      pages: [visionPage({ id: 'p01', rawReply: null })],
+    })
+    expect(() => parseRunFile(run, 'run.json')).toThrow(/declares vision schema 1 .* rawReply/)
+  })
+})
 
 describe('assertAppendable', () => {
   it('allows a new model and returns its path', () => {

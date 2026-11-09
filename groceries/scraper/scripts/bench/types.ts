@@ -43,14 +43,22 @@ export interface SamplesVersionFile {
   }
 }
 
-/** One frozen vision page: the lab plan entry plus the local-image digest. */
+/** One frozen vision page: the plan entry plus the committed-image identity. */
 export interface VisionPageSample {
   /** Stable short id (`p01`…), assigned in sorted page order. */
   id: string
   store: string
   period: string
   filename: string
-  /** SHA-256 of the page image; the run verifies its local copy against it. */
+  /**
+   * Repo-relative path of the committed page bytes
+   * (`benchmarks/samples/vision/<store>/<period>/<filename>` for v1). A run
+   * without `--pages-dir` reads exactly this file.
+   */
+  path: string
+  /** Size of that file in bytes; a cheap truncation check beside the digest. */
+  bytes: number
+  /** SHA-256 of the page image; every run verifies the bytes against it. */
   sha256: string
 }
 
@@ -144,6 +152,16 @@ export interface VisionPageRun {
   rejects: RejectHistogram
   usage: UsageRecord
   latencyMs: number
+  /**
+   * Schema 2 only: the reply text exactly as the provider returned it, so a
+   * parser/prompt change can be re-scored offline without re-spending. `null`
+   * when no reply text arrived (the call failed) or when it exceeded the
+   * raw-reply cap (`RAW_REPLY_MAX_BYTES`, a failed page whose text is dropped);
+   * `""` when a paid reply was empty, which production counts as a failed call.
+   * Schema-1 runs committed before the capture existed have no such field and
+   * cannot be backfilled.
+   */
+  rawReply?: string | null
 }
 
 export interface VisionTotals {
@@ -160,7 +178,8 @@ export interface VisionTotals {
 }
 
 export interface VisionRun {
-  schema: 1
+  /** 2 adds `rawReply` per page; 1 is the pre-capture shape, still parsed. */
+  schema: 1 | 2
   task: 'vision'
   /** The OpenRouter model id, verbatim. */
   model: string

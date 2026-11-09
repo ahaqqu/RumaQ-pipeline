@@ -5,3 +5,8 @@ scripts/bench.sh text eol=lf mode=755
 scripts/**/*.sh text eol=lf mode=755
 groceries/scraper/scripts/*.sh text eol=lf mode=755
 scripts/ci/*.mjs text eol=lf mode=755
+
+# The committed benchmark page bytes ARE the vision sample: keep them binary
+# (no EOL conversion, no merge) so their sha256 never depends on checkout
+# settings. See benchmarks/README.md §Reproducibility contract.
+benchmarks/samples/vision/** binary

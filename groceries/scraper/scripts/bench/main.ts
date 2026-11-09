@@ -35,7 +35,7 @@ import {
   writeTextAtomic,
 } from './store.js'
 import type { EmbeddingRun, Samples, Task, VisionRun } from './types.js'
-import { runVision, VISION_ATTEMPTS_PER_PAGE } from './vision.js'
+import { runVision, verifyVisionPages, VISION_ATTEMPTS_PER_PAGE } from './vision.js'
 
 export interface CliDeps {
   /** Repo root: `benchmarks/` lives here. */
@@ -63,6 +63,10 @@ function defaultEmbeddingsClient(): EmbeddingsClient {
 function relative(root: string, filePath: string): string {
   const rel = path.relative(root, filePath)
   return rel.startsWith('..') ? filePath : rel
+}
+
+function mib(bytes: number): string {
+  return `${(bytes / 1024 / 1024).toFixed(1)} MiB`
 }
 
 function planCounts(task: Task, samples: Samples): { calls: number; detail: string } {
@@ -94,6 +98,13 @@ function printStatus(root: string, stdout: (line: string) => void): void {
   )
   stdout(`  embedding-entries.json   ${samples.counts.embeddingEntries} entries`)
   stdout('  integrity: ok — all 3 file hashes match version.json')
+  // The page bytes are part of the sample: status proves a fresh clone has
+  // them, offline. This reads ~19 MB and no network.
+  const pages = verifyVisionPages(root, null, samples.pages)
+  stdout(
+    `  vision pages             ${pages.pages}/${samples.counts.visionPages} verified · ` +
+      `${mib(pages.bytes)} · ${pages.source}/`
+  )
   stdout('runs:')
   const runFiles: string[] = []
   for (const task of ['vision', 'embedding'] as const) {
@@ -129,11 +140,19 @@ function dryRun(
   samples: Samples,
   target: string,
   overwritten: boolean,
+  pagesDir: string | null,
   stdout: (line: string) => void
 ): void {
   const plan = planCounts(task, samples)
   stdout(`plan: ${task} · ${model}`)
   stdout(`samples: v${samples.version}`)
+  if (task === 'vision') {
+    const pages = verifyVisionPages(root, pagesDir, samples.pages)
+    stdout(
+      `pages: ${pages.pages}/${samples.counts.visionPages} verified · ${mib(pages.bytes)} · ` +
+        `${pages.source}/`
+    )
+  }
   stdout(
     `output: ${relative(root, target)} ` +
       `(${overwritten ? 'exists; --force would overwrite it' : 'new'})`
@@ -187,7 +206,16 @@ async function runCommand(
     dryRun: cmd.dryRun,
   })
   if (cmd.dryRun) {
-    dryRun(deps.root, cmd.task, cmd.model, samples, target.filePath, target.overwritten, stdout)
+    dryRun(
+      deps.root,
+      cmd.task,
+      cmd.model,
+      samples,
+      target.filePath,
+      target.overwritten,
+      cmd.task === 'vision' ? cmd.pagesDir : null,
+      stdout
+    )
     return 0
   }
   // The one destructive path in the store. It must SAY SO: an append-only store

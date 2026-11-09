@@ -146,6 +146,26 @@ describe('buildVisionPages', () => {
       expect(pages.map((page) => page.filename)).toEqual(['a.png', 'b.jpg'])
       expect(pages.map((page) => page.id)).toEqual(['p01', 'p02'])
       expect(pages[0]!.sha256).toBe(sha256('a.png'))
+      // The manifest names the committed bytes, not the lab cache.
+      expect(pages[0]!.path).toBe('benchmarks/samples/vision/s/20260101/a.png')
+      expect(pages[0]!.bytes).toBe(5)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('keeps a future version’s pages in its own directory so v1 never moves', () => {
+    const dir = tempDir('vision-v2-pages')
+    try {
+      const filePath = path.join(dir, 's', 'images', '20260101', 'a.png')
+      mkdirSync(path.dirname(filePath), { recursive: true })
+      writeFileSync(filePath, 'a.png')
+      const pages = buildVisionPages(
+        [{ store: 's', period: '20260101', filename: 'a.png' }],
+        dir,
+        2
+      )
+      expect(pages[0]!.path).toBe('benchmarks/samples/vision/v2/s/20260101/a.png')
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
@@ -194,6 +214,11 @@ describe('generateSamples', () => {
         counts: Record<string, number>
         sources: Record<string, unknown>
       }>(path.join(outDir, 'version.json'))
+      const pageManifest = readJson<{ path: string; bytes: number }[]>(
+        path.join(outDir, 'vision-pages.json')
+      )
+      expect(pageManifest[0]!.path).toBe('benchmarks/samples/vision/store-a/20260101/img-00.jpg')
+      expect(pageManifest[0]!.bytes).toBe('page-0'.length)
       for (const [key, fileName] of [
         ['visionPages', 'vision-pages.json'],
         ['embeddingItems', 'embedding-items.json'],

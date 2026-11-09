@@ -15,8 +15,11 @@ export type Command =
       model: string
       force: boolean
       dryRun: boolean
-      /** Local pages root the lab `fetch` populated (images are never committed). */
-      pagesDir: string
+      /**
+       * OCR-lab pages root, or null to read the committed sample pages
+       * (`benchmarks/samples/vision/<store>/<period>/<filename>`).
+       */
+      pagesDir: string | null
     }
   | { kind: 'report'; baseline: string[]; out: string | null }
   | { kind: 'status' }
@@ -30,7 +33,7 @@ export type Command =
     }
   | { kind: 'help' }
 
-/** Default local pages root written by `scripts/ocr-lab.sh fetch --dest`. */
+/** Default local pages root written by `scripts/ocr-lab.sh fetch --dest` (samples maintainer path). */
 export const DEFAULT_PAGES_DIR = '/tmp/ocr-pages'
 /** Default samples output directory, relative to the repo root. */
 export const DEFAULT_SAMPLES_OUT = 'benchmarks/samples'
@@ -38,7 +41,7 @@ export const DEFAULT_SAMPLES_OUT = 'benchmarks/samples'
 export const USAGE = `Usage: ./scripts/bench.sh <command> [flags]
 
   run      --task vision|embedding --model <openrouter-id> [--force] [--dry-run]
-                                       one bounded model run; writes
+           [--pages-dir <dir>]         one bounded model run; writes
                                        benchmarks/runs/<task>/<model-slug>.json
   report   [--baseline <id>[,<id>]] [--out <file|->] [--baseline <id>...]
                                        offline report from committed run files
@@ -50,7 +53,9 @@ export const USAGE = `Usage: ./scripts/bench.sh <command> [flags]
                                        samples (v2+) from a fresh catalog snapshot
   help                                this text
 
-Vision runs need the 10 pages fetched at run time (never committed):
+Vision runs read the 10 committed pages by default (benchmarks/samples/vision/),
+with no network and no key. --pages-dir <dir> overrides them with an OCR-lab
+checkout (<dir>/<store>/images/<period>/<filename>):
   ./scripts/ocr-lab.sh fetch --dest /tmp/ocr-pages --pages 10
 Live runs read OPEN_ROUTER_KEY from the caller's environment and never print it.
 `
@@ -193,7 +198,7 @@ export function parseCommand(argv: readonly string[]): Command {
         model: parseModel(requiredString(parsed, 'model')),
         force: booleanFlag(parsed, 'force'),
         dryRun: booleanFlag(parsed, 'dry-run'),
-        pagesDir: stringFlag(parsed, 'pages-dir') ?? DEFAULT_PAGES_DIR,
+        pagesDir: stringFlag(parsed, 'pages-dir') ?? null,
       }
     }
     case 'report': {
