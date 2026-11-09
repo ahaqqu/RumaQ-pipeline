@@ -410,8 +410,8 @@ export function allocateEmbeddingCache(
 /** Whitespace the base64 payload may carry (the writer adds one trailing \n). */
 const BLOB_WHITESPACE = /[\s\uFEFF]/g
 
-/** A whole base64 group with optional end-padding; mid-stream padding is caught by length. */
-const BASE64_GROUP = /^[A-Za-z0-9+/]+={0,2}$/
+/** Non-global twin of BLOB_WHITESPACE: `.test` must not carry lastIndex state. */
+const HAS_BLOB_WHITESPACE = /[\s\uFEFF]/
 
 /**
  * Streaming decoder for the new format's base64 payload. Feed it a chunk of
@@ -442,18 +442,31 @@ export class EmbeddingBlobDecoder {
 
   /** Decode the next chunk of base64 text; may be called with split groups. */
   push(text: string): void {
-    const cleaned = text.replace(BLOB_WHITESPACE, '')
+    // Hot path: the writer emits no whitespace and the reader's 1 MiB chunks
+    // are whole base64 groups, so the common case skips the replace/concat/
+    // slice copies entirely (three short-lived copies of every chunk
+    // otherwise). A split or whitespace-carrying chunk still goes through the
+    // general path below.
+    let cleaned = text
+    if (HAS_BLOB_WHITESPACE.test(text)) cleaned = text.replace(BLOB_WHITESPACE, '')
     if (cleaned.length === 0) return
-    const combined = this.carry + cleaned
+    const combined = this.carry.length === 0 ? cleaned : this.carry + cleaned
     const usable = combined.length - (combined.length % 4)
     if (usable > 0) {
-      const piece = combined.slice(0, usable)
-      if (!BASE64_GROUP.test(piece)) {
+      const piece = usable === combined.length ? combined : combined.slice(0, usable)
+      const decoded = Buffer.from(piece, 'base64')
+      // Native base64 decode skips characters it does not recognise, so a
+      // damaged payload would quietly decode short. Every group is 4 chars →
+      // 3 bytes (less only for the final '='-padded group), so the length check
+      // is what proves the chunk was genuinely base64 — no regex scan over
+      // ~85 MB of text on the warm path.
+      const padding = piece.endsWith('==') ? 2 : piece.endsWith('=') ? 1 : 0
+      const expected = (piece.length / 4) * 3 - padding
+      if (decoded.length !== expected) {
         throw new EmbeddingCacheCorruptError(
           'the vector blob is not base64 (the payload was not written by this pipeline or was damaged in transit)'
         )
       }
-      const decoded = Buffer.from(piece, 'base64')
       if (this.written + decoded.length > this.bytes.length) {
         throw new EmbeddingCacheCorruptError(
           `the vector blob holds more than the header declares (${this.bytes.length} bytes of ` +
@@ -463,7 +476,7 @@ export class EmbeddingBlobDecoder {
       this.bytes.set(decoded, this.written)
       this.written += decoded.length
     }
-    this.carry = combined.slice(usable)
+    this.carry = usable === combined.length ? '' : combined.slice(usable)
   }
 
   /** Assert the payload is complete and exactly the declared size. */

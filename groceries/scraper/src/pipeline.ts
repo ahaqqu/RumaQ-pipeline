@@ -2096,6 +2096,14 @@ export function runPipeline(
         })
       }
       log(`[preflight] OpenRouter transport ${preflight.transport.baseUrl}; credential present`)
+      // An empty scope (all requested slugs unknown) must fail loudly, never
+      // publish an empty snapshot "successfully".
+      if (runs.length === 0) {
+        return yield* new PipelineFailure({
+          message: `No matching stores for the requested scope (${(options.stores ?? []).join(', ')})`,
+          exitCode: 1,
+        })
+      }
       // Issue #63: bound the embedding cache's working set at run start,
       // BEFORE any fetch. The check reads only the header (no matrix is
       // allocated) and fails with `embedding_cache_too_large` when
@@ -2121,14 +2129,6 @@ export function runPipeline(
         )
       } else if (cacheBudget.source === 'corrupt') {
         log('[embedding-cache] cache header unreadable — starting from an empty cache')
-      }
-      // An empty scope (all requested slugs unknown) must fail loudly, never
-      // publish an empty snapshot "successfully".
-      if (runs.length === 0) {
-        return yield* new PipelineFailure({
-          message: `No matching stores for the requested scope (${(options.stores ?? []).join(', ')})`,
-          exitCode: 1,
-        })
       }
       // Outbox replay: items OCR'd by a previous run that never published
       // (crash, exhausted retries) are re-included here so paid-for vision

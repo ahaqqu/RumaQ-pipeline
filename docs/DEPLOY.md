@@ -367,11 +367,105 @@ never publish rows matched without vectors or hand-merge degraded rows. The
 trade-off is deliberate (owner directive 2026-11-07): a failed night is
 better than wrong price rows, which are hard to fix after ingest.
 
+### Embedding cache format and memory bound (issue #63)
+
+The match stage's embedding cache (`<state-dir>/embeddings.json`) used to be one
+JSON object of decimal floats (`{"model":…,"vectors":{"name":[0.0123,…]}}`),
+parsed wholesale into JS number arrays and rewritten whole on save. After the
+qwen switch the production file was **216,883,109 bytes** for 2,932 vectors of
+4,096 dims (~74 KB of decimal text per vector); the parse alone inflated to
+~1 GB and the agent's 1 GiB cgroup OOM-killed the run mid-rebuild
+(`anon-rss:1037060kB`, ahaqqu/vps#25 raised the ceiling to 2 GiB as a
+backstop). The cache is now a two-part file:
+
+```
+{"schema":"rumaq.scraper.embedding-cache","version":2,"model":"qwen/qwen3-embedding-8b",
+ "dims":4096,"count":2932,"encoding":"base64/float32le","writtenAt":"…","ids":["…"]}
+<base64 of one row-major Float32 matrix>
+```
+
+- The header is one JSON line: `head -1 embeddings.json` names the schema,
+  model, vector width, entry count and ids — enough to answer "what is this
+  file" without decoding anything.
+- The payload is the matrix as float32 (4 bytes/dim, so **16 KiB per
+  4,096-dim vector**), base64 so the file stays text and diffable at the
+  edges. For the current cache: 48,037,888 bytes of vectors (~45.8 MiB
+  working set) → **~64.1 MB on disk, 3.4× smaller than the 217 MB JSON**.
+- The loader takes the header, checks the model/dims identity and the working
+  set, then streams the base64 into the pre-allocated `Float32Array` in 1 MiB
+  chunks; cosines run over typed-array views. Nothing is parsed into
+  `number[][]`, and no whole-file copy is made.
+
+**Identity is the model id plus the vector width.** A file whose `model` is
+not the configured `embeddingCacheModel` (or whose payload width contradicts
+its header) is discarded, never merged — vectors from different models are
+incomparable, and rows of different widths cannot share one matrix. The first
+successful save rewrites the file for the current model.
+
+**Migration on the first deploy.** A pre-#63 decimal-JSON cache is recognised,
+read **once**, parsed one vector at a time into the same matrix, and rewritten
+atomically over the same path (temp file + rename — the old file is only
+replaced after the complete new file exists). The old file is never deleted
+before a successful write: if the migration write fails (disk full, EACCES),
+the run continues with the parsed in-memory copy, the journal says so, and the
+old file stays byte-for-byte usable for the next attempt. Measured on a
+synthetic 237 MB / 2,932 × 4,096 pre-#63 file: **~2.2 s, peak ~0.6 GB RSS**
+(the legacy document is resident while it is parsed; this is a one-time
+cost, and the run has not launched a browser at that point). After the first
+run the file is the new format and every later load is the warm path below.
+
+**The bound.** `EMBEDDING_CACHE_MAX_MB` (default **256 MiB**) caps the
+projected working set `vectors × dims × 4`. The check runs at **run start,
+before any fetch**, on the header alone — no matrix is allocated — and fails
+the run with `failure.code: "embedding_cache_too_large"` (exit 1, error
+prefixed `embedding_cache_too_large:`) when the cache cannot fit. The same
+limit is enforced again by the loader before it allocates, by the embed pass
+before it appends a row (so a cold rebuild that would overrun is a clean
+error, not an OOM), and by the save. The default is derived from the box:
+working set < **MemoryHigh 1.5 GiB** < **MemoryMax 2 GiB**; 256 MiB leaves
+
+> 1 GiB of the watermark for bun, the catalog, vision/OCR and the matcher, and
+> still allows **16,384 vectors at 4,096 dims — 5.6× the current cache**. Set
+> `EMBEDDING_CACHE_MAX_MB` only to raise it deliberately.
+
+Measured on this repo's machine with the current cache shape (2,932 × 4,096,
+synthetic vectors, no API calls; fresh bun process, `/proc/self/status`
+VmHWM):
+
+| path                                  | file size | load time  | peak RSS   |
+| ------------------------------------- | --------- | ---------- | ---------- |
+| pre-#63 decimal JSON (old loader)     | 237.5 MB  | 987–1071ms | 442 MB     |
+| post-#63 base64 float32 (warm loader) | 64.1 MB   | 129–145ms  | 181–184 MB |
+| cold rebuild (fill + save, post-#63)  | 64.1 MB   | 611 + 79ms | 245 MB     |
+
+The warm-load peak is the 48 MB matrix plus bun's baseline (~24 MB) and the
+base64 decode churn; the cold-rebuild peak is the matrix grown to 67 MB
+capacity plus one 100-vector API response during the fill. Both sit far below
+the 1.5 GiB watermark. `status.json`/the journal carry one `[embedding-cache]`
+line per run with the vector count, dims and projected working set.
+
+**Corruption is disposable; an over-budget cache is not.** A truncated,
+non-base64 or unreadable payload (or a file from a newer format version) is
+journal-noted with the precise reason and the run starts from an empty cache
+and re-embeds — a cache is derived state, never a reason to fail the night. A
+cache that is too large _does_ fail the run: re-embedding it would cost money
+and re-create the OOM this check exists to prevent.
+
+**Rollback.** Reverting the deploy is safe but not free: the pre-#63 reader
+cannot parse the two-part file, so it treats the cache as corrupt, starts
+empty and re-embeds the catalog on the old JSON path — a cache fill, not data
+loss, with the old memory profile and the 2 GiB ceiling as its backstop. If a
+rollback is being planned for unrelated reasons, expect that one cold
+re-embed.
+
 Failure signatures to know: `canonical index unavailable — no cached snapshot
 exists` (endpoint down + no fresh cache), `canonical index version regression`
 (backend rolled back), `embedding_quota:` / `embedding_unavailable:` (the
 match stage aborted before publish — nothing was published and the staged
-items replay next run; see the fail-closed section above), `invalid ingest
+items replay next run; see the fail-closed section above),
+`embedding_cache_too_large:` (the cache's projected working set exceeds
+`EMBEDDING_CACHE_MAX_MB`; the run refused at run start or at the load — see the
+#63 section above), `invalid ingest
 receipt` (malformed 200),
 `ingest receipt reported skipped=…` (backend bug — the run deliberately does
 not trust the IDs), `ingest receipt does not map the payload's productKeys`

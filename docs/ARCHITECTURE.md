@@ -269,6 +269,19 @@ page whose scrolling is slow loses the warm-up, never every crop.
   need no vector at all (and a run where every item resolved makes no
   embedding calls); the gate-4 config flag is an explicit capability, never a
   runtime failure path.
+- The embedding cache (state dir `embeddings.json`) is a JSON header line
+  (schema, model, dims, count, ids) plus one base64 `Float32` matrix, loaded
+  into the typed array the matcher computes cosines over. Its working set is
+  exactly `vectors × dims × 4` (45.8 MiB for the current 2,932 × 4,096 cache)
+  and is bounded by `EMBEDDING_CACHE_MAX_MB` (default 256 MiB) below the box's
+  1.5 GiB MemoryHigh: a cache over the limit fails the run at startup with
+  `embedding_cache_too_large` before allocating, instead of inflating into the
+  cgroup limit (issue #63). The cache identity is the model id plus the vector
+  width, so another model's file is discarded, never merged; a pre-#63
+  decimal-JSON cache migrates in place on first load (atomic rewrite; a failed
+  write leaves the old file usable), and a corrupt cache is discarded and
+  re-embedded. See `docs/DEPLOY.md` for the format, the migration and the
+  measured before/after memory.
 - `needs_review` index products are visible but not matchable. Provisional
   products are matchable and their results are flagged visibly in the run
   state and report until an admin makes them canonical. Approved aliases are
@@ -303,6 +316,11 @@ page whose scrolling is slow loses the warm-up, never every crop.
   already-paid-for items.
 - Staged items are replayed into the next run after a failure. They carry the
   original observation date, so replay preserves the historical snapshot.
+- The embedding cache's projected working set is checked at run start, before
+  any fetch, so a cache that cannot fit the box fails the night in its first
+  second (`embedding_cache_too_large`, exit 1) rather than OOM-killing a run
+  after a full scrape. The steady-state relationship is working set (45.8 MiB
+  today) ≪ MemoryHigh 1.5 GiB < MemoryMax 2 GiB.
 - An embedding-quota abort publishes nothing and leaves the previous
   catalogue and embedding cache untouched: those checkpoints sit after a
   successful match sweep, and the run report/status.json record the failure
