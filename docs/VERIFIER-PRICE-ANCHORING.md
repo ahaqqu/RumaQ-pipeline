@@ -2,7 +2,8 @@
 
 **Run:** 2026-11-09 · issue **#80** · `google/gemini-3.8-flash` · 177 calls over
 the frozen v1 sample · **measured $0.130414** from the provider's `usage.cost`
-· **anchoring confirmed**, and the shipped fix is the price **instruction**
+· **anchoring supported in direction** (single sample per arm — see _How much
+one replay is worth_), and the shipped fix is the price **instruction**
 (prompt v2), not price removal.
 
 > **Evidence (committed):**
@@ -88,15 +89,38 @@ called NO. Stripped and instructed each flipped every NO the baseline produced.
 
 **The equal-price sample had no regression:** 20/20 YES in every arm.
 
+**How much one replay is worth.** The baseline arm is not deterministic: the
+committed run answered NO on 6 of these 11 controls, this replay on 4, and the
+two disagreements (`p047`, `p333`) came back YES on the same prompt bytes, model
+id, temperature and seed — the provider's seed is best-effort. Every arm was
+measured **once**, so the table is one draw per pair, not a rate. What carries
+the result is the paired comparison: of the 11 controls, 4 were NO in the
+baseline and all 4 were YES in each variant (exact one-sided p = 0.0625,
+McNemar); counting the two pairs the committed run had also called NO, each
+variant answered YES on all 6 distinct pairs v1 ever split. That supports the
+**direction** — v1 lets price decide identity and both fixes stop that — and it
+does not measure the **magnitude**: 0 of 11 under v2 bounds the residual split
+rate only at ≈24% (95% one-sided; ≈28% two-sided), so "11/11" is the sample
+size talking, not a probability, and the instruction cannot be claimed to remove
+every price-driven split. A repeat is therefore **not required to ship** (every
+flipped control is objectively the same product and both candidate fixes remove
+the split) but **is required to state a rate**. The cheapest decisive repeat is
+the instructed arm over the 11 gapped + 28 identity pairs twice more (78 calls,
+≈$0.06 at this probe's measured $0.000737/call): three samples would bound both
+the residual split rate and the identity-drift rate that a production change
+actually risks. A gapped-only repeat would bound only the first.
+
 ## What the data supports
 
 The baseline split the identical products and both variants removed the split
 with no equal-price regression. That is **price anchoring**, not the missing
 unit: the four reproduced NOs are unit-less controls the model could only split
 on the price, and they all flip. The `Fitmee` pair (the unit-bearing identity
-disagreement) also flips when the price is stripped, which suggests its price
-gap was doing the work too — but that is one call on an unlabelled pair, not a
-label.
+disagreement) also flips when the price is stripped; the instruction leaves it
+at NO. Either reading fits that one unlabelled call — the price gap was doing
+the work (and the instruction did not neutralise it), or the missing unit is a
+genuine 1 kg-vs-smaller-pack difference (and NO is correct) — so it is named,
+not decided.
 
 Between the two fixes, the data favours **`price-instructed`**, and the probe
 was designed to test exactly this:
@@ -150,7 +174,19 @@ print prompt hashes. A re-run of the production arm now records v2.
 - Verdicts are single calls. The baseline reproduced 4 of 6 committed NOs, which
   bounds how much weight one run carries; the instruction is the arm whose only
   change is the instruction, and its identity verdicts matched the baseline
-  exactly on this sample.
+  exactly on this sample — a neutral fact, not proof of safety, because the one
+  identity pair where the two fixes disagree and the prompt's own rules do not
+  decide it (`p330`) is the pair the instruction leaves unchanged.
+- **No cross-store identical pair exists in the frozen sample**, so the
+  instruction's literal claim — a price difference _between stores_ — is not
+  directly tested here. All 316 self-pairs are same-store (the 11 gapped controls
+  are `alfamart` ↔ `alfamart`, same key, same name, no unit; the gap is a price
+  inconsistency, not a store difference), and the 4 cross-store pairs are
+  identity pairs whose price gap is confounded with a size difference
+  (`p055` 250 g vs 1 kg, `p228` 68 g vs 72 g, `p245` 910 g vs 5 L, `p331` the
+  same product). The probe shows the instruction generalised from the
+  store-identical control to the cross-store wording; a cross-store same-key
+  control would need its own frozen sample.
 - The 20 equal-price controls are a sample, not the full 305. They passed
   without regression; a wider regression check would need more calls.
 
