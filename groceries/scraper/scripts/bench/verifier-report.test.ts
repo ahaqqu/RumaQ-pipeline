@@ -54,6 +54,11 @@ describe('verifier report agreement and disagreements', () => {
         noYes: 0,
         noNo: 0,
       })
+      // 1/2 has a wide Wilson interval: the report never prints the rate alone.
+      expect(report.agreement.identity.interval).not.toBeNull()
+      expect(report.agreement.identity.interval!.low).toBeCloseTo(0.0945, 3)
+      expect(report.agreement.identity.interval!.high).toBeCloseTo(0.9055, 3)
+      expect(report.agreement.self.interval!.low).toBeCloseTo(0.0945, 3)
       expect(report.agreement.self.matrix).toEqual({ yesYes: 1, yesNo: 0, noYes: 1, noNo: 0 })
       expect(report.identityDisagreements).toHaveLength(1)
       expect(report.selfDisagreements).toHaveLength(1)
@@ -159,6 +164,68 @@ describe('verifier report agreement and disagreements', () => {
     }
   })
 
+  it('treats an unparseable reply as missing, never as agreement or disagreement', () => {
+    const repo = makeVerifierRepo()
+    try {
+      const gemini = verifierRunFixture({
+        samples: repo.samples,
+        verdicts: { p001: 'yes', p002: 'unresolved', p003: 'yes', p004: 'no' },
+      })
+      const decider = verifierRunFixture({
+        samples: repo.samples,
+        arm: 'decider',
+        verdicts: { p001: 'yes', p002: 'unresolved', p003: 'yes', p004: 'yes' },
+      })
+      const report = buildVerifierReport({
+        samples: repo.samples,
+        runs: [gemini, decider],
+        probes: [],
+      })
+      // p002 is unparseable on both sides: two non-answers are not an agreement.
+      expect(report.agreement.identity).toMatchObject({
+        total: 2,
+        comparable: 1,
+        agreed: 1,
+        missing: 1,
+      })
+      expect(report.agreement.identity.matrix).toEqual({
+        yesYes: 1,
+        yesNo: 0,
+        noYes: 0,
+        noNo: 0,
+      })
+      // An unparseable reply is not a "no" either, so it cannot be a disagreement.
+      expect(report.identityDisagreements).toHaveLength(0)
+      expect(report.labels.unresolvedPairs).toBe(1)
+    } finally {
+      repo.cleanup()
+    }
+  })
+
+  it('does not count `unresolved` against `no` as a disagreement', () => {
+    const repo = makeVerifierRepo()
+    try {
+      const gemini = verifierRunFixture({
+        samples: repo.samples,
+        verdicts: { p001: 'unresolved', p002: 'yes', p003: 'yes', p004: 'yes' },
+      })
+      const decider = verifierRunFixture({
+        samples: repo.samples,
+        arm: 'decider',
+        verdicts: { p001: 'no', p002: 'yes', p003: 'yes', p004: 'yes' },
+      })
+      const report = buildVerifierReport({
+        samples: repo.samples,
+        runs: [gemini, decider],
+        probes: [],
+      })
+      expect(report.agreement.identity).toMatchObject({ comparable: 1, agreed: 1, missing: 1 })
+      expect(report.identityDisagreements).toHaveLength(0)
+    } finally {
+      repo.cleanup()
+    }
+  })
+
   it('refuses a run produced against another sample', () => {
     const repo = makeVerifierRepo()
     try {
@@ -206,6 +273,15 @@ describe('verifier report rendering', () => {
       expect(first).toContain(
         'Sedaap Kecap Manis Pouch 1 kg (Rp 21.900, unit not captured) — alfamart'
       )
+      expect(first).toContain('Rate (95% Wilson interval)')
+      expect(first).toContain('50.0% (9.5–90.5%)')
+      expect(first).toContain('**Sample size.** The identity set is 2 pairs.')
+      expect(first).toContain('95% Wilson interval of 9.5–90.5%')
+      // The rate column is agreement, never accuracy: the only "accuracy" the
+      // document may print is the caveat that disclaims it.
+      expect(first).not.toContain('Identity accuracy')
+      expect(first).not.toContain('| Accuracy |')
+      expect(first).not.toContain('Accuracy (')
       expect(first).toContain('Cross-tab over the comparable identity pairs')
       expect(first).toContain('| `production-gemini` yes | 1 | 1 |')
       expect(first).toContain('| `production-gemini` no | 0 | 0 |')
@@ -279,6 +355,11 @@ describe('verifier report rendering', () => {
       expect(markdown).toContain('## Question-shape probe')
       expect(markdown).toContain('`single_choice` | 400 | no')
       expect(markdown).toContain('`choice` | 200 | yes')
+      // "the two criteria below" must actually be below.
+      expect(markdown).toContain('| Slug | Criterion |')
+      expect(markdown).toContain('| `sama` | Same brand, same variant, and the same')
+      expect(markdown).toContain('| `beda` | Different brand, different variant')
+      expect(markdown).toContain('`bench.verifier.sama_question`')
     } finally {
       repo.cleanup()
     }

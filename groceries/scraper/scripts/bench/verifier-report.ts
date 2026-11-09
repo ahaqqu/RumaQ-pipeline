@@ -12,9 +12,12 @@
 //
 // The hard caveat is structural: `match_review_items` has ZERO decided rows, so
 // this measures AGREEMENT BETWEEN MODELS, NOT ACCURACY. The report prints the
-// zero-label counts it loaded from the frozen manifest and says what would be
-// needed to settle the disagreement set (a human verdict per pair).
+// zero-label counts it loaded from the frozen manifest, the 95% Wilson interval
+// around every agreement rate (a point estimate on a small identity set reads
+// as more precise than it is), and what would be needed to settle the
+// disagreement set (a human verdict per pair).
 
+import { wilsonInterval } from './decision-report.js'
 import {
   isSelfPair,
   type VerifierProbe,
@@ -22,7 +25,13 @@ import {
   type VerifierSamples,
 } from './verifier-samples.js'
 import { listVerifierRuns } from './verifier-store.js'
-import type { VerdictCounts, VerifierRun, VerifierVerdict } from './verifier.js'
+import {
+  verifierPromptIdentity,
+  verifierQuestion,
+  type VerdictCounts,
+  type VerifierRun,
+  type VerifierVerdict,
+} from './verifier.js'
 import { BenchError } from './store.js'
 
 /** One arm (one committed run) summarized for the report. */
@@ -62,16 +71,22 @@ export interface VerifierAgreement {
   /** `identity`, `self` or `all`. */
   set: 'identity' | 'self' | 'all'
   total: number
-  /** Pairs every arm answered (the only comparable denominator). */
+  /** Pairs every arm answered with a verdict (the only comparable denominator). */
   comparable: number
   agreed: number
   /** `agreed / comparable`; null when nothing is comparable. */
   rate: number | null
-  /** Pairs with at least one failed call: a missing observation, never a disagreement. */
+  /** 95% Wilson interval for `rate`; null when nothing is comparable. */
+  interval: { low: number; high: number } | null
+  /**
+   * Pairs with at least one failed call or unparseable (`unresolved`) reply: a
+   * missing observation, never a disagreement and never an agreement.
+   */
   missing: number
   /**
    * Cross-tab over the comparable pairs, in arm order: [first arm][second arm].
    * Only meaningful with exactly two arms; zero when the counts do not apply.
+   * Only `yes`/`no` verdicts reach it (unresolved pairs are `missing`).
    */
   matrix: { yesYes: number; yesNo: number; noYes: number; noNo: number }
 }
@@ -124,6 +139,14 @@ export interface VerifierReport {
   identityDisagreements: VerifierDisagreement[]
   selfDisagreements: VerifierDisagreement[]
   probes: VerifierProbe[]
+  /**
+   * The decider arm's question: the two criteria the committed run was measured
+   * against (the run header records their SHA-256; `parseVerifierRunFile`
+   * refuses a committed run whose hash does not match this code). Rendered so a
+   * reader can check the criteria mirror the production verifier's rules
+   * without reading the source.
+   */
+  question: { id: string; hash: string; criteria: Record<string, string> } | null
   recommendation: VerifierRecommendation
   /** The report's own caveat numbers, so the renderer never hard-codes them. */
   labels: { decidedRows: number; aiVerdictRows: number; unresolvedPairs: number }
@@ -226,7 +249,10 @@ function agreementFor(
     const answered = entry.verdicts.filter(
       (verdict): verdict is VerifierVerdict => verdict !== null
     )
-    if (answered.length < entry.verdicts.length) {
+    // An unparseable reply is a paid observation with no answer: two
+    // `unresolved` verdicts are not an agreement, and `unresolved` vs `no` is
+    // not a disagreement. Both are missing observations.
+    if (answered.length < entry.verdicts.length || answered.includes('unresolved')) {
       missing += 1
       continue
     }
@@ -246,6 +272,7 @@ function agreementFor(
     comparable,
     agreed,
     rate: comparable > 0 ? agreed / comparable : null,
+    interval: comparable > 0 ? wilsonInterval(agreed, comparable) : null,
     missing,
     matrix,
   }
@@ -256,7 +283,10 @@ function disagreementFor(
   arms: readonly VerifierArmSummary[]
 ): VerifierDisagreement | null {
   const answered = entry.verdicts.filter((verdict): verdict is VerifierVerdict => verdict !== null)
-  if (answered.length < 2 || new Set(answered).size === 1) return null
+  // A split needs two yes/no verdicts. `unresolved` is a paid reply with no
+  // answer: counting it would list a "disagreement" against a non-answer.
+  if (answered.length < 2 || answered.includes('unresolved')) return null
+  if (new Set(answered).size === 1) return null
   const pair = entry.pair
   return {
     pairId: pair.id,
@@ -321,6 +351,15 @@ function recommend(
         ? ' (no comparable pair).'
         : ` (${(agreement.identity.rate * 100).toFixed(1)}%).`)
   )
+  if (agreement.identity.interval !== null) {
+    reasons.push(
+      `The identity set is small: ${agreement.identity.agreed}/${agreement.identity.comparable} ` +
+        `has a 95% Wilson interval of ${(agreement.identity.interval.low * 100).toFixed(1)}–` +
+        `${(agreement.identity.interval.high * 100).toFixed(1)}%, so this sample bounds the ` +
+        'disagreement; it does not pin an agreement rate. Treat it as "no large disagreement", ' +
+        'not as a precise number.'
+    )
+  }
   if (agreement.self.total > 0) {
     reasons.push(
       `On the ${agreement.self.total} self-pair controls (identical product key on both sides) ` +
@@ -435,6 +474,9 @@ export function buildVerifierReport(options: {
   const unresolvedPairs = covered.filter((entry) =>
     entry.verdicts.some((verdict) => verdict === 'unresolved')
   ).length
+  const deciderRun = options.runs.find((run) => run.arm === 'decider')
+  const deciderQuestion = verifierQuestion().verdict
+  const deciderPrompt = verifierPromptIdentity('decider')
   return {
     samples: {
       version: samples.version,
@@ -457,6 +499,10 @@ export function buildVerifierReport(options: {
     identityDisagreements,
     selfDisagreements,
     probes: options.probes,
+    question:
+      deciderRun === undefined
+        ? null
+        : { id: deciderPrompt.id, hash: deciderPrompt.hash, criteria: deciderQuestion.criteria },
     recommendation: recommend(arms, agreement, identityDisagreements),
     labels: {
       decidedRows: samples.source.decided,

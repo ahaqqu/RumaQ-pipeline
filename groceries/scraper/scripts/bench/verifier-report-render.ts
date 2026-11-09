@@ -28,6 +28,41 @@ function pct(rate: number | null): string {
   return rate === null ? '—' : `${(rate * 100).toFixed(1)}%`
 }
 
+/** `96.4% (82.3–99.4%)` — the rate with its 95% Wilson interval, never alone. */
+function rateCell(agreement: VerifierAgreement): string {
+  const interval = agreement.interval
+  if (agreement.rate === null || interval === null) return '—'
+  return (
+    `${pct(agreement.rate)} (${(interval.low * 100).toFixed(1)}–` +
+    `${(interval.high * 100).toFixed(1)}%)`
+  )
+}
+
+/**
+ * The sample-size caveat, derived from the report's own counts. A 27/28 rate
+ * printed alone reads as a precise number; the identity set is the only
+ * signal-bearing set here, and it is the smallest one.
+ */
+function sampleSizeNote(identity: VerifierAgreement): string {
+  const interval = identity.interval
+  if (identity.rate === null || interval === null) {
+    return (
+      '**Sample size:** no identity pair is comparable, so there is no ' +
+      'identity-agreement rate to qualify.'
+    )
+  }
+  const low = (interval.low * 100).toFixed(1)
+  const high = (interval.high * 100).toFixed(1)
+  const pairs = `${identity.total} pair${identity.total === 1 ? '' : 's'}`
+  return (
+    `**Sample size.** The identity set is ${pairs}. ` +
+    `${identity.agreed}/${identity.comparable} has a 95% Wilson interval of ${low}–${high}%, so ` +
+    'read the rate as "no large disagreement on this sample", not as a precise probability. ' +
+    'The self-pair controls are larger but trivial by construction; a pooled headline would ' +
+    'describe the controls, not the identity question.'
+  )
+}
+
 function ms(value: number | null): string {
   return value === null ? '—' : `${Math.round(value)} ms`
 }
@@ -114,10 +149,10 @@ function agreementTable(agreement: VerifierReport['agreement']): string {
         : set.set === 'self'
           ? 'Self-pair controls'
           : 'All frozen pairs'
-    return `| ${label} | ${set.total} | ${set.comparable} | ${set.agreed} | ${pct(set.rate)} | ${set.missing} |`
+    return `| ${label} | ${set.total} | ${set.comparable} | ${set.agreed} | ${rateCell(set)} | ${set.missing} |`
   })
   return [
-    '| Set | Pairs | Comparable | Agree | Rate | Missing |',
+    '| Set | Pairs | Comparable | Agree | Rate (95% Wilson interval) | Missing |',
     '| --- | --- | --- | --- | --- | --- |',
     ...rows,
   ].join('\n')
@@ -149,7 +184,10 @@ function disagreementTable(
   ].join('\n')
 }
 
-function probesSection(probes: readonly VerifierProbe[]): string {
+function probesSection(
+  probes: readonly VerifierProbe[],
+  question: VerifierReport['question']
+): string {
   if (probes.length === 0) return ''
   const lines: string[] = ['## Question-shape probe', '']
   for (const probe of probes) {
@@ -178,6 +216,19 @@ function probesSection(probes: readonly VerifierProbe[]): string {
       )
       lines.push('')
     }
+  }
+  if (question !== null) {
+    lines.push(
+      `The two criteria the committed decider run was measured against (\`${question.id}\`, ` +
+        `\`${question.hash}\`, recorded in the run header):`
+    )
+    lines.push('')
+    lines.push('| Slug | Criterion |')
+    lines.push('| --- | --- |')
+    for (const [slug, criterion] of Object.entries(question.criteria)) {
+      lines.push(`| \`${slug}\` | ${cell(criterion)} |`)
+    }
+    lines.push('')
   }
   return `${lines.join('\n').trimEnd()}\n`
 }
@@ -269,10 +320,21 @@ export function renderVerifierReport(report: VerifierReport): string {
     lines.push(agreementTable(agreement))
     lines.push('')
     lines.push(
-      '`Comparable` means at least two arms answered the pair; a pair with a failed call (or a ' +
-        'store with fewer than two committed arms) is a missing observation (`Missing`), never a ' +
-        'disagreement. `Rate` is `Agree / Comparable` and says nothing about correctness.'
+      '`Comparable` means at least two arms gave a yes/no verdict on the pair; a pair with a ' +
+        'failed call, an unparseable (`unresolved`) reply, or a store with fewer than two ' +
+        'committed arms is a missing observation (`Missing`), never a disagreement and never an ' +
+        'agreement. `Rate` is `Agree / Comparable` and says nothing about correctness; the ' +
+        'bracketed range is its 95% Wilson interval.'
     )
+    if (labels.unresolvedPairs > 0) {
+      lines.push('')
+      lines.push(
+        `${labels.unresolvedPairs} pair(s) returned a paid reply with no parseable verdict and are ` +
+          'excluded from every rate above.'
+      )
+    }
+    lines.push('')
+    lines.push(sampleSizeNote(agreement.identity))
     lines.push('')
     if (arms.length === 2) {
       lines.push(crossTabTable(agreement.identity, arms))
@@ -391,7 +453,7 @@ export function renderVerifierReport(report: VerifierReport): string {
     lines.push('')
   }
 
-  const probes = probesSection(report.probes)
+  const probes = probesSection(report.probes, report.question)
   if (probes !== '') {
     lines.push(probes)
   }

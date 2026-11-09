@@ -20,13 +20,15 @@ Generated offline from the frozen sample (`benchmarks/verifier/samples/`) and th
 
 ## Agreement
 
-| Set | Pairs | Comparable | Agree | Rate | Missing |
+| Set | Pairs | Comparable | Agree | Rate (95% Wilson interval) | Missing |
 | --- | --- | --- | --- | --- | --- |
-| Identity pairs | 28 | 28 | 27 | 96.4% | 0 |
-| Self-pair controls | 316 | 316 | 310 | 98.1% | 0 |
-| All frozen pairs | 344 | 344 | 337 | 98.0% | 0 |
+| Identity pairs | 28 | 28 | 27 | 96.4% (82.3–99.4%) | 0 |
+| Self-pair controls | 316 | 316 | 310 | 98.1% (95.9–99.1%) | 0 |
+| All frozen pairs | 344 | 344 | 337 | 98.0% (95.9–99.0%) | 0 |
 
-`Comparable` means at least two arms answered the pair; a pair with a failed call (or a store with fewer than two committed arms) is a missing observation (`Missing`), never a disagreement. `Rate` is `Agree / Comparable` and says nothing about correctness.
+`Comparable` means at least two arms gave a yes/no verdict on the pair; a pair with a failed call, an unparseable (`unresolved`) reply, or a store with fewer than two committed arms is a missing observation (`Missing`), never a disagreement and never an agreement. `Rate` is `Agree / Comparable` and says nothing about correctness; the bracketed range is its 95% Wilson interval.
+
+**Sample size.** The identity set is 28 pairs. 27/28 has a 95% Wilson interval of 82.3–99.4%, so read the rate as "no large disagreement on this sample", not as a precise probability. The self-pair controls are larger but trivial by construction; a pooled headline would describe the controls, not the identity question.
 
 Cross-tab over the comparable identity pairs (rows: `production-gemini`, columns: `decider`):
 
@@ -75,6 +77,7 @@ In all 6 split(s) the "no" comes from `production-gemini` — the only arm whose
 - production-gemini (google/gemini-3.8-flash) answered 344/344 pairs (100.0%): yes 311, no 33, unresolved 0.
 - decider (perplexity/pplx-decider-v1.2) answered 344/344 pairs (100.0%): yes 318, no 26, unresolved 0.
 - On the 28 identity pairs the arms are comparable on 28, agree on 27 (96.4%).
+- The identity set is small: 27/28 has a 95% Wilson interval of 82.3–99.4%, so this sample bounds the disagreement; it does not pin an agreement rate. Treat it as "no large disagreement", not as a precise number.
 - On the 316 self-pair controls (identical product key on both sides) they agree on 310/316 (98.1%).
 - This report has ZERO human labels: match_review_items holds 0 decided rows and review_ai_verdicts holds only model-produced rows. Agreement between the arms is not accuracy, and a pair both arms call "yes" can still be wrong.
 - 1 identity pair(s) disagree. That set — not the agreed majority — is the only evidence that can separate the arms, and settling it needs a human verdict per pair.
@@ -96,6 +99,13 @@ Live probe `decider-question` on 2026-11-09T14:18:07.238Z against `perplexity/pp
 | `choice` | 200 | yes | — |
 
 The decisions API accepts `choice` for one-of-two questions; `single_choice` is not a valid discriminator value (the error names the accepted set). The decider arm therefore sends `choice` with exactly the two criteria below — a single-choice question in the wire's own vocabulary.
+
+The two criteria the committed decider run was measured against (`bench.verifier.sama_question`, `sha256:e8d3a2227ca954edc48f265b81f07fc7ae91544eca6f23ae9238e24b0cd64751`, recorded in the run header):
+
+| Slug | Criterion |
+| --- | --- |
+| `sama` | Same brand, same variant, and the same (or very close) size. OCR spelling typos do not make products different. |
+| `beda` | Different brand, different variant, or a clearly different size (e.g. 85 g vs 250 g). Different pack sizes are different even when the per-unit price is similar. |
 
 ## Frozen sample
 

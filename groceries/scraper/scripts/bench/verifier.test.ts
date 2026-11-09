@@ -3,6 +3,9 @@
 // built from the verifier's rules (fake transport). The spend gate and the call
 // cap are tested here too, since they decide whether a run ever starts.
 
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+
 import { describe, expect, it } from 'vite-plus/test'
 
 import { deterministicConfig } from '../../src/ocr/generation.js'
@@ -616,5 +619,19 @@ describe('production prompt import guard', () => {
     expect(verifierPromptIdentity('production-gemini').hash).toBe(
       `sha256:${sha256(AI_PROMPT_TEMPLATE)}`
     )
+  })
+
+  it('carries no copy of the prompt body in the bench module', () => {
+    // The identity hash above would still be the production template's even if
+    // `verifierPairPrompt` sent a RETYPED copy (the wire and the header would
+    // disagree). A source read is the only check that sees a verbatim copy: a
+    // drifted copy is caught by the builder-equality test, but a faithful one
+    // changes nothing until it drifts later. The text must live in exactly one
+    // place, so a production prompt edit moves this arm with it.
+    const source = readFileSync(fileURLToPath(new URL('./verifier.ts', import.meta.url)), 'utf8')
+    expect(source).not.toContain('You are comparing grocery products')
+    expect(source).not.toContain('Reply with exactly one word: YES or NO')
+    expect(source).not.toContain('OCR spelling typos do NOT make products different')
+    expect(source).toContain("from '../../src/ocr/verify.js'")
   })
 })

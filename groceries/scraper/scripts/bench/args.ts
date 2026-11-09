@@ -47,7 +47,7 @@ export type Command =
       reasoning: ChatReasoning | null
       /** Verifier runs only: which arm is measured; null for the other tasks. */
       arm: VerifierArm | null
-      /** Verifier runs only: hard call cap (may only lower the frozen plan). */
+      /** Verifier runs only: hard call cap (may not truncate the frozen plan). */
       maxCalls: number | null
       /** Verifier runs only: task budget the spend gate compares against. */
       budgetUsd: number | null
@@ -152,7 +152,8 @@ queue: --arm production-gemini sends the production verifier prompt through the
 production chat path, --arm decider asks the same question through the decisions
 API with the verifier's rules as criteria. The run measures its first 10 calls,
 projects the full-arm cost and refuses to continue above the budget
-(--budget-usd, default $0.60); --max-calls can only lower the frozen plan.
+(--budget-usd, default $0.60); --max-calls may not truncate the frozen plan
+(a cap below it is refused before any call).
 --dry-run spends nothing.
 `
 

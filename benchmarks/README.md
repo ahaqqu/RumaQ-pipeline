@@ -65,7 +65,8 @@ why, and for the growth policy that keeps this honest.
   `yes` / `no` / `unresolved`; the report measures **agreement between the
   arms, not accuracy** (the queue has zero decided rows). The run measures its
   first 10 calls, projects the full-arm cost and refuses to continue above the
-  budget (default $0.60); `--max-calls` can only lower the frozen plan.
+  budget (default $0.60); `--max-calls` may not truncate the frozen plan —
+  a cap below it is refused before any call.
 
 Run files keep the validator's **valid name + price pairs** per page so the
 report can compute name/price agreement offline when a baseline is added later,
@@ -704,16 +705,17 @@ already recorded.
 ## Tests and gates
 
 ```bash
-./scripts/test.sh bench          # 333 offline tests, fake clients only
+./scripts/test.sh bench          # 336 offline tests, fake clients only
 ./scripts/bench.sh status        # samples integrity + store inventory, no key
 ./scripts/style.sh --check       # formatting, lint, type-check
 ./scripts/github/ci.sh           # the full CI sequence, offline model-wise
 ```
 
-CI runs the bench tests, `status`, and a **fresh-clone proof** that repeats
+CI runs the bench tests, `status`, a **fresh-clone proof** that repeats
 `status` + `run --task vision --dry-run` + `run --task verifier --dry-run` with
-an empty `$TMPDIR` and `OPEN_ROUTER_KEY` unset, then asserts the temp dir stayed
-empty. It never runs a
+an empty `$TMPDIR` and `OPEN_ROUTER_KEY` unset (then asserts the temp dir stayed
+empty), and a **report-freshness check** that renders the verifier report offline
+and requires it to equal the committed `report.md` byte for byte. It never runs a
 model; `run` is a deliberate owner action. The unit suite includes
 `fresh-clone.test.ts`, which runs the same two commands against the real
 committed sample set with the key probe set to throw.

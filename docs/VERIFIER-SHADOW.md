@@ -6,7 +6,7 @@ providers' `usage.cost` · issue **#77**.
 
 > **Agreement, not accuracy.** `match_review_items` has **zero decided rows**, so
 > nothing here says which arm is right on an identity pair. What it does say is
-> where the two models disagree — and the 28 identity-pair disagreements are the
+> where the two models disagree — and the single identity-pair disagreement is the
 > first human adjudication batch this task can have.
 > **Evidence (committed):**
 > [`benchmarks/verifier/samples/`](../benchmarks/verifier/samples/) (the frozen
@@ -66,8 +66,9 @@ counted as a verdict.
 | `production-gemini` | `google/gemini-3.8-flash`               | 344/344  | 311 | 33  | 0          | 1 / 27          | 310 / 6          | **$0.2035** | $0.5916            | 2557 ms | 8171 ms |
 | `decider`           | `perplexity/pplx-decider-v1.2-20261016` | 344/344  | 318 | 26  | 0          | 2 / 26          | 316 / 0          | **$0.0015** | $0.0043            | 686 ms  | 1194 ms |
 
-Total measured spend **$0.204975**, of which the probe is $0.000008. The
-decider is **138.9× cheaper** and ~3.7× faster at p50.
+Total measured spend **$0.204974** across the two arms; including the 3-call
+probe ($0.000008) the task spent **$0.204982**. The decider is **138.9× cheaper**
+and ~3.7× faster at p50.
 
 **Spend gate.** The run measures its first 10 priced calls before committing the
 arm: gemini's first 10 cost $0.005380 → **$0.000538/call**, projected $0.1851 for
@@ -75,17 +76,19 @@ arm: gemini's first 10 cost $0.005380 → **$0.000538/call**, projected $0.1851 
 $0.0014. Both projections plus the $0.2035 already committed stayed under the
 $0.60 limit, so the run continued (final actual: $0.2035 and $0.0015). The
 `--budget-usd` gate aborts with no run file if the projection trips, and
-`--max-calls` can only _lower_ the frozen 344-call plan — it refuses a cap below
-it. Call budget: 344 gemini + 347 decider (344 + 3 probe) = 691 calls, under the
-400-per-model ceiling.
+`--max-calls` cannot truncate the frozen 344-call plan: a cap below it is refused
+before any call, so a run always covers every frozen pair. Call budget: 344
+gemini + 344 decider (one per frozen pair) + the 3-call probe = 691 calls; the
+bench's only ceiling is the plan — the production verifier's own
+`RUMAQ_VERIFIER_MAX_CALLS` (400) does not apply to this harness.
 
 ## Agreement
 
-| Set                | Pairs | Comparable | Agree | Rate       |
-| ------------------ | ----- | ---------- | ----- | ---------- |
-| Identity pairs     | 28    | 28         | 27    | **96.4 %** |
-| Self-pair controls | 316   | 316        | 310   | **98.1 %** |
-| All frozen pairs   | 344   | 344        | 337   | 98.0 %     |
+| Set                | Pairs | Comparable | Agree | Rate                             |
+| ------------------ | ----- | ---------- | ----- | -------------------------------- |
+| Identity pairs     | 28    | 28         | 27    | **96.4 %** (95 % CI 82.3–99.4 %) |
+| Self-pair controls | 316   | 316        | 310   | **98.1 %** (95.9–99.1 %)         |
+| All frozen pairs   | 344   | 344        | 337   | 98.0 % (95.9–99.0 %)             |
 
 Cross-tab on the identity pairs (rows `production-gemini`, columns `decider`):
 
@@ -122,7 +125,7 @@ Susu (**36.3×**), Shinzu'i Sabun (9.8×). The other 310 controls are `yes/yes`.
 The association is directional, not a threshold: 305 of the 316 controls have
 effectively equal prices on both sides and **all 305 are `yes/yes`**; the 11
 controls with a real price gap hold **every** split, but 5 of those 11 are still
-`yes/yes` (gaps 3.0–4.3×) while the 6 splits span 3.2–36.3×. So a price gap is
+`yes/yes` (gaps 3.1–4.4×) while the 6 splits span 3.0–36.3×. So a price gap is
 necessary for the production arm's `no` on a control, but not sufficient — the
 prompt weighs more than the price line, even if that line can clearly dominate.
 
@@ -165,8 +168,9 @@ a human looks. Neither "switch" nor "keep" is evidence-based yet:
   Makora across the run; each record keeps its own `provider` and
   `resolvedModel`.
 - The 28-pair identity set is small. A 96.4 % agreement rate on 28 pairs has a
-  95 % Wilson interval of roughly 82–99 %; treat it as "no large disagreement",
-  not as a precise number.
+  95 % Wilson interval of **82.3–99.4 %** (printed beside the rate in
+  [`report.md`](../benchmarks/verifier/report.md)); treat it as "no large
+  disagreement", not as a precise number.
 
 ## Reproduce
 
