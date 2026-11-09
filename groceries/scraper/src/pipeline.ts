@@ -13,12 +13,14 @@ import { Data, Effect } from 'effect'
 import { loadConfig, storeProxyUrl, type ScraperConfig, type StoreConfig } from './config.js'
 import { POST_DEADLINE_HEADROOM_MS, type RunDeadlines } from './deadlines.js'
 import {
+  checkEmbeddingCacheBudget,
   loadCatalog,
   loadEmbeddingCache,
   saveCatalog,
   saveEmbeddingCache,
   type CatalogIo,
 } from './match/catalog-store.js'
+import { formatBytes, EmbeddingCacheTooLarge } from './match/embedding-cache.js'
 import type { EmbeddingClient, EmbeddingError } from './match/embedding.js'
 import { buildIndexLookup } from './match/index-match.js'
 import {
@@ -158,8 +160,15 @@ export class PipelineFailure extends Data.TaggedError('PipelineFailure')<{
  * is exit 2 (the contract's quota code) and `embedding_unavailable` is exit 1;
  * both abort before publish (owner directive 2026-11-07). `missing_credential`
  * is the issue #58 run-start preflight: the run never fetched anything.
+ * `embedding_cache_too_large` is the issue #63 working-set guard: the cache
+ * cannot fit `EMBEDDING_CACHE_MAX_MB`, so the run refuses before fetching (or
+ * before the cold re-embed) instead of being OOM-killed mid-parse.
  */
-export type PipelineFailureCode = 'embedding_quota' | 'embedding_unavailable' | 'missing_credential'
+export type PipelineFailureCode =
+  | 'embedding_quota'
+  | 'embedding_unavailable'
+  | 'embedding_cache_too_large'
+  | 'missing_credential'
 
 /**
  * Issue #58: the one nightly failure that must NOT take the usual soft exit 0.
@@ -1804,7 +1813,12 @@ function processHybridStore(
  * run-report schema has no failure object — `exitCode`/`status`/`stage` plus
  * this `error` string are its equivalent, and RumaQ's monitor renders them.
  */
-function matchFailure(error: EmbeddingError | QuotaExhausted): PipelineFailure {
+function matchFailure(
+  error: EmbeddingError | QuotaExhausted | EmbeddingCacheTooLarge
+): PipelineFailure {
+  // Issue #63: the working-set guard is its own reason — the night failed
+  // because the cache cannot fit, not because the provider was unavailable.
+  if (error instanceof EmbeddingCacheTooLarge) return embeddingCacheFailure(error)
   const quota = error instanceof QuotaExhausted
   const code: PipelineFailureCode = quota ? 'embedding_quota' : 'embedding_unavailable'
   return new PipelineFailure({
@@ -1816,8 +1830,25 @@ function matchFailure(error: EmbeddingError | QuotaExhausted): PipelineFailure {
   })
 }
 
+/**
+ * Issue #63: the embedding cache's projected working set is over
+ * `EMBEDDING_CACHE_MAX_MB`. Exit 1: the night fails cleanly and retries after
+ * the operator raises the limit or shrinks the cache — never an OOM kill whose
+ * only trace is a journal line.
+ */
+function embeddingCacheFailure(error: EmbeddingCacheTooLarge): PipelineFailure {
+  return new PipelineFailure({
+    code: 'embedding_cache_too_large',
+    exitCode: 1,
+    message:
+      `${error.message} — run aborted before publish; nothing was published. ` +
+      'Staged items stay in the outbox and the next run retries once the cache or the limit is adjusted.',
+  })
+}
+
 function toPipelineFailure(error: unknown): PipelineFailure {
   if (error instanceof PipelineFailure) return error
+  if (error instanceof EmbeddingCacheTooLarge) return embeddingCacheFailure(error)
   if (error instanceof QuotaExhausted) {
     return new PipelineFailure({ message: error.message, exitCode: 2 })
   }
@@ -2045,6 +2076,10 @@ export function runPipeline(
    * total without a second walk over the items.
    */
   const allImageProducts: ImageProducts[] = []
+  // Issue #63: the embedding cache path is needed by the run-start budget
+  // check AND by the match stage's load/save — one definition, so the file the
+  // guard inspects is exactly the file the matcher reads.
+  const embeddingsFile = path.join(options.stateDir, 'embeddings.json')
 
   const program: Effect.Effect<PipelineStatus, StoreRunError | PublishFailure | PipelineFailure> =
     Effect.gen(function* () {
@@ -2068,6 +2103,32 @@ export function runPipeline(
           message: `No matching stores for the requested scope (${(options.stores ?? []).join(', ')})`,
           exitCode: 1,
         })
+      }
+      // Issue #63: bound the embedding cache's working set at run start,
+      // BEFORE any fetch. The check reads only the header (no matrix is
+      // allocated) and fails with `embedding_cache_too_large` when
+      // vectors × dims × 4 exceeds EMBEDDING_CACHE_MAX_MB, so an unbounded
+      // cache is a first-second error instead of an OOM after a full scrape
+      // and a cold re-embed. The match stage's loader enforces the same limit
+      // again against the file it actually reads.
+      const cacheBudget = yield* checkEmbeddingCacheBudget(
+        embeddingsFile,
+        config.consolidation.embeddingCacheModel,
+        config.consolidation.embeddingCacheMaxBytes
+      ).pipe(Effect.mapError(toPipelineFailure))
+      if (cacheBudget.source === 'new') {
+        log(
+          `[embedding-cache] ${cacheBudget.count} vectors × ${cacheBudget.dims} dims = ` +
+            `${formatBytes(cacheBudget.projectedBytes)} working set ` +
+            `(limit ${formatBytes(config.consolidation.embeddingCacheMaxBytes)})`
+        )
+      } else if (cacheBudget.source === 'legacy') {
+        log(
+          '[embedding-cache] legacy decimal-JSON cache: migrating on first read ' +
+            '(the working-set budget is enforced during the migration)'
+        )
+      } else if (cacheBudget.source === 'corrupt') {
+        log('[embedding-cache] cache header unreadable — starting from an empty cache')
       }
       // Outbox replay: items OCR'd by a previous run that never published
       // (crash, exhausted retries) are re-included here so paid-for vision
@@ -2342,7 +2403,6 @@ export function runPipeline(
       // payload; the catalog and embedding cache checkpoint after the sweep.
       status.stage = 'match'
       const catalogFile = path.join(options.stateDir, 'catalog.json')
-      const embeddingsFile = path.join(options.stateDir, 'embeddings.json')
       const matchInput: MatchInputItem[] = []
       for (const batch of allImageProducts) {
         for (const [index, product] of batch.products.entries()) {
@@ -2402,10 +2462,18 @@ export function runPipeline(
       }
       if (matchInput.length > 0) {
         const catalog = yield* loadCatalog(catalogFile)
+        // Issue #63: the loader streams the base64 payload straight into the
+        // Float32 matrix, enforces EMBEDDING_CACHE_MAX_MB before allocating,
+        // migrates a pre-#63 decimal-JSON file in place, and journals why a
+        // cache was discarded or migrated.
         const cache = yield* loadEmbeddingCache(
           embeddingsFile,
-          config.consolidation.embeddingCacheModel
-        )
+          config.consolidation.embeddingCacheModel,
+          {
+            maxBytes: config.consolidation.embeddingCacheMaxBytes,
+            log,
+          }
+        ).pipe(Effect.mapError(toPipelineFailure))
         const matched = yield* runMatch(
           matchInput,
           catalog,
@@ -2462,7 +2530,11 @@ export function runPipeline(
         // above never reaches them — the previous run's state stays
         // authoritative and the next run retries from it.
         yield* saveCatalog(matched.catalog, catalogFile)
-        yield* saveEmbeddingCache(matched.cache, embeddingsFile)
+        // Issue #63: the cache's own budget travels with it, so the save
+        // refuses a file the next run's startup check would reject.
+        yield* saveEmbeddingCache(matched.cache, embeddingsFile).pipe(
+          Effect.mapError(toPipelineFailure)
+        )
         // §6.2 provisional visibility: count per store for status.json AND the
         // report's additive `provisionalMatches` field (issue #463, next to the
         // human warning).

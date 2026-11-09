@@ -3,7 +3,15 @@
 import { describe, expect, it, vi } from 'vite-plus/test'
 import { Effect } from 'effect'
 
-import { embeddingCacheModel, embedNames, emptyCache } from '../../src/match/embedding.js'
+import { embeddingCacheModel, embedNames } from '../../src/match/embedding.js'
+import {
+  cacheAdd,
+  cacheCount,
+  cacheGet,
+  cacheHas,
+  EmbeddingCacheTooLarge,
+  emptyCache,
+} from '../../src/match/embedding-cache.js'
 import {
   loadCatalog,
   loadEmbeddingCache,
@@ -14,25 +22,25 @@ import { emptyCatalog, type Catalog, type CatalogEntry } from '../../src/match/m
 import { DEFAULT_EMBEDDING_MODEL } from '../../src/config.js'
 import { QuotaExhausted } from '../../src/util/retry.js'
 import { exitError, fakeEmbeddingClient } from '../helpers.js'
-import { mkdtemp, readdir, writeFile, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, readdir, writeFile, rm } from 'node:fs/promises'
 import path from 'node:path'
 import os from 'node:os'
 
 describe('embedNames', () => {
   it('fills cache misses through the client and skips cached texts', async () => {
     const cache = emptyCache('m')
-    cache.vectors['Cached'] = [1]
+    cacheAdd(cache, 'Cached', [1])
     let calls = 0
     const c = fakeEmbeddingClient(() => {
       calls++
       return [[calls]]
     })
-    const vectors = await Effect.runPromise(
+    const filled = await Effect.runPromise(
       embedNames(['Cached', 'Fresh'], cache, { model: 'm', client: c })
     )
     expect(calls).toBe(1)
-    expect(vectors['Fresh']).toEqual([1])
-    expect(vectors['Cached']).toEqual([1]) // untouched
+    expect(Array.from(cacheGet(filled, 'Fresh')!)).toEqual([1])
+    expect(Array.from(cacheGet(filled, 'Cached')!)).toEqual([1]) // untouched
   })
 
   it('batches misses — a cold cache pays one call per 100 texts, not per text', async () => {
@@ -43,9 +51,10 @@ describe('embedNames', () => {
       batchSizes.push(request.input.length)
       return request.input.map(() => [1, 2])
     })
-    const vectors = await Effect.runPromise(embedNames(texts, cache, { model: 'm', client: c }))
+    const filled = await Effect.runPromise(embedNames(texts, cache, { model: 'm', client: c }))
     expect(batchSizes).toEqual([100, 50])
-    expect(Object.keys(vectors)).toHaveLength(150)
+    expect(cacheCount(filled)).toBe(150)
+    expect(filled.dims).toBe(2)
   })
 
   it('rejects a batch whose vector count does not match the inputs, writing nothing', async () => {
@@ -60,7 +69,7 @@ describe('embedNames', () => {
     )
     expect(exit._tag).toBe('Failure')
     expect(exitError(exit)!.message).toContain('returned 2 vectors for 3 texts')
-    expect(cache.vectors).toEqual({})
+    expect(cacheCount(cache)).toBe(0)
   })
 
   it('fails typed on empty vectors', async () => {
@@ -69,6 +78,35 @@ describe('embedNames', () => {
       embedNames(['X'], emptyCache('m'), { model: 'm', client: c })
     )
     expect(exit._tag).toBe('Failure')
+  })
+
+  it('fails typed on a reply whose width contradicts the cache', async () => {
+    // Issue #63: rows share one matrix, so mixing 3,072-dim and 4,096-dim
+    // vectors would poison every cosine. The provider changing width under a
+    // fixed model id is a hard error, never a silent merge.
+    const cache = emptyCache('m')
+    cacheAdd(cache, 'A', [1, 0, 0])
+    const c = fakeEmbeddingClient(() => [[1, 0]])
+    const exit = await Effect.runPromiseExit(embedNames(['B'], cache, { model: 'm', client: c }))
+    expect(exit._tag).toBe('Failure')
+    expect(exitError(exit)!.message).toContain('has 2 dims but the cache holds 3-dim vectors')
+    expect(cacheHas(cache, 'B')).toBe(false)
+  })
+
+  it('fails typed before appending past the working-set budget', async () => {
+    // Two 2-float vectors fit in 16 bytes; a third must trip the guard before
+    // the matrix grows, with the typed error the pipeline maps to
+    // `embedding_cache_too_large`.
+    const cache = emptyCache('m', { maxBytes: 16 })
+    const c = fakeEmbeddingClient((request) => request.input.map(() => [1, 2]))
+    const exit = await Effect.runPromiseExit(
+      embedNames(['A', 'B', 'C'], cache, { model: 'm', client: c })
+    )
+    expect(exit._tag).toBe('Failure')
+    const error = exitError(exit)!
+    expect(error).toBeInstanceOf(EmbeddingCacheTooLarge)
+    expect(error.message).toContain('embedding_cache_too_large')
+    expect(cacheCount(cache)).toBe(2)
   })
 
   it('fails immediately with QuotaExhausted on a provider hard-quota response', async () => {
@@ -123,8 +161,9 @@ describe('embedNames', () => {
 // The model switch (google/gemini-embedding-001 → qwen/qwen3-embedding-8b) is
 // deliberately cache-invalidating: the on-disk cache is keyed by the model id,
 // so the gemini-era vectors self-invalidate and the first run re-embeds once.
-// There is no dual-write and no migration — vectors from different models are
-// not comparable.
+// There is no dual-write and no cross-model merge — vectors from different
+// models are not comparable (issue #63 keeps the identity, and now also the
+// vector width, in the file header).
 describe('embedding cache identity follows the model id', () => {
   it('keys the default model by its full wire id, stripping only the rollback prefix', () => {
     expect(DEFAULT_EMBEDDING_MODEL).toBe('qwen/qwen3-embedding-8b')
@@ -146,19 +185,21 @@ describe('embedding cache identity follows the model id', () => {
       return [[9, 9]]
     })
     const cache = emptyCache(embeddingCacheModel(DEFAULT_EMBEDDING_MODEL))
-    cache.vectors['Indomie Goreng'] = [0.1, 0.2]
-    const vectors = await Effect.runPromise(
+    cacheAdd(cache, 'Indomie Goreng', [0.1, 0.2])
+    const filled = await Effect.runPromise(
       embedNames(['Indomie Goreng'], cache, { model: DEFAULT_EMBEDDING_MODEL, client: c })
     )
     expect(embed).not.toHaveBeenCalled()
-    expect(vectors['Indomie Goreng']).toEqual([0.1, 0.2])
+    expect(Array.from(cacheGet(filled, 'Indomie Goreng')!)).toEqual([
+      0.10000000149011612, 0.20000000298023224,
+    ])
   })
 
   it('discards a gemini-era cache file: the next run re-embeds instead of comparing spaces', async () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), 'rumaq-embed-'))
     try {
       const file = path.join(dir, 'embeddings.json')
-      // Exactly the shape the gemini pipeline wrote.
+      // Exactly the pre-#63 shape the gemini pipeline wrote.
       await writeFile(
         file,
         JSON.stringify({ model: 'gemini-embedding-001', vectors: { A: [1, 2, 3] } })
@@ -167,17 +208,20 @@ describe('embedding cache identity follows the model id', () => {
         loadEmbeddingCache(file, embeddingCacheModel(DEFAULT_EMBEDDING_MODEL))
       )
       expect(cache.model).toBe('qwen/qwen3-embedding-8b')
-      expect(cache.vectors).toEqual({})
+      expect(cacheCount(cache)).toBe(0)
+      // A discarded cross-model file is left alone: the next successful save
+      // replaces it. No merge, no in-place rewrite of another model's space.
+      expect(await readFile(file, 'utf8')).toContain('"gemini-embedding-001"')
       const embed = vi.fn()
       const c = fakeEmbeddingClient(() => {
         embed()
         return [[0, 0, 0]]
       })
-      const vectors = await Effect.runPromise(
+      const filled = await Effect.runPromise(
         embedNames(['A'], cache, { model: DEFAULT_EMBEDDING_MODEL, client: c })
       )
       expect(embed).toHaveBeenCalledTimes(1)
-      expect(vectors['A']).toEqual([0, 0, 0])
+      expect(Array.from(cacheGet(filled, 'A')!)).toEqual([0, 0, 0])
     } finally {
       await rm(dir, { recursive: true, force: true })
     }
@@ -208,12 +252,17 @@ describe('catalog-store', () => {
       expect(loaded).toEqual(catalog)
 
       const cache = emptyCache('m')
-      cache.vectors['Indomie Goreng'] = [0.1, 0.2]
+      cacheAdd(cache, 'Indomie Goreng', [0.1, 0.2])
       await Effect.runPromise(saveEmbeddingCache(cache, path.join(dir, 'embeddings.json')))
       const loadedCache = await Effect.runPromise(
         loadEmbeddingCache(path.join(dir, 'embeddings.json'), 'm')
       )
-      expect(loadedCache).toEqual(cache)
+      expect(loadedCache.model).toBe('m')
+      expect(loadedCache.dims).toBe(2)
+      expect(loadedCache.ids).toEqual(['Indomie Goreng'])
+      expect(Array.from(cacheGet(loadedCache, 'Indomie Goreng')!)).toEqual([
+        0.10000000149011612, 0.20000000298023224,
+      ])
 
       // Atomic saves leave no temp files behind — only the target remains.
       expect(await readdir(dir)).toEqual(['catalog.json', 'embeddings.json'])
@@ -225,9 +274,10 @@ describe('catalog-store', () => {
   it('a corrupt file is a fresh start, not a dead nightly job', async () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), 'rumaq-match-'))
     try {
-      // E.g. a catalog truncated by a crash before saves became atomic.
+      // E.g. a catalog truncated by a crash before saves became atomic, and a
+      // cache header that is not even complete.
       await writeFile(path.join(dir, 'catalog.json'), '{"entries": {"indomie')
-      await writeFile(path.join(dir, 'embeddings.json'), '{"model": "m", "vect')
+      await writeFile(path.join(dir, 'embeddings.json'), '{"schema":"rumaq.scraper.embedding')
       expect(await Effect.runPromise(loadCatalog(path.join(dir, 'catalog.json')))).toEqual(
         emptyCatalog()
       )
@@ -257,7 +307,9 @@ describe('catalog-store', () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), 'rumaq-match-'))
     try {
       const file = path.join(dir, 'embeddings.json')
-      await writeFile(file, JSON.stringify({ model: 'old-model', vectors: { A: [1] } }))
+      const old = emptyCache('old-model')
+      cacheAdd(old, 'A', [1])
+      await Effect.runPromise(saveEmbeddingCache(old, file))
       const cache = await Effect.runPromise(loadEmbeddingCache(file, 'new-model'))
       expect(cache).toEqual(emptyCache('new-model'))
     } finally {

@@ -783,6 +783,58 @@ describe('runPipeline', () => {
     }
   })
 
+  it('refuses an over-budget embedding cache before any fetch (issue #63)', async () => {
+    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    // A header for 20,000 × 4,096 vectors: 327,680,000 bytes of working set,
+    // over the shipped 256 MiB (268,435,456 byte) limit. Header only — the
+    // guard must fail before any payload is decoded or matrix allocated.
+    const count = 20_000
+    const header =
+      JSON.stringify({
+        schema: 'rumaq.scraper.embedding-cache',
+        version: 2,
+        model: 'qwen/qwen3-embedding-8b',
+        dims: 4096,
+        count,
+        encoding: 'base64/float32le',
+        // Well-formed digest: the guard must fail on the projected working
+        // set, not on a header the parser rejects first.
+        sha256: 'a'.repeat(64),
+        writtenAt: '2026-10-24T23:00:00Z',
+        ids: Array.from({ length: count }, (_, index) => `product-${index}`),
+      }) + '\n'
+    const cacheFile = path.join(stateDir, 'embeddings.json')
+    await writeFile(cacheFile, header)
+    let fetchCalls = 0
+    const fetchMock = async (): Promise<Response> => {
+      fetchCalls++
+      return new Response('<html><body>No promos here</body></html>', { status: 200 })
+    }
+    const exit = await Effect.runPromiseExit(
+      runPipeline(
+        scopedOptions(stateDir, ['superindo'], {
+          dryRun: true,
+          openRouterApiKey: TEST_OPENROUTER_KEY,
+          fetch: fetchMock,
+        })
+      )
+    )
+    const error = exitError(exit) as Error & { exitCode?: number; code?: string }
+    expect(error.code).toBe('embedding_cache_too_large')
+    expect(error.exitCode).toBe(1)
+    expect(error.message).toContain('20000 vectors × 4096 dims')
+    expect(error.message).toContain('256.0 MiB limit')
+    // Zero fetches: the guard runs at run start, before the first store.
+    expect(fetchCalls).toBe(0)
+    expect(existsSync(path.join(stateDir, 'superindo'))).toBe(false)
+    // The oversized file is left untouched for the operator to inspect.
+    expect(await readFile(cacheFile, 'utf8')).toBe(header)
+    // status.json carries the same machine-readable reason.
+    const statusFile = JSON.parse(await readFile(path.join(stateDir, 'status.json'), 'utf8'))
+    expect(statusFile.failure.code).toBe('embedding_cache_too_large')
+    expect(statusFile.failure.message).toContain('embedding_cache_too_large:')
+  })
+
   it('writes status.json even when the run fails', async () => {
     const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
     const failingFetch = async () => new Response('nope', { status: 500 })

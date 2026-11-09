@@ -6,6 +6,7 @@
 import { positiveIntEnv, resolveDeadlines, type RunDeadlines } from './deadlines.js'
 import { allGates, type GateFlags } from './match/gates.js'
 import { embeddingCacheModel } from './match/embedding.js'
+import { DEFAULT_EMBEDDING_CACHE_MAX_MB } from './match/embedding-cache.js'
 import { parseModelChain } from './util/model-chain.js'
 
 export type FetchStrategy = 'plain' | 'browser'
@@ -66,6 +67,16 @@ export interface ScraperConfig {
      * re-embeds, which costs one cache fill, not data.
      */
     embeddingCacheModel: string
+    /**
+     * Issue #63: the embedding cache's working-set ceiling in bytes
+     * (`vectors × dims × 4`, the live Float32 matrix). The startup check and
+     * the embed pass fail with `embedding_cache_too_large` before allocating
+     * past it, so a cache that would not fit the box's cgroup is a clean run
+     * failure instead of an OOM kill. Defaults to 256 MiB
+     * (DEFAULT_EMBEDDING_CACHE_MAX_BYTES, derived from the box's
+     * MemoryHigh=1536M); `EMBEDDING_CACHE_MAX_MB` overrides it.
+     */
+    embeddingCacheMaxBytes: number
     /** AI-verifier retries (config.yaml ai_verifier.max_retries). */
     verifierRetries: number
     /**
@@ -222,6 +233,11 @@ export function loadConfig(): ScraperConfig {
       priceRatioMax: 3.0,
       embeddingModel,
       embeddingCacheModel: embeddingCacheModel(embeddingModel),
+      // Issue #63: the working-set ceiling. Positive MB only; a garbage or
+      // non-positive value keeps the shipped default (an unbounded cache is
+      // the incident this knob exists to end).
+      embeddingCacheMaxBytes:
+        positiveIntEnv('EMBEDDING_CACHE_MAX_MB', DEFAULT_EMBEDDING_CACHE_MAX_MB) * 1024 * 1024,
       verifierRetries: 3,
       verifierMaxCalls: positiveIntEnv('RUMAQ_VERIFIER_MAX_CALLS', 400),
       verifierMaxMs: positiveIntEnv('RUMAQ_VERIFIER_MAX_MS', 30 * 60 * 1000),

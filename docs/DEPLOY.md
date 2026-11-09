@@ -367,11 +367,143 @@ never publish rows matched without vectors or hand-merge degraded rows. The
 trade-off is deliberate (owner directive 2026-11-07): a failed night is
 better than wrong price rows, which are hard to fix after ingest.
 
+### Embedding cache format and memory bound (issue #63)
+
+The match stage's embedding cache (`<state-dir>/embeddings.json`) used to be one
+JSON object of decimal floats (`{"model":…,"vectors":{"name":[0.0123,…]}}`),
+parsed wholesale into JS number arrays and rewritten whole on save. After the
+qwen switch the production file was **216,883,109 bytes** for 2,932 vectors of
+4,096 dims (~74 KB of decimal text per vector); the parse held ~410 MB of RSS
+on its own, inside a run whose total peaked at `anon-rss:1037060kB` — which the
+agent's 1 GiB cgroup OOM-killed mid-rebuild (ahaqqu/vps#25 raised the ceiling to
+2 GiB as a backstop). The cache is now a two-part file:
+
+```
+{"schema":"rumaq.scraper.embedding-cache","version":2,"model":"qwen/qwen3-embedding-8b",
+ "dims":4096,"count":2932,"encoding":"base64/float32le","sha256":"…","writtenAt":"…","ids":["…"]}
+<base64 of one row-major Float32 matrix>
+```
+
+- The header is one JSON line: `head -1 embeddings.json` names the schema,
+  model, vector width, entry count, payload digest and ids — enough to answer
+  "what is this file" without decoding anything.
+- The payload is the matrix as float32 (4 bytes/dim, so **16 KiB per
+  4,096-dim vector**), base64 so the file stays text and diffable at the
+  edges. For the current cache: 48,037,888 bytes of vectors (~45.8 MiB
+  working set) → **~64.1 MB on disk, 3.4× smaller than the 217 MB JSON**.
+- The loader takes the header, checks the model/dims identity and the working
+  set, then streams the base64 into the pre-allocated `Float32Array` in 1 MiB
+  chunks; cosines run over typed-array views. Nothing is parsed into
+  `number[][]`, and no whole-file copy is made.
+- `sha256` is the hex digest of the **payload bytes** (the matrix, not the
+  base64 text), stamped once at save and verified once after the load decode.
+  The length checks prove the payload is well-formed base64 of the declared
+  size; they cannot prove it is _this_ cache's data, and a same-shape blob from
+  another run would silently change every cosine. A mismatch — a flipped byte,
+  a substituted payload, a hand edit — is corruption: the cache is discarded,
+  the journal names the header and payload digests, and the entries are
+  re-embedded. A v2 header with no digest (only a pre-merge build wrote one)
+  is itself corrupt and discarded the same way.
+
+**Identity is the model id plus the vector width.** A file whose `model` is
+not the configured `embeddingCacheModel` (or whose payload width contradicts
+its header) is discarded, never merged — vectors from different models are
+incomparable, and rows of different widths cannot share one matrix. The first
+successful save rewrites the file for the current model.
+
+**Migration on the first deploy.** A pre-#63 decimal-JSON cache is recognised,
+read **once**, parsed one vector at a time into the same matrix, and rewritten
+atomically over the same path (temp file + rename — the old file is only
+replaced after the complete new file exists). The old file is never deleted
+before a successful write: if the migration write fails (disk full, EACCES),
+the run continues with the parsed in-memory copy, the journal says so, and the
+old file stays byte-for-byte usable for the next attempt. Measured on a
+synthetic 217.4 MB / 2,932 × 4,096 pre-#63 file: **~3.2–3.3 s CPU, peak
+~0.60–0.63 GB RSS** (the legacy document is resident while it is parsed). This is
+a one-time cost, and the run has not launched a browser at that point — but on
+the migration night it is _slower and hungrier than the old loader it replaces_
+(the same synthetic file parses whole in ~1.3–1.5 s / ~410 MB), so budget the
+first post-deploy night for it rather than expecting the warm-path profile.
+After the first run the file is the new format and every later load is the warm
+path below.
+
+**The bound.** `EMBEDDING_CACHE_MAX_MB` (default **256 MiB**) caps the
+projected working set `vectors × dims × 4`. The check runs at **run start,
+before any fetch**, on the header alone — no matrix is allocated — and fails
+the run with `failure.code: "embedding_cache_too_large"` (exit 1, error
+prefixed `embedding_cache_too_large:`) when the cache cannot fit. The same
+limit is enforced again by the loader before it allocates, by the embed pass
+before it appends a row (so a cold rebuild that would overrun is a clean
+error, not an OOM), and by the save. The default is derived from the box:
+working set < **MemoryHigh 1.5 GiB** < **MemoryMax 2 GiB**; 256 MiB leaves
+
+> 1 GiB of the watermark for bun, the catalog, vision/OCR and the matcher, and
+> still allows **16,384 vectors at 4,096 dims — 5.6× the current cache**. Set
+> `EMBEDDING_CACHE_MAX_MB` only to raise it deliberately.
+
+Measured with the current cache shape (2,932 × 4,096, synthetic vectors, no API
+calls; fresh bun process, `/proc/self/status` VmHWM; bun 1.4.0, 8-core x86_64
+with a cold page cache for the first run of each path). Times are **CPU time**
+(`process.cpuUsage`) so they do not depend on what else the host is doing; wall
+times on an idle machine track them within ~10 %:
+
+| path                                  | file size          | load time (CPU)               | peak RSS      |
+| ------------------------------------- | ------------------ | ----------------------------- | ------------- |
+| pre-#63 decimal JSON (old loader)     | 217.4 MB           | 1.30–1.47 s                   | ~408 MB       |
+| post-#63 base64 float32 (warm loader) | 64.1 MB            | 0.31–0.36 s                   | 170–193 MB    |
+| cold rebuild (fill + save, post-#63)  | 64.1 MB            | 0.35–0.38 s + 0.23–0.28 s     | ~0.25–0.30 GB |
+| migration (legacy → post-#63, once)   | 217.4 MB → 64.1 MB | 3.18–3.27 s (+0.13–0.16 hash) | ~0.60–0.63 GB |
+
+The integrity digest costs one hash pass over the 48 MB matrix: measured at
+**0.13–0.16 s of CPU** on this host (`node:crypto` sha256, no extra buffer — it
+streams over the matrix view), paid once per save and once per load. The save
+term above includes it; a warm load measured with verification is 0.31–0.32 s
+CPU / 0.28–0.30 s wall at 180–182 MB peak (three runs, same batch as the
+table). That is the price of never loading a substituted payload as if it were
+this cache's vectors.
+
+The floor for the warm path is the base64 decode itself: reading the 64.1 MB
+file and decoding it into the 48 MB matrix with no framework code takes
+0.15–0.18 s CPU on the same host, so a whole warm load below ~150 ms is not
+physically reachable here. The warm-load peak is the 48 MB matrix plus bun's
+baseline (~24 MB) and the 1 MiB decode chunks; the cold-rebuild peak is the
+matrix grown to 64 MiB capacity plus one 100-vector API response during the
+fill. Peak RSS is the high-water mark over five runs per path and moves by
+tens of MB with GC timing (the matrix is built by doubling), which is why the
+cold and migration rows are ranges. All of them sit far below the 1.5 GiB
+watermark — the file is 3.39× smaller and the warm load is 4.1–4.7× faster
+with half the peak RSS of the old loader. `status.json`/the journal carry one `[embedding-cache]` line per run
+with the vector count, dims and projected working set.
+
+**Corruption is disposable; an over-budget cache is not.** A truncated,
+non-base64 or unreadable payload, a `sha256` mismatch, or a file from a newer
+format version is journal-noted with the precise reason and the run starts from
+an empty cache and re-embeds — a cache is derived state, never a reason to fail
+the night. A cache that is too large _does_ fail the run: re-embedding it would
+cost money and re-create the OOM this check exists to prevent.
+
+A crash mid-save can leave an `embeddings.json.tmp-*` file behind (the atomic
+writer removes its temp when its own catch runs, but a SIGKILL/OOM cannot). The
+next load removes siblings matching that prefix once they are more than ten
+minutes old — far longer than a save takes, so a write still in flight is never
+touched — and the journal says which. A young temp of 64 MB is not evidence of
+a crash; a day-old one is.
+
+**Rollback.** Reverting the deploy is safe but not free: the pre-#63 reader
+cannot parse the two-part file, so it treats the cache as corrupt, starts
+empty and re-embeds the catalog on the old JSON path — a cache fill, not data
+loss, with the old memory profile and the 2 GiB ceiling as its backstop. If a
+rollback is being planned for unrelated reasons, expect that one cold
+re-embed.
+
 Failure signatures to know: `canonical index unavailable — no cached snapshot
 exists` (endpoint down + no fresh cache), `canonical index version regression`
 (backend rolled back), `embedding_quota:` / `embedding_unavailable:` (the
 match stage aborted before publish — nothing was published and the staged
-items replay next run; see the fail-closed section above), `invalid ingest
+items replay next run; see the fail-closed section above),
+`embedding_cache_too_large:` (the cache's projected working set exceeds
+`EMBEDDING_CACHE_MAX_MB`; the run refused at run start or at the load — see the
+#63 section above), `invalid ingest
 receipt` (malformed 200),
 `ingest receipt reported skipped=…` (backend bug — the run deliberately does
 not trust the IDs), `ingest receipt does not map the payload's productKeys`

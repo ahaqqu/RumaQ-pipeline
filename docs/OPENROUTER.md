@@ -60,8 +60,10 @@ The one transformation kept is the `google/` prefix strip, and it is now the
 **rollback path**: setting `EMBEDDING_MODEL=google/gemini-embedding-001`
 resolves to the bare `gemini-embedding-001` identity and reuses the gemini-era
 cache. That window closes on the first successful qwen run: the state dir holds
-one `embeddings.json`, and the run save rewrites it whole, so the gemini-era
-vectors are replaced (not pruned, not kept aside) by qwen ones. A rollback after
+one `embeddings.json`, and the run save rewrites it in the compact float32
+format (#63 — see
+[DEPLOY.md](DEPLOY.md#embedding-cache-format-and-memory-bound-issue-63)), so the
+gemini-era vectors are replaced (not pruned, not kept aside) by qwen ones. A rollback after
 that re-embeds the catalog — one cache fill, and no data loss, since vectors are
 derived data and `catalog.json` is untouched. A same-id re-probe still has a
 place when the provider changes underneath a model: the
@@ -123,22 +125,28 @@ compare.)
 cd groceries/scraper
 OPEN_ROUTER_KEY='<key>' STATE_DIR=/var/lib/rumaq-scraper bun -e '
 import { Effect } from "effect";
-import { readFileSync } from "node:fs";
 import { createOpenRouterClient } from "./src/util/openrouter.ts";
 import { cosineSimilarity, embeddingCacheModel } from "./src/match/embedding.ts";
+import { loadEmbeddingCache } from "./src/match/catalog-store.ts";
+import { cacheGet } from "./src/match/embedding-cache.ts";
 const WIRE = "qwen/qwen3-embedding-8b";
 const client = createOpenRouterClient();
 
 // 1. cache compatibility: a cached vector vs a fresh vector from the same id.
-const cache = JSON.parse(readFileSync(`${process.env.STATE_DIR}/embeddings.json`, "utf8"));
-const name = Object.keys(cache.vectors)[0];
+// Read through the production loader (header + base64 float32, issue #63) — a
+// file from another model comes back empty, which fails the probe below
+// loudly instead of comparing across spaces.
+const cache = await Effect.runPromise(
+  loadEmbeddingCache(`${process.env.STATE_DIR}/embeddings.json`, embeddingCacheModel(WIRE))
+);
+const name = cache.ids[0];
 const fresh = await Effect.runPromise(client.embed({ model: WIRE, input: [name] }));
 console.log({
   cachedModel: cache.model,
   expectedModel: embeddingCacheModel(WIRE),
   name,
   dims: fresh.vectors[0]?.length,
-  cosine: cosineSimilarity(cache.vectors[name], fresh.vectors[0]),
+  cosine: cosineSimilarity(cacheGet(cache, name), fresh.vectors[0]),
   embedCost: fresh.usage.cost,
 });
 

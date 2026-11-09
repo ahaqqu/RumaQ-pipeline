@@ -33,10 +33,10 @@ import {
   type VerifyOutcome,
   type VerifyPair,
 } from '../ocr/verify.js'
+import { cacheGet, type EmbeddingCache, type EmbeddingCacheTooLarge } from './embedding-cache.js'
 import {
   cosineSimilarity,
   embedNames,
-  type EmbeddingCache,
   type EmbeddingClient,
   type EmbeddingError,
 } from './embedding.js'
@@ -339,9 +339,11 @@ function attach(entry: CatalogEntry, item: MatchInputItem, now: string): void {
  * Match all items against the catalog, mutating it as the sweep proceeds.
  * FAILS on embedding unavailability or quota exhaustion: the run must not
  * publish a sweep computed without vectors (owner directive 2026-11-07).
- * Nothing here writes state; the caller persists the catalog/cache only on
- * success, so an abort leaves the previous run's state authoritative and the
- * staged items replay next run.
+ * Also fails with `EmbeddingCacheTooLarge` when the embed pass would push the
+ * cache past its working-set budget (issue #63) — a cold rebuild that cannot
+ * fit is a clean error, never an OOM. Nothing here writes state; the caller
+ * persists the catalog/cache only on success, so an abort leaves the previous
+ * run's state authoritative and the staged items replay next run.
  */
 export function runMatch(
   items: MatchInputItem[],
@@ -357,7 +359,7 @@ export function runMatch(
     reviewItems: ReviewItemRecord[]
     stats: MatchStats
   },
-  EmbeddingError | QuotaExhausted
+  EmbeddingError | QuotaExhausted | EmbeddingCacheTooLarge
 > {
   const log = deps.log ?? (() => {})
   // Running counters; reviewItems is deliberately absent — it is derived
@@ -444,7 +446,12 @@ export function runMatch(
     //
     // Index-resolved items need no vector; their canonical entries do (the
     // unresolved items may cross-match them).
-    let vectors: Record<string, number[]> | undefined
+    //
+    // Issue #63: the pass returns the SAME cache it filled, whose rows live in
+    // one Float32 matrix. The sweep reads vectors through `cacheGet` (a view,
+    // no copy) — the old path kept a `Record<string, number[]>` of boxed
+    // doubles, which is what inflated to ~1 GB on the qwen cold rebuild.
+    let vectors: EmbeddingCache | undefined
     if (deps.cfg.gates.gate4Embedding && unresolved.length > 0) {
       const names = [
         ...unresolved.map(({ item }) => item.product.name),
@@ -482,6 +489,9 @@ export function runMatch(
     const sweep = (item: MatchInputItem, outcomeIndex: number): MatchOutcome => {
       const { product } = item
       const itemEffective = parsePromo(product.promo, product.price).effectiveUnitPrice
+      // The item's row is fetched once outside the candidate loop; views are
+      // cheap but the sweep runs it against every catalog entry (~2,000).
+      const itemVector = vectors ? cacheGet(vectors, product.name) : undefined
       let best: Candidate | null = null
 
       for (const entry of Object.values(catalog.entries)) {
@@ -500,10 +510,8 @@ export function runMatch(
           break
         }
 
-        const score =
-          vectors && vectors[product.name] && vectors[entry.name]
-            ? cosineSimilarity(vectors[product.name]!, vectors[entry.name]!)
-            : null
+        const entryVector = vectors ? cacheGet(vectors, entry.name) : undefined
+        const score = itemVector && entryVector ? cosineSimilarity(itemVector, entryVector) : null
         const r4: GateResult = gate4Embedding(product, entry, deps.cfg, score)
         if (r4 === 'match' && score !== null) {
           if (!best || score > best.score) best = { entry, method: 'embedding', score }

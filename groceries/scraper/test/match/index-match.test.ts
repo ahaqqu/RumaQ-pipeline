@@ -13,7 +13,7 @@ import { Effect } from 'effect'
 import type { CanonicalIndex, CanonicalProduct, ProductSize } from '@rumaq/contract'
 
 import { EMBEDDING_AMBIGUOUS_LOW, EMBEDDING_AUTO_MATCH } from '../../src/config.js'
-import { emptyCache } from '../../src/match/embedding.js'
+import { emptyCache } from '../../src/match/embedding-cache.js'
 import { allGates, gate1Brand, type MatchGateConfig } from '../../src/match/gates.js'
 import { buildIndexLookup, matchIndexProduct } from '../../src/match/index-match.js'
 import { parseUnitToBase } from '../../src/match/normalize.js'
