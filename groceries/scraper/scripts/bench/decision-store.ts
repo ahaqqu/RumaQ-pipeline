@@ -1,0 +1,315 @@
+// The append-only decision run store: parse, list, guard and write the committed
+// per-model files under benchmarks/decisions/runs/.
+//
+// Invariants (same contract as the vision/embedding store):
+//   1. a run file is written once; `run` refuses an overwrite without --force,
+//      and a forced re-run warns on stderr naming the file it replaces;
+//   2. every run for the task shares ONE decision samples version;
+//   3. a file is parsed, never cast: a hand-edited or truncated run fails as a
+//      `bench:` error naming the offending field, not as a report crash;
+//   4. serialization is deterministic (sorted keys, trailing newline, atomic
+//      write), so regenerating a report never changes a run file.
+
+import { existsSync, readdirSync } from 'node:fs'
+import path from 'node:path'
+
+import {
+  array,
+  boolean,
+  integer,
+  literal,
+  minLength,
+  minValue,
+  nullable,
+  number,
+  object,
+  pipe,
+  record,
+  safeParse,
+  string,
+  union,
+} from 'valibot'
+
+import {
+  decisionModelSlug,
+  decisionRunFile,
+  decisionRunsDir,
+  type DecisionSamples,
+} from './decision-samples.js'
+import { decisionTotals, type DecisionRecord, type DecisionTotals } from './decision.js'
+import { BenchError, errorMessage, readJson, stableJson, writeJsonAtomic } from './store.js'
+
+/** The run file header every consumer relies on. */
+export interface DecisionRunHeader {
+  schema: 1
+  task: 'decision'
+  /** The OpenRouter id sent, verbatim. */
+  model: string
+  modelSlug: string
+  /** First provider-resolved id seen (null when no call was answered). */
+  resolvedModel: string | null
+  provider: string | null
+  samples: { version: number; manifestHash: string }
+  taxonomy: { version: string; hash: string }
+  endpoint: string
+  /** One HTTP attempt per name; a call is a call. */
+  attemptsPerCall: 1
+  timeoutMs: number
+  /** What the run was allowed to spend and what it did (calls, not tokens). */
+  budget: { plannedCalls: number; cap: number; calls: number }
+  /** The sets every record joins (sample = agreement, gold = accuracy). */
+  sets: { sampleNames: number; goldItems: number }
+  startedAt: string
+  finishedAt: string
+}
+
+export interface DecisionRun extends DecisionRunHeader {
+  records: DecisionRecord[]
+  totals: DecisionTotals
+}
+
+const usageRecordSchema = object({
+  promptTokens: number(),
+  completionTokens: number(),
+  cost: nullable(number()),
+})
+
+const decisionRecordSchema = object({
+  id: pipe(string(), minLength(1)),
+  goldId: nullable(string()),
+  name: pipe(string(), minLength(1)),
+  sourceEntryId: pipe(string(), minLength(1)),
+  sets: pipe(array(union([literal('sample'), literal('gold')])), minLength(1)),
+  ok: boolean(),
+  choice: nullable(string()),
+  confidence: nullable(number()),
+  probabilities: nullable(record(string(), number())),
+  latencyMs: number(),
+  usage: usageRecordSchema,
+  rawResponse: nullable(string()),
+  httpStatus: nullable(number()),
+  resolvedModel: nullable(string()),
+  provider: nullable(string()),
+  failure: nullable(
+    union([
+      literal('auth'),
+      literal('bad_request'),
+      literal('rate_limited'),
+      literal('unavailable'),
+      literal('timeout'),
+      literal('network'),
+      literal('bad_response'),
+      literal('fatal'),
+    ])
+  ),
+  error: nullable(string()),
+})
+
+const totalsSchema = object({
+  calls: number(),
+  answered: number(),
+  failed: number(),
+  coverage: number(),
+  sampleNames: number(),
+  sampleAnswered: number(),
+  goldItems: number(),
+  goldAnswered: number(),
+  resolvedModels: array(string()),
+  usage: object({
+    promptTokens: number(),
+    completionTokens: number(),
+    cost: number(),
+    costMissing: number(),
+  }),
+  latencyMs: object({ p50: nullable(number()), max: nullable(number()) }),
+})
+
+const decisionRunSchema = object({
+  schema: literal(1),
+  task: literal('decision'),
+  model: pipe(string(), minLength(1)),
+  modelSlug: pipe(string(), minLength(1)),
+  resolvedModel: nullable(string()),
+  provider: nullable(string()),
+  samples: object({
+    version: pipe(number(), integer(), minValue(1)),
+    manifestHash: string(),
+  }),
+  taxonomy: object({ version: string(), hash: string() }),
+  endpoint: pipe(string(), minLength(1)),
+  attemptsPerCall: literal(1),
+  timeoutMs: number(),
+  budget: object({ plannedCalls: number(), cap: number(), calls: number() }),
+  sets: object({ sampleNames: number(), goldItems: number() }),
+  startedAt: string(),
+  finishedAt: string(),
+  records: array(decisionRecordSchema),
+  totals: totalsSchema,
+})
+
+/**
+ * Parse one decision run file and enforce the invariants a report depends on:
+ * the slug is derived from the model, every record is a coherent success or
+ * failure, entry ids are unique, and the totals block is exactly what the
+ * records aggregate to (a hand edit cannot quietly change a number).
+ */
+export function parseDecisionRunFile(raw: unknown, filePath: string): DecisionRun {
+  const parsed = safeParse(decisionRunSchema, raw)
+  if (!parsed.success) {
+    const issue = parsed.issues[0]
+    const at = issue.path?.map((item) => String(item.key)).join('.') ?? ''
+    throw new BenchError(
+      `${filePath} is not a schema-1 decision run: ${at || '(root)'} — ${issue.message}. ` +
+        'Fix or restore the file from git; the run store is append-only.'
+    )
+  }
+  const run = parsed.output
+  const derivedSlug = decisionModelSlug(run.model)
+  if (derivedSlug !== run.modelSlug) {
+    throw new BenchError(
+      `${filePath} declares modelSlug "${run.modelSlug}" but model "${run.model}" is ` +
+        `"${derivedSlug}"; fix the file or rename it deliberately. The run store is append-only.`
+    )
+  }
+  const seen = new Set<string>()
+  for (const record of run.records) {
+    if (seen.has(record.sourceEntryId)) {
+      throw new BenchError(
+        `${filePath} holds entry "${record.sourceEntryId}" more than once; a run calls each name once`
+      )
+    }
+    seen.add(record.sourceEntryId)
+    if (record.ok) {
+      if (record.choice === null || record.confidence === null || record.failure !== null) {
+        throw new BenchError(
+          `${filePath} record "${record.id}" is ok but carries no choice/confidence or a failure code`
+        )
+      }
+    } else if (record.choice !== null || record.confidence !== null || record.failure === null) {
+      throw new BenchError(
+        `${filePath} record "${record.id}" is failed but carries an answer or no failure code`
+      )
+    }
+  }
+  if (run.records.length !== run.totals.calls || run.budget.calls !== run.records.length) {
+    throw new BenchError(
+      `${filePath} records ${run.records.length} but totals.calls=${run.totals.calls} / ` +
+        `budget.calls=${run.budget.calls}; the file is internally inconsistent.`
+    )
+  }
+  if (run.records.length > run.budget.cap || run.records.length > run.budget.plannedCalls) {
+    throw new BenchError(
+      `${filePath} recorded ${run.records.length} calls above its planned/cap budget ` +
+        `(${run.budget.plannedCalls}/${run.budget.cap}); a run cannot exceed its cap.`
+    )
+  }
+  const recomputed = decisionTotals(run.records, {
+    sampleNames: run.sets.sampleNames,
+    goldItems: run.sets.goldItems,
+  })
+  if (stableJson(recomputed) !== stableJson(run.totals)) {
+    throw new BenchError(
+      `${filePath} totals do not match its records; the report would quote numbers the evidence ` +
+        'does not support. Restore the file from git rather than editing it.'
+    )
+  }
+  return run
+}
+
+/** All decision runs in file-name order (= model-slug order). */
+export function listDecisionRuns(root: string): DecisionRun[] {
+  const dir = decisionRunsDir(root)
+  let names: string[]
+  try {
+    names = readdirSync(dir)
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    if (code === 'ENOENT') return []
+    throw new BenchError(`cannot list ${dir}: ${errorMessage(error)}`)
+  }
+  const runs: DecisionRun[] = []
+  for (const name of names.filter((entry) => entry.endsWith('.json')).sort()) {
+    const filePath = path.join(dir, name)
+    const run = parseDecisionRunFile(readJson<unknown>(filePath), filePath)
+    const expectedSlug = name.slice(0, -'.json'.length)
+    if (run.modelSlug !== expectedSlug) {
+      throw new BenchError(
+        `${filePath} declares modelSlug "${run.modelSlug}"; the file name must match`
+      )
+    }
+    runs.push(run)
+  }
+  const versions = [...new Set(runs.map((run) => run.samples.version))].sort((a, b) => a - b)
+  if (versions.length > 1) {
+    throw new BenchError(
+      `decision run store mixes samples versions ${versions.join(', ')}; the report would compare ` +
+        'incompatible runs. Archive the old set and re-run (benchmarks/decisions/README.md).'
+    )
+  }
+  return runs
+}
+
+export interface DecisionAppendableTarget {
+  filePath: string
+  overwritten: boolean
+  previousSamplesVersion: number | null
+}
+
+/**
+ * The write guard, in the same order as the other tasks:
+ *   1. samples version: a new run must match every committed decision run;
+ *   2. overwrite: an existing file for this model is refused without --force
+ *      (a dry run is allowed to PLAN the overwrite);
+ *   3. slug collision: two model ids with one file slug.
+ * A failed guard makes no call and writes nothing.
+ */
+export function assertDecisionAppendable(
+  root: string,
+  model: string,
+  samples: DecisionSamples,
+  force: boolean,
+  options: { dryRun?: boolean } = {}
+): DecisionAppendableTarget {
+  const existing = listDecisionRuns(root)
+  const versions = [...new Set(existing.map((run) => run.samples.version))].sort((a, b) => a - b)
+  if (versions.length > 1) {
+    throw new BenchError(
+      `decision run store mixes samples versions ${versions.join(', ')}; resolve the store first.`
+    )
+  }
+  const storeVersion = versions[0]
+  if (storeVersion !== undefined && storeVersion !== samples.version) {
+    throw new BenchError(
+      `decision run store is at samples v${storeVersion} but samples/version.json is v${samples.version}. ` +
+        'A new run would be incomparable with the committed runs; archive/remove the old set first.'
+    )
+  }
+  const slug = decisionModelSlug(model)
+  const filePath = decisionRunFile(root, slug)
+  const overwritten = existsSync(filePath)
+  let previousSamplesVersion: number | null = null
+  if (overwritten) {
+    const previous = parseDecisionRunFile(readJson<unknown>(filePath), filePath)
+    previousSamplesVersion = previous.samples.version
+    if (previous.model !== model) {
+      throw new BenchError(
+        `model slug collision: "${model}" and "${previous.model}" both map to ${filePath}; ` +
+          'rename one run file deliberately before running.'
+      )
+    }
+    if (!force && options.dryRun !== true) {
+      throw new BenchError(
+        `refusing to overwrite ${path.relative(root, filePath)} (model "${model}" already ran at ` +
+          `samples v${previous.samples.version}); pass --force to re-run it.`
+      )
+    }
+  }
+  return { filePath, overwritten, previousSamplesVersion }
+}
+
+/** Write one run atomically with deterministic serialization. */
+export function writeDecisionRun(root: string, run: DecisionRun): string {
+  const filePath = decisionRunFile(root, run.modelSlug)
+  writeJsonAtomic(filePath, run)
+  return filePath
+}

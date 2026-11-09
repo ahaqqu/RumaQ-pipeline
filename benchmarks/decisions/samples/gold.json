@@ -1,0 +1,477 @@
+{
+  "excluded": [
+    {
+      "candidates": [
+        "pewangi-ruangan",
+        "otomotif"
+      ],
+      "name": "Airpro Pengharum Mobil Divine Flare 10 ml",
+      "reason": "pewangi-ruangan explicitly claims \"Pengharum ruangan & mobil ... pewangi mobil\"; otomotif explicitly claims \"Perawatan mobil & motor: ... pengharum mobil\". The taxonomy text names the same product in two buckets, so either label would be defensible.",
+      "sourceEntryId": "6914a789-aa99-4c36-810f-75dafd9b1615"
+    },
+    {
+      "candidates": [
+        "pewangi-ruangan",
+        "otomotif"
+      ],
+      "name": "BayFresh Hang n Go Pengharum Mobil Dark Ice",
+      "reason": "Same conflict as the other car air freshener: pewangi-ruangan lists \"hanging paper\" and \"pewangi mobil\" while otomotif lists \"pengharum mobil\"; the name says both \"Hang n Go\" and \"Pengharum Mobil\".",
+      "sourceEntryId": "6e533f41-a496-4bb8-8191-84a4f539c970"
+    },
+    {
+      "candidates": [
+        "popok-perlengkapan-bayi",
+        "alat-mandi"
+      ],
+      "name": "Cussons Baby Deep Moisture Sabun Mandi & Sampo Bayi 600 ml",
+      "reason": "popok-perlengkapan-bayi names \"baby bath (ZWITSAL)\" while alat-mandi names \"Sabun mandi, sampo\"; a combined baby soap-and-shampoo fits both texts and neither excludes the other.",
+      "sourceEntryId": "12ff03f0-ca77-4a5b-8205-40947c61a89b"
+    },
+    {
+      "candidates": [
+        "popok-perlengkapan-bayi",
+        "alat-mandi"
+      ],
+      "name": "Cussons Baby Mild & Gentle Sampo & Sabun Mandi Cair Bayi 600 ml",
+      "reason": "Same baby soap/shampoo boundary: the bucket texts do not say whether a baby wash belongs to \"baby bath\" (popok-perlengkapan-bayi) or to \"sabun mandi/sampo\" (alat-mandi).",
+      "sourceEntryId": "577459a5-9c96-43b1-a845-77bf76322ac4"
+    },
+    {
+      "candidates": [
+        "alat-mandi",
+        "popok-perlengkapan-bayi"
+      ],
+      "name": "CUSSONS Hair Lotion Candlenut Celery",
+      "reason": "No bucket names hair lotion: alat-mandi lists \"lotion badan\" (body lotion) and popok-perlengkapan-bayi lists baby bath/babypowder/minyak telon, not a hair lotion. This is the hair-lotion boundary case, excluded rather than guessed.",
+      "sourceEntryId": "9a19f75b-cbf6-4773-8a2d-d805184a0dbe"
+    }
+  ],
+  "items": [
+    {
+      "expected": "sayuran",
+      "id": "g001",
+      "name": "Bawang merah",
+      "rationale": "sayuran: \"Bawang\" is listed as a fresh vegetable",
+      "sourceEntryId": "9614f0d3-5360-4c59-b728-92d11075b024"
+    },
+    {
+      "expected": "buah",
+      "id": "g002",
+      "name": "Apel Fuji RRC",
+      "rationale": "buah: \"apel\" is listed as fresh/packaged fruit",
+      "sourceEntryId": "8c95aea3-fc9c-4c9f-b13d-be80fb1b92c7"
+    },
+    {
+      "expected": "telur",
+      "id": "g003",
+      "name": "Happy Egg Telur Ayam Negeri 10's",
+      "rationale": "telur: \"Telur ayam/puyuh segar kemasan\"",
+      "sourceEntryId": "24434408-f86b-413e-bc84-5a72bb0d0c85"
+    },
+    {
+      "expected": "susu-uht",
+      "id": "g004",
+      "name": "Cimory Susu UHT Tanpa Gula Tambahan Matcha 225 ml",
+      "rationale": "susu-uht: \"UHT\" / \"Susu minum non-bayi\"",
+      "sourceEntryId": "7095a81b-c145-4c1c-9678-77e27b7b9ca6"
+    },
+    {
+      "expected": "susu-formula",
+      "id": "g005",
+      "name": "Bebelac 1+ GroGreat+ Susu Bubuk Pertumbuhan Anak Madu 1 kg",
+      "rationale": "susu-formula: \"Susu formula & pertumbuhan bayi (BEBELAC, ...)\"",
+      "sourceEntryId": "7adf061f-f672-4a69-be59-a27d9b368cd5"
+    },
+    {
+      "expected": "makanan-bayi",
+      "id": "g006",
+      "name": "Milna Bubur Bayi Organik Creamy Quinoa & Berries 100 g",
+      "rationale": "makanan-bayi: \"Makanan/snack bayi: bubur bayi\"",
+      "sourceEntryId": "3626996c-2a1f-41be-bffe-992abc364c5e"
+    },
+    {
+      "expected": "popok-perlengkapan-bayi",
+      "id": "g007",
+      "name": "Cap Lang Minyak Telon Lang 150 ml",
+      "rationale": "popok-perlengkapan-bayi: \"minyak telon\" is listed",
+      "sourceEntryId": "23d71fb5-a0e2-420d-a161-8dc963d48af8"
+    },
+    {
+      "expected": "ayam-unggas",
+      "id": "g008",
+      "name": "AYAM DADA SLICE PCK 300GR",
+      "rationale": "ayam-unggas: \"Ayam/unggas segar atau olahan: dada\"",
+      "sourceEntryId": "1193d995-2371-4f56-9117-0e61addeef58"
+    },
+    {
+      "expected": "sapi-beef",
+      "id": "g009",
+      "name": "BEEF DAGING HAS LUAR/SIRLOIN",
+      "rationale": "sapi-beef: \"Daging sapi segar/olahan (giling, wagyu, kornet)\"",
+      "sourceEntryId": "05d89510-f609-4335-b36b-de7f596efe70"
+    },
+    {
+      "expected": "ikan-seafood",
+      "id": "g010",
+      "name": "COMPACT STORE Ikan Kembung",
+      "rationale": "ikan-seafood: \"Ikan/seafood segar atau olahan\"",
+      "sourceEntryId": "beabbdee-1846-46fc-b1bd-46203773b49f"
+    },
+    {
+      "expected": "makanan-beku",
+      "id": "g011",
+      "name": "Belfoods Chicken Nugget Ceria 450gr",
+      "rationale": "makanan-beku: \"nugget\" is listed (and ayam-unggas excludes \"nugget/sosis beku\")",
+      "sourceEntryId": "05fc5c37-7fcc-4e8f-8d30-6862165fa3be"
+    },
+    {
+      "expected": "makanan-siap-saji",
+      "id": "g012",
+      "name": "READY TO EAT NASI SAYAP GORENG TEPUNG PCK",
+      "rationale": "makanan-siap-saji: \"Makanan siap saji / READY TO EAT\"",
+      "sourceEntryId": "22210c30-7901-48b1-91ea-329da915130f"
+    },
+    {
+      "expected": "makanan-hewan",
+      "id": "g013",
+      "name": "Whiskas Makanan Kucing Basah Adult Ayam & Salmon 80 g",
+      "rationale": "makanan-hewan: \"Makanan hewan, litter, pakan\"",
+      "sourceEntryId": "65892f07-e982-4309-8bd3-b66041feb98a"
+    },
+    {
+      "expected": "beras",
+      "id": "g014",
+      "name": "Beras Pandan Wangi Astro Goods",
+      "rationale": "beras: \"Beras semua merek/kemasan\"",
+      "sourceEntryId": "586b8df0-e99a-4d47-ad58-25bfb5f0b5c3"
+    },
+    {
+      "expected": "minyak-goreng",
+      "id": "g015",
+      "name": "Bimoli Minyak Goreng Pouch",
+      "rationale": "minyak-goreng: \"Minyak goreng kemasan (sawit, kelapa, jagung)\"",
+      "sourceEntryId": "2c4dc7bc-b6bf-4f6e-8ce9-1043c7a7168a"
+    },
+    {
+      "expected": "mi-instan-pasta",
+      "id": "g016",
+      "name": "BIHUNKU BIHUN INSTANT PCK 55GR",
+      "rationale": "mi-instan-pasta: \"Mi instan/cup, bihun, sohun, ...\"",
+      "sourceEntryId": "3bfe9ac4-0cca-4022-b91e-f82361150d1d"
+    },
+    {
+      "expected": "tepung-bahan-kue",
+      "id": "g017",
+      "name": "Sasa Tepung Bumbu Serbaguna Original 210 g",
+      "rationale": "tepung-bahan-kue: \"tepung bumbu\" is listed (bumbu-bahan-masak covers \"bumbu masak\", not flour)",
+      "sourceEntryId": "12ac983f-5ef2-478a-9f67-1b4b9f7ee6e1"
+    },
+    {
+      "expected": "kacang-bijian",
+      "id": "g018",
+      "name": "GRANOLA TOASTED MUESLI DARK CHOCOLATE & BANANA, FRUITS & NUTS",
+      "rationale": "kacang-bijian: \"muesli, granola\" are listed",
+      "sourceEntryId": "beeb9778-3020-4028-8a8d-97e4f905035c"
+    },
+    {
+      "expected": "bumbu-bahan-masak",
+      "id": "g019",
+      "name": "365 GARAM MEJA PCK",
+      "rationale": "bumbu-bahan-masak: \"gula, garam, pemanis\" are listed",
+      "sourceEntryId": "f73db029-1e7f-4aa6-bd54-0e5fa91eea53"
+    },
+    {
+      "expected": "saus-kecap",
+      "id": "g020",
+      "name": "Bango Kecap Manis Refill 950 g",
+      "rationale": "saus-kecap: \"Saus, kecap, sambal, mayones\"",
+      "sourceEntryId": "544b55fd-b158-4269-b82f-00d246e1010b"
+    },
+    {
+      "expected": "keju-yogurt",
+      "id": "g021",
+      "name": "CIMORY YOGURT SQUEEZE PCH 120GR",
+      "rationale": "keju-yogurt: \"Keju, cheese slice, yogurt, butter, margarine\"",
+      "sourceEntryId": "89f8c179-0fcd-4919-8560-6518547e627f"
+    },
+    {
+      "expected": "snack",
+      "id": "g022",
+      "name": "Chitato Keripik Kentang Indomie Goreng 65 g",
+      "rationale": "snack: \"Snack, biskuit, wafer, cokelat, keripik, ...\"",
+      "sourceEntryId": "80cfd4e5-96c3-4e16-8916-6ff68b9ba5bb"
+    },
+    {
+      "expected": "es-krim-dessert",
+      "id": "g023",
+      "name": "Campina Es Krim Neapolitan 350 ml",
+      "rationale": "es-krim-dessert: \"Es krim, gelato, puding (Walls, Campina, AICE)\"",
+      "sourceEntryId": "f90f1ba8-0eb9-4e1c-b62f-00ff7dc3381a"
+    },
+    {
+      "expected": "roti-bakery-cake",
+      "id": "g024",
+      "name": "5 DAYS MINI CROISSANT KOREAN STRAWBERRY PCK 128GR",
+      "rationale": "roti-bakery-cake: \"pastry\" is listed (and \"BUKAN snack kemasan\")",
+      "sourceEntryId": "efe30cd8-8713-4fc4-a7b0-c2ac7481fb6a"
+    },
+    {
+      "expected": "suplemen-herbal-obat",
+      "id": "g025",
+      "name": "BETADINE ANTISEPTIC SOLUTION BTL 30ML",
+      "rationale": "suplemen-herbal-obat: \"antiseptik (SANGOBION, BETADINE, CAP KAPAK)\"",
+      "sourceEntryId": "8c61a1dd-96a8-4bf6-8b86-a80348ab88d2"
+    },
+    {
+      "expected": "teh-kopi",
+      "id": "g026",
+      "name": "Bonteh Minuman Serbuk Teh Tarik 10 x 25 g",
+      "rationale": "teh-kopi: \"Teh, kopi, minuman bubuk/sachet\"",
+      "sourceEntryId": "637575e6-9589-4212-8730-663631c6ef95"
+    },
+    {
+      "expected": "minuman-lain",
+      "id": "g027",
+      "name": "Aqua Air Mineral Galon (Isi Ulang) 19 L",
+      "rationale": "minuman-lain: \"air mineral\" is listed",
+      "sourceEntryId": "247ee710-1d40-4ddb-9887-26d198726de0"
+    },
+    {
+      "expected": "kosmetik",
+      "id": "g028",
+      "name": "AZZURA Sunscreen Diamond Bright SPF50 30g",
+      "rationale": "kosmetik: \"Serum, sunscreen, moisturizer, bedak, skincare\"",
+      "sourceEntryId": "6e040f40-69aa-453a-af3b-411dd7b51c92"
+    },
+    {
+      "expected": "alat-mandi",
+      "id": "g029",
+      "name": "Clear Sampo Anti Ketombe Menthol Segar 110 ml",
+      "rationale": "alat-mandi: \"Sabun mandi, sampo, conditioner, ...\"",
+      "sourceEntryId": "dc1621b1-b312-44a1-bbaa-785ca0c5a6d7"
+    },
+    {
+      "expected": "parfum-deodoran",
+      "id": "g030",
+      "name": "Dove Deodorant Roll On Btl 40ml, 45ml",
+      "rationale": "parfum-deodoran: \"deodoran\" is listed (DOVE is named)",
+      "sourceEntryId": "0570750c-8934-4261-bb7c-08ef7da3a1e9"
+    },
+    {
+      "expected": "pewangi-ruangan",
+      "id": "g031",
+      "name": "Bagus Pengharum Ruangan Gantung Luwak Coffee",
+      "rationale": "pewangi-ruangan: \"Pengharum ruangan & mobil: ... hanging paper\"",
+      "sourceEntryId": "5f4f742f-75be-408a-b39c-8b93b6790ea9"
+    },
+    {
+      "expected": "perawatan-mulut",
+      "id": "g032",
+      "name": "Pepsodent Pasta Gigi Multi Protection 150 g",
+      "rationale": "perawatan-mulut: \"Pasta gigi, sikat gigi, mouthwash\"",
+      "sourceEntryId": "9a774eda-9292-4321-a657-d9c4c7a1ecda"
+    },
+    {
+      "expected": "pembalut",
+      "id": "g033",
+      "name": "CHARM PEMBALUT 24'S DAUN SIRIH MAXI",
+      "rationale": "pembalut: \"Pembalut & pantiliner (KOTEX, SOFTEX, CHARM)\"",
+      "sourceEntryId": "1abf609e-b730-42b2-b820-e9da424d1b8d"
+    },
+    {
+      "expected": "tissue-towel",
+      "id": "g034",
+      "name": "365 BATHROOM TISSUE",
+      "rationale": "tissue-towel: \"Tissue, kitchen towel, tisu basah, handuk kertas\"",
+      "sourceEntryId": "578527a7-e16c-4264-8c31-31b9140d8573"
+    },
+    {
+      "expected": "cuci-baju",
+      "id": "g035",
+      "name": "ATTACK DETERJEN CAIR MATIC PCH 1200ML",
+      "rationale": "cuci-baju: \"Deterjen, pelembut, pewangi pakaian, pemutih (RINSO, MOLTO, DOWNY)\"",
+      "sourceEntryId": "626f671c-421b-49ec-ac09-c21b2181ff9e"
+    },
+    {
+      "expected": "cuci-piring",
+      "id": "g036",
+      "name": "Mama Lemon Sabun Cuci Piring Jeruk Nipis Refill 920 g",
+      "rationale": "cuci-piring: \"Sabun cuci piring ... (SUNLIGHT, MAMA LEMON, 3M)\"",
+      "sourceEntryId": "80300cf4-f5aa-4629-b211-4fad4a3bec2b"
+    },
+    {
+      "expected": "pembersih-rumah",
+      "id": "g037",
+      "name": "Harpic Cairan Pembersih Kamar Mandi Original 450 ml",
+      "rationale": "pembersih-rumah: \"Pembersih lantai, kamar mandi, toilet (HARPIC)\"",
+      "sourceEntryId": "122589fb-a3c7-4e01-9366-9d65219c5fcf"
+    },
+    {
+      "expected": "elektronik",
+      "id": "g038",
+      "name": "ABC Alkaline Baterai AA Millenium Power LR-06 4 pcs",
+      "rationale": "elektronik: \"Lampu, baterai, rice cooker, ...\"",
+      "sourceEntryId": "f252db8a-2635-4237-b30a-e40fc53952cd"
+    },
+    {
+      "expected": "alat-makan",
+      "id": "g039",
+      "name": "Gelas set",
+      "rationale": "alat-makan: \"Piring, gelas, tumbler, sendok, ...\"",
+      "sourceEntryId": "dc6e2069-a721-460c-bf93-08c0f907e838"
+    },
+    {
+      "expected": "perlengkapan-rumah",
+      "id": "g040",
+      "name": "365 KANTONG SAMPAH 2X15'S WANGI PCK 60X80CM, 365 KANTONG SAMPAH 2X20'S WANGI PCK 40X50CM",
+      "rationale": "perlengkapan-rumah: \"Sapu, kantong sampah, keset, ...\"",
+      "sourceEntryId": "28e21e3f-e394-42e5-9114-51a99ec8b206"
+    },
+    {
+      "expected": "pakaian",
+      "id": "g041",
+      "name": "Kaos Khaki Panjang, Pendek Mix",
+      "rationale": "pakaian: \"Baju, vest, kaos, celana, topi\"",
+      "sourceEntryId": "904230e1-2f62-4618-b00f-639293558f79"
+    },
+    {
+      "expected": "pakaian-dalam",
+      "id": "g042",
+      "name": "GTman Celana Dalam Pria GMKM Size XL 3 pcs",
+      "rationale": "pakaian-dalam: \"Pakaian dalam, celana dalam, ...\"",
+      "sourceEntryId": "17eb3691-22b8-4deb-8060-a762fec69c17"
+    },
+    {
+      "expected": "mainan",
+      "id": "g043",
+      "name": "Disney Rubik Mainan Anak D100S2 Assorted",
+      "rationale": "mainan: \"Mainan anak (diecast, puzzle)\"",
+      "sourceEntryId": "65f9512c-5708-4c62-ad61-9156ccb824e8"
+    },
+    {
+      "expected": "otomotif",
+      "id": "g044",
+      "name": "Carrera Sampo Mobil 800 ml",
+      "rationale": "otomotif: \"Perawatan mobil & motor: car shampoo, ...\"",
+      "sourceEntryId": "e840fe87-061b-442f-a033-1fb71cddb95d"
+    },
+    {
+      "expected": "pembasmi-serangga",
+      "id": "g045",
+      "name": "HIT ANTI NYAMUK KLG 400ML",
+      "rationale": "pembasmi-serangga: \"Pembasmi serangga & anti-nyamuk ... (BAYGON, HIT, VAPE, FUMAKILLA)\"",
+      "sourceEntryId": "dd13db3a-a612-4830-a7e8-3fbe0ddc1297"
+    },
+    {
+      "expected": "lainnya",
+      "id": "g046",
+      "name": "Kertas Hvs A4 75gr",
+      "rationale": "lainnya: no bucket lists paper/stationery (\"Tidak cocok dengan kategori mana pun di atas\")",
+      "sourceEntryId": "5eefde1e-18f0-44e5-983a-20bd58fb0b6c"
+    },
+    {
+      "expected": "snack",
+      "id": "g047",
+      "name": "Dua Kelinci Kacang Kulit Garing 160 g",
+      "rationale": "snack: \"kacang snack kemasan (snack — MR.P, GARUDA ATOM, DUA KELINCI)\"",
+      "sourceEntryId": "55078f98-a063-4900-b303-2fef7bdeaf41"
+    },
+    {
+      "expected": "saus-kecap",
+      "id": "g048",
+      "name": "Dua Belibis Saus Cabe Ekstra Pedas Botol 235 ml",
+      "rationale": "saus-kecap: \"Saus, kecap, sambal, mayones\"",
+      "sourceEntryId": "04d5fbc9-47aa-45ea-a1bb-2d535dc9688e"
+    },
+    {
+      "expected": "bumbu-bahan-masak",
+      "id": "g049",
+      "name": "Bumbu rendang, soto, opor 45gr",
+      "rationale": "bumbu-bahan-masak: \"Bumbu masak, kaldu, penyedap, ...\"",
+      "sourceEntryId": "0443034a-1fa9-4a9b-a1c1-b13e2599fb07"
+    },
+    {
+      "expected": "cuci-baju",
+      "id": "g050",
+      "name": "Bayclin Pemutih Pakaian Reguler 1 L",
+      "rationale": "cuci-baju: \"pemutih\" is listed",
+      "sourceEntryId": "6cf532a0-8856-4690-8e34-c126677a9b7a"
+    },
+    {
+      "expected": "cuci-baju",
+      "id": "g051",
+      "name": "DOWNY PARFUM COLLECTION PCH 1350ML (SEMUA JENIS)",
+      "rationale": "cuci-baju: \"pewangi pakaian\" (DOWNY) — the word parfum does not move it to parfum-deodoran",
+      "sourceEntryId": "d165a248-006a-4b78-a19f-179f869af430"
+    },
+    {
+      "expected": "parfum-deodoran",
+      "id": "g052",
+      "name": "Braven Code Eau de Parfum Pria Cool Water 100 ml",
+      "rationale": "parfum-deodoran: \"Parfum badan/manusia: parfum, eau de parfum ... (BRAVEN, ...)\"",
+      "sourceEntryId": "21467bf7-88ac-42ff-9e40-c480eb1c5389"
+    },
+    {
+      "expected": "alat-mandi",
+      "id": "g053",
+      "name": "Biore Pure Mild Sabun Mandi Cair Refill 750 ml",
+      "rationale": "alat-mandi: \"Sabun mandi, sampo, conditioner, ...\"",
+      "sourceEntryId": "19c227f4-812f-44ca-a3e1-bbfadc3aafa0"
+    },
+    {
+      "expected": "kosmetik",
+      "id": "g054",
+      "name": "Garnier Bright Complete Serum Malam Pencerah Wajah Pure Vit C 15 ml",
+      "rationale": "kosmetik: \"Serum, sunscreen, moisturizer, bedak, skincare\"",
+      "sourceEntryId": "70b4ffa8-3b49-4533-bec9-f2caf88db1c3"
+    },
+    {
+      "expected": "minuman-lain",
+      "id": "g055",
+      "name": "Buavita Jus Apel 1 L",
+      "rationale": "minuman-lain: \"Jus, isotonic, soda, ...\"",
+      "sourceEntryId": "3f441deb-76cc-410f-b7a7-c9c3759f4a8f"
+    },
+    {
+      "expected": "teh-kopi",
+      "id": "g056",
+      "name": "Golda Minuman Kopi Aren Latte Pet 200 ml",
+      "rationale": "teh-kopi: \"Teh, kopi, minuman bubuk/sachet\"",
+      "sourceEntryId": "5bb2e7de-8254-469a-bce9-916882ddd151"
+    },
+    {
+      "expected": "makanan-beku",
+      "id": "g057",
+      "name": "365 FRENCH FRIES PCK 1KG",
+      "rationale": "makanan-beku: \"kentang goreng beku/french fries\"",
+      "sourceEntryId": "82be0c6d-243d-49a1-8900-a7832031ee2a"
+    },
+    {
+      "expected": "susu-uht",
+      "id": "g058",
+      "name": "Anlene Gold 5X Susu Bubuk Dewasa Cokelat 1.2 kg",
+      "rationale": "susu-uht: \"susu bubuk dewasa/keluarga\"",
+      "sourceEntryId": "c3c7d391-c097-4a3e-ab7b-cbbd25c8309a"
+    },
+    {
+      "expected": "tissue-towel",
+      "id": "g059",
+      "name": "PASEO Kitchen Towel",
+      "rationale": "tissue-towel: \"Tissue, kitchen towel, ...\"",
+      "sourceEntryId": "e1f1e9ad-276c-4696-bb49-6791fb800ab0"
+    },
+    {
+      "expected": "susu-uht",
+      "id": "g060",
+      "name": "CARNATION Kental Manis 6x38g",
+      "rationale": "susu-uht: \"kental manis\" is listed as a non-infant milk drink",
+      "sourceEntryId": "73f84671-97ba-4c0a-9d19-f6206d14a596"
+    }
+  ],
+  "method": "Hand-labelled from the sealed taxonomy text (src/categorize/taxonomy.ts, v0.2). Each expected slug is decided by the bucket's own description; the rationale quotes it. No model answer was consulted while labelling, and no label is derived from a run. The excluded list holds catalog names whose taxonomy text conflicts (two buckets claim them); they are never scored. Two sealed buckets have no unambiguous catalog entry in the frozen source (alas-kaki: the only footwear-adjacent name is shoe glue; cocok-tanam: the catalog has no seed/fertiliser product), so they are not represented here rather than padded with a synthetic name.",
+  "taxonomy": {
+    "hash": "sha256:a7b9e06dfb39d14525b81b0b10666f7b969b007a1a8e53faadd57badbcf857d6",
+    "version": "v0.2"
+  },
+  "version": 1
+}

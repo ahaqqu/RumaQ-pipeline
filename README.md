@@ -115,14 +115,13 @@ groceries/scraper/  rumaq-scraper — the grocery price pipeline (moved
                     verbatim from RumaQ scraper/; Effect-TS, Bun, per-store
                     plugins: superindo, lotte-mart, hypermart, indomaret,
                     alfamart, astro, tip-top, hari-hari, yogya)
-scripts/            shared deploy/test/style/CI entrypoints, plus the
-                    decision-bench measurement harness
-benchmarks/         append-only vision + embedding model benchmark: frozen
-                    samples, committed run files, generated report (README
-                    inside)
+scripts/            shared deploy/test/style/CI entrypoints
+benchmarks/         append-only vision + embedding + decision model benchmark:
+                    frozen samples, committed run files, generated report
+                    (README inside)
 docs/               ARCHITECTURE.md (system architecture), DEPLOY.md (runbook),
-                    DECISION-BENCH.md (Jev vs Perplexity measurements),
-                    plan/ (moved plans)
+                    DECISION-BENCH.md (decision benchmark and the measured
+                    decider selection), plan/ (moved plans)
 ```
 
 Each future pipeline is one folder under its domain dir (`groceries/<name>/`,
@@ -137,20 +136,24 @@ bun install
 ./scripts/test.sh unit groceries-scraper   # full pipeline test suite
 ./scripts/test.sh deploy-artifact          # artifact-invariant test
 ./scripts/test.sh contract-sync            # vendored-contract sync/gate tests
-./scripts/test.sh decision-bench           # offline decision-bench harness tests
-./scripts/test.sh bench                    # offline model-benchmark tests
+./scripts/test.sh bench                    # offline model-benchmark tests (vision,
+                                           # embedding, decision)
 ./scripts/style.sh                         # vp check --fix
 ./scripts/style.sh --check                 # CI-style check
 ./scripts/deploy.sh groceries vps --dry-run # build + verify the artifact only
 ./scripts/deploy.sh groceries vps           # ship to the box (self-check + doctor gated)
 ```
 
-The live decision benchmark (`./scripts/decision-bench.sh run --names <file>`)
-meters every call and writes its raw JSONL under `.decision-bench/` (gitignored);
-the measured verdict lives in `docs/DECISION-BENCH.md`.
+The decision benchmark is part of the same append-only model benchmark:
+`./scripts/bench.sh run --task decision --model <id>` writes one committed run
+file per arm under `benchmarks/decisions/runs/`, and
+`./scripts/bench.sh report --task decision` derives the accuracy/agreement
+report offline. The frozen 500-name draw, the hand-labelled gold set and the
+measured verdict live in `benchmarks/decisions/` and `docs/DECISION-BENCH.md`.
 
-The model benchmark is append-only: `./scripts/bench.sh run --task vision|embedding
---model <id>` writes one committed run file under `benchmarks/runs/`, and
+The model benchmark is append-only:
+`./scripts/bench.sh run --task vision|embedding --model <id>` writes one
+committed run file under `benchmarks/runs/`, and
 `./scripts/bench.sh report` derives the Markdown tables offline from those files.
 Adding a model is one run + one re-report; old runs are never rewritten. Frozen
 samples, invariants and the later run sequence live in `benchmarks/README.md`.

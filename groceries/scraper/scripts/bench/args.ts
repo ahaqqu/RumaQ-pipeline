@@ -7,13 +7,25 @@
 
 import type { ChatReasoning } from '../../src/util/openrouter.js'
 import { parseChatReasoning } from '../../src/util/openrouter.js'
+import {
+  DECISION_DRAW_SEED,
+  DECISION_SAMPLES_DIR,
+  DECISION_SOURCE_FILE,
+} from './decision-samples.js'
 import { isTask, UsageError } from './store.js'
 import type { Task } from './types.js'
+
+/** Every task `run --task` accepts: the vision/embedding store plus decision. */
+export type BenchTask = Task | 'decision'
+
+export function isBenchTask(value: string): value is BenchTask {
+  return value === 'decision' || isTask(value)
+}
 
 export type Command =
   | {
       kind: 'run'
-      task: Task
+      task: BenchTask
       model: string
       force: boolean
       dryRun: boolean
@@ -29,6 +41,7 @@ export type Command =
       reasoning: ChatReasoning | null
     }
   | { kind: 'report'; baseline: string[]; out: string | null }
+  | { kind: 'report-decision'; baseline: string[]; out: string | null }
   | { kind: 'status' }
   | {
       kind: 'samples'
@@ -37,6 +50,16 @@ export type Command =
       canonical: string
       pagesDir: string
       out: string
+    }
+  | {
+      kind: 'samples-decision'
+      version: number
+      seed: string
+      source: string
+      /** Optional path to a JSON array of probe records sealed in version.json. */
+      probes: string | null
+      out: string
+      force: boolean
     }
   | { kind: 'help' }
 
@@ -47,23 +70,35 @@ export type RunCommand = Extract<Command, { kind: 'run' }>
 export const DEFAULT_PAGES_DIR = '/tmp/ocr-pages'
 /** Default samples output directory, relative to the repo root. */
 export const DEFAULT_SAMPLES_OUT = 'benchmarks/samples'
+/** Default decision samples output directory, relative to the repo root. */
+export const DEFAULT_DECISION_SAMPLES_OUT = DECISION_SAMPLES_DIR
 
 export const USAGE = `Usage: ./scripts/bench.sh <command> [flags]
 
-  run      --task vision|embedding --model <openrouter-id> [--force] [--dry-run]
-           [--pages-dir <dir>] [--reasoning off|low|medium|high]
+  run      --task vision|embedding|decision --model <openrouter-id>
+           [--force] [--dry-run] [--pages-dir <dir>]
+           [--reasoning off|low|medium|high]
                                        one bounded model run; writes
                                        benchmarks/runs/<task>/<model-slug>.json
                                        (a vision run with --reasoning writes
-                                       <model-slug>-reasoning-<setting>.json)
-  report   [--baseline <id>[,<id>]] [--out <file|->] [--baseline <id>...]
+                                       <model-slug>-reasoning-<setting>.json;
+                                       a decision run writes
+                                       benchmarks/decisions/runs/<model-slug>.json)
+  report   [--baseline <id>[,<id>]] [--out <file|->] [--task decision]
                                        offline report from committed run files
-                                       (default out: benchmarks/report.md; - = stdout)
+                                       (default out: benchmarks/report.md;
+                                       --task decision: benchmarks/decisions/report.md;
+                                       - = stdout)
   status                              sample/run-store inventory; no key, no network
   samples  --version <n> --catalog <catalog.json> --canonical <canonical-index.json>
            [--pages-dir <dir>] [--out <dir>]
                                        maintainer path: regenerate the frozen
-                                       samples (v2+) from a fresh catalog snapshot
+                                       vision/embedding samples (v2+) from a fresh
+                                       catalog snapshot
+  samples  --task decision --version <n> [--seed <seed>] [--source <entries.json>]
+           [--probes <probes.json>] [--out <dir>] [--force]
+                                       regenerate the deterministic decision draw
+                                       (gold.json is hand-labelled and never generated)
   help                                this text
 
 Vision runs read the 10 committed pages by default (benchmarks/samples/vision/),
@@ -73,7 +108,11 @@ checkout (<dir>/<store>/images/<period>/<filename>):
 Live runs read OPEN_ROUTER_KEY from the caller's environment and never print it.
 --reasoning controls the model's thinking budget ("off" sends {max_tokens: 0},
 low/medium/high send {effort}); omitting it keeps the provider default and is
-what every committed run before this flag did.
+what every committed run before this flag did. It applies to --task vision only.
+
+--task decision measures the production categorization decision (one POST per
+name to the alpha decisions endpoint, one attempt each) against the frozen
+500-name draw plus the hand-labelled gold set. --dry-run spends nothing.
 `
 
 interface Parsed {
@@ -221,8 +260,10 @@ export function parseCommand(argv: readonly string[]): Command {
       assertNoPositionals(parsed)
       assertKnownFlags(parsed, ['task', 'model', 'force', 'dry-run', 'pages-dir', 'reasoning'])
       const taskValue = requiredString(parsed, 'task')
-      if (!isTask(taskValue)) {
-        throw new UsageError(`--task must be "vision" or "embedding", got "${taskValue}"`)
+      if (!isBenchTask(taskValue)) {
+        throw new UsageError(
+          `--task must be "vision", "embedding" or "decision", got "${taskValue}"`
+        )
       }
       const reasoningValue = stringFlag(parsed, 'reasoning')
       if (reasoningValue !== undefined && taskValue !== 'vision') {
@@ -242,9 +283,17 @@ export function parseCommand(argv: readonly string[]): Command {
     }
     case 'report': {
       assertNoPositionals(parsed)
-      assertKnownFlags(parsed, ['baseline', 'out'])
+      assertKnownFlags(parsed, ['baseline', 'out', 'task'])
       const out = stringFlag(parsed, 'out') ?? null
-      return { kind: 'report', baseline: parseBaseline(stringFlag(parsed, 'baseline')), out }
+      const taskValue = stringFlag(parsed, 'task')
+      const baseline = parseBaseline(stringFlag(parsed, 'baseline'))
+      if (taskValue === 'decision') return { kind: 'report-decision', baseline, out }
+      if (taskValue !== undefined && taskValue !== 'vision' && taskValue !== 'embedding') {
+        throw new UsageError(
+          `--task for report must be "vision", "embedding" or "decision", got "${taskValue}"`
+        )
+      }
+      return { kind: 'report', baseline, out }
     }
     case 'status': {
       assertNoPositionals(parsed)
@@ -253,10 +302,51 @@ export function parseCommand(argv: readonly string[]): Command {
     }
     case 'samples': {
       assertNoPositionals(parsed)
-      assertKnownFlags(parsed, ['version', 'catalog', 'canonical', 'pages-dir', 'out'])
+      assertKnownFlags(parsed, [
+        'version',
+        'catalog',
+        'canonical',
+        'pages-dir',
+        'out',
+        'task',
+        'seed',
+        'source',
+        'probes',
+        'force',
+      ])
+      const version = parsePositiveInt(requiredString(parsed, 'version'), '--version')
+      const taskValue = stringFlag(parsed, 'task')
+      if (taskValue === 'decision') {
+        for (const flag of ['catalog', 'canonical', 'pages-dir']) {
+          if (stringFlag(parsed, flag) !== undefined) {
+            throw new UsageError(`--${flag} does not apply to --task decision`)
+          }
+        }
+        return {
+          kind: 'samples-decision',
+          version,
+          seed: stringFlag(parsed, 'seed') ?? DECISION_DRAW_SEED,
+          source: stringFlag(parsed, 'source') ?? DECISION_SOURCE_FILE,
+          probes: stringFlag(parsed, 'probes') ?? null,
+          out: stringFlag(parsed, 'out') ?? DEFAULT_DECISION_SAMPLES_OUT,
+          force: booleanFlag(parsed, 'force'),
+        }
+      }
+      if (taskValue !== undefined && taskValue !== 'vision' && taskValue !== 'embedding') {
+        throw new UsageError(
+          `--task for samples must be "vision", "embedding" or "decision", got "${taskValue}"`
+        )
+      }
+      if (taskValue !== undefined) {
+        for (const flag of ['seed', 'source', 'probes']) {
+          if (stringFlag(parsed, flag) !== undefined) {
+            throw new UsageError(`--${flag} does not apply to --task ${taskValue}`)
+          }
+        }
+      }
       return {
         kind: 'samples',
-        version: parsePositiveInt(requiredString(parsed, 'version'), '--version'),
+        version,
         catalog: requiredString(parsed, 'catalog'),
         canonical: requiredString(parsed, 'canonical'),
         pagesDir: stringFlag(parsed, 'pages-dir') ?? DEFAULT_PAGES_DIR,

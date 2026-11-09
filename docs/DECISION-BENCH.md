@@ -1,236 +1,187 @@
-# Decision bench — Jev vs the Perplexity deciders
+# Decision benchmark — the measured decider selection
 
-**Run:** 2026-11-07T23:20Z · 200 real catalog names × 3 arms · 600 calls · 0
-failures · **measured spend $0.0329** of the owner's $0.95 OpenRouter credit.
+**Run:** 2026-11-09 · 500-name frozen draw + 60 hand-labelled gold items × 3
+arms · **1,632 arm calls + 19 probe calls = 1,651 calls** · 0 failed arm calls ·
+**measured spend $0.08991** of the owner's $0.95 OpenRouter credit.
 **Task:** the production categorization question, built from the sealed
 taxonomy (`kategoriQuestion()` — same instructions, same 48 bucket texts).
-**Raw evidence (local, not committed):**
-`.decision-bench/run-2026-11-07T23-20-28-715Z/calls.jsonl` · `report.json` ·
-`summary.md`.
+**Evidence (committed):** [`benchmarks/decisions/samples/`](../benchmarks/decisions/samples/)
+(frozen draw, gold set, probe records) · [`benchmarks/decisions/runs/`](../benchmarks/decisions/runs/)
+(one file per arm, 544 records each) · [`report.md`](../benchmarks/decisions/report.md)
+(generated offline, never hand-edited).
 
 ## Verdict
 
-| Question                         | Answer                                                                                                                                                                                                                     | Recommendation                                                                                        |
-| -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
-| Is quality similar?              | Yes. 89.5 % raw agreement between Jev and `pplx-decider-v1.2`, **97.5 %** when both answered with confidence ≥ 0.60 (153/157 rows).                                                                                        | No measured accuracy edge either way; the 21 disagreements are taxonomy boundary cases, not a winner. |
-| Which is cheaper per decision?   | **`pplx-decider-v1.2` — $0.0371 per 1,000** vs Jev **$0.1085** (2.9×). Flash is $0.0187 (5.8× below Jev).                                                                                                                  | Switch the pipeline default to `pplx-decider-v1.2`.                                                   |
-| Is flash worth a look?           | No. Cheapest, but 27/200 disagreements with Jev and obvious criteria violations at high confidence (paper → `tissue-towel`, detergent → `popok-perlengkapan-bayi`, nugget → `snack`).                                      | Do not adopt flash as the default.                                                                    |
-| Any production-relevant finding? | Car air freshener is claimed by two buckets (`pewangi-ruangan`: "pengharum ruangan & mobil … pewangi mobil"; `otomotif`: "pengharum mobil"); baby shampoo/hair lotion straddle `popok-perlengkapan-bayi` and `alat-mandi`. | Tighten the taxonomy text (follow-up, not this PR).                                                   |
+| Question                     | Answer                                                                                                                                                                                                                                                                                                      | Consequence                                                                             |
+| ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| Is quality similar?          | On the 60-item gold anchor: `pplx-decider-v1.2` **60/60 (100 %)**, `pplx-decider-flash-v1.2` **59/60 (98.3 %)**, Jev **59/60 (98.3 %)**. The 95 % Wilson intervals overlap (94.0–100 % vs 91.1–99.7 %), so this sample does not separate them. Confident agreement on the 500-name draw is **94.7–96.1 %**. | Not a measurable quality win for any arm; the cost and failure-mode differences decide. |
+| Which is cheaper?            | **flash $0.0187** per 1,000 decisions, **v1.2 $0.0373**, **Jev $0.1085**. p50 latency: Jev **445 ms**, flash **512 ms**, v1.2 **851 ms**.                                                                                                                                                                   | Flash is half the price of v1.2 and 5.8× cheaper than Jev.                              |
+| Did flash re-earn its place? | Mostly yes on accuracy (59/60), **but the failure that got it rejected is still there**: `Kertas Hvs A4 75gr` → `tissue-towel` at **0.83** confidence. The other 58 answers were correct.                                                                                                                   | It is not "confidently wrong all over"; it has one known confident taxonomy edge.       |
+| Is Jev worth 5.8× flash?     | No measured accuracy gain, but it is the fastest and its only miss was low-confidence (`Carrera Sampo Mobil` → `alat-mandi` at 0.52, expected `otomotif`).                                                                                                                                                  | Keep it as the latency alternative, not the default on cost.                            |
+| Is confidence usable?        | All three arms are calibrated at the 0.10 ECE tolerance (v1.2 0.048, flash 0.067, Jev 0.038) on 60 answers.                                                                                                                                                                                                 | A confidence floor of 0.60 is meaningful; it raises agreement to ~95 %.                 |
 
-**Recommendation: switch the pipeline's default decision model from
-`~typesafe/jev-latest` to `perplexity/pplx-decider-v1.2`.** The measured cost
-is 2.9× lower for statistically indistinguishable quality on this sample, with
-100 % coverage and p95 latency in the same class (1.3 s vs 0.7 s). Keep Jev as a
-documented alternative — it is faster and its confidence is more decisive — and
-do not adopt the flash variant.
+**Report recommendation: `perplexity/pplx-decider-flash-v1.2`.** The rule is
+mechanical — the cheapest arm whose 95 % accuracy interval overlaps the best
+arm's — and the report prints the counter-weight in the same breath: flash's
+one miss is exactly the paper→tissue confusion at high confidence, so an owner
+who values that edge should buy v1.2's extra accuracy for +$0.0186 per 1,000.
+**This PR does not change the production default** (`pplx-decider-v1.2` remains
+in `src/categorize/decision.ts`); the benchmark supplies the evidence, the
+owner makes the call.
 
-## 1. What was measured
+The earlier 200-name, agreement-only harness (removed in this PR) had
+recommended v1.2 over Jev on cost with 89.5 % raw / 97.5 % confident agreement.
+This committed benchmark supersedes it with an absolute gold anchor, committed
+raw responses and the same cost conclusion for Jev, while giving flash a
+measurable, not anecdotal, 59/60.
 
-- **Payload:** the exact `{model, state: [name], questions: {kategori: …}}`
-  envelope the OpenRouter migration sends. `instructions` and the 48 per-bucket
-  criteria come from `groceries/scraper/src/categorize/taxonomy.ts` — nothing is
-  retyped. OpenRouter's alpha decisions endpoint requires `criteria` as a
-  record (`400 expected record, received string` on the old string form), so the
-  harness re-expresses the sealed `- slug: text` lines as an ordered record; a
-  unit test round-trips it back to the exact string `kategoriQuestion()` emits.
-- **Endpoint:** `POST https://openrouter.ai/api/alpha/decisions`.
-- **Models (resolved):** `~typesafe/jev-latest` → `typesafe/jev-1.14-20261014`;
-  `perplexity/pplx-decider-v1.2` → `perplexity/pplx-decider-v1.2-20261016`;
-  `perplexity/pplx-decider-flash-v1.2` →
-  `perplexity/pplx-decider-flash-v1.2-20261016`.
-- **Sample:** `/tmp/catalog-names.txt`, 200 distinct names, sha256
-  `cf7afdbed880…ee385`. The file's header line declares `2022`, inconsistent
-  with the 200-name sample below it; the harness warns instead of failing on
-  that mismatch and runs all 200 names. The source file is not committed: this
-  run's `calls.jsonl` preserves all 200 names, and `run` copies its input into
-  the run dir as `names.txt` so new runs are self-contained.
-- **Transport:** concurrency 4, up to 2 jittered retries on 429/503/network/timeout
-  (none were needed — 600/600 on the first attempt), 30 s per-attempt timeout,
-  call cap 1200 attempts. Every attempt is metered before it is sent.
-- **Cost source:** the API's own `usage.cost` per call, not list prices.
+## What is measured
 
-## 2. Results
+- **Payload:** the exact production body — `JSON.stringify({ state: [name],
+  model, questions: kategoriQuestion() })`. A test drives the production
+  `createDecisionClient` and the bench client against the same fake fetch and
+  asserts the two request bodies are byte-identical. The 48 criteria and
+  instructions come from `src/categorize/taxonomy.ts`, never retyped.
+- **Endpoint:** `POST https://openrouter.ai/api/alpha/decisions`, one attempt
+  per call, 30 s timeout, no retries. A failure is recorded as evidence; it is
+  never retried silently.
+- **Arms (resolved):** `perplexity/pplx-decider-v1.2` →
+  `perplexity/pplx-decider-v1.2-20261016`; `perplexity/pplx-decider-flash-v1.2`
+  → `perplexity/pplx-decider-flash-v1.2-20261016`; `~typesafe/jev-latest` →
+  `typesafe/jev-1.14-20261014`.
+- **Each run is 544 calls:** the 500-name draw plus the 60 gold items,
+  deduplicated by catalog entry id (16 gold items are also in the draw, so
+  500 + 60 − 16 = 544). Every record keeps choice, confidence, the full 48-way
+  probability map, provider-resolved model id, latency, token/cost usage and
+  the raw response body. Run headers keep the sample version + manifest hash,
+  the taxonomy version/hash, endpoint, timeout, attempt count and planned/cap
+  call counts.
 
-### Arms
+## The sample draw (reproducible from committed bytes)
 
-| Arm                      | Model                                | Answered | Coverage | Mean conf | p50    | p95     | Total cost | **Cost / 1,000** |
-| ------------------------ | ------------------------------------ | -------- | -------- | --------- | ------ | ------- | ---------- | ---------------- |
-| Jev                      | `~typesafe/jev-latest`               | 200/200  | 100.0 %  | 0.867     | 651 ms | 730 ms  | $0.0217    | **$0.1085**      |
-| Perplexity decider       | `perplexity/pplx-decider-v1.2`       | 200/200  | 100.0 %  | 0.838     | 934 ms | 1311 ms | $0.0074    | **$0.0371**      |
-| Perplexity decider flash | `perplexity/pplx-decider-flash-v1.2` | 200/200  | 100.0 %  | 0.803     | 729 ms | 758 ms  | $0.0037    | **$0.0187**      |
+Source: `benchmarks/samples/embedding-entries.json` (the committed 2,032-entry
+catalog snapshot, `sourceSha256: 720d7361…a1d68a`). The draw is re-derived on
+every load and **`names.json` must match it byte for byte**:
 
-### Agreement (choice equality, rows both arms answered, matched by name)
+1. Stratum = `classifyByRules(name) ?? "unmatched"` — the sealed production
+   rules head, not a model, so the draw cannot drift with a provider.
+2. One name per non-empty stratum (47 strata), then the remaining 453 places by
+   largest remainder, proportional to stratum size (ties: larger stratum, then
+   codepoint order).
+3. Within a stratum, ascending `sha256("<seed>:<sourceEntryId>")`; the seed
+   `rumaq-decision-v1-20261109` and the rule are sealed in `version.json`.
+4. Output is sorted by (stratum order, name, id) and numbered `n001…n500`.
 
-| Pair                                  | Both answered | Agree | Agreement | Both ≥ 0.60 | Agree | Agreement |
-| ------------------------------------- | ------------- | ----- | --------- | ----------- | ----- | --------- |
-| Jev ↔ Perplexity decider              | 200           | 179   | 89.5 %    | 157         | 153   | 97.5 %    |
-| Jev ↔ Perplexity decider flash        | 200           | 173   | 86.5 %    | 159         | 150   | 94.3 %    |
-| Perplexity decider ↔ Perplexity flash | 200           | 167   | 83.5 %    | 155         | 146   | 94.2 %    |
+The result covers every bucket the catalog can populate except `cocok-tanam`
+and `lainnya`, which have no catalog entry; `cocok-tanam` is also the only
+taxonomy bucket with no gold item (see below). `unmatched` names are kept, not
+hidden: a category the rules cannot place is a real name the decider still has
+to answer.
 
-The confident view only counts rows where **both** arms answered with confidence
-≥ 0.60 — a low-confidence abstention is not a disagreement worth scoring. On the
-157 rows where both Jev and `pplx-decider-v1.2` were sure, they matched 97.5 % of
-the time.
+## The gold set — why it is small, and what it cannot prove
 
-### Confidence distribution (answered calls)
+60 items (`g001…g060`) were labelled by hand from the sealed taxonomy text,
+each with the expected slug and a rationale quoting the bucket description it
+rests on. The labels are **not** any model's answers — otherwise the benchmark
+would measure agreement with itself. Coverage is 46 of the 48 buckets.
 
-| Arm                      | < 0.50 | 0.50–0.60 | 0.60–0.80 | 0.80–0.95 | 0.95–0.99 | ≥ 0.99 | Mean  | Median |
-| ------------------------ | ------ | --------- | --------- | --------- | --------- | ------ | ----- | ------ |
-| Jev                      | 20     | 8         | 20        | 29        | 20        | 103    | 0.867 | 0.990  |
-| Perplexity decider       | 21     | 12        | 25        | 35        | 71        | 36     | 0.838 | 0.957  |
-| Perplexity decider flash | 25     | 4         | 38        | 82        | 51        | 0      | 0.803 | 0.884  |
+The taxonomy itself is ambiguous at some edges, so five names are listed in
+`gold.json.excluded` and are **never scored**:
 
-Jev is the most decisive — 103/200 answers at ≥ 0.99 — while flash never reaches
-0.99. At the pipeline's review threshold (`TAXONOMY_LOW_CONFIDENCE = 0.5`,
-`classify.ts:23`) the low-confidence volume is nearly identical: 20 / 21 / 25
-rows. Confidence is not accuracy: Jev's clearest error on this sample
-(`BABY HAPPY Pants` → `pakaian`, diapers) came at 0.93.
+- car air fresheners (`pewangi-ruangan` says "pengharum ruangan & mobil …
+  pewangi mobil"; `otomotif` says "pengharum mobil");
+- baby soap/shampoo and hair lotion (`popok-perlengkapan-bayi` claims baby
+  toiletries while `alat-mandi` claims soap/shampoo).
 
-### Choice spread
+This exclusion is not hiding bad answers: those names appear in the 500-name
+draw, and their disagreements are visible in the report. It keeps the absolute
+number honest about what the taxonomy can actually decide. `alas-kaki` and
+`cocok-tanam` have no unambiguous catalog entry and are not padded with a
+synthetic name.
 
-| Arm                      | Distinct buckets | Top buckets                                       |
-| ------------------------ | ---------------- | ------------------------------------------------- |
-| Jev                      | 43 / 48          | snack 18, kosmetik 12, alat-mandi 12              |
-| Perplexity decider       | 43 / 48          | snack 18, susu-uht 13, popok-perlengkapan-bayi 12 |
-| Perplexity decider flash | 41 / 48          | snack 20, alat-mandi 14, parfum-deodoran 11       |
+**Limits:** 60 answers give a wide interval (a perfect arm still has a 95 %
+lower bound of 94.0 %); a single miss moves accuracy by 1.7 points. The gold set
+is single-annotator and deliberately stops at taxonomy-ambiguous edges, so it
+under-counts exactly the disagreements the agreement matrix exposes. It is an
+anchor for "did the arm get the sealed taxonomy right on clear cases", not a
+measure of business correctness. Any change to the taxonomy or the labels is a
+new samples version.
 
-No arm chose `alas-kaki`, `cocok-tanam`, `pakaian-dalam` or `pembalut`; those
-four buckets are unexercised here. `makanan-siap-saji` was chosen once (pplx:
-`BEEF DAGING OSENG`, 0.392) and `pakaian` only by Jev (`BABY HAPPY Pants`), so
-the per-arm 43 / 43 / 41 distinct-bucket counts reflect the sample, not model
-conservatism. `lainnya` counts are close: 7 / 5 / 5.
+## Measured table
 
-## 3. Cost per 1,000 decisions — the measured numbers
+| Model                                | Resolved id                  | Calls ok | Coverage | Gold accuracy                  | Cost / 1,000 | p50    | p95      |
+| ------------------------------------ | ---------------------------- | -------- | -------- | ------------------------------ | ------------ | ------ | -------- |
+| `perplexity/pplx-decider-v1.2`       | `…v1.2-20261016`             | 544/544  | 100 %    | 100.0 % (60/60; CI 94.0–100 %) | $0.0373      | 851 ms | 1,398 ms |
+| `perplexity/pplx-decider-flash-v1.2` | `…flash-v1.2-20261016`       | 544/544  | 100 %    | 98.3 % (59/60; CI 91.1–99.7 %) | $0.0187      | 512 ms | 595 ms   |
+| `~typesafe/jev-latest`               | `typesafe/jev-1.14-20261014` | 544/544  | 100 %    | 98.3 % (59/60; CI 91.1–99.7 %) | $0.1085      | 445 ms | 519 ms   |
 
-| Arm                      | Mean cost / call | **Cost / 1,000 decisions** | Cost for this 200-name run | Relative to Jev | Credit runway (200 decisions/night) |
-| ------------------------ | ---------------- | -------------------------- | -------------------------- | --------------- | ----------------------------------- |
-| Jev                      | $0.0001085       | **$0.1085**                | $0.02170                   | 1.00×           | ~43 nights on $0.95                 |
-| Perplexity decider       | $0.0000371       | **$0.0371**                | $0.00742                   | 0.34×           | ~128 nights                         |
-| Perplexity decider flash | $0.0000187       | **$0.0187**                | $0.00375                   | 0.17×           | ~253 nights                         |
+Raw agreement over the draw: v1.2↔flash **79.2 %**, v1.2↔Jev **83.4 %**,
+flash↔Jev **81.6 %**. At confidence ≥ 0.60 on both sides: **94.7 %**, **96.1 %**,
+**95.7 %**. The gap between raw and confident agreement is the point: most
+disagreements are low-confidence boundary calls, and the report lists every one
+by name with both labels and confidences.
 
-The gap is not a list-price artifact. Both Perplexity arms tokenize the 48-bucket
-prompt at ~1,874 input tokens and bill ~1 output token; Jev bills ~2,583 input
-**and ~523 output tokens per call**, which is where its 2.9× cost comes from. The
-harness reports `usage.cost` exactly as the API returns it — a rerun on another
-day can move these numbers with provider pricing, so re-measure rather than
-quoting this table as a constant.
+Gold misses (all of them):
 
-Run total: **$0.0329** for 600 decisions, i.e. 3.5 % of the $0.95 credit.
+| Arm   | Name                         | Expected   | Answered       | Confidence |
+| ----- | ---------------------------- | ---------- | -------------- | ---------- |
+| flash | `Kertas Hvs A4 75gr`         | `lainnya`  | `tissue-towel` | 0.83       |
+| Jev   | `Carrera Sampo Mobil 800 ml` | `otomotif` | `alat-mandi`   | 0.52       |
 
-## 4. Where the arms disagree
+## Probes: the endpoint only accepts decider models
 
-`pplx-decider-v1.2` vs Jev: **21/200 rows (10.5 %)**. The most confident
-conflicts, with both answers:
+19 probe calls (7 accepted, 12 rejected with HTTP 400 "Model … does not exist"),
+recorded with status and resolved id in `samples/version.json.probes` and
+rendered in the report. Accepted aliases: `pplx-decider-v1.2`,
+`pplx-decider-flash-v1.2`, `~typesafe/jev-latest`, their pinned dates and
+`~perplexity/pplx-decider-latest` (resolves to v1.2-20261016). The three pinned
+ids were probed but not run as extra arms: they resolve to the same models as
+the aliases above, and a duplicate arm would not add evidence. `google/gemini-3.8-flash`
+and the v1.3/v2/`-latest`/router guesses are rejected — the model namespace is
+the provider's, not a free choice.
 
-| Name                                                     | Jev                  | Perplexity decider v1.2         |
-| -------------------------------------------------------- | -------------------- | ------------------------------- |
-| BABY HAPPY Pants                                         | pakaian (0.930)      | popok-perlengkapan-bayi (0.852) |
-| Johnson's Baby Sampo Bayi Botol 200 ml                   | alat-mandi (0.870)   | popok-perlengkapan-bayi (0.730) |
-| Cussons Baby Cuddle Calm Sabun Mandi & Sampo Bayi 375 ml | alat-mandi (0.700)   | popok-perlengkapan-bayi (0.738) |
-| Cussons Baby Newborn Sabun Mandi & Sampo Bayi 200 ml     | alat-mandi (0.670)   | popok-perlengkapan-bayi (0.725) |
-| Tokai Korek Api Pemantik Gas Lighter GM9                 | lainnya (0.600)      | perlengkapan-rumah (0.596)      |
-| Loka Bottle 1050 ml                                      | minuman-lain (0.570) | alat-makan (0.778)              |
-| GATSBY Styling Pomade Supreme Grease                     | kosmetik (0.790)     | alat-mandi (0.513)              |
-| Gillette Krim Cukur Foam Lemon Lime 175 g                | kosmetik (0.510)     | alat-mandi (0.636)              |
-| ZWITSAL Hair Lotion Aloevera                             | alat-mandi (0.500)   | popok-perlengkapan-bayi (0.881) |
-| Ayam Negeri Organik Probiotik+Jamu Baby Hona Farm        | ayam-unggas (0.770)  | suplemen-herbal-obat (0.396)    |
+## Reproduce
 
-_First 10 of 21; the full list is in `report.json`._
-
-**What the disagreements actually are:**
-
-- **Four are the baby-care boundary.** The sealed criteria put `sampo` in
-  `alat-mandi` but `baby bath (ZWITSAL)` in `popok-perlengkapan-bayi`; a baby
-  shampoo or baby hair lotion satisfies both readings (Johnson's Baby Sampo,
-  both Cussons Baby rows, ZWITSAL Hair Lotion). Neither answer is "wrong"
-  without a ruling.
-- **Three are the kosmetik/alat-mandi boundary** (GATSBY pomade, Gillette
-  shaving foam, Hair Lotion Candlenut): skincare vs body care is not defined
-  sharply enough.
-- **Two are low-confidence pplx slips that Jev gets right** — `Ayam Negeri
-  Organik … Jamu` is a chicken (0.396 → `suplemen-herbal-obat`) and `DELIMAX`
-  chicken wings are frozen food (0.348 → `snack`); **two are Jev slips pplx gets
-  right** — `SOZZIS Sapi` is a sausage (Jev 0.140 → `susu-formula`) and
-  `BABY HAPPY Pants` is a diaper (Jev 0.930 → `pakaian`).
-- **The rest are ambiguous names or taxonomy gaps** (a gas lighter, a bottle,
-  camphor balls, a kids' UHT milk) or banner fragments (`All Variant 380g`,
-  `Kids 3+, 1+ vanilla, madu`).
-- **The car-perfume duplication is not in this pair**: the Airpro rows split
-  Jev vs flash and pplx vs flash instead, where `pewangi-ruangan`
-  ("pengharum ruangan & mobil … pewangi mobil") and `otomotif` ("… pengharum
-  mobil") claim the same products.
-
-Flash's disagreements are a different kind — obvious criteria violations, often
-confident: `Kertas Hvs F4 75gr` → `tissue-towel` (0.883; HVS paper is not
-tissue), `Soklin det powder 650gr` → `popok-perlengkapan-bayi` (0.790;
-detergent), `belfoods Naget Ayam` → `snack` (0.804; the criteria say nugget →
-`makanan-beku`), `BAWANG BOMBAY` (onion) → `snack` (0.206), `ROYCO Saus Tiram` →
-`minuman-lain` (0.329), `Gillette Krim Cukur` → `perawatan-mulut` (0.923;
-shaving foam is not toothpaste). Those are the rows that disqualify flash as the
-default despite its 5.8× lower cost.
-
-## 5. Recommendation
-
-1. **Switch the pipeline default to `perplexity/pplx-decider-v1.2`.** Quality is
-   statistically indistinguishable on this sample (97.5 % confident agreement),
-   cost is 2.9× lower measured, coverage is 100 %, and p95 latency (1.3 s) is
-   irrelevant to a nightly categorization pass. On criteria-reading alone, pplx
-   produced no high-confidence violation of the flash kind, while Jev produced
-   two misses — the high-confidence `BABY HAPPY Pants` → `pakaian` and the
-   low-confidence `SOZZIS Sapi` → `susu-formula` (both in §4).
-2. **Keep `~typesafe/jev-latest` as the documented alternative.** It is 44 %
-   faster at p95 (0.73 s vs 1.31 s) and its confidence is more decisive
-   (103/200 at ≥ 0.99), which may matter if the confidence threshold becomes a
-   review-queue lever.
-3. **Do not adopt `pplx-decider-flash-v1.2`.** The extra 2× saving over pplx buys
-   confidently wrong buckets on names the criteria resolve unambiguously.
-4. **Do not flip production on this PR.** This bench is evidence, not a
-   migration: the model default lives in the OpenRouter migration change, and
-   the switch belongs there (or in its own PR) with the owner's sign-off.
-5. **Follow-up (taxonomy, not this PR):** resolve the `pengharum mobil`
-   duplication, split baby-care explicitly (`popok` vs `alat-mandi`), and add
-   missing buckets the sample exposed (jam/spread, hair accessories).
-
-## 6. Reproduce
-
-```bash
-# from the repo root, on a machine with the owner env file
-set -a; . /home/ahaqqu/Projects/RumaQ/.env; set +a   # provides OPEN_ROUTER_KEY
-./scripts/decision-bench.sh run --names /tmp/catalog-names.txt
+```sh
+set -a; . ../RumaQ/.env; set +a          # OPEN_ROUTER_KEY, never printed
+./scripts/bench.sh status                # verifies both sample sets offline
+./scripts/bench.sh run --task decision --model perplexity/pplx-decider-v1.2
+./scripts/bench.sh report --task decision
 ```
 
-The `/tmp` sample is ephemeral. To rerun later, pass the `names.txt` that `run`
-copies into a run dir, or rebuild a one-name-per-line file from `calls.jsonl`
-(this historical run predates the copy).
+`run` refuses an existing arm without `--force`; `--force` prints a warning and
+is for a deliberate redo of the same model at the same samples version.
+`--dry-run` prints the plan (calls, budget, no key read) and spends nothing.
+`report` reads only committed files and is byte-stable: running it twice
+produces the same bytes. `status` makes no request.
 
-`run` prints the Markdown report and writes `calls.jsonl`, `meta.json`,
-`report.json`, `summary.md` and a `names.txt` copy of the input sample under
-`.decision-bench/run-<ts>/` (gitignored). It refuses to reuse a run dir that
-already holds a non-empty `calls.jsonl`, so evidence is never overwritten.
-`./scripts/decision-bench.sh report --run <dir>` re-renders from the JSONL with
-**0 calls**. The harness reads `OPEN_ROUTER_KEY` only when a call is made, never
-reads an env file itself and never prints the key. Offline tests:
-`./scripts/test.sh decision-bench` (47 tests, fake fetch, no key).
+## Adding a future model
 
-## 7. Caveats
+Exactly one run plus one re-report:
 
-- **No human labels.** Agreement is consistency, not accuracy — two models can
-  agree and both be wrong. The criteria-reading comments above are judgement
-  calls on a handful of rows, not ground truth.
-- **Small sample, one run per cell.** 200 names, each called once per arm. No
-  repeat variance is measured; a rerun can move an individual row. Treat ±a few
-  points on agreement as noise, and re-measure before quoting cost as a constant.
-- **The sample is not the catalog.** It is 200 names sampled from production.
-  Four buckets were never chosen by any arm (`alas-kaki`, `cocok-tanam`,
-  `pakaian-dalam`, `pembalut`), and `makanan-siap-saji` / `pakaian` were chosen
-  once each, so treat those six as effectively untested here.
-- **Wire-form adaptation.** OpenRouter's endpoint needs `criteria` as a record
-  and `state` as an array; the pipeline's `kategoriQuestion()` still emits the
-  string form on main. The harness converts without touching wording, and a test
-  pins the round-trip — but the benchmark is measuring the endpoint's wire form,
-  not the literal bytes of today's typesafe call.
-- **Latency is comparable, not controlled.** All three arms shared the same
-  concurrency-4 pool; p95 differences reflect provider behaviour under that
-  pool, not a latency benchmark.
-- **Cost moves with provider pricing.** Every figure comes from `usage.cost` at
-  run time; list prices and token accounting can change between runs.
+```sh
+./scripts/bench.sh run --task decision --model <provider/model>   # 544 calls
+./scripts/bench.sh report --task decision                          # offline
+```
+
+The run file lands at `benchmarks/decisions/runs/<model-slug>.json`; old arms
+are never rewritten. A new arm must use the committed samples v1 (the store
+refuses a different version) and is compared on the same gold set and draw. If
+the model id resolves to an id another committed arm already ran, the report
+will show a duplicate and the store's slug rule refuses a file collision. If
+the provider renames or drops an id, the run records the failure rather than
+silently substituting a different model.
+
+## Files and tests
+
+- `groceries/scraper/scripts/bench/decision.ts` — payload builder, one-call
+  client, response parser, run planner/executor. The payload is tested
+  byte-identical to the production client.
+- `decision-samples.ts` — draw, gold validation, manifest sealing/loading,
+  probes; refuses edits that do not match the committed hashes.
+- `decision-store.ts` — run schema, totals reconciliation, append-only guard,
+  samples-version guard, slug collision.
+- `decision-report.ts` — gold accuracy + Wilson CI, cost/1,000, p50/p95,
+  agreement matrices, calibration buckets/ECE, gold-miss list, selection rule.
+- Offline tests: `decision*.test.ts` under the `bench` project
+  (`./scripts/test.sh bench`); fake fetch only, no key, no network.

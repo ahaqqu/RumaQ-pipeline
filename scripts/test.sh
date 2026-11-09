@@ -13,16 +13,11 @@ case "$SUITE" in
     fi
     cd "$ROOT_DIR" && exec bunx vp test --project groceries-scraper "$@"
     ;;
-  decision-bench)
-    # Offline unit tests for scripts/decision-bench/: the payload builder, the
-    # report math and the retry/call-cap runner. Fake fetch only — no live
-    # calls, no key required.
-    cd "$ROOT_DIR" && exec bunx vp test --project decision-bench "$@"
-    ;;
   bench)
     # Offline unit tests for groceries/scraper/scripts/bench/: the append-only store guards, CLI
-    # parsing, vision request shape/parser reuse, embedding math and the report
-    # math. Fake clients only — no live calls, no key required.
+    # parsing, vision request shape/parser reuse, embedding math, decision
+    # payload/report/gold maths and the report math. Fake clients only — no live
+    # calls, no key required.
     cd "$ROOT_DIR" && exec bunx vp test --project bench "$@"
     ;;
   deploy-artifact)
@@ -39,7 +34,7 @@ case "$SUITE" in
     exec bash "$ROOT_DIR/scripts/test/contract-sync.sh" "$@"
     ;;
   *)
-    echo "Usage: $0 [unit [groceries-scraper]|decision-bench|bench|deploy-artifact|contract-sync]"
+    echo "Usage: $0 [unit [groceries-scraper]|bench|deploy-artifact|contract-sync]"
     exit 1
     ;;
 esac

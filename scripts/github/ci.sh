@@ -9,14 +9,10 @@ bash "$ROOT_DIR/scripts/style.sh" --check
 echo "=== CI: groceries-scraper tests ==="
 "$ROOT_DIR/scripts/test.sh" unit groceries-scraper
 
-echo "=== CI: decision bench tests ==="
-# Offline: payload builder, report math and the retry/call-cap runner against a
-# fake fetch. The bench itself is a manual live run (docs/DECISION-BENCH.md).
-"$ROOT_DIR/scripts/test.sh" decision-bench
-
 echo "=== CI: bench tests ==="
 # Offline: append-only store guards, CLI parsing, vision request shape/parser
-# reuse, embedding batching/top-1 math and report math. Fake clients only.
+# reuse, embedding batching/top-1 math, decision payload/gold/report maths and
+# report math. Fake clients only.
 "$ROOT_DIR/scripts/test.sh" bench
 
 echo "=== CI: bench sample integrity ==="
@@ -33,6 +29,8 @@ trap 'rm -rf "$BENCH_FRESH_TMP"' EXIT
 env -u OPEN_ROUTER_KEY TMPDIR="$BENCH_FRESH_TMP" bash "$ROOT_DIR/scripts/bench.sh" status
 env -u OPEN_ROUTER_KEY TMPDIR="$BENCH_FRESH_TMP" \
   bash "$ROOT_DIR/scripts/bench.sh" run --task vision --model google/gemini-3.8-flash --dry-run
+env -u OPEN_ROUTER_KEY TMPDIR="$BENCH_FRESH_TMP" \
+  bash "$ROOT_DIR/scripts/bench.sh" run --task decision --model perplexity/pplx-decider-v1.2 --dry-run
 if [ -n "$(ls -A "$BENCH_FRESH_TMP")" ]; then
   echo "bench fresh-clone proof: the dry run wrote into TMPDIR ($BENCH_FRESH_TMP)" >&2
   exit 1

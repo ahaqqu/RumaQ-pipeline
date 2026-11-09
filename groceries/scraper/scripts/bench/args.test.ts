@@ -50,7 +50,7 @@ describe('run command', () => {
 
   it('refuses an unknown task', () => {
     expect(() => parseCommand(['run', '--task', 'ocr', '--model', 'x/y'])).toThrow(
-      /--task must be "vision" or "embedding"/
+      /--task must be "vision", "embedding" or "decision"/
     )
   })
 
@@ -130,6 +130,34 @@ describe('run command', () => {
   it('refuses a missing flag value', () => {
     expect(() => parseCommand(['run', '--task'])).toThrow(/--task needs a value/)
   })
+
+  it('parses --task decision with the same shape and no reasoning', () => {
+    expect(
+      parseCommand(['run', '--task', 'decision', '--model', 'perplexity/pplx-decider-v1.2'])
+    ).toEqual({
+      kind: 'run',
+      task: 'decision',
+      model: 'perplexity/pplx-decider-v1.2',
+      force: false,
+      dryRun: false,
+      pagesDir: null,
+      reasoning: null,
+    })
+  })
+
+  it('refuses --reasoning for a decision run (the endpoint has no such field)', () => {
+    expect(() =>
+      parseCommand([
+        'run',
+        '--task',
+        'decision',
+        '--model',
+        'perplexity/pplx-decider-v1.2',
+        '--reasoning',
+        'low',
+      ])
+    ).toThrow(/--reasoning applies only to --task vision/)
+  })
 })
 
 describe('report command', () => {
@@ -155,6 +183,30 @@ describe('report command', () => {
 
   it('refuses an empty baseline item', () => {
     expect(() => parseCommand(['report', '--baseline', 'a,'])).toThrow(/no empty item/)
+  })
+
+  it('parses --task decision as the decision report', () => {
+    expect(parseCommand(['report', '--task', 'decision'])).toEqual({
+      kind: 'report-decision',
+      baseline: [],
+      out: null,
+    })
+    expect(parseCommand(['report', '--task=decision', '--out', '-'])).toEqual({
+      kind: 'report-decision',
+      baseline: [],
+      out: '-',
+    })
+  })
+
+  it('keeps the vision/embedding report for --task vision|embedding and refuses others', () => {
+    expect(parseCommand(['report', '--task', 'vision'])).toEqual({
+      kind: 'report',
+      baseline: [],
+      out: null,
+    })
+    expect(() => parseCommand(['report', '--task', 'ocr'])).toThrow(
+      /--task for report must be "vision", "embedding" or "decision"/
+    )
   })
 })
 
@@ -204,6 +256,44 @@ describe('samples command', () => {
     expect(() => parseCommand([...base, '0'])).toThrow(/positive integer/)
     expect(() => parseCommand([...base, '1.5'])).toThrow(/positive integer/)
     expect(() => parseCommand([...base, 'abc'])).toThrow(/positive integer/)
+  })
+
+  it('parses the decision samples command with its own defaults', () => {
+    expect(parseCommand(['samples', '--task', 'decision', '--version', '1'])).toEqual({
+      kind: 'samples-decision',
+      version: 1,
+      seed: 'rumaq-decision-v1-20261109',
+      source: 'benchmarks/samples/embedding-entries.json',
+      probes: null,
+      out: 'benchmarks/decisions/samples',
+      force: false,
+    })
+    expect(
+      parseCommand([
+        'samples',
+        '--task=decision',
+        '--version=1',
+        '--seed=seed',
+        '--source=entries.json',
+        '--probes=probes.json',
+        '--out=/tmp/s',
+        '--force',
+      ])
+    ).toEqual({
+      kind: 'samples-decision',
+      version: 1,
+      seed: 'seed',
+      source: 'entries.json',
+      probes: 'probes.json',
+      out: '/tmp/s',
+      force: true,
+    })
+  })
+
+  it('refuses the catalog flags for the decision samples path', () => {
+    expect(() =>
+      parseCommand(['samples', '--task', 'decision', '--version', '1', '--catalog', 'c.json'])
+    ).toThrow(/--catalog does not apply to --task decision/)
   })
 })
 
