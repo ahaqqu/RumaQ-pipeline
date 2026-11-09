@@ -25,7 +25,6 @@ import {
   type MatchInputItem,
 } from '../../src/match/matcher.js'
 import type { ValidatedProduct } from '../../src/ocr/parse.js'
-import { createModelChain } from '../../src/util/model-chain.js'
 import { fakeEmbeddingClient } from '../helpers.js'
 
 const FIXTURES = new URL('../../../../contract/fixtures/', import.meta.url)
@@ -297,7 +296,7 @@ function deps(indexLookup?: MatchDeps['indexLookup']): MatchDeps {
   return {
     cfg: CFG,
     embeddingModel: 'test-embedding',
-    verifierChain: createModelChain(['test-verifier']),
+    verifierModel: 'test-verifier',
     verifierRetries: 1,
     storeNames: { superindo: 'Superindo' },
     // Matching requires embeddings for any item the index does not resolve

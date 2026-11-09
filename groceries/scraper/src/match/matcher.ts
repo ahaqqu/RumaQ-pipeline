@@ -24,7 +24,6 @@ import { Effect } from 'effect'
 
 import { makeProductKey } from '../publish/payload.js'
 import type { ValidatedProduct } from '../ocr/parse.js'
-import type { ModelChainState } from '../util/model-chain.js'
 import { type ChatClient, type OpenRouterUsage } from '../util/openrouter.js'
 import type { QuotaExhausted } from '../util/retry.js'
 import {
@@ -245,8 +244,8 @@ function reviewRecord(
 export interface MatchDeps {
   cfg: MatchGateConfig
   embeddingModel: string
-  /** The verifier's own per-run model chain (issue #347). */
-  verifierChain: ModelChainState
+  /** The single verifier model id (no fallback chain — fail closed). */
+  verifierModel: string
   verifierRetries: number
   /** Issue #418: per-run verifier budget — max calls / max wall-clock ms. */
   verifierMaxCalls?: number
@@ -623,7 +622,7 @@ export function runMatch(
       }))
       const verdict = yield* verifyPairs(pairs, {
         apiKey: deps.apiKey,
-        model: deps.verifierChain,
+        model: deps.verifierModel,
         retries: deps.verifierRetries,
         maxCalls: deps.verifierMaxCalls,
         maxMs: deps.verifierMaxMs,

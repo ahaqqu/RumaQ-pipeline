@@ -583,6 +583,10 @@ describe('report classification', () => {
     ['BrowserTierRequired: Incapsula challenge', 'browser_tier'],
     ['Daily quota exhausted for gemini-3.8-flash', 'ocr_quota'],
     ['ChainExhausted: all 5 chain rungs exhausted', 'ocr_chain_exhausted'],
+    [
+      'VisionModelError: vision model google/gemini-3.8-flash failed (no fallback, fail closed): HTTP 503',
+      'ocr_chain_exhausted',
+    ],
     ['OcrError: Gemini OCR timed out after 120000ms', 'ocr_timeout'],
     ['PublishRejected: payload schema invalid', 'publish_rejected'],
     ['something unknown', 'store_failure'],

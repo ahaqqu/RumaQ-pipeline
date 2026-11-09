@@ -17,15 +17,16 @@ it.
 ```mermaid
 flowchart LR
     A[Find current brochures] --> B[Download pages<br/>and skip unchanged ones]
-    B --> C[OpenRouter vision<br/>extracts product rows]
-    C --> D[Validate and match products;<br/>verify uncertain pairs]
-    D --> E[Publish one snapshot<br/>to RumaQ]
+    B --> C["Page OCR<br/>google/gemini-3.8-flash"]
+    C --> D["Validate and match<br/>similarity: qwen/qwen3-embedding-8b<br/>verifier: google/gemini-3.8-flash"]
+    D --> E["Categorize<br/>perplexity/pplx-decider-v1.2<br/>(sealed rules fallback)"]
+    E --> F[Publish one snapshot<br/>to RumaQ]
 ```
 
 Unchanged pages are skipped by content fingerprint. Fresh pages are read by
-vision through OpenRouter, which returns structured product rows. The rows are validated,
-matched against a persistent catalogue of products so the same item links
-across stores, and published.
+`google/gemini-3.8-flash` through OpenRouter, which returns structured product
+rows. The rows are validated, matched against a persistent catalogue of
+products so the same item links across stores, and published.
 Catalogue stores skip the brochure download and OCR steps — their prices
 arrive as structured product data — but validation, matching and publishing
 are shared. A catalogue store that renders product cards in a browser page
@@ -54,30 +55,46 @@ credential (`OPEN_ROUTER_KEY`) and one usage/credit pool cover every AI call
 the run makes.
 
 - **google/gemini-3.8-flash (vision)** extracts product rows from brochure
-  pages. It is the primary model in a fallback chain (3.8 → 3.7 → 3.6 → 3.5
-  Flash → 3.5 Flash-Lite, all as OpenRouter ids), so a quota, capacity or
-  model-retirement problem moves to the next model instead of losing the
-  night's run.
+  pages. It is the only vision model. A retryable failure (429, 5xx, timeout)
+  is retried on the same id with backoff; when the retry ladder is spent the
+  page, the store and the run fail visibly, and the next nightly re-ingests.
+  That is deliberate: every call is paid now, and the owner's rule is to fail
+  closed rather than produce less accurate data ("wrong data is hard to fix,
+  reingest is easier"). The old 3.8 → 3.7 → 3.6 → 3.5 → 3.5-lite chain was
+  written for OpenRouter's free tier, where a 429 meant "try another model or
+  lose the night"; on the committed sample its lite rung covered 76.4%
+  (107/140) of the 3.8-flash baseline's rows against 98.6% (138/140) even for
+  the 3.6 rung ([benchmarks/report.md](benchmarks/report.md) §Agreement), so a
+  silent degrade is exactly the failure mode to avoid. Changing the model is a
+  deliberate act: `OCR_MODEL` pins one OpenRouter id, and the post-deploy
+  self-check fails the deploy when the chat catalogue does not carry it.
 - **qwen/qwen3-embedding-8b (embeddings)** compares product names by meaning,
   so the same item is recognised across stores even when the wording differs.
-  It was chosen by the committed benchmark (`benchmarks/report.md`): 98.8%
-  recall@1 (26/26 hard) against gemini-embedding-001's 76.8% (21/26 hard) at
-  ~11× lower cost per scored item. The on-disk cache is keyed by the model
-  id, so the switch re-embeds the catalog once; the match cutoff was re-derived
-  for the new model's similarity scale (see `benchmarks/README.md`
-  §calibration).
+  It was chosen by the committed benchmark
+  ([benchmarks/report.md](benchmarks/report.md)): 98.8% recall@1 (81/82; 26/26
+  hard) against `google/gemini-embedding-001`'s 76.8% (63/82; 21/26 hard) at
+  ~11× lower cost per scored item. The on-disk cache is keyed by the model id,
+  so the switch re-embeds the catalog once; the match cutoff was re-derived for
+  the new model's similarity scale (see
+  [benchmarks/report.md](benchmarks/report.md) §Cosine-cutoff calibration).
 - **google/gemini-3.8-flash (verifier)** answers YES/NO on pairs that are too
   close to match automatically but not confident enough to accept, preventing a
-  wrong cross-store link. If the verifier is unavailable, the pair goes to
-  review instead of being guessed.
+  wrong cross-store link. It is one model id (retried on the same id, no
+  fallback — `OCR_VERIFIER_MODEL` overrides it), and if it is unavailable the
+  pair goes to review instead of being guessed.
 - **OpenRouter decisions** (`perplexity/pplx-decider-v1.2` by default) assigns a
-  product category to every run's items. The #48 benchmark over 200 real
-  catalogue names picked this arm on the owner's "similar quality → cheaper"
-  rule: 2.9x cheaper than `~typesafe/jev-latest` (the documented alternative,
-  selectable with `DECISION_MODEL`) at 97.5% agreement when both models are
-  confident. If the provider is unavailable, the pipeline falls back to fixed
-  rules; low-confidence answers and disagreements are flagged for review.
-  Category labelling never blocks publishing.
+  product category to every run's items. The committed decision benchmark
+  ([benchmarks/decisions/report.md](benchmarks/decisions/report.md)) draws 500
+  real catalogue names plus a 60-item hand-labelled gold set: v1.2 answered
+  60/60, the cheaper `perplexity/pplx-decider-flash-v1.2` 59/60 (its one miss is
+  the "Kertas Hvs A4 75gr" paper → tissue-towel case) and `~typesafe/jev-latest`
+  59/60 at $0.1085 per 1,000 decisions — 5.8× the flash arm's $0.0187 — so the
+  default stays v1.2 on the owner's "similar quality → cheaper" rule.
+  `DECISION_MODEL` selects another arm. If the provider is unavailable, the
+  pipeline falls back to sealed rules; rules-sourced labels are cached as
+  upgrade candidates and re-asked on a later run, while low-confidence answers
+  and rules disagreements are flagged for review. Category labelling never
+  blocks publishing.
 
 ### How accuracy is protected
 
@@ -95,8 +112,9 @@ the run makes.
   starts a new product entry instead of being forced onto an existing one.
 - The final snapshot is validated before sending, and a retried publish cannot
   create a duplicate observation.
-- An optional audit re-reads a sample of fresh pages with a second model and
-  reports how often the two extractions agree.
+- An optional audit re-reads a sample of fresh pages with a shadow model (the
+  same id by default; `RUMAQ_OCR_AUDIT_MODEL` names a different one for a
+  cross-model diff) and reports how often the two extractions agree.
 
 ### Supermarkets scraped
 

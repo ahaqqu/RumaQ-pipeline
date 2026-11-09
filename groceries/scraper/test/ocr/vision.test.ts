@@ -8,10 +8,15 @@ import { fileURLToPath } from 'node:url'
 import { describe, expect, it, vi } from 'vite-plus/test'
 import { Effect } from 'effect'
 
-import { createOcr, getPrompt, OCR_PROMPT_HASH, OCR_PROMPT_ID } from '../../src/ocr/vision.js'
+import {
+  createOcr,
+  getPrompt,
+  OCR_PROMPT_HASH,
+  OCR_PROMPT_ID,
+  VisionModelError,
+} from '../../src/ocr/vision.js'
 import type { RawOcrItem } from '../../src/ocr/parse.js'
 import { OpenRouterError } from '../../src/util/openrouter.js'
-import { createModelChain } from '../../src/util/model-chain.js'
 import { fakeChatClient } from '../helpers.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
@@ -236,126 +241,121 @@ describe('createOcr', () => {
   })
 })
 
-// Model-chain consumption (issue #347) — the OCR boundary advances the
-// per-run chain state on a ladder-escaped trigger error and isolates a
-// whole-dead chain as ChainExhaustedError. Fixture bodies verbatim from
-// retry.test.ts.
+// One vision model, fail closed — the retired chain's replacement (issue
+// #347's chain is gone; every call is paid and a lite rung measured 76.4%
+// name coverage against 98.6% for the 3.6 rung on the committed sample).
+// A retryable provider error is retried ON THE SAME ID with backoff; a spent
+// ladder is the typed `VisionModelError` that rides per-store isolation.
 
-describe('createOcr — model chain', () => {
+describe('createOcr — one model, no fallback', () => {
   const DAILY_429 = () =>
     new Error(
       '429 You have exhausted your daily quota. QuotaID: GenerateRequestsPerDayPerProjectPerModel-FreeTier'
     )
 
   function recordingClient(
-    respond: (call: { model: string }) => { text: string } | Error | OpenRouterError
+    respond: (
+      request: { model: string },
+      call: number
+    ) => { text: string } | Error | OpenRouterError
   ): {
     client: ReturnType<typeof fakeChatClient>
     calls: { model: string }[]
   } {
-    const fake = fakeChatClient((request) => {
-      const result = respond({ model: request.model })
+    const fake = fakeChatClient((request, call) => {
+      const result = respond({ model: request.model }, call)
       if (result instanceof Error) throw result
       return result.text
     })
     return { client: fake, calls: fake.calls }
   }
 
-  it('advances the chain on a daily-quota 429 and retries the page on the next rung', async () => {
-    const { client, calls } = recordingClient(({ model }) =>
-      model === 'gemini-a' ? DAILY_429() : { text: JSON.stringify(sampleItems) }
-    )
-    const ocr = createOcr({
-      model: createModelChain(['gemini-a', 'gemini-b']),
-      storeSlug: 'superindo',
-      client,
-      sleep: async () => {},
-    })
-    const items = await Effect.runPromise(ocr.ocrImage(new Uint8Array(4)))
-    expect(items).toEqual(sampleItems)
-    expect(calls.map((call) => call.model)).toEqual(['gemini-a', 'gemini-b'])
-  })
-
-  it('skips a model-fatal 404 rung at the cost of one call', async () => {
-    const MODEL_GONE_404 =
-      '{"error":{"code":404,"message":"This model models/gemini-2.5-flash is no longer available to new users. Please update your code to use models/gemini-3.8-flash …","status":"NOT_FOUND"}}'
-    const { client, calls } = recordingClient(({ model }) =>
-      model === 'gemini-a' ? new Error(MODEL_GONE_404) : { text: JSON.stringify(sampleItems) }
-    )
-    const ocr = createOcr({
-      model: createModelChain(['gemini-a', 'gemini-b']),
-      storeSlug: 'superindo',
-      client,
-      sleep: async () => {},
-    })
-    const items = await Effect.runPromise(ocr.ocrImage(new Uint8Array(4)))
-    expect(items).toEqual(sampleItems)
-    expect(calls.map((call) => call.model)).toEqual(['gemini-a', 'gemini-b'])
-  })
-
-  it('advances the chain on a bare status-404 without the provider phrase', async () => {
-    // OpenRouter answers an unroutable id with `404 No endpoints found for …`,
-    // but the classifier must not depend on that wording: a provider that
-    // relays a plain 404 body must still skip the dead rung instead of
-    // retrying it for every page of the night.
-    const { client, calls } = recordingClient(({ model }) =>
-      model === 'google/gemini-a'
-        ? new OpenRouterError({
-            message: 'OpenRouter chat failed (HTTP 404: )',
-            status: 404,
-            retryable: false,
-          })
+  it('retries a transient 429 on the SAME id and succeeds — one page, no fallback', async () => {
+    const { client, calls } = recordingClient((_request, call) =>
+      call <= 2
+        ? new Error('429 RESOURCE_EXHAUSTED: retry in 30s')
         : { text: JSON.stringify(sampleItems) }
     )
     const ocr = createOcr({
-      model: createModelChain(['google/gemini-a', 'google/gemini-b']),
-      storeSlug: 'superindo',
-      client,
-      sleep: async () => {},
-    })
-    const items = await Effect.runPromise(ocr.ocrImage(new Uint8Array(4)))
-    expect(items).toEqual(sampleItems)
-    // One call on the dead rung (the ladder fails fast), then the next rung.
-    expect(calls.map((call) => call.model)).toEqual(['google/gemini-a', 'google/gemini-b'])
-  })
-
-  it('never advances on a per-minute 429 — the error propagates, the next rung is untouched', async () => {
-    const { client, calls } = recordingClient(
-      () => new Error('429 RESOURCE_EXHAUSTED: retry in 30s')
-    )
-    const ocr = createOcr({
-      model: createModelChain(['gemini-a', 'gemini-b']),
+      model: 'google/gemini-3.8-flash',
       storeSlug: 'superindo',
       client,
       retries: 2,
       sleep: async () => {},
     })
-    await expect(Effect.runPromise(ocr.ocrImage(new Uint8Array(4)))).rejects.toThrow(/retry in 30s/)
-    // 1 initial + 2 ladder retries, all on rung 0 — rung 1 never called.
-    expect(calls.map((call) => call.model)).toEqual(['gemini-a', 'gemini-a', 'gemini-a'])
+    const items = await Effect.runPromise(ocr.ocrImage(new Uint8Array(4)))
+    expect(items).toEqual(sampleItems)
+    // Three attempts, all on the one configured id: the ladder retries the
+    // same model, it never reaches for another.
+    expect(calls.map((call) => call.model)).toEqual([
+      'google/gemini-3.8-flash',
+      'google/gemini-3.8-flash',
+      'google/gemini-3.8-flash',
+    ])
   })
 
-  it('maps a whole-dead chain to ChainExhaustedError and short-circuits later calls with zero network', async () => {
+  it('a spent ladder surfaces as the typed VisionModelError naming the id — no other model is tried', async () => {
     const { client, calls } = recordingClient(() => DAILY_429())
-    const chain = createModelChain(['gemini-a', 'gemini-b'], 'ocr')
     const ocr = createOcr({
-      model: chain,
+      model: 'google/gemini-3.8-flash',
       storeSlug: 'superindo',
       client,
+      retries: 2,
       sleep: async () => {},
     })
-    // One call per rung (quota errors never retry), then the typed
-    // all-dead error — not QuotaExhausted, so it rides per-store isolation.
-    await expect(Effect.runPromise(ocr.ocrImage(new Uint8Array(4)))).rejects.toThrow(
-      /all 2 chain rungs exhausted — gemini-a \(daily-quota 429\); gemini-b \(daily-quota 429\)/
-    )
-    expect(calls.map((call) => call.model)).toEqual(['gemini-a', 'gemini-b'])
+    const error = await Effect.runPromise(ocr.ocrImage(new Uint8Array(4)).pipe(Effect.flip))
+    expect(error).toBeInstanceOf(VisionModelError)
+    expect(error._tag).toBe('VisionModelError')
+    expect((error as VisionModelError).model).toBe('google/gemini-3.8-flash')
+    expect(error.message).toContain('no fallback, fail closed')
+    expect(error.message).toContain('google/gemini-3.8-flash')
+    // Daily quota never retries (a spent cap cannot heal in a backoff), and
+    // there is no second rung to try: exactly one call, on the one id.
+    expect(calls.map((call) => call.model)).toEqual(['google/gemini-3.8-flash'])
+  })
 
-    // The next page (and every later store) short-circuits: zero calls.
-    await expect(Effect.runPromise(ocr.ocrImage(new Uint8Array(4)))).rejects.toThrow(
-      /all 2 chain rungs exhausted/
-    )
-    expect(calls).toHaveLength(2)
+  it('fails fast on a model-fatal 404 — a dead id never burns the ladder', async () => {
+    const MODEL_GONE_404 =
+      '{"error":{"code":404,"message":"This model models/gemini-2.5-flash is no longer available to new users. Please update your code to use models/gemini-3.8-flash …","status":"NOT_FOUND"}}'
+    const { client, calls } = recordingClient(() => new Error(MODEL_GONE_404))
+    const ocr = createOcr({
+      model: 'google/gemini-3.8-flash',
+      storeSlug: 'superindo',
+      client,
+      retries: 2,
+      sleep: async () => {},
+    })
+    const error = await Effect.runPromise(ocr.ocrImage(new Uint8Array(4)).pipe(Effect.flip))
+    expect(error).toBeInstanceOf(VisionModelError)
+    // Fatal means ONE call: a dead id never burns the ladder.
+    expect(calls).toHaveLength(1)
+  })
+
+  it('retries a per-attempt timeout on the SAME id — a transport failure is transient', async () => {
+    // The shape the OpenRouter client produces for an exhausted attempt
+    // (`failure()`: retryable, no status). A timeout must not be classified
+    // fatal: one attempt would silently drop a paid page from the night.
+    const TIMEOUT = () =>
+      new OpenRouterError({
+        message: 'OpenRouter chat timed out after 120000ms',
+        retryable: true,
+      })
+    const { client, calls } = recordingClient(() => TIMEOUT())
+    const ocr = createOcr({
+      model: 'google/gemini-3.8-flash',
+      storeSlug: 'superindo',
+      client,
+      retries: 2,
+      sleep: async () => {},
+    })
+    const error = await Effect.runPromise(ocr.ocrImage(new Uint8Array(4)).pipe(Effect.flip))
+    expect(error).toBeInstanceOf(VisionModelError)
+    expect(error.message).toContain('timed out')
+    expect(calls.map((call) => call.model)).toEqual([
+      'google/gemini-3.8-flash',
+      'google/gemini-3.8-flash',
+      'google/gemini-3.8-flash',
+    ])
   })
 })
 
@@ -376,13 +376,13 @@ describe('createOcr — deterministic generation config (issue #373 review item 
     ])
   })
 
-  it('sends the config on every retry and every rung, not just the first call', async () => {
+  it('sends the config on every retry, not just the first call', async () => {
     const fake = fakeChatClient((_request, call) => {
       if (call === 1) throw new Error('500 backend error')
       return '[]'
     })
     const ocr = createOcr({
-      model: createModelChain(['google/gemini-a', 'google/gemini-b']),
+      model: 'google/gemini-3.8-flash',
       storeSlug: 'superindo',
       client: fake,
       sleep: async () => {},
@@ -392,6 +392,11 @@ describe('createOcr — deterministic generation config (issue #373 review item 
     expect(fake.calls.map(({ temperature, seed }) => ({ temperature, seed }))).toEqual([
       { temperature: 0, seed: 42 },
       { temperature: 0, seed: 42 },
+    ])
+    // One id on every attempt: a retry is the same model, never a rung change.
+    expect(fake.calls.map(({ model }) => model)).toEqual([
+      'google/gemini-3.8-flash',
+      'google/gemini-3.8-flash',
     ])
   })
 

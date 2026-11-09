@@ -2,11 +2,23 @@
 // OpenRouter's chat-completions wire (one AI access point, owner decision
 // 2026-11-08). The prompt text, the parse path, the banner guard and the
 // rejection rules are unchanged; only the transport moved.
-// The client is injected so tests never touch the network. Failures are typed:
-// a rung's failure is an `OpenRouterError` (or `QuotaExhausted`) retried by the
-// quota-aware policy, then classified by the model-fallback chain (issue
-// #347); only a whole-dead chain surfaces, as `ChainExhaustedError` riding
-// per-store isolation.
+//
+// ONE model id, no fallback chain (the owner's fail-closed rule: a failed
+// night is retried, wrong rows are harder to repair than a re-ingest). A
+// retryable provider error (429/5xx/timeout) is retried ON THE SAME ID with
+// backoff by the quota-aware ladder; when the ladder is spent the page fails
+// and isolates the store, the run records exitCode 1 with a failed report,
+// and the next nightly re-ingests. (The nightly TIMER still exits 0 by design
+// — main.ts logs the failure and lets tomorrow's run retry; a scoped run is
+// the one whose process exits 1.) A permanent 4xx fails fast (retrying cannot
+// change it). The client is injected so tests never touch the network.
+//
+// Failures stay typed: `VisionModelError` is the per-store code for a vision
+// call that spent its ladder (it rides per-store isolation exactly as the
+// retired chain-exhausted error did), `QuotaExhausted` is the hard-quota/
+// out-of-credit class (still mapped into the same per-store code here — with
+// one model a spent cap is this stage's failure, not another rung's), and
+// `OcrError` covers an empty/unparseable reply.
 
 import { createHash } from 'node:crypto'
 
@@ -15,13 +27,10 @@ import { Data, Effect } from 'effect'
 import { deterministicConfig } from './generation.js'
 import type { RawOcrItem } from './parse.js'
 import { parseOcrJson } from './parse.js'
-import type { ModelChainState } from '../util/model-chain.js'
-import { withModelFallback } from '../util/model-chain.js'
 import {
   createOpenRouterClient,
   isOpenRouterFatal,
   type ChatClient,
-  type OpenRouterError,
   type OpenRouterUsage,
 } from '../util/openrouter.js'
 import { classifyQuotaError, QuotaExhausted, withQuotaPolicy } from '../util/retry.js'
@@ -116,28 +125,30 @@ export class OcrError extends Data.TaggedError('OcrError')<{
 }> {}
 
 /**
- * Every rung of the store's model chain is dead (issue #347, design C1). NOT
- * a quota error: it rides per-store isolation (exit 1, run continues, monitor
- * red) instead of the run-aborting QuotaExhausted path — "run continues,
- * monitor red" is the owner's binding semantics. Later OCR calls short-circuit
- * to this with zero network calls once the chain state reports exhausted.
+ * The ONE vision model failed after its retry ladder (issue #347's chain is
+ * retired). NOT a run-aborting error: it rides per-store isolation (exit 1,
+ * run continues, monitor red) instead of the run-aborting QuotaExhausted
+ * path — "run continues, monitor red" is the owner's binding semantics, and
+ * the next nightly re-ingests. `model` names the id that failed so the status
+ * line is self-explanatory when OCR_MODEL was overridden.
  */
-export class ChainExhaustedError extends Data.TaggedError('ChainExhaustedError')<{
+export class VisionModelError extends Data.TaggedError('VisionModelError')<{
   message: string
+  model: string
 }> {}
 
-function chainExhaustedError(state: ModelChainState): ChainExhaustedError {
-  return new ChainExhaustedError({
-    message:
-      `all ${state.chain.length} chain rungs exhausted — ` +
-      state.deaths.map((death) => `${death.model} (${death.reason})`).join('; '),
+function visionModelError(model: string, error: unknown): VisionModelError {
+  const detail = error instanceof Error ? error.message : String(error)
+  return new VisionModelError({
+    model,
+    message: `vision model ${model} failed (no fallback, fail closed): ${detail}`,
   })
 }
 
 export interface OcrOptions {
   apiKey?: string
-  /** A single pinned id, or the per-run chain state (rungs read per call). */
-  model: string | ModelChainState
+  /** The single pin, an OpenRouter model id. */
+  model: string
   storeSlug: string
   /** Extra attempts after the first (quota-aware policy). */
   retries?: number
@@ -159,7 +170,7 @@ export interface Ocr {
   ocrImage(
     imageBytes: Uint8Array,
     mimeType?: string
-  ): Effect.Effect<RawOcrItem[], OcrError | ChainExhaustedError | QuotaExhausted | OpenRouterError>
+  ): Effect.Effect<RawOcrItem[], OcrError | VisionModelError | QuotaExhausted>
 }
 
 export function createOcr(options: OcrOptions): Ocr {
@@ -185,60 +196,45 @@ export function createOcr(options: OcrOptions): Ocr {
     ocrImage(
       imageBytes: Uint8Array,
       mimeType = 'image/jpeg'
-    ): Effect.Effect<
-      RawOcrItem[],
-      OcrError | ChainExhaustedError | QuotaExhausted | OpenRouterError
-    > {
-      const chainState = typeof options.model === 'string' ? undefined : options.model
+    ): Effect.Effect<RawOcrItem[], OcrError | VisionModelError | QuotaExhausted> {
       return Effect.gen(function* () {
-        // All-dead short-circuit (design C1): once the chain is exhausted,
-        // every later page and store fails here with ZERO network calls —
-        // "run continues" costs nothing.
-        if (chainState?.exhausted) return yield* chainExhaustedError(chainState)
         const activeClient = resolveClient()
         const base64 = Buffer.from(imageBytes).toString('base64')
-        const attempt = (model: string) =>
-          withQuotaPolicy(
-            activeClient
-              .chat({
-                model,
-                // The prompt text is byte-identical to the pre-migration call
-                // (test/ocr/vision.test.ts pins the hash).
-                text: prompt,
-                image: { mimeType, base64 },
-                // Issue #373 review item 1: the ONE place the generation
-                // parameters are decided. Same builder as the status.ai
-                // record, so "what was sent" and "what was reported" are
-                // the same values by construction.
-                ...deterministicConfig(),
-              })
-              .pipe(
-                // The 402/spent-cap cases become QuotaExhausted (the chain's
-                // rung-death vocabulary); everything else stays typed so the
-                // ladder and the chain can classify it by status.
-                Effect.mapError((error) => classifyQuotaError(error) ?? error)
-              ),
-            {
-              retries: options.retries ?? 2,
-              context: 'openrouter_ocr',
-              sleep: options.sleep,
-              log: options.log,
-              // 400/401/402/403 (and every other permanent 4xx) can never
-              // succeed on retry — a dead model id must reach the chain
-              // immediately instead of burning the ladder.
-              isFatal: isOpenRouterFatal,
-            }
-          )
-        const response = yield* withModelFallback(options.model, attempt, options.log).pipe(
-          // All rungs died on this call (whatever the causes): map the escaped
-          // error to the typed isolation error. Deliberately catches
-          // QuotaExhausted too — with the chain, quota death is per-rung and
-          // only surfaces once the WHOLE chain is dead, and that is a
-          // per-store failure (exit 1), not a run abort (exit 2, design C1).
-          Effect.catchIf(
-            () => chainState?.exhausted === true,
-            () => Effect.fail(chainExhaustedError(chainState!))
-          )
+        const model = options.model
+        const response = yield* withQuotaPolicy(
+          activeClient
+            .chat({
+              model,
+              // The prompt text is byte-identical to the pre-migration call
+              // (test/ocr/vision.test.ts pins the hash).
+              text: prompt,
+              image: { mimeType, base64 },
+              // Issue #373 review item 1: the ONE place the generation
+              // parameters are decided. Same builder as the status.ai
+              // record, so "what was sent" and "what was reported" are
+              // the same values by construction.
+              ...deterministicConfig(),
+            })
+            .pipe(
+              // The 402/spent-cap cases become QuotaExhausted; everything else
+              // stays typed so the ladder can classify it by status.
+              Effect.mapError((error) => classifyQuotaError(error) ?? error)
+            ),
+          {
+            retries: options.retries ?? 2,
+            context: 'openrouter_ocr',
+            sleep: options.sleep,
+            log: options.log,
+            // 400/401/402/403 (and every other permanent 4xx) can never
+            // succeed on retry — a dead model id fails immediately instead of
+            // burning the ladder.
+            isFatal: isOpenRouterFatal,
+          }
+        ).pipe(
+          // The ladder is spent: the ONE model failed. Map the escaped error
+          // (QuotaExhausted included — a spent cap is this stage's failure
+          // now that there is no second rung) to the typed per-store code.
+          Effect.mapError((error) => visionModelError(model, error))
         )
         // A billable reply: meter it BEFORE validating the content, so an
         // empty or unparseable page still counts against the night's spend

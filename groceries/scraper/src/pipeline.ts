@@ -44,7 +44,7 @@ import {
 import type { BrowserLauncher } from './fetch/browser.js'
 import { AntiBotChallenge, BrowserTierRequired, type FetchError } from './fetch/errors.js'
 import { createStoreFetcher, type FetchLike, type StoreFetcher } from './fetch/strategy.js'
-import { ChainExhaustedError, createOcr, type Ocr, type OcrError } from './ocr/vision.js'
+import { createOcr, type Ocr, type OcrError, VisionModelError } from './ocr/vision.js'
 import {
   createAuditPlan,
   createShadowOcr,
@@ -131,7 +131,6 @@ import {
 import { extendRunLockLease } from './run-lock.js'
 import { wrapIo } from './util/io.js'
 import { createLog, logRejectedItem, type LogFn } from './util/log.js'
-import { createModelChain, type ModelChainState, type RungDeath } from './util/model-chain.js'
 import { renderPdfPages } from './util/pdf.js'
 import { QuotaExhausted } from './util/retry.js'
 import {
@@ -336,7 +335,7 @@ export interface PipelineStatus {
   deadlines?: RunDeadlineStatus
   /**
    * Issue #373 review item 1: the effective generation config of every AI
-   * stage (model + chain, temperature, seed, prompt id/hash, whether a
+   * stage (model, temperature, seed, prompt id/hash, whether a
    * response schema was sent, retries). Set once from the SAME builders the
    * call sites pass to generateContent, so a run is reproducible on paper.
    * status.json only — the strict run-report schema has no block for it
@@ -413,17 +412,15 @@ export interface PipelineStatus {
        * zero-card teaser campaign, a brochure page without a usable pdfUrl.
        * Each carries the offending URL; the healthy items still publish.
        * Rides status.json AND the run report (the report schema carries it
-       * additively, unlike brochuresUploaded below); reportRun additionally
-       * appends the OCR-chain degradation summary (issue #357) to the report
-       * copy when the store rode more than one chain rung.
+       * additively, unlike brochuresUploaded below).
        */
       warnings?: string[]
       /**
-       * Ordered chain rungs this store actually OCR'd with (issue #347) —
-       * the quality-drift audit trail when the model chain advances mid-run.
-       * Absent when the store made no successful OCR call. Rides status.json
-       * AND the run report (the report schema carries it additively, like
-       * warnings).
+       * The vision model id this store actually OCR'd with (one element —
+       * the fallback chain is retired). Absent when the store made no
+       * successful OCR call. Rides status.json AND the run report (the
+       * report schema carries it additively, like warnings), so an
+       * OCR_MODEL override is visible per store.
        */
       modelsUsed?: string[]
       /**
@@ -584,7 +581,7 @@ type StoreRunError =
   | FetchError
   | StateIo
   | OcrError
-  | ChainExhaustedError
+  | VisionModelError
   | QuotaExhausted
   | OpenRouterError
   | OutboxIo
@@ -595,7 +592,6 @@ type StoreRunError =
 function processStore(
   plugin: BrochureStorePlugin,
   config: ScraperConfig,
-  ocrChain: ModelChainState,
   options: PipelineOptions,
   scrapedAt: string,
   entry: PipelineStatus['stores'][string],
@@ -636,7 +632,6 @@ function processStore(
     return yield* runBrochureFlow({
       store,
       config,
-      ocrChain,
       pages,
       options,
       scrapedAt,
@@ -659,7 +654,6 @@ function processStore(
 interface BrochureFlowInput {
   store: StoreConfig
   config: ScraperConfig
-  ocrChain: ModelChainState
   pages: BrochurePage[]
   options: PipelineOptions
   scrapedAt: string
@@ -683,8 +677,7 @@ interface BrochureFlowInput {
  * discipline, however the pages arrived.
  */
 function runBrochureFlow(input: BrochureFlowInput): Effect.Effect<ImageProducts[], StoreRunError> {
-  const { store, config, ocrChain, pages, options, scrapedAt, entry, audit, log, fetcher, clock } =
-    input
+  const { store, config, pages, options, scrapedAt, entry, audit, log, fetcher, clock } = input
   const { imagesDir, stateFile, compactDate } = input
   // Contract v2 provenance (§4.2): the page's 1-based position in the
   // store's discovered page list. Catalog sources have no page/OCR model and
@@ -694,10 +687,10 @@ function runBrochureFlow(input: BrochureFlowInput): Effect.Effect<ImageProducts[
     if (!pageByImageUrl.has(page.imageUrl)) pageByImageUrl.set(page.imageUrl, index + 1)
   })
   const ocr: Ocr = createOcr({
-    // The shared per-run chain state: rung advances made by this store are
-    // visible to the next image and the next store automatically (quota is
-    // key-scoped), while modelsUsed records what THIS store rode.
-    model: ocrChain,
+    // ONE model id (DEFAULT_VISION_MODEL, or the OCR_MODEL override): a
+    // retryable failure retries the same id with backoff, and a spent ladder
+    // fails the page/store/run visibly instead of degrading to another model.
+    model: config.ocr.model,
     storeSlug: store.slug,
     // config.ocr.maxRetries counts retries (extra attempts), matching the
     // retry engine's naming — no total-vs-extra conversion needed.
@@ -792,12 +785,12 @@ function runBrochureFlow(input: BrochureFlowInput): Effect.Effect<ImageProducts[
         )
       )
       clock.stop('ocr')
-      // Observability (issue #347): the rung that just succeeded is what this
-      // store actually OCR'd with — recorded store-scoped and de-duplicated,
-      // so the audit trail is the ordered set of rungs, not per-page noise.
-      const usedModel = ocrChain.current()
-      const used = entry.modelsUsed ?? []
-      if (used[used.length - 1] !== usedModel) entry.modelsUsed = [...used, usedModel]
+      // Observability: the id that just succeeded is what this store actually
+      // OCR'd with. There is one model per run now, so this is a one-element
+      // list (the field stays: it rides the run report and makes an
+      // OCR_MODEL override visible per store).
+      const usedModel = config.ocr.model
+      entry.modelsUsed = [usedModel]
       // Brochure object URL (issue #293): every OCR'd page gets its own
       // relative same-origin URL — the per-image grouping key for the
       // brochures view and the sweep's servable-shape predicate.
@@ -833,8 +826,7 @@ function runBrochureFlow(input: BrochureFlowInput): Effect.Effect<ImageProducts[
           sourceUrl: image.brochureUrl,
           imageFilename: image.filename,
           page: pageByImageUrl.get(image.imageUrl) ?? null,
-          // The rung that just succeeded — the model that actually read this
-          // page (issue #347), not the configured chain head.
+          // The one configured model — the id that actually read this page.
           ocrModel: usedModel,
           rawItems,
         },
@@ -1136,40 +1128,6 @@ function warningChannel(
       log(`[pipeline] ${slug}: ${message}`)
     },
   }
-}
-
-/**
- * The per-store OCR-degradation summary (issue #357): a store whose
- * modelsUsed spans more than one rung rode a chain dying under it — name
- * each dead rung with its advanceReason so the monitor explains a reject
- * count without journald (the #335 ride: 3.8-flash 503 → 3.7-flash 429,
- * items on 3.6-flash). The phrasing scopes each part honestly: the death
- * list is what the run's shared chain saw (deaths from other stores' rides
- * after this store finished still appear), while "this store ended on" is
- * this store's own final rung. Pure from (modelsUsed, deaths) — reportRun
- * recomputes it per call, so a repeated report can never double-append.
- * The contract caps one warning at 500 chars: the death list yields, the
- * oldest deaths (the quality pin's — the headline) are kept and the elided
- * tail is counted honestly.
- */
-function ocrDegradationSummary(
-  modelsUsed: readonly string[],
-  deaths: readonly RungDeath[]
-): string {
-  const finalRung = modelsUsed[modelsUsed.length - 1]!
-  const render = (kept: readonly RungDeath[], moreDeaths: number): string =>
-    'OCR chain degraded this run: ' +
-    kept.map((death) => `${death.model} (${death.reason})`).join(' → ') +
-    (moreDeaths > 0 ? ` … (+${moreDeaths} more deaths)` : '') +
-    `; this store ended on ${finalRung}`
-  // Death model ids are env-sourced (the chain env), not contract-bounded,
-  // so the loop lands for realistic ids; the terminal slice is the honest
-  // last resort keeping the cap when an absurd env id overflows one death.
-  for (let kept = deaths.length; kept > 0; kept--) {
-    const text = render(deaths.slice(0, kept), deaths.length - kept)
-    if (text.length <= 500) return text
-  }
-  return render([], deaths.length).slice(0, 500)
 }
 
 /**
@@ -1611,7 +1569,6 @@ function jakartaDate(isoUtc: string): string {
 function processHybridStore(
   plugin: HybridStorePlugin,
   config: ScraperConfig,
-  ocrChain: ModelChainState,
   options: PipelineOptions,
   scrapedAt: string,
   entry: PipelineStatus['stores'][string],
@@ -1776,7 +1733,6 @@ function processHybridStore(
     const brochureBatches = yield* runBrochureFlow({
       store,
       config,
-      ocrChain,
       pages: result.pages,
       options,
       scrapedAt,
@@ -1922,11 +1878,6 @@ export function runPipeline(
   // (verifier backoffs, decision waits, ingest retry backoffs) land only here.
   const runClock = new StageClock(() => now().getTime())
   const runSleep = timedSleep([runClock], options.sleep)
-  // Per-run chain state (issue #347): one OCR chain + one verifier chain over
-  // the configured rungs. Created fresh per run — no cross-run memory; the
-  // state is shared across stores because the provider quota is key-scoped.
-  const ocrChain = createModelChain(config.ocr.modelChain, 'ocr')
-  const verifierChain = createModelChain(config.ocr.verifierModelChain, 'verifier')
   // Build provenance (RumaQ-pipeline issue #8): the deploy bakes the source
   // commit into the artifact (scripts/deploy/groceries-vps.sh, bun --define),
   // and every run announces it. In production a MISSING commit means the
@@ -1935,13 +1886,13 @@ export function runPipeline(
   // was run from the wrong repo; nothing in the run's own output said so).
   // In dev/tests the variable is simply unset.
   log(`[pipeline] commit ${process.env.RUMAQ_BUILD_COMMIT?.trim() || 'unknown'}`)
-  log(`[chain] ocr (${ocrChain.chain.length} rungs): ${ocrChain.chain.join(' → ')}`)
-  log(`[chain] verifier (${verifierChain.chain.length} rungs): ${verifierChain.chain.join(' → ')}`)
+  log(`[model] ocr: ${config.ocr.model} (one id, no fallback chain — fail closed)`)
+  log(`[model] verifier: ${config.ocr.verifierModel} (one id, no fallback chain — fail closed)`)
   // Shadow-audit gate (issue #367): off by default — with RUMAQ_OCR_AUDIT
   // unset every store makes zero shadow calls and the run report carries no
-  // audit object. The shadow model defaults to the OCR chain's SECOND rung
-  // (a different model is the point); a one-rung chain falls back to its
-  // only rung, and RUMAQ_OCR_AUDIT_MODEL overrides both.
+  // audit object. The shadow model defaults to the OCR model; a cross-model
+  // diff (a different model is still the point) is named explicitly with
+  // RUMAQ_OCR_AUDIT_MODEL — there is no second rung to borrow.
   const auditGate = parseAuditGate(process.env.RUMAQ_OCR_AUDIT)
   const auditEnv = process.env.RUMAQ_OCR_AUDIT
   if (auditEnv && auditGate.mode === 'off' && auditEnv.trim().toLowerCase() !== 'off') {
@@ -1983,7 +1934,7 @@ export function runPipeline(
   // slot instead of being starved. Off by default, unchanged.
   const audit: AuditPlan = createAuditPlan({
     gate: auditGate,
-    shadowModel: resolveShadowModel(ocrChain.chain, process.env.RUMAQ_OCR_AUDIT_MODEL),
+    shadowModel: resolveShadowModel(config.ocr.model, process.env.RUMAQ_OCR_AUDIT_MODEL),
     maxSamples: config.audit.maxSamples,
     storeCount: runs.length,
   })
@@ -2048,8 +1999,8 @@ export function runPipeline(
     stage: 'scrape',
     // Issue #373 review item 1: recorded from the same builders the calls use.
     ai: buildAiConfig({
-      ocrChain: config.ocr.modelChain,
-      verifierChain: config.ocr.verifierModelChain,
+      ocrModel: config.ocr.model,
+      verifierModel: config.ocr.verifierModel,
       ocrRetries: config.ocr.maxRetries,
       verifierRetries: config.consolidation.verifierRetries,
       credentials: { ok: preflight.ok, checkedAt: scrapedAt },
@@ -2169,14 +2120,13 @@ export function runPipeline(
 
         // Per-store isolation: one store's fatal failure (a persistent
         // Incapsula challenge, a dead listing route, a missing chromium, a
-        // fully-dead model chain — ChainExhaustedError) must not block the
-        // other stores' nightly publish — the healthy store's paid-for OCR
-        // rides the outbox and would otherwise replay (and fail again) for
-        // as long as the broken store stays broken. QuotaExhausted still
-        // propagates as the pre-#347 backstop, but with the model chain the
-        // OCR surface maps whole-chain death to ChainExhaustedError, so a
-        // dead chain isolates per store (exit 1, run continues, monitor red)
-        // instead of aborting the run.
+        // vision model that spent its retry ladder — VisionModelError) must
+        // not block the other stores' nightly publish — the healthy store's
+        // paid-for OCR rides the outbox and would otherwise replay (and fail
+        // again) for as long as the broken store stays broken. The OCR
+        // surface maps a spent retry ladder (quota included) to
+        // VisionModelError, so the failure isolates per store (exit 1, run
+        // continues, monitor red) instead of aborting the run.
         //
         // Issue #409: the store's clock rides a scoped options copy, so every
         // component sleep (fetch ladder, challenge polls, OCR backoffs, R2
@@ -2236,7 +2186,6 @@ export function runPipeline(
             ? processHybridStore(
                 plugin,
                 config,
-                ocrChain,
                 storeOptions,
                 scrapedAt,
                 entry,
@@ -2246,17 +2195,7 @@ export function runPipeline(
               )
             : isCatalogPlugin(plugin)
               ? processCatalogStore(plugin, storeOptions, scrapedAt, entry, log, storeClock)
-              : processStore(
-                  plugin,
-                  config,
-                  ocrChain,
-                  storeOptions,
-                  scrapedAt,
-                  entry,
-                  audit,
-                  log,
-                  storeClock
-                )
+              : processStore(plugin, config, storeOptions, scrapedAt, entry, audit, log, storeClock)
         ).pipe(
           Effect.catchIf(
             (error) => !(error instanceof QuotaExhausted),
@@ -2481,7 +2420,7 @@ export function runPipeline(
           {
             cfg: config.consolidation,
             embeddingModel: config.consolidation.embeddingModel,
-            verifierChain,
+            verifierModel: config.ocr.verifierModel,
             verifierRetries: config.consolidation.verifierRetries,
             // Issue #418: the verifier's per-run budget + breaker — a
             // degraded model degrades to flagged-for-review, never stalls.
@@ -2886,17 +2825,6 @@ export function runPipeline(
         }
       )
     ) as RunReport['perStore']
-    // Issue #357: a store that rode more than one OCR rung gets ONE warning
-    // naming the dead rungs. Deaths come from the shared per-run OCR chain
-    // (the verifier chain is out of scope here). The status.json entries are
-    // never mutated: perStore is rebuilt from them as fresh copies on every
-    // report call and the appended summary lands only on the copy, so a
-    // repeated report recomputes the same single summary — never doubling.
-    for (const entry of Object.values(perStore)) {
-      if (!entry.modelsUsed || entry.modelsUsed.length <= 1) continue
-      const summary = ocrDegradationSummary(entry.modelsUsed, ocrChain.deaths)
-      entry.warnings = [...(entry.warnings ?? []), summary]
-    }
     const report: RunReport = {
       schemaVersion: 1,
       runStartedAt: status.runStartedAt,

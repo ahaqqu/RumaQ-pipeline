@@ -7,16 +7,20 @@ benchmark harness (see [Carve-out](#carve-out-the-ocr-lab) below).
 
 ## What goes over the wire
 
-| Stage     | Endpoint                    | Default model                          | Env knob                                          |
-| --------- | --------------------------- | -------------------------------------- | ------------------------------------------------- |
-| Vision    | `POST /chat/completions`    | `google/gemini-3.8-flash` (chain of 5) | `OCR_MODEL_CHAIN` / `OCR_MODEL`                   |
-| Verifier  | `POST /chat/completions`    | same chain                             | `OCR_VERIFIER_MODEL_CHAIN` / `OCR_VERIFIER_MODEL` |
-| Embedding | `POST /embeddings`          | `qwen/qwen3-embedding-8b`              | `EMBEDDING_MODEL`                                 |
-| Decisions | `POST /api/alpha/decisions` | `perplexity/pplx-decider-v1.2`         | `DECISION_MODEL`                                  |
+| Stage     | Endpoint                    | Default model                  | Env knob             |
+| --------- | --------------------------- | ------------------------------ | -------------------- |
+| Vision    | `POST /chat/completions`    | `google/gemini-3.8-flash`      | `OCR_MODEL`          |
+| Verifier  | `POST /chat/completions`    | `google/gemini-3.8-flash`      | `OCR_VERIFIER_MODEL` |
+| Embedding | `POST /embeddings`          | `qwen/qwen3-embedding-8b`      | `EMBEDDING_MODEL`    |
+| Decisions | `POST /api/alpha/decisions` | `perplexity/pplx-decider-v1.2` | `DECISION_MODEL`     |
 
-A scalar pin collapses the chain to one rung (failover off); a comma-separated
-chain replaces it wholesale. Model ids are OpenRouter wire ids, not bare Google
-ids.
+Each stage runs ONE model id — the vision fallback chain is retired (owner's
+fail-closed rule: a failed night is retried, wrong rows are harder to repair
+than a re-ingest). A retryable failure (429/5xx/timeout) retries the SAME id
+with backoff; a spent ladder fails the page, the store and the run visibly. The
+env vars are deliberate overrides, trimmed, with a blank value meaning the
+shipped default; the retired `OCR_MODEL_CHAIN` / `OCR_VERIFIER_MODEL_CHAIN` are
+ignored. Model ids are OpenRouter wire ids, not bare Google ids.
 
 Requests are the documented OpenAI-compatible shapes:
 
@@ -37,11 +41,12 @@ Requests are the documented OpenAI-compatible shapes:
 ## Retry ownership
 
 The client makes **one HTTP attempt per call** when a stage builds it
-(`retries: 0`). The stage ladders (`withQuotaPolicy`) own retries, their
-backoff/jitter, and the model-chain advance; a client-level retry on top would
+(`retries: 0`). The stage ladders (`withQuotaPolicy`) own retries and their
+backoff/jitter, on the same model id; a client-level retry on top would
 double-spend quota and skew the verifier's per-pair budget. A 402
 (`payment required` / `insufficient credit`) classifies as quota exhaustion —
-retrying cannot help, so it fails fast and the run degrades on its normal path.
+retrying cannot help, so it fails fast and the page/store fails closed on its
+normal path.
 
 ## Cache identity (the model id — no dual-write, no migration)
 
@@ -172,14 +177,17 @@ Expected:
 `OpenRouterError … status: 402` means the credit has not landed; `status: 401`
 means the key is wrong; `404` means the model id is not in the listing that
 serves it. The post-deploy selfcheck reads **both** OpenRouter listings and
-checks each id against the one that can serve it: the OCR chain against the
-default `GET /api/v1/models` (the chat catalog), and `EMBEDDING_MODEL` against
+checks each id against the one that can serve it: `OCR_MODEL` and
+`OCR_VERIFIER_MODEL` against the default `GET /api/v1/models` (the chat
+catalog), and `EMBEDDING_MODEL` against
 `GET /api/v1/models?output_modalities=embeddings` (the embeddings catalog). The
 default listing is filtered to chat models and omits every embedding-only id —
 `qwen/qwen3-embedding-8b` is servable and listed only under
 `output_modalities=embeddings` — so a green selfcheck rules the 404 out for the
-configured chain ids and for `EMBEDDING_MODEL`, and a red one names the listing
-it checked.
+configured vision ids and for `EMBEDDING_MODEL`, and a red one names the
+listing it checked. Both are HARD failures: with no fallback behind either id,
+an id the catalogue does not carry is a dead nightly job, not a skippable
+candidate.
 
 ## Rollback
 

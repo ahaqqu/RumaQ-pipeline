@@ -159,8 +159,7 @@ export function isModelFatalError(error: unknown): boolean {
   // Status-based first: a 404 from a model endpoint is a dead id whatever the
   // body says. OpenRouter answers an unknown/unroutable id with
   // `404 No endpoints found for <id>` and does not spell NOT_FOUND, so the
-  // text test below would miss it and the model chain would never advance
-  // past a dead rung.
+  // text test below would miss it and a dead id would burn its whole ladder.
   if (errorStatus(error) === 404) return true
   if (text.includes('404') && text.includes('NOT_FOUND')) return true
   if (/no endpoints found|model not found|is not a valid model|not a valid model id/i.test(text)) {
@@ -173,19 +172,21 @@ export function isModelFatalError(error: unknown): boolean {
 }
 
 /**
- * A 503 UNAVAILABLE that outlived the rung's transient ladder — the shape of
+ * A 503 UNAVAILABLE that outlived the stage's transient ladder — the shape of
  * the issue #335 saturation incident
  * (`{"error":{"code":503,...,"status":"UNAVAILABLE"}}`). Like
  * `isModelFatalError` it classifies on the embedded message text, so it sees
  * through the typed call-site wrappers verbatim. It is only ever consulted
- * on an error that escaped `withQuotaPolicy` — i.e. the rung's ladder already
- * gave up — so a one-off 503 never advances the model chain; persistent
- * saturation does (issue #347).
+ * on an error that escaped `withQuotaPolicy` — i.e. the ladder already gave
+ * up — so a one-off 503 is ordinary transient noise, while a run of them is
+ * the night's 503 storm: the verifier counts them
+ * (`budget.saturationErrors`) for the run report. It no longer selects a
+ * fallback model (the vision chain is retired).
  */
 export function isSaturationError(error: unknown): boolean {
   // Status-based first: OpenRouter relays a provider 503 with a generic body
-  // (no "UNAVAILABLE" token), so a ladder-escaped HTTP 503 must still advance
-  // the model chain — that is the #335 saturation incident's whole point.
+  // (no "UNAVAILABLE" token), so a ladder-escaped HTTP 503 still counts as
+  // saturation — that is the #335 saturation incident's whole point.
   if (errorStatus(error) === 503) return true
   const text = errorText(error)
   return /\b503\b/.test(text) && /UNAVAILABLE/i.test(text)
@@ -293,7 +294,9 @@ export function withRetries<A, E>(
 
 /**
  * Quota-aware retry for model calls: `QuotaExhausted` propagates
- * immediately (the caller aborts the run — exit code 2), model-gone errors
+ * immediately — out of this engine, so the CALLER decides what a spent cap
+ * means (the embedding stage aborts the run, exit code 2; the OCR stage maps
+ * it into its own per-store `VisionModelError`) — model-gone errors
  * (404 NOT_FOUND / invalid-model 400, `isModelFatalError`) fail fast — a
  * deprecated model never recovers by retrying —, per-minute rate limits
  * sleep the delay parsed from the error payload (60s fallback), everything

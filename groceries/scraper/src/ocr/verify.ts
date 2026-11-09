@@ -19,8 +19,6 @@
 import { Data, Effect } from 'effect'
 
 import { deterministicConfig } from './generation.js'
-import type { ModelChainState } from '../util/model-chain.js'
-import { withModelFallback } from '../util/model-chain.js'
 import {
   createOpenRouterClient,
   isOpenRouterFatal,
@@ -94,7 +92,7 @@ export function buildVerifyPrompt(pair: VerifyPair): string {
  * flagged-pairs spike.
  */
 export interface VerifierMetrics {
-  /** Chat calls actually made (ladder retries and rung re-tries included). */
+  /** Chat calls actually made (ladder retries included). */
   readonly calls: number
   /** 503 UNAVAILABLE responses seen across all attempts — the storm metric. */
   readonly saturationErrors: number
@@ -132,8 +130,8 @@ export class VerifierError extends Data.TaggedError('VerifierError')<{
 
 /**
  * The per-run budget (issue #418) blocked an attempt. Escapes the transient
- * ladder (withQuotaPolicy `isFatal`) and the model chain (never an advance
- * reason) to stop the whole sweep — remaining pairs degrade to null.
+ * ladder (withQuotaPolicy `isFatal`) to stop the whole sweep — remaining
+ * pairs degrade to null.
  */
 export class VerifierBudgetExhausted extends Data.TaggedError('VerifierBudgetExhausted')<{
   message: string
@@ -141,8 +139,8 @@ export class VerifierBudgetExhausted extends Data.TaggedError('VerifierBudgetExh
 
 export interface VerifyOptions {
   apiKey?: string
-  /** A single pinned id, or the verifier's own per-run chain state. */
-  model: string | ModelChainState
+  /** The single verifier model id (no fallback chain — fail closed). */
+  model: string
   /** Extra attempts after the first per pair (quota-aware policy). */
   retries?: number
   client?: ChatClient
@@ -162,7 +160,7 @@ export interface VerifyOptions {
   maxMs?: number
   /**
    * Circuit breaker (issue #418): this many CONSECUTIVE hard-failed pairs
-   * (ladder + every model rung exhausted) skip the remaining sweep. A
+   * (ladder spent, no fallback left) skip the remaining sweep. A
    * YES/NO resets the count; an unparseable-but-alive reply neither
    * advances nor resets it. Undefined disables the breaker; production
    * always passes a value from config (RUMAQ_VERIFIER_BREAKER_THRESHOLD).
@@ -191,17 +189,15 @@ function parseAnswer(text: string | undefined | null): 'YES' | 'NO' | null {
 
 /**
  * Send pairs through OpenRouter for binary verification. One chat call per
- * pair, retried transiently, with the model-fallback chain wrapping each pair
- * (issue #347): a model-fatal 404 or saturation advances the verifier's own
- * chain and the pair is retried on the next rung instead of being nulled. A
- * pair that still fails yields null and the sweep continues (counting toward
- * the breaker). Every attempt is metered against the per-run budget (issue
- * #418): once the call or wall-clock budget is hit, the sweep stops and
- * remaining pairs report null — flagged for review, never guessed. Quota
- * exhaustion (a spent cap or OpenRouter's 402 out-of-credit) is handled
- * internally (`quotaExhausted: true`, the whole chain quota-dead); the only
- * failure that escapes is a missing API key, surfaced up front exactly as the
- * retired SDK bootstrap did.
+ * pair, retried transiently ON THE SAME model id (no fallback chain — the
+ * owner's fail-closed rule). A pair that still fails yields null and the sweep
+ * continues (counting toward the breaker). Every attempt is metered against
+ * the per-run budget (issue #418): once the call or wall-clock budget is hit,
+ * the sweep stops and remaining pairs report null — flagged for review, never
+ * guessed. Quota exhaustion (a spent cap or OpenRouter's 402 out-of-credit) is
+ * handled internally (`quotaExhausted: true`); the only failure that escapes
+ * is a missing API key, surfaced up front exactly as the retired SDK bootstrap
+ * did.
  */
 export function verifyPairs(
   pairs: VerifyPair[],
@@ -270,8 +266,8 @@ export function verifyPairs(
   }
 
   // The null-swallow lives in the sweep, not here: a model-fatal VerifierError
-  // must escape so withModelFallback can advance the chain before the pair is
-  // given up on (the text-based classifiers see through the wrapper verbatim).
+  // escapes verifyOne so the sweep can count it as a failed pair (the
+  // text-based classifiers see through the wrapper verbatim).
   const verifyOne = (
     pair: VerifyPair,
     activeClient: ChatClient,
@@ -286,9 +282,9 @@ export function verifyPairs(
           { text: string; usage: OpenRouterUsage },
           QuotaExhausted | VerifierBudgetExhausted | VerifierError | OpenRouterError
         > => {
-          // Metered before every attempt: withQuotaPolicy retries and
-          // model-chain re-tries re-enter this suspend, so each chat call
-          // counts toward the budget exactly once.
+          // Metered before every attempt: withQuotaPolicy retries re-enter
+          // this suspend, so each chat call counts toward the budget exactly
+          // once.
           const blocked = budget.blocked()
           if (blocked) return Effect.fail(blocked)
           budget.calls += 1
@@ -317,8 +313,7 @@ export function verifyPairs(
         log: options.log,
         backoffCapMs: VERIFIER_BACKOFF_CAP_MS,
         jitter,
-        // The budget stops the whole sweep — never retried, never a
-        // model-chain rung trigger (advanceReason ignores it). Permanent 4xx
+        // The budget stops the whole sweep — never retried. Permanent 4xx
         // (a bad key, an out-of-credit 402 that survived the quota mapping, a
         // dead model id) fail fast as well.
         isFatal: (error) => error instanceof VerifierBudgetExhausted || isOpenRouterFatal(error),
@@ -351,11 +346,7 @@ export function verifyPairs(
     for (const pair of pairs) {
       if (breakerTripped) break
       let pairFailed = false
-      const answer = yield* withModelFallback(
-        options.model,
-        (model) => verifyOne(pair, activeClient, model),
-        options.log
-      ).pipe(
+      const answer = yield* verifyOne(pair, activeClient, options.model).pipe(
         // Transient errors that outlived the ladder leave the pair
         // unverifiable (null) — the matcher keeps the pair and flags it for
         // review, exactly like haqita's _verify_one_pair returning None.
@@ -405,7 +396,7 @@ export function verifyPairs(
         return outcome(false)
       })
     ),
-    // Daily quota on the LAST rung stops the sweep: remaining pairs get null
+    // Daily quota on the single model stops the sweep: remaining pairs get null
     // and the run's paid-for OCR still publishes.
     Effect.catchTag('QuotaExhausted', (error) =>
       Effect.sync(() => {

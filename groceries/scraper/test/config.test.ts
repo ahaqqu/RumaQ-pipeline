@@ -99,7 +99,7 @@ describe('loadConfig', () => {
     expect(loadConfig().novelty).toEqual({ minImageSizeKb: 50, minDimensionPx: 300 })
   })
 
-  it('ships the full ordered 5-rung vision chain on both surfaces (issue #347)', () => {
+  it('ships ONE vision model on both surfaces — no fallback chain (fail closed)', () => {
     // Assert the shipped defaults, not the ambient shell: the OCR_*/EMBEDDING
     // model vars are documented override knobs — the guard must stay
     // meaningful (and quiet) when they are set.
@@ -114,25 +114,15 @@ describe('loadConfig', () => {
     try {
       for (const name of overrideVars) delete process.env[name]
       const config = loadConfig()
-      // The owner's binding chain (issue #347), IN ORDER — order is
-      // load-bearing: the head is the quality pin (gemini-3.8-flash, the
-      // successor Google's deprecation error named in issue #306), the rungs
-      // behind it are capacity, the lite tail carries the 500/day budget.
-      // Dead rungs skip on 404, so a cohort-absent id is harmless.
-      expect(config.ocr.modelChain).toEqual([
-        'google/gemini-3.8-flash',
-        'google/gemini-3.7-flash',
-        'google/gemini-3.6-flash',
-        'google/gemini-3.5-flash',
-        'google/gemini-3.5-flash-lite',
-      ])
-      expect(config.ocr.verifierModelChain).toEqual([
-        'google/gemini-3.8-flash',
-        'google/gemini-3.7-flash',
-        'google/gemini-3.6-flash',
-        'google/gemini-3.5-flash',
-        'google/gemini-3.5-flash-lite',
-      ])
+      // One id, the successor Google's deprecation error named (issue #306),
+      // reached through OpenRouter. The old 3.8 → 3.5-lite chain is retired:
+      // every call is paid, and a silent degrade to a lite rung measured
+      // 76.4% name coverage against 98.6% for the 3.6 rung on the committed
+      // sample (benchmarks/report.md §Agreement). A retryable failure retries
+      // THIS id; a spent ladder fails the page/store/run visibly.
+      expect(config.ocr.model).toBe('google/gemini-3.8-flash')
+      expect(config.ocr.verifierModel).toBe('google/gemini-3.8-flash')
+      expect(config.ocr.maxRetries).toBe(2)
       expect(config.consolidation.embeddingModel).toBe('qwen/qwen3-embedding-8b')
       expect(config.consolidation.embeddingCacheModel).toBe('qwen/qwen3-embedding-8b')
     } finally {
@@ -143,80 +133,60 @@ describe('loadConfig', () => {
     }
   })
 
-  it('parses an OCR_MODEL_CHAIN override as a trimmed, ordered, wholesale replacement', () => {
-    const previous = {
-      chain: process.env.OCR_MODEL_CHAIN,
-      scalar: process.env.OCR_MODEL,
-    }
-    try {
-      delete process.env.OCR_MODEL
-      process.env.OCR_MODEL_CHAIN = 'google/model-a, google/model-b'
-      expect(loadConfig().ocr.modelChain).toEqual(['google/model-a', 'google/model-b'])
-    } finally {
-      if (previous.chain !== undefined) process.env.OCR_MODEL_CHAIN = previous.chain
-      else delete process.env.OCR_MODEL_CHAIN
-      if (previous.scalar !== undefined) process.env.OCR_MODEL = previous.scalar
-      else delete process.env.OCR_MODEL
-    }
-  })
-
-  it('collapses the chain to one rung on a scalar pin — failover off (pin means pin)', () => {
+  it('pins the one id from OCR_MODEL, trimmed (a blank value means the default)', () => {
     const previous = process.env.OCR_MODEL
     try {
-      delete process.env.OCR_MODEL_CHAIN
       process.env.OCR_MODEL = '  google/gemini-x  '
-      expect(loadConfig().ocr.modelChain).toEqual(['google/gemini-x'])
+      expect(loadConfig().ocr.model).toBe('google/gemini-x')
+      // A systemd `OCR_MODEL=` line is "not configured", never an empty id.
+      process.env.OCR_MODEL = '   '
+      expect(loadConfig().ocr.model).toBe('google/gemini-3.8-flash')
     } finally {
       if (previous !== undefined) process.env.OCR_MODEL = previous
       else delete process.env.OCR_MODEL
     }
   })
 
-  it('chain env beats scalar env; a comma-only chain counts as unset', () => {
+  it('ignores the retired OCR_MODEL_CHAIN — a stale chain env cannot re-introduce a chain', () => {
     const previous = {
       chain: process.env.OCR_MODEL_CHAIN,
+      verifierChain: process.env.OCR_VERIFIER_MODEL_CHAIN,
       scalar: process.env.OCR_MODEL,
     }
     try {
-      process.env.OCR_MODEL_CHAIN = 'chain-a,chain-b'
-      process.env.OCR_MODEL = 'scalar-x'
-      expect(loadConfig().ocr.modelChain).toEqual(['chain-a', 'chain-b'])
-      // A comma-only CHAIN parses to zero models = unset — the precedence
-      // falls through to the still-set scalar (chain-of-one), never an
-      // error and never a zero-rung chain.
-      process.env.OCR_MODEL_CHAIN = ','
-      expect(loadConfig().ocr.modelChain).toEqual(['scalar-x'])
-      // With no scalar either, the unset chain lands on the default.
       delete process.env.OCR_MODEL
-      expect(loadConfig().ocr.modelChain).toEqual([
-        'google/gemini-3.8-flash',
-        'google/gemini-3.7-flash',
-        'google/gemini-3.6-flash',
-        'google/gemini-3.5-flash',
-        'google/gemini-3.5-flash-lite',
-      ])
+      delete process.env.OCR_VERIFIER_MODEL_CHAIN
+      process.env.OCR_MODEL_CHAIN = 'google/model-a, google/model-b'
+      // The chain env is not read at all: the stage stays on the one id.
+      expect(loadConfig().ocr.model).toBe('google/gemini-3.8-flash')
+      // A scalar pin still wins — the chain value never overrides it.
+      process.env.OCR_MODEL = 'google/pinned'
+      expect(loadConfig().ocr.model).toBe('google/pinned')
     } finally {
       if (previous.chain !== undefined) process.env.OCR_MODEL_CHAIN = previous.chain
       else delete process.env.OCR_MODEL_CHAIN
+      if (previous.verifierChain !== undefined)
+        process.env.OCR_VERIFIER_MODEL_CHAIN = previous.verifierChain
+      else delete process.env.OCR_VERIFIER_MODEL_CHAIN
       if (previous.scalar !== undefined) process.env.OCR_MODEL = previous.scalar
       else delete process.env.OCR_MODEL
     }
   })
 
-  it('the verifier chain overrides independently of the OCR chain', () => {
+  it('the verifier model overrides independently of the OCR model', () => {
+    const verifier = process.env.OCR_VERIFIER_MODEL
     const verifierChain = process.env.OCR_VERIFIER_MODEL_CHAIN
-    const chain = process.env.OCR_MODEL_CHAIN
     try {
-      delete process.env.OCR_MODEL_CHAIN
-      process.env.OCR_VERIFIER_MODEL_CHAIN = 'verify-a'
+      delete process.env.OCR_VERIFIER_MODEL_CHAIN
+      process.env.OCR_VERIFIER_MODEL = 'verify-a'
       const config = loadConfig()
-      expect(config.ocr.verifierModelChain).toEqual(['verify-a'])
-      expect(config.ocr.modelChain[0]).toBe('google/gemini-3.8-flash')
+      expect(config.ocr.verifierModel).toBe('verify-a')
+      expect(config.ocr.model).toBe('google/gemini-3.8-flash')
     } finally {
+      if (verifier !== undefined) process.env.OCR_VERIFIER_MODEL = verifier
+      else delete process.env.OCR_VERIFIER_MODEL
       if (verifierChain !== undefined) process.env.OCR_VERIFIER_MODEL_CHAIN = verifierChain
       else delete process.env.OCR_VERIFIER_MODEL_CHAIN
-      if (chain !== undefined) process.env.OCR_MODEL_CHAIN = chain
-      else delete process.env.OCR_MODEL_CHAIN
     }
   })
 
@@ -238,8 +208,8 @@ describe('loadConfig', () => {
       process.env.GEMINI_VERIFIER_MODEL_CHAIN = 'retired-verifier'
       process.env.GEMINI_EMBEDDING_MODEL = 'retired-embedding'
       const config = loadConfig()
-      expect(config.ocr.modelChain[0]).toBe('google/gemini-3.8-flash')
-      expect(config.ocr.verifierModelChain[0]).toBe('google/gemini-3.8-flash')
+      expect(config.ocr.model).toBe('google/gemini-3.8-flash')
+      expect(config.ocr.verifierModel).toBe('google/gemini-3.8-flash')
       expect(config.consolidation.embeddingModel).toBe('qwen/qwen3-embedding-8b')
     } finally {
       retired.forEach((name, i) => {
