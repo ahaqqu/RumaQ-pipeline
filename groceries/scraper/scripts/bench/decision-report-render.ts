@@ -90,13 +90,29 @@ export function renderDecisionReport(report: DecisionReport): string {
     `- Taxonomy **${report.samples.taxonomyVersion}** (\`${report.samples.taxonomyHash}\`), one ` +
       'choice over the 48 sealed buckets.'
   )
-  lines.push(
-    `- Runs: **${report.runs}**, calls: **${report.totalCalls}**, measured spend: ` +
-      `**${formatUsd(report.totalCostUsd)}** (\`usage.cost\`).`
-  )
+  if (report.supersededRuns > 0 && report.measuredRuns > 0) {
+    lines.push(
+      `- Runs: **${report.runs}** — **${report.measuredRuns} measured at ` +
+        `v${report.samples.version}** (${report.measuredCalls} calls, ` +
+        `**${formatUsd(report.measuredCostUsd)}**) + **${report.supersededRuns} superseded** ` +
+        `(${report.totalCalls - report.measuredCalls} calls, ` +
+        `${formatUsd(report.totalCostUsd - report.measuredCostUsd)} history). Spend is ` +
+        "the provider's `usage.cost`."
+    )
+  } else {
+    lines.push(
+      `- Runs: **${report.runs}**, calls: **${report.totalCalls}**, measured spend: ` +
+        `**${formatUsd(report.totalCostUsd)}** (\`usage.cost\`).`
+    )
+  }
   lines.push('')
 
   const supersededArms = report.arms.filter((arm) => arm.superseded)
+  // The measured generation drives every comparison. Only when none exists (a
+  // checkout between a samples bump and the re-run) does the report fall back to
+  // the superseded rows and say so.
+  const measuredArms = report.arms.filter((arm) => !arm.superseded)
+  const focusArms = measuredArms.length > 0 ? measuredArms : report.arms
   if (supersededArms.length > 0) {
     const allSuperseded = supersededArms.length === report.arms.length
     lines.push(
@@ -216,7 +232,7 @@ export function renderDecisionReport(report: DecisionReport): string {
         routed
           .map(
             (arm) =>
-              `\`${arm.model}\` was answered by ` +
+              `\`${arm.model}\` (samples v${arm.samplesVersion}) was answered by ` +
               arm.providers.map((route) => `${route.provider} (${route.answered})`).join(', ')
           )
           .join('; ') +
@@ -243,6 +259,13 @@ export function renderDecisionReport(report: DecisionReport): string {
         `committed samples (v${report.samples.version} / taxonomy ${report.samples.taxonomyVersion}); ` +
         'the rule below is applied to the committed numbers exactly as it was before, but re-run ' +
         `the arms at v${report.samples.version} before treating the pick as current.`
+    )
+    lines.push('')
+  } else if (supersededArms.length > 0) {
+    lines.push(
+      `**Selection uses the ${measuredArms.length} v${report.samples.version} measurement(s) only.** ` +
+        'Superseded rows are history: their accuracy was measured against the same gold labels but ' +
+        'a different prompt and draw, so they are printed beside the current arms and never ranked.'
     )
     lines.push('')
   }
@@ -284,9 +307,9 @@ export function renderDecisionReport(report: DecisionReport): string {
 
   lines.push('## Agreement matrix (raw)')
   lines.push('')
-  const rawRows = report.arms.map((rowArm) => [
+  const rawRows = focusArms.map((rowArm) => [
     shortLabel(rowArm.model),
-    ...report.arms.map((columnArm) => {
+    ...focusArms.map((columnArm) => {
       if (rowArm.modelSlug === columnArm.modelSlug) return '—'
       const pair = report.pairs.find(
         (candidate) =>
@@ -296,7 +319,7 @@ export function renderDecisionReport(report: DecisionReport): string {
       return pair ? agreementCell(pair) : '—'
     }),
   ])
-  lines.push(table(['Arm', ...report.arms.map((arm) => shortLabel(arm.model))], rawRows))
+  lines.push(table(['Arm', ...focusArms.map((arm) => shortLabel(arm.model))], rawRows))
   lines.push('')
   lines.push(
     `Cells are \`agree/both (percent)\` over the ${report.samples.names}-name draw, matched by ` +
@@ -307,9 +330,9 @@ export function renderDecisionReport(report: DecisionReport): string {
 
   lines.push(`## Agreement matrix (both confidence ≥ ${CONFIDENCE_FLOOR.toFixed(2)})`)
   lines.push('')
-  const confidentRows = report.arms.map((rowArm) => [
+  const confidentRows = focusArms.map((rowArm) => [
     shortLabel(rowArm.model),
-    ...report.arms.map((columnArm) => {
+    ...focusArms.map((columnArm) => {
       if (rowArm.modelSlug === columnArm.modelSlug) return '—'
       const pair = report.pairs.find(
         (candidate) =>
@@ -319,7 +342,7 @@ export function renderDecisionReport(report: DecisionReport): string {
       return pair ? confidentCell(pair) : '—'
     }),
   ])
-  lines.push(table(['Arm', ...report.arms.map((arm) => shortLabel(arm.model))], confidentRows))
+  lines.push(table(['Arm', ...focusArms.map((arm) => shortLabel(arm.model))], confidentRows))
   lines.push('')
   lines.push(
     'The confident view only counts rows where BOTH arms answered at or above the floor — a ' +
@@ -335,7 +358,7 @@ export function renderDecisionReport(report: DecisionReport): string {
       'is a real failure mode even when the headline accuracy is high.'
   )
   lines.push('')
-  const withMisses = report.arms.filter((arm) => arm.goldMisses.length > 0)
+  const withMisses = focusArms.filter((arm) => arm.goldMisses.length > 0)
   if (withMisses.length === 0) {
     lines.push('No arm missed a gold item.')
     lines.push('')
@@ -367,7 +390,7 @@ export function renderDecisionReport(report: DecisionReport): string {
       'fail this check — the point is to know which it is.'
   )
   lines.push('')
-  for (const arm of report.arms) {
+  for (const arm of focusArms) {
     lines.push(`### ${shortLabel(arm.model)} — ${arm.model}`)
     lines.push('')
     lines.push(
@@ -446,6 +469,12 @@ export function renderDecisionReport(report: DecisionReport): string {
   lines.push(
     '- **One attempt per call.** A 429, a 5xx or a timeout is a failed row, never retried. Re-run ' +
       'that model later if the failure rate is material.'
+  )
+  lines.push(
+    '- **Superseded runs are kept, not deleted.** An earlier samples generation lives under ' +
+      '`superseded/v<n>/` as read-only history: the report reads it, prints its own draw overlap, ' +
+      'and never uses it for selection or agreement. `runs/` stays the active append-only store ' +
+      'at one samples generation.'
   )
   lines.push(
     '- **Adding a model is two commands:** `./scripts/bench.sh run --task decision --model <id>` ' +

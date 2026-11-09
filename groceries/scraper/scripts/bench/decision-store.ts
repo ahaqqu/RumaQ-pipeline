@@ -4,8 +4,10 @@
 // Invariants (same contract as the vision/embedding store):
 //   1. a run file is written once; `run` refuses an overwrite without --force,
 //      and a forced re-run warns on stderr naming the file it replaces;
-//   2. every run for the task shares ONE decision samples identity (version +
-//      manifest hash): a re-sealed v1 with different bytes is refused, not mixed;
+//   2. every run in the ACTIVE store (`runs/`) shares ONE decision samples
+//      identity (version + manifest hash): a re-sealed generation is refused,
+//      not mixed. An earlier generation is kept under `superseded/v<n>/`,
+//      read-only history the report prints marked superseded;
 //   3. a file is parsed, never cast: a hand-edited or truncated run fails as a
 //      `bench:` error naming the offending field, not as a report crash;
 //   4. serialization is deterministic (sorted keys, trailing newline, atomic
@@ -35,6 +37,7 @@ import {
   decisionModelSlug,
   decisionRunFile,
   decisionRunsDir,
+  decisionSupersededDir,
   type DecisionSamples,
 } from './decision-samples.js'
 import { decisionTotals, type DecisionRecord, type DecisionTotals } from './decision.js'
@@ -222,7 +225,7 @@ export function parseDecisionRunFile(raw: unknown, filePath: string): DecisionRu
   return run
 }
 
-/** All decision runs in file-name order (= model-slug order). */
+/** All ACTIVE decision runs in file-name order (= model-slug order). */
 export function listDecisionRuns(root: string): DecisionRun[] {
   const dir = decisionRunsDir(root)
   let names: string[]
@@ -263,6 +266,69 @@ export function listDecisionRuns(root: string): DecisionRun[] {
     )
   }
   return runs
+}
+
+/** One archived run plus its decisions-relative path (same base as `runs/`). */
+export interface DecisionSupersededRun {
+  run: DecisionRun
+  /** e.g. `superseded/v1/perplexity-pplx-decider-v1-2.json`. */
+  file: string
+}
+
+/**
+ * The read-only superseded archive: `superseded/v<n>/<model-slug>.json`.
+ *
+ * This exists because evidence is not garbage: a samples/taxonomy bump must be
+ * able to start a new measurement without deleting the old one. The archive is
+ * deliberately OUTSIDE the append-only active store, so `run`'s guard (one
+ * samples generation) and `--force` (same model at the same generation) keep
+ * their meaning; a file is moved here by a deliberate PR, never written by a
+ * run. Each file is parsed and cross-checked against its directory: the version
+ * in the path must be the version in the header, and the file name must be the
+ * model slug. The report refuses an archived run produced at the committed
+ * sample: that is active evidence, not history.
+ */
+export function listSupersededDecisionRuns(root: string): DecisionSupersededRun[] {
+  const base = decisionSupersededDir(root)
+  let directories: string[]
+  try {
+    directories = readdirSync(base, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory() && /^v\d+$/.test(entry.name))
+      .map((entry) => entry.name)
+      .sort((left, right) => Number(left.slice(1)) - Number(right.slice(1)))
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    if (code === 'ENOENT') return []
+    throw new BenchError(`cannot list ${base}: ${errorMessage(error)}`)
+  }
+  const archived: DecisionSupersededRun[] = []
+  for (const directory of directories) {
+    const version = Number(directory.slice(1))
+    const dir = path.join(base, directory)
+    for (const name of readdirSync(dir)
+      .filter((entry) => entry.endsWith('.json'))
+      .sort()) {
+      const filePath = path.join(dir, name)
+      const run = parseDecisionRunFile(readJson<unknown>(filePath), filePath)
+      if (run.samples.version !== version) {
+        throw new BenchError(
+          `${filePath} declares samples v${run.samples.version}; the archive directory ${directory} ` +
+            'is the generation it must belong to. Move it to the matching directory deliberately.'
+        )
+      }
+      const expectedSlug = name.slice(0, -'.json'.length)
+      if (run.modelSlug !== expectedSlug) {
+        throw new BenchError(
+          `${filePath} declares modelSlug "${run.modelSlug}"; the file name must match`
+        )
+      }
+      archived.push({
+        run,
+        file: path.posix.join('superseded', directory, name),
+      })
+    }
+  }
+  return archived
 }
 
 export interface DecisionAppendableTarget {

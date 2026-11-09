@@ -41,6 +41,15 @@ import type { EmbeddingEntrySample } from './types.js'
 export const DECISION_DIR = 'benchmarks/decisions'
 export const DECISION_SAMPLES_DIR = 'benchmarks/decisions/samples'
 export const DECISION_RUNS_DIR = 'benchmarks/decisions/runs'
+/**
+ * Superseded runs, kept byte-for-byte as history under
+ * `superseded/v<samplesVersion>/<model-slug>.json`. The ACTIVE store
+ * (`runs/`) still holds exactly one samples generation — a run is written into
+ * it only at the committed samples — while this archive is read-only evidence
+ * the report prints marked `superseded`, with the draw overlap. `run` never
+ * writes here; moving a file in is a deliberate PR action.
+ */
+export const DECISION_SUPERSEDED_DIR = 'benchmarks/decisions/superseded'
 export const DECISION_REPORT_FILE = 'benchmarks/decisions/report.md'
 
 export const DECISION_NAMES_FILE = 'names.json'
@@ -85,6 +94,15 @@ export function decisionRunsDir(root: string): string {
 
 export function decisionRunFile(root: string, slug: string): string {
   return path.join(decisionRunsDir(root), `${slug}.json`)
+}
+
+export function decisionSupersededDir(root: string, samplesVersion?: number): string {
+  const base = path.join(root, DECISION_SUPERSEDED_DIR)
+  return samplesVersion === undefined ? base : path.join(base, `v${samplesVersion}`)
+}
+
+export function decisionSupersededFile(root: string, samplesVersion: number, slug: string): string {
+  return path.join(decisionSupersededDir(root, samplesVersion), `${slug}.json`)
 }
 
 export function decisionReportFile(root: string): string {

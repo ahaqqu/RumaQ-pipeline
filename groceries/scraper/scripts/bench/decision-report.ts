@@ -18,7 +18,7 @@ import path from 'node:path'
 import { loadDecisionSamples, type DecisionSamples } from './decision-samples.js'
 import type { DecisionProbe } from './decision-samples.js'
 import { percentile } from './text.js'
-import { listDecisionRuns, type DecisionRun } from './decision-store.js'
+import { listDecisionRuns, listSupersededDecisionRuns, type DecisionRun } from './decision-store.js'
 import type { DecisionRecord } from './decision.js'
 import { BenchError } from './store.js'
 
@@ -168,8 +168,13 @@ export interface DecisionReport {
   runs: number
   /** Committed runs produced at an earlier samples seal than the committed one. */
   supersededRuns: number
+  /** Runs measured at the committed samples generation (the ones selection uses). */
+  measuredRuns: number
   totalCalls: number
   totalCostUsd: number
+  /** Calls/spend of the measured generation only; the rest is superseded history. */
+  measuredCalls: number
+  measuredCostUsd: number
   baseline: { model: string; modelSlug: string } | null
   /** The configured production model, printed so a recommendation is not read as a switch. */
   productionDefault: string | null
@@ -266,7 +271,8 @@ function armSummary(
   samples: DecisionSamples,
   goldByEntry: ReadonlyMap<string, string>,
   sampleEntryIds: ReadonlySet<string>,
-  baseline: boolean
+  baseline: boolean,
+  runFile: string
 ): DecisionArmSummary {
   const rows = run.records
   const answers = answered(rows)
@@ -318,7 +324,7 @@ function armSummary(
   return {
     model: run.model,
     modelSlug: run.modelSlug,
-    runFile: path.posix.join('runs', `${run.modelSlug}.json`),
+    runFile,
     baseline,
     samplesVersion: run.samples.version,
     samplesManifestHash: run.samples.manifestHash,
@@ -590,7 +596,20 @@ function findBaseline(
 /** Build the whole report from the committed samples + run files. */
 export function buildDecisionReport(options: DecisionReportOptions): DecisionReport {
   const samples = loadDecisionSamples(options.root)
-  const runs = listDecisionRuns(options.root)
+  const active = listDecisionRuns(options.root)
+  const archived = listSupersededDecisionRuns(options.root)
+  // The ACTIVE store and the read-only archive can hold the same model at
+  // different generations. That is expected history: `runFile` (not the model
+  // alone) is what identifies a row on the page.
+  const fileOf = new Map<DecisionRun, string>()
+  for (const run of active) fileOf.set(run, path.posix.join('runs', `${run.modelSlug}.json`))
+  for (const entry of archived) fileOf.set(entry.run, entry.file)
+  const archivedRuns = new Set(archived.map((entry) => entry.run))
+  // Measured generation first: both baseline resolution and selection prefer the
+  // committed sample over an archived generation.
+  const runs = [...active, ...archived.map((entry) => entry.run)]
+  const isCurrent = (run: DecisionRun): boolean =>
+    run.samples.version === samples.version && run.samples.manifestHash === samples.manifestHash
   const goldByEntry = new Map(
     samples.gold.items.map((item) => [item.sourceEntryId, item.expected] as const)
   )
@@ -602,11 +621,16 @@ export function buildDecisionReport(options: DecisionReportOptions): DecisionRep
       throw new BenchError(
         `decision report: run ${run.modelSlug} was produced at samples v${run.samples.version}, ` +
           `newer than the committed samples v${samples.version}; restore the matching samples or ` +
-          'archive the run. The store never mixes sample versions.'
+          'move the run out of the committed evidence.'
       )
     }
-    const current =
-      run.samples.version === samples.version && run.samples.manifestHash === samples.manifestHash
+    const current = isCurrent(run)
+    if (current && archivedRuns.has(run)) {
+      throw new BenchError(
+        `decision report: ${fileOf.get(run)} is archived under superseded/ but was produced at the ` +
+          `committed samples v${samples.version}; current evidence belongs in runs/.`
+      )
+    }
     if (current) {
       if (
         run.sets.sampleNames !== samples.names.length ||
@@ -655,21 +679,39 @@ export function buildDecisionReport(options: DecisionReportOptions): DecisionRep
   }
   const baselineRun = findBaseline(runs, options.baseline ?? null, options.defaultModel)
   const ordered = [...runs].sort((left, right) => {
+    const leftCurrent = isCurrent(left)
+    const rightCurrent = isCurrent(right)
+    if (leftCurrent !== rightCurrent) return leftCurrent ? -1 : 1
     if (baselineRun) {
-      if (left.modelSlug === baselineRun.modelSlug) return -1
-      if (right.modelSlug === baselineRun.modelSlug) return 1
+      if (left === baselineRun) return -1
+      if (right === baselineRun) return 1
+    }
+    if (!leftCurrent) {
+      return (
+        left.samples.version - right.samples.version ||
+        (left.modelSlug < right.modelSlug ? -1 : left.modelSlug > right.modelSlug ? 1 : 0)
+      )
     }
     return left.modelSlug < right.modelSlug ? -1 : left.modelSlug > right.modelSlug ? 1 : 0
   })
+  // Selection and pairwise agreement compare only runs measured at the committed
+  // sample; an archived generation is history. A checkout between the samples
+  // bump and the re-run has no current run, so the report falls back to history
+  // and says above the selection that the pick rests on superseded evidence.
+  const measuredRuns = ordered.filter(isCurrent)
+  const focusRuns = measuredRuns.length > 0 ? measuredRuns : ordered
   const arms = ordered.map((run) =>
-    armSummary(run, samples, goldByEntry, sampleEntryIds, run.modelSlug === baselineRun?.modelSlug)
+    armSummary(run, samples, goldByEntry, sampleEntryIds, run === baselineRun, fileOf.get(run)!)
   )
+  const armOf = new Map(ordered.map((run, index) => [run, arms[index]!] as const))
+  const focusArms = focusRuns.map((run) => armOf.get(run)!)
   const pairs: DecisionPairSummary[] = []
-  for (let index = 0; index < ordered.length; index++) {
-    for (let next = index + 1; next < ordered.length; next++) {
-      pairs.push(agreementBetween(ordered[index]!, ordered[next]!))
+  for (let index = 0; index < focusRuns.length; index++) {
+    for (let next = index + 1; next < focusRuns.length; next++) {
+      pairs.push(agreementBetween(focusRuns[index]!, focusRuns[next]!))
     }
   }
+  const measuredArms = arms.filter((arm) => !arm.superseded)
   return {
     task: 'decision',
     samples: {
@@ -684,12 +726,15 @@ export function buildDecisionReport(options: DecisionReportOptions): DecisionRep
     probes: samples.probes,
     runs: runs.length,
     supersededRuns: arms.filter((arm) => arm.superseded).length,
+    measuredRuns: measuredArms.length,
     totalCalls: runs.reduce((sum, run) => sum + run.records.length, 0),
     totalCostUsd: arms.reduce((sum, arm) => sum + arm.costUsd, 0),
+    measuredCalls: measuredArms.reduce((sum, arm) => sum + arm.calls, 0),
+    measuredCostUsd: measuredArms.reduce((sum, arm) => sum + arm.costUsd, 0),
     baseline: baselineRun ? { model: baselineRun.model, modelSlug: baselineRun.modelSlug } : null,
     productionDefault: options.defaultModel ?? null,
     arms,
     pairs,
-    selection: selectionOf(arms),
+    selection: selectionOf(focusArms),
   }
 }

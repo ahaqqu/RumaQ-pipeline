@@ -36,6 +36,7 @@ import {
   DECISION_VERSION_FILE,
   decisionReportFile,
   decisionSamplesFile,
+  decisionSupersededDir,
   generateDecisionSamples,
   loadDecisionSamples,
   loadProbeFile,
@@ -44,6 +45,7 @@ import {
 import {
   assertDecisionAppendable,
   listDecisionRuns,
+  listSupersededDecisionRuns,
   writeDecisionRun,
   type DecisionAppendableTarget,
 } from './decision-store.js'
@@ -207,6 +209,7 @@ function printDecisionStatus(root: string, stdout: (line: string) => void): void
       'decisions endpoint'
   )
   const runs = listDecisionRuns(root)
+  const archived = listSupersededDecisionRuns(root)
   const models = runs.map((run) => run.model)
   stdout(
     `  decision ${String(runs.length).padStart(2)} run(s)${models.length ? `: ${models.join(', ')}` : ''}`
@@ -224,6 +227,13 @@ function printDecisionStatus(root: string, stdout: (line: string) => void): void
         `${samples.taxonomy.version})`
     )
   }
+  if (archived.length > 0) {
+    const versions = [...new Set(archived.map((entry) => entry.run.samples.version))].sort()
+    stdout(
+      `             ${archived.length} archived superseded run(s) under ` +
+        `${relative(root, decisionSupersededDir(root))}/ (samples v${versions.join(', v')})`
+    )
+  }
   const report = decisionReportFile(root)
   if (!existsSync(report)) {
     stdout(
@@ -231,7 +241,11 @@ function printDecisionStatus(root: string, stdout: (line: string) => void): void
     )
   } else {
     const markdown = readFileSync(report, 'utf8')
-    const missing = runs.filter((run) => !markdown.includes(`runs/${run.modelSlug}.json`))
+    const expected = [
+      ...runs.map((run) => `runs/${run.modelSlug}.json`),
+      ...archived.map((entry) => entry.file),
+    ]
+    const missing = expected.filter((file) => !markdown.includes(file))
     stdout(
       `decision report: ${relative(root, report)} (${
         missing.length > 0 ? 'STALE — run ./scripts/bench.sh report --task decision' : 'up to date'

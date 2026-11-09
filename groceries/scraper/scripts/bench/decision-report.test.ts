@@ -18,7 +18,12 @@ import {
   wilsonInterval,
 } from './decision-report.js'
 import { renderDecisionReport, shortLabel } from './decision-report-render.js'
-import { decisionRunFile, generateDecisionSamples } from './decision-samples.js'
+import {
+  decisionRunFile,
+  decisionSupersededFile,
+  generateDecisionSamples,
+  loadDecisionSamples,
+} from './decision-samples.js'
 import { listDecisionRuns, writeDecisionRun } from './decision-store.js'
 import { stableJson } from './store.js'
 import { decisionRunFixture, makeDecisionRepo } from './decision-test-helpers.js'
@@ -553,6 +558,59 @@ describe('report assembly and rendering', () => {
       // The run's own numbers survive the bump; nothing is re-estimated.
       expect(report.arms[0]!.goldCorrect).toBe(run.totals.goldItems)
       expect(report.totalCalls).toBe(run.records.length)
+    } finally {
+      repo.cleanup()
+    }
+  })
+
+  it('keeps the archived v1 arm visible but ranks only the measured v2 arms', () => {
+    const repo = makeDecisionRepo()
+    try {
+      const v1 = repo.decision
+      const oldRun = decisionRunFixture({ samples: v1, model: 'a/older', cost: 0.00000001 })
+      const archiveFile = decisionSupersededFile(repo.root, 1, oldRun.modelSlug)
+      mkdirSync(path.dirname(archiveFile), { recursive: true })
+      writeFileSync(archiveFile, stableJson(oldRun))
+      // The documented bump: same seed/count, only the taxonomy seal moves.
+      generateDecisionSamples({
+        root: repo.root,
+        version: 2,
+        seed: 'test-seed',
+        count: 3,
+        created: '2026-02-02T00:00:00.000Z',
+      })
+      const v2 = loadDecisionSamples(repo.root)
+      const newRun = decisionRunFixture({ samples: v2, model: 'a/newer', cost: 0.0001 })
+      writeDecisionRun(repo.root, newRun)
+
+      const report = buildDecisionReport({ root: repo.root, baseline: null })
+      expect(report.runs).toBe(2)
+      expect(report.measuredRuns).toBe(1)
+      expect(report.supersededRuns).toBe(1)
+      expect(report.measuredCalls).toBe(newRun.records.length)
+      expect(report.measuredCostUsd).toBeCloseTo(newRun.totals.usage.cost, 9)
+      // The archived arm is cheaper; if it were ranked it would win. Only the
+      // measured generation is eligible, and a lone arm has no pair.
+      expect(report.pairs).toHaveLength(0)
+      expect(report.selection.recommended?.modelSlug).toBe(newRun.modelSlug)
+      expect(report.selection.cheapest?.modelSlug).toBe(newRun.modelSlug)
+
+      const oldArm = report.arms.find((arm) => arm.model === 'a/older')!
+      expect(oldArm).toMatchObject({
+        superseded: true,
+        runFile: 'superseded/v1/a-older.json',
+        samplesVersion: 1,
+      })
+      expect(report.arms.find((arm) => arm.model === 'a/newer')).toMatchObject({
+        superseded: false,
+        runFile: 'runs/a-newer.json',
+        samplesVersion: 2,
+      })
+      const markdown = renderDecisionReport(report)
+      expect(markdown).toContain('superseded/v1/a-older.json')
+      expect(markdown).toContain('v1 (superseded)')
+      expect(markdown).toContain('**1 measured at v2**')
+      expect(markdown).toContain('**Selection uses the 1 v2 measurement(s) only.**')
     } finally {
       repo.cleanup()
     }

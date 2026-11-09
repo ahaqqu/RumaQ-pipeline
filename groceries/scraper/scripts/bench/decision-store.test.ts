@@ -11,12 +11,14 @@ import { listRuns, stableJson } from './store.js'
 import {
   assertDecisionAppendable,
   listDecisionRuns,
+  listSupersededDecisionRuns,
   parseDecisionRunFile,
   writeDecisionRun,
 } from './decision-store.js'
 import {
   decisionModelSlug,
   decisionRunFile,
+  decisionSupersededFile,
   generateDecisionSamples,
   loadDecisionSamples,
 } from './decision-samples.js'
@@ -229,8 +231,9 @@ describe('append-only guard', () => {
 })
 
 describe('committed run store', () => {
-  it('parses every committed decision run file', () => {
+  it('parses every committed decision run file, active and archived', () => {
     const runs = listDecisionRuns(REPO_ROOT)
+    expect(runs).toHaveLength(3)
     for (const run of runs) {
       expect(run.task).toBe('decision')
       expect(run.modelSlug).toBe(decisionModelSlug(run.model))
@@ -239,24 +242,67 @@ describe('committed run store', () => {
       // is told to ignore benchmarks/decisions/** for exactly this reason.
       expect(stableJson(run)).toBe(readFileSync(decisionRunFile(REPO_ROOT, run.modelSlug), 'utf8'))
     }
+    const archived = listSupersededDecisionRuns(REPO_ROOT)
+    expect(archived).toHaveLength(3)
+    for (const { run, file } of archived) {
+      expect(run.task).toBe('decision')
+      expect(run.modelSlug).toBe(decisionModelSlug(run.model))
+      expect(file).toMatch(/^superseded\/v1\/.+\.json$/)
+      expect(stableJson(run)).toBe(
+        readFileSync(path.join(REPO_ROOT, 'benchmarks/decisions', file), 'utf8')
+      )
+    }
   })
 
-  it('pins every committed run to the v1 seal it was produced at, now superseded by v2', () => {
+  it('measures v2 in the active store and keeps the v1 generation in the archive', () => {
     const samples = loadDecisionSamples(REPO_ROOT)
     const versionPath = path.join(REPO_ROOT, 'benchmarks/decisions/samples/version.json')
     const manifestHash = createHash('sha256').update(readFileSync(versionPath)).digest('hex')
-    // The committed samples are v2 (taxonomy v0.3); the committed runs are the
-    // v1 evidence kept deliberately: they must still name the seal they were
-    // measured at, and that seal must not be the frozen one.
+    // The committed samples are v2 (taxonomy v0.3). The active runs are the v2
+    // measurement; the v1 evidence is kept, byte-for-byte, under superseded/v1/.
     expect(samples.version).toBe(2)
     expect(samples.taxonomy.version).toBe('v0.3')
     const runs = listDecisionRuns(REPO_ROOT)
     expect(runs.length).toBe(3)
     for (const run of runs) {
+      expect(run.samples.version).toBe(2)
+      expect(run.samples.manifestHash).toBe(manifestHash)
+      expect(run.taxonomy.version).toBe('v0.3')
+      expect(run.taxonomy.hash).toBe(samples.taxonomy.hash)
+    }
+    const archived = listSupersededDecisionRuns(REPO_ROOT)
+    expect(archived.length).toBe(3)
+    for (const { run } of archived) {
       expect(run.samples.version).toBe(1)
       expect(run.samples.manifestHash).not.toBe(manifestHash)
       expect(run.taxonomy.version).toBe('v0.2')
       expect(run.taxonomy.hash).not.toBe(samples.taxonomy.hash)
+    }
+    // The same three arms were measured at both generations, not a different set.
+    expect(runs.map((run) => run.model).sort()).toEqual(
+      archived.map((entry) => entry.run.model).sort()
+    )
+  })
+
+  it('refuses an archived run filed under the wrong generation or slug', () => {
+    const repo = makeDecisionRepo()
+    try {
+      const run = decisionRunFixture({ samples: repo.decision, model: 'a/model' })
+      const right = decisionSupersededFile(repo.root, 1, run.modelSlug)
+      mkdirSync(path.dirname(right), { recursive: true })
+      writeFileSync(right, stableJson(run))
+      expect(listSupersededDecisionRuns(repo.root)).toHaveLength(1)
+      // A v1 header in a v2 directory: the path is the generation the report
+      // links to, so the mismatch must fail rather than be relabelled.
+      const wrongGeneration = decisionSupersededFile(repo.root, 2, run.modelSlug)
+      mkdirSync(path.dirname(wrongGeneration), { recursive: true })
+      writeFileSync(wrongGeneration, stableJson(run))
+      expect(() => listSupersededDecisionRuns(repo.root)).toThrow(/archive directory v2/)
+      // A file name that is not the model slug.
+      writeFileSync(decisionSupersededFile(repo.root, 1, 'not-the-slug'), stableJson(run))
+      expect(() => listSupersededDecisionRuns(repo.root)).toThrow(/file name must match/)
+    } finally {
+      repo.cleanup()
     }
   })
 

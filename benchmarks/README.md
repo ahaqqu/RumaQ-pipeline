@@ -1,12 +1,13 @@
 # Model benchmark — vision + embedding + decision (append-only)
 
 **Status: framework + frozen v1 vision/embedding samples + the 10 committed page
-images + 12 vision and 5 embedding runs, plus decision samples **v2** and the
-committed v1 decider runs (500-name draw + 60 hand-labelled gold items, 3 arms,
-1,632 calls, $0.0895 measured — kept as superseded history until the v2 re-run).** Building the framework and committing the pages made no
-live model call; the runs were executed afterwards (by the owner, with the
-exported key) and are committed as the evidence. Every test in
-the suite uses a fake client/fetch, and `status` makes no request. Three of the
+images + 12 vision and 5 embedding runs, plus decision samples **v2** measured by
+3 arms (500-name draw + 60 hand-labelled gold items; 3 × 541 = **1,623 calls,
+$0.0919 measured**), with the 3 v1 arms kept as superseded history (1,632 calls,
+$0.0895) under `decisions/superseded/v1/`.** Building the framework and
+committing the pages made no live model call; the runs were executed afterwards
+(with the exported key) and are committed as the evidence. Every test in the
+suite uses a fake client/fetch, and `status` makes no request. Three of the
 vision runs are the production model at three reasoning budgets (`default`,
 `low`, `medium`) — the cost lever this benchmark exists to measure.
 
@@ -75,7 +76,10 @@ benchmarks/
   decisions/samples/gold.json    60 hand-labelled items (name, expected slug,
                                taxonomy-quoting rationale) + the five v0.2
                                taxonomy-ambiguity exclusions (kept unscored)
-  decisions/runs/<model-slug>.json  one committed decision arm
+  decisions/runs/<model-slug>.json  one committed decision arm (active store)
+  decisions/superseded/v<n>/<model-slug>.json
+                               an earlier samples generation, kept byte-for-byte
+                               as read-only history the report prints superseded
   decisions/report.md          generated offline; never hand-edited
   report.md                    generated offline; never hand-edited
 scripts/bench.sh               run | report | status | samples
@@ -106,11 +110,14 @@ Re-sealing re-derives `names.json` from the documented rule, so the v2 draw
 shares 494 of the 500 names the v1 runs called; the 60 gold labels are unchanged
 but re-sealed to the new prompt hash, and the five `excluded` rows stay unscored
 so the anchor does not move.
-The three committed v1 run files are kept: the report reads each run's own
-sample seal, prints its row marked `v1 (superseded)` with the draw overlap, and
-says above the table that the v2 arms have not been run yet. A new run is
-refused while the store holds only older runs — archive them (`git rm`) and
-re-run every arm. See [DECISION-BENCH.md](../docs/DECISION-BENCH.md#sample-v2-the-taxonomy-bump-and-what-moved)
+The three v1 run files are **kept, not deleted**: they live under
+`decisions/superseded/v1/`, byte-for-byte, and the report reads each run's own
+sample seal and prints its row marked `v1 (superseded)` with the draw overlap
+(494/500). The active store (`decisions/runs/`) holds the v2 measurement: 3 runs
+× 541 calls, **1,623 calls, $0.0919**, 0 failures; the report ranks selection and
+agreement on those v2 rows only. The archive is read-only history — `run` never
+writes there, and moving a generation in is a deliberate PR action. See
+[DECISION-BENCH.md](../docs/DECISION-BENCH.md#sample-v2-the-taxonomy-bump-and-what-moved)
 for what moved and why.
 
 The decision draw is reproducible from the committed
@@ -147,13 +154,14 @@ version; scoring inputs are never edited in place.
    replaces — the destructive path is never silent. `--force` is for a
    deliberate redo of the _same_ model at the _same_ samples version, and even
    then the previous bytes remain in git history.
-2. **One samples version per task store.** A new run is refused when the
-   committed runs for that task were produced at a different
-   `samples/version.json` version — a mixed store cannot be compared. The
-   report refuses a mixed store too; it renders runs from an OLDER seal as
-   superseded evidence (marked, with the draw overlap) rather than deleting
-   them, and a real run is refused until that older set is archived. The decision task's store is
-   `benchmarks/decisions/runs/` at `benchmarks/decisions/samples/version.json`.
+2. **One samples version per ACTIVE task store; older generations are archived.**
+   A new run is refused when the active runs for that task were produced at a
+   different `samples/version.json` version — a mixed active store cannot be
+   compared. The decision task's active store is `benchmarks/decisions/runs/` at
+   `benchmarks/decisions/samples/version.json`. An earlier generation is kept
+   under `benchmarks/decisions/superseded/v<n>/`, still in git and still read by
+   the report, which prints it marked `superseded` with the draw overlap and
+   never ranks it against the current arms. `run` never writes to the archive.
 3. **The samples are frozen by hash.** `samples/version.json` carries a SHA-256
    for each sample file; every command verifies them before doing anything.
    Editing a sample file without deliberately regenerating it fails the load.
@@ -580,12 +588,14 @@ When aliases accumulate, or the vision page set changes, regenerate deliberately
 append-only store cannot have v1 mean two sample sets. A v2 must also be a
 **new page directory**, never an edit of v1 (see the next section). After a v2:
 
-1. Archive the v1 run files in the PR that ships v2 (`git rm`), because they
-   are not comparable with v2 and the store refuses a mixed set. They remain in
-   git history at the commit that added them. The v1 page bytes stay in the
-   tree so those archived runs can still be inspected.
+1. Move the old decision run files to `benchmarks/decisions/superseded/v1/`
+   (`git mv`, no rewrite) in the PR that ships v2: the active store must be
+   empty or at v2 before a run is allowed, and the archive keeps the old evidence
+   in the tree so the report can still print it. For a new vision/embedding page
+   set, archive the previous runs per that task's convention.
 2. Re-run every model at v2 (one run each), then `report`.
-3. Do not mix v1 and v2 runs in one report — the report refuses.
+3. Do not mix generations inside `runs/`: the active store refuses it. The
+   report reads `runs/` plus the archive and ranks only the current generation.
 
 ### Adding pages to a future version
 
@@ -620,7 +630,7 @@ already recorded.
 ## Tests and gates
 
 ```bash
-./scripts/test.sh bench          # 154 offline tests, fake clients only
+./scripts/test.sh bench          # 244 offline tests, fake clients only
 ./scripts/bench.sh status        # samples integrity + store inventory, no key
 ./scripts/style.sh --check       # formatting, lint, type-check
 ./scripts/github/ci.sh           # the full CI sequence, offline model-wise
