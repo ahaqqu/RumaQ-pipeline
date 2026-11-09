@@ -411,13 +411,17 @@ opens `fetch timed out:`, `deadlines.fetchTimedOutStores` names it, and the run
 continues with the next store. The healthy stores' snapshot still publishes;
 the run exits 1 after publish, exactly like any other failed store.
 
-The leg the budget races is exactly: browser navigation, the listing scrape,
-PDF page renders, and the novelty pass's candidate-image downloads. The
-pipeline disarms the budget the moment that leg reports done
-(`PipelineOptions.onFetchLegDone`), **before** the first OCR call. Issue #64 is
-why: on 2026-11-09 the run published 7,915 rows but aborted `yogya` as "store
-timed out" after 21 fresh pages needed ~16 min of OCR at ~45–50 s/page. The
-store was healthy — OCR time scales with the page count, and page count is
+The leg the budget races is the store's network work: browser navigation, the
+listing scrape (for a catalogue/hybrid source, including the per-page evidence
+uploads that ride inside it), PDF page renders, and the novelty pass's
+candidate-image downloads. A fetch that completes _past_ its deadline is still
+recorded as `fetch timed out` — the store loop decides that off the fetch leg's
+own completion, so a store that finishes within the 250 ms budget poll cannot
+slip through as green. The pipeline disarms the budget the moment that leg
+reports done (`PipelineOptions.onFetchLegDone`), **before** the first OCR call.
+Issue #64 is why: on 2026-11-09 the run published 7,915 rows but aborted `yogya`
+as "store timed out" after 21 fresh pages needed ~16 min of OCR at ~45–50 s/page.
+The store was healthy — OCR time scales with the page count, and page count is
 only known after the fetch, so a whole-leg budget silently encoded a
 pages-per-store assumption that one big brochure broke. OCR is therefore
 bounded by its **own** limits instead: the OpenRouter client's per-attempt

@@ -3112,10 +3112,12 @@ describe('run deadlines (issues #54, #64)', () => {
       expect(status.deadlines!.fetchTimedOutStores).toEqual(['lotte-mart'])
       expect(status.stores['lotte-mart']!.failureClass).toBe('fetch timed out')
       expect(status.stores['lotte-mart']!.error).toMatch(/^fetch timed out:/)
-      // The store died in its fetch leg: no OCR time was spent before the
-      // budget aborted it (a busy OCR store would show ocrMs instead).
+      // The store died in its fetch leg: NO OCR page was attempted before the
+      // budget aborted it. Assert the counter rather than ocrMs alone — an
+      // in-flight OCR call also records ocrMs 0 while the fake clock is frozen.
       expect(status.stores['lotte-mart']!.timing).toBeDefined()
       expect(status.stores['lotte-mart']!.timing!.ocrMs).toBe(0)
+      expect(status.stores['lotte-mart']!.pagesOcr).toBeUndefined()
       expect(browserClosed).toBe(true)
       // The next store ran after the timeout.
       expect(status.stores['astro']!.failureClass).toBeUndefined()
@@ -3193,6 +3195,105 @@ describe('run deadlines (issues #54, #64)', () => {
       // Nothing was treated as a fetch timeout or a deadline skip.
       expect(status.deadlines!.fetchTimedOutStores).toEqual([])
       expect(status.deadlines!.skippedStores).toEqual([])
+    } finally {
+      await rm(stateDir, { recursive: true, force: true })
+    }
+  })
+
+  it('records a fetch leg that outlives its budget even when the store finishes first (issue #64)', async () => {
+    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const katalogHtml = await readFile(
+      path.join(__dirname, 'fixtures/superindo/katalog-super-hemat.html'),
+      'utf8'
+    )
+    const koranHtml = await readFile(
+      path.join(__dirname, 'fixtures/superindo/promo-koran.html'),
+      'utf8'
+    )
+    const baseFetch = makeFetchMock(katalogHtml, koranHtml, fakeJpegBytes())
+    const startedAt = Date.parse('2026-10-24T23:00:05Z')
+    let atNow = startedAt
+    // Every fetch call burns 6 min of run clock, so the 5-min FETCH budget is
+    // already past when the fetch leg reports done. OCR is instant, so the
+    // store can complete inside the 250 ms poll window: the outcome must not
+    // depend on which side of that poll wins (the overrun flag decides).
+    const overrunningFetch = async (url: string, init?: RequestInit): Promise<Response> => {
+      atNow += 6 * 60 * 1000
+      return baseFetch(url, init)
+    }
+    const instantOcr = fakeChatClient(() => JSON.stringify(ocrItems))
+    try {
+      const exit = await Effect.runPromiseExit(
+        runPipeline(
+          scopedOptions(stateDir, ['superindo'], {
+            dryRun: true,
+            fetch: overrunningFetch,
+            ocrClient: instantOcr,
+            now: () => new Date(atNow),
+            deadlines: { storeFetchTimeoutMs: 5 * 60 * 1000, runDeadlineMs: 90 * 60 * 1000 },
+          })
+        )
+      )
+      expect(exitError(exit)).not.toBeNull()
+      const status = await readStatus(stateDir)
+      const entry = status.stores['superindo']!
+      // The fetch leg blew its own budget: a fetch timeout — not a green run,
+      // not a deadline skip.
+      expect(entry.failureClass).toBe('fetch timed out')
+      expect(entry.error).toMatch(/^fetch timed out:/)
+      expect(status.deadlines!.fetchTimedOutStores).toEqual(['superindo'])
+      expect(status.deadlines!.hitAt).toBeUndefined()
+      expect(status.deadlines!.skippedStores).toEqual([])
+      // The store did get PAST the fetch leg — at least one page reached OCR —
+      // so the class comes from the fetch budget, not from a store that never
+      // started.
+      expect(entry.pagesOcr).toBeGreaterThanOrEqual(1)
+    } finally {
+      await rm(stateDir, { recursive: true, force: true })
+    }
+  })
+
+  it('bounds the novelty image-download leg with the fetch budget (issue #64)', async () => {
+    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const katalogHtml = await readFile(
+      path.join(__dirname, 'fixtures/superindo/katalog-super-hemat.html'),
+      'utf8'
+    )
+    const koranHtml = await readFile(
+      path.join(__dirname, 'fixtures/superindo/promo-koran.html'),
+      'utf8'
+    )
+    const baseFetch = makeFetchMock(katalogHtml, koranHtml, fakeJpegBytes())
+    const startedAt = Date.parse('2026-10-24T23:00:05Z')
+    let atNow = startedAt
+    // The listing pages are served normally; the candidate-image download
+    // (the novelty pass's leg) never settles. The budget must still cut it: the
+    // disarm belongs AFTER classifyImages, and a disarm placed before it would
+    // leave this download bounded only by the run deadline.
+    const fetchMock = async (url: string, init?: RequestInit): Promise<Response> => {
+      if (url.includes('katalog-super-hemat') || url.includes('promo-koran')) {
+        return baseFetch(url, init)
+      }
+      atNow += 1_000
+      return new Promise<Response>(() => {})
+    }
+    try {
+      await Effect.runPromiseExit(
+        runPipeline(
+          scopedOptions(stateDir, ['superindo'], {
+            dryRun: true,
+            fetch: fetchMock,
+            now: () => new Date(atNow),
+            deadlines: { storeFetchTimeoutMs: 40, runDeadlineMs: 5_000 },
+          })
+        )
+      )
+      const status = await readStatus(stateDir)
+      const entry = status.stores['superindo']!
+      expect(entry.failureClass).toBe('fetch timed out')
+      expect(entry.error).toMatch(/^fetch timed out:/)
+      expect(status.deadlines!.fetchTimedOutStores).toEqual(['superindo'])
+      expect(status.deadlines!.hitAt).toBeUndefined()
     } finally {
       await rm(stateDir, { recursive: true, force: true })
     }
@@ -3330,6 +3431,58 @@ describe('run deadlines (issues #54, #64)', () => {
     }
   })
 
+  it('lets the EARLIER deadline own the class when the run clock steps past both (issue #64)', async () => {
+    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const katalogHtml = await readFile(
+      path.join(__dirname, 'fixtures/superindo/katalog-super-hemat.html'),
+      'utf8'
+    )
+    const koranHtml = await readFile(
+      path.join(__dirname, 'fixtures/superindo/promo-koran.html'),
+      'utf8'
+    )
+    const baseFetch = makeFetchMock(katalogHtml, koranHtml, fakeJpegBytes())
+    const startedAt = Date.parse('2026-10-24T23:00:05Z')
+    let atNow = startedAt
+    // A clock step forward (a fake clock here; NTP on the box in production):
+    // the run deadline (1 s) is the EARLIER deadline, but one fetch call burns
+    // 6 min of run clock, so the fetch budget's 250 ms poll sees BOTH deadlines
+    // in the past. The class must follow the earlier deadline — the run
+    // deadline — instead of whichever poll fires first.
+    const steppingFetch = async (url: string, init?: RequestInit): Promise<Response> => {
+      if (url.includes('katalog-super-hemat')) {
+        atNow += 6 * 60 * 1000
+        return new Promise<Response>(() => {})
+      }
+      return baseFetch(url, init)
+    }
+    try {
+      const exit = await Effect.runPromiseExit(
+        runPipeline(
+          scopedOptions(stateDir, ['superindo'], {
+            dryRun: true,
+            fetch: steppingFetch,
+            now: () => new Date(atNow),
+            deadlines: { storeFetchTimeoutMs: 5 * 60 * 1000, runDeadlineMs: 1_000 },
+          })
+        )
+      )
+      expect(exitError(exit)).not.toBeNull()
+      const status = await readStatus(stateDir)
+      const entry = status.stores['superindo']!
+      // The run deadline owns it: one hit, one interrupted store, no fetch
+      // timeout and no "store never started" skip.
+      expect(status.deadlines!.hitAt).toBeDefined()
+      expect(status.deadlines!.interruptedStore).toBe('superindo')
+      expect(status.deadlines!.fetchTimedOutStores).toEqual([])
+      expect(status.deadlines!.skippedStores).toEqual([])
+      expect(entry.failureClass).toBe('deadline')
+      expect(entry.error).toMatch(/^deadline:/)
+    } finally {
+      await rm(stateDir, { recursive: true, force: true })
+    }
+  })
+
   it('extends the lock lease when fetching ends EARLY, so a publishing run is never reaped (issue #54)', async () => {
     const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
     const astroHtml = await astroFixture()
@@ -3373,7 +3526,11 @@ describe('run deadlines (issues #54, #64)', () => {
             fetch: fetchMock,
             publishFetch,
             now: () => new Date(atMs),
-            deadlines: { storeFetchTimeoutMs: 60_000, runDeadlineMs },
+            // The store's own fetch budget must not be the deadline under test
+            // here: the fake fetch ends at start+4min, inside the 5min RUN
+            // deadline this scenario is about (a fetch budget under 4min would
+            // make it a fetch timeout by design).
+            deadlines: { storeFetchTimeoutMs: 10 * 60 * 1000, runDeadlineMs },
           })
         )
       )

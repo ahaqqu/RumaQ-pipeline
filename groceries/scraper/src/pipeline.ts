@@ -2136,10 +2136,25 @@ export function runPipeline(
         // candidate images downloaded) and the budget is disarmed from there
         // on — a store that is busy OCR-ing many pages is never raced by it.
         // `overrun` closes the polling gap: a fetch that finishes past its
-        // deadline is still recorded as a timeout instead of slipping through
-        // on the last poll.
+        // deadline is still recorded as a timeout. The store loop decides that
+        // as the store completes (below), so the outcome cannot depend on
+        // which side of the 250 ms poll happens to win.
         const fetchLeg = { done: false, overrun: false }
-        const fetchDeadlineAtMs = storeStartedAtMs + deadlines.storeFetchTimeoutMs
+        // Issue #64 review: the per-store budget never outlives the run
+        // deadline. When less than one fetch budget is left in the run, the
+        // run deadline is the EARLIER deadline and owns the outcome — the
+        // class, the `deadline` bookkeeping and "no further store". Two clocks
+        // race here (the budget polls `now()`, the run deadline is a real-time
+        // sleep), so without this clamp a clock that steps forward lets the
+        // poll record a global cut-off as a per-store fetch timeout.
+        const budgetClass: StoreFailureClass =
+          runDeadlineAtMs <= storeStartedAtMs + deadlines.storeFetchTimeoutMs
+            ? 'deadline'
+            : 'fetch timed out'
+        const fetchDeadlineAtMs = Math.min(
+          storeStartedAtMs + deadlines.storeFetchTimeoutMs,
+          runDeadlineAtMs
+        )
         const storeOptions: PipelineOptions = {
           ...options,
           sleep: timedSleep([storeClock, runClock], options.sleep),
@@ -2248,7 +2263,12 @@ export function runPipeline(
         }).pipe(
           Effect.flatMap((outcome) =>
             outcome === 'spent'
-              ? Effect.succeed({ kind: 'fetch-timed-out' as const })
+              ? Effect.succeed({
+                  kind:
+                    budgetClass === 'deadline'
+                      ? ('deadline' as const)
+                      : ('fetch-timed-out' as const),
+                })
               : Effect.never
           )
         )
@@ -2260,13 +2280,22 @@ export function runPipeline(
           budgeted,
           Effect.sleep(remainingRunMs).pipe(Effect.as({ kind: 'deadline' as const }))
         )
-        if (raced.kind === 'done') {
+        // The store finished inside its fetch budget: stage its batches. A
+        // fetch leg that finished PAST the fetch budget is a fetch timeout even
+        // when the rest of the store raced to the finish line before the poll
+        // could notice — the flag decides, here, deterministically (issue #64).
+        // The run deadline is deliberately NOT part of this: it is a real-time
+        // bound, and a clock that steps past it must not discard a store that
+        // already completed (its own race, above, is authoritative).
+        const fetchOverran = fetchLeg.overrun && budgetClass === 'fetch timed out'
+        if (raced.kind === 'done' && !fetchOverran) {
           allImageProducts.push(...raced.batches)
           continue
         }
 
-        // A budget won: abort what is still in flight (a no-op when the
-        // interruption already closed it) and record the class on the store.
+        // A budget won — or the store completed with an overrun fetch leg:
+        // abort what is still in flight (a no-op when the store already ended)
+        // and record the class on the store.
         storeAbort.abort()
         if (raced.kind === 'deadline') {
           markDeadlineHit(now().toISOString())
@@ -2291,9 +2320,8 @@ export function runPipeline(
         deadlineStatus.fetchTimedOutStores.push(slug)
         entry.error =
           `fetch timed out: the store fetch budget (${deadlines.storeFetchTimeoutMs}ms) was ` +
-          `exceeded for ${slug}'s fetch leg — navigation/listing/image download was aborted ` +
-          'and the store skipped; OCR is outside this budget (issue #64). The run continued ' +
-          'with the remaining stores.'
+          `exceeded for ${slug}'s fetch leg — the store was aborted and skipped; OCR is ` +
+          'outside this budget (issue #64). The run continued with the remaining stores.'
         log(
           `[deadline] ${slug} fetch timed out after ${deadlines.storeFetchTimeoutMs}ms — ` +
             'aborting the store and continuing (the budget covers the fetch leg, not OCR)'
