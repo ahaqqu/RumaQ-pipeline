@@ -139,7 +139,10 @@ export function embedNames(
   const misses = [...new Set(texts)].filter((text) => !(text in cache.vectors))
   if (misses.length === 0) return Effect.succeed(cache.vectors)
 
-  // The client is built lazily: a run whose items all hit the cache needs no
+  // The client is built lazily, so a call list that is fully cached makes no
+  // HTTP request at all — which keeps this module usable keyless in unit tests
+  // and the OCR lab. A production run cannot reach here without a key:
+  // `runPipeline`'s issue #58 preflight refuses to start on a blank
   // OPEN_ROUTER_KEY. The stage ladder below owns retry (its
   // persistent-429-means-exhaustion rule is what keeps matching fail-closed),
   // so the client makes exactly one HTTP call per attempt.
