@@ -419,7 +419,7 @@ before a successful write: if the migration write fails (disk full, EACCES),
 the run continues with the parsed in-memory copy, the journal says so, and the
 old file stays byte-for-byte usable for the next attempt. Measured on a
 synthetic 217.4 MB / 2,932 × 4,096 pre-#63 file: **~3.2–3.3 s CPU, peak
-~535–540 MB RSS** (the legacy document is resident while it is parsed). This is
+~0.60–0.63 GB RSS** (the legacy document is resident while it is parsed). This is
 a one-time cost, and the run has not launched a browser at that point — but on
 the migration night it is _slower and hungrier than the old loader it replaces_
 (the same synthetic file parses whole in ~1.3–1.5 s / ~410 MB), so budget the
@@ -451,8 +451,8 @@ times on an idle machine track them within ~10 %:
 | ------------------------------------- | ------------------ | ----------------------------- | ---------- |
 | pre-#63 decimal JSON (old loader)     | 217.4 MB           | 1.30–1.47 s                   | ~408 MB    |
 | post-#63 base64 float32 (warm loader) | 64.1 MB            | 0.31–0.36 s                   | 170–193 MB |
-| cold rebuild (fill + save, post-#63)  | 64.1 MB            | 0.35–0.38 s + 0.23–0.28 s     | 209–214 MB |
-| migration (legacy → post-#63, once)   | 217.4 MB → 64.1 MB | 3.18–3.27 s (+0.13–0.16 hash) | 534–541 MB |
+| cold rebuild (fill + save, post-#63)  | 64.1 MB            | 0.35–0.38 s + 0.23–0.28 s     | ~0.25–0.30 GB |
+| migration (legacy → post-#63, once)   | 217.4 MB → 64.1 MB | 3.18–3.27 s (+0.13–0.16 hash) | ~0.60–0.63 GB |
 
 The integrity digest costs one hash pass over the 48 MB matrix: measured at
 **0.13–0.16 s of CPU** on this host (`node:crypto` sha256, no extra buffer — it
@@ -468,9 +468,11 @@ file and decoding it into the 48 MB matrix with no framework code takes
 physically reachable here. The warm-load peak is the 48 MB matrix plus bun's
 baseline (~24 MB) and the 1 MiB decode chunks; the cold-rebuild peak is the
 matrix grown to 64 MiB capacity plus one 100-vector API response during the
-fill. All of them sit far below the 1.5 GiB watermark — the file is 3.39×
-smaller and the warm load is 4.1–4.7× faster with half the peak RSS of the old
-loader. `status.json`/the journal carry one `[embedding-cache]` line per run
+fill. Peak RSS is the high-water mark over five runs per path and moves by
+tens of MB with GC timing (the matrix is built by doubling), which is why the
+cold and migration rows are ranges. All of them sit far below the 1.5 GiB
+watermark — the file is 3.39× smaller and the warm load is 4.1–4.7× faster
+with half the peak RSS of the old loader. `status.json`/the journal carry one `[embedding-cache]` line per run
 with the vector count, dims and projected working set.
 
 **Corruption is disposable; an over-budget cache is not.** A truncated,
