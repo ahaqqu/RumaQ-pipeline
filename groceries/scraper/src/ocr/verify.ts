@@ -1,8 +1,9 @@
 // AI verifier (gate 6) — port of haqita matcher.py AI_PROMPT_TEMPLATE +
 // _verify_one_pair/_gemini_verify. Ambiguous embedding matches are sent to the
 // verifier model through OpenRouter (the pipeline's single AI access point
-// since the owner's 2026-11-08 decision) for a binary YES/NO; the prompt text
-// is byte-identical to the pre-migration one. Per-pair failures degrade to null
+// since the owner's 2026-11-08 decision) for a binary YES/NO; the prompt is the
+// haqita text plus issue #80's one price-instruction line (prompt v2), so it is
+// no longer byte-identical to the pre-migration text. Per-pair failures degrade to null
 // (treated as "keep the match, flag for review" by the matcher, matching
 // haqita), and a daily-quota or out-of-credit (402) error stops the remaining
 // pairs — the run continues, because the OCR that produced these items is

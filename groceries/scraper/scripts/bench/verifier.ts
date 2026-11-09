@@ -192,9 +192,14 @@ export const VERIFIER_PROMPT_VERSION = 2
 /**
  * Every prompt identity this bench recognises, newest last. A run file is
  * append-only evidence: it keeps the identity it was measured with, and the
- * store accepts a HISTORICAL identity instead of calling the run corrupt. The
- * v1 entry is the committed shadow run's own `prompt.hash`; v2 is the current
- * template, and the decider question has never changed.
+ * store accepts a HISTORICAL identity instead of calling the run corrupt.
+ *
+ * Every hash is a LITERAL, pinned at the version it was measured with — never
+ * re-derived from today's prompt text. A computed entry would vanish the moment
+ * the next prompt edit landed, and the committed run files measured against it
+ * would then be rejected as corrupt; `assertVerifierPromptHistory()` refuses to
+ * boot when the current prompts are not registered, so a prompt edit must
+ * APPEND an entry (never rewrite one) to use the bench again.
  */
 export const VERIFIER_PROMPT_HISTORY: readonly {
   version: number
@@ -214,17 +219,49 @@ export const VERIFIER_PROMPT_HISTORY: readonly {
     version: 1,
     arm: 'decider',
     id: 'bench.verifier.sama_question',
-    hash: `sha256:${sha256(JSON.stringify(verifierQuestion()))}`,
+    hash: 'sha256:e8d3a2227ca954edc48f265b81f07fc7ae91544eca6f23ae9238e24b0cd64751',
     note: 'the two-criteria `choice` question; unchanged since the shadow run',
   },
   {
     version: VERIFIER_PROMPT_VERSION,
     arm: 'production-gemini',
     id: 'ocr.verifier.ai_prompt_template',
-    hash: `sha256:${sha256(AI_PROMPT_TEMPLATE)}`,
+    hash: 'sha256:01274416be4f0f03241df30a4cec72290297750f34c1001d5c691e908fb5baae',
     note: 'adds the price instruction (#80)',
   },
 ]
+
+/**
+ * Fail loudly when a prompt this code sends is not in the history. Called at
+ * module load: the bench will not start (and CI will not pass) after a prompt
+ * edit that forgot to append its identity, which is what keeps an old run file
+ * readable instead of silently re-labelling it.
+ */
+export function assertVerifierPromptHistory(): void {
+  for (const entry of VERIFIER_PROMPT_HISTORY) {
+    if (!/^sha256:[0-9a-f]{64}$/u.test(entry.hash)) {
+      throw new BenchError(
+        `verifier: VERIFIER_PROMPT_HISTORY holds a malformed hash for ${entry.arm} v${entry.version} ` +
+          `(${entry.hash}); every entry is a literal sha256 of the exact prompt text.`
+      )
+    }
+  }
+  for (const arm of VERIFIER_ARMS) {
+    const current = verifierPromptIdentity(arm)
+    const known = VERIFIER_PROMPT_HISTORY.some(
+      (entry) => entry.arm === arm && entry.id === current.id && entry.hash === current.hash
+    )
+    if (!known) {
+      throw new BenchError(
+        `verifier: the current ${arm} prompt (${current.id} ${current.hash}) is not in ` +
+          'VERIFIER_PROMPT_HISTORY. Append its identity as a new literal entry — never rewrite an ' +
+          'existing one — so the runs already measured against it stay readable.'
+      )
+    }
+  }
+}
+
+assertVerifierPromptHistory()
 
 /** The prompt identity each arm sends, recorded in the run header. */
 export function verifierPromptIdentity(arm: VerifierArm): { id: string; hash: string } {

@@ -4,7 +4,7 @@
 // equal-price controls) so the real selection and the real artifact round-trip
 // are exercised.
 
-import { copyFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -19,7 +19,9 @@ import {
   loadPriceAnchoringProbe,
   parsePriceAnchoringProbe,
   priceAnchoringNoteFile,
+  priceAnchoringProbeFile,
   priceProbeTotals,
+  probeConclusion,
   probeFlips,
   projectProbeCost,
   renderPriceAnchoringNote,
@@ -325,6 +327,16 @@ describe('projection, parse and note', () => {
     })
   })
 
+  it('treats a corrupt committed artifact as corruption, not as absent', async () => {
+    await withRepo(async (repo) => {
+      expect(loadPriceAnchoringProbe(repo.root)).toBeNull()
+      const file = priceAnchoringProbeFile(repo.root)
+      mkdirSync(path.dirname(file), { recursive: true })
+      writeFileSync(file, '{not json')
+      expect(() => loadPriceAnchoringProbe(repo.root)).toThrow()
+    })
+  })
+
   it('renders a note with the per-arm table, the flips and the conclusion', async () => {
     await withRepo(async (repo) => {
       const selection = selectPriceAnchoringPairs(repo.samples)
@@ -564,6 +576,47 @@ describe('committed price-anchoring artifact (issue #80)', () => {
         .map((flip) => flip.id)
         .sort()
     ).toEqual(['p206', 'p286', 'p327', 'p329'])
+  })
+
+  it('refuses a hand-edited prompt, prompts hash or selection, not just a hand-edited total', () => {
+    const probe = artifact!
+    // A changed prompt whose recorded promptHash no longer matches it.
+    const editedPrompt = JSON.parse(JSON.stringify(probe))
+    editedPrompt.variants[0].records[0].prompt = `${editedPrompt.variants[0].records[0].prompt} `
+    expect(() => parsePriceAnchoringProbe(editedPrompt, 'artifact')).toThrow(/prompt hash/)
+
+    // A selection whose ids no longer hash to the recorded selection hash.
+    const editedSelection = JSON.parse(JSON.stringify(probe))
+    editedSelection.selection.ids['gapped-control'] = editedSelection.selection.ids[
+      'gapped-control'
+    ].slice(0, 10)
+    expect(() => parsePriceAnchoringProbe(editedSelection, 'artifact')).toThrow(/selection/)
+
+    // A record moved into another arm's group.
+    const movedRecord = JSON.parse(JSON.stringify(probe))
+    const gapped = movedRecord.variants[0].records.find(
+      (record: { group: string }) => record.group === 'gapped-control'
+    )
+    gapped.group = 'identity-pair'
+    expect(() => parsePriceAnchoringProbe(movedRecord, 'artifact')).toThrow(/committed selection/)
+  })
+
+  it('does not call anchoring confirmed when an arm still splits a gapped control', () => {
+    const probe = artifact!
+    // p271 is a gapped control the baseline answered YES: flip it to NO in the
+    // instructed arm and keep the totals consistent. Every baseline NO still
+    // flips, so the old rule called this "confirmed" even though the arm now
+    // splits an identical pair the baseline matched.
+    const tampered = JSON.parse(JSON.stringify(probe))
+    const instructed = tampered.variants.find(
+      (variant: { variant: string }) => variant.variant === 'price-instructed'
+    )
+    const record = instructed.records.find((entry: { id: string }) => entry.id === 'p271')
+    record.verdict = 'no'
+    record.rawResponse = 'NO'
+    instructed.totals = priceProbeTotals(instructed.records)
+    const conclusion = probeConclusion(tampered)
+    expect(conclusion?.headline ?? '').not.toContain('confirmed')
   })
 
   it('commits the note as the renderer generates it (never hand-edited)', () => {

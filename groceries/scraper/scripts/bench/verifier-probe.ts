@@ -20,6 +20,8 @@
 //      expensive long NO replies instead of projecting from cheap YES calls.
 // A trip is a `BenchError` with the measured numbers, never a silent stop.
 
+import { existsSync } from 'node:fs'
+
 import type { ChatClient } from '../../src/util/openrouter.js'
 
 import { percentile } from './text.js'
@@ -691,6 +693,15 @@ export function parsePriceAnchoringProbe(raw: unknown, what: string): PriceAncho
     ),
     total: needInteger(counts.total, `${what}.selection.counts.total`),
   }
+  const selectionGroupById = new Map<string, ProbeGroup>()
+  for (const group of PROBE_GROUPS) {
+    for (const id of ids[group]) {
+      if (selectionGroupById.has(id)) {
+        throw new BenchError(`verifier probe: ${what}.selection.ids holds ${id} twice`)
+      }
+      selectionGroupById.set(id, group)
+    }
+  }
   const variants = raw.variants.map((entry, index) => {
     const at = `${what}.variants[${index}]`
     if (!isRecord(entry)) throw new BenchError(`verifier probe: ${at} must be an object`)
@@ -730,6 +741,46 @@ export function parsePriceAnchoringProbe(raw: unknown, what: string): PriceAncho
     const records = entry.records.map((record, recordIndex) =>
       parseRecord(record, `${at}.records[${recordIndex}]`)
     )
+    // The artifact's own hashes are part of the evidence, so verify them
+    // instead of trusting the strings: a hand-edited prompt must fail here
+    // rather than reach the committed note.
+    for (const [recordIndex, record] of records.entries()) {
+      const expected = `sha256:${sha256(record.prompt)}`
+      if (record.promptHash !== expected) {
+        throw new BenchError(
+          `verifier probe: ${at}.records[${recordIndex}] (${record.id}) records prompt hash ` +
+            `${record.promptHash}, but its prompt hashes to ${expected} — hand-edited?`
+        )
+      }
+    }
+    const promptsHash = needString(entry.promptsHash, `${at}.promptsHash`)
+    const derivedPromptsHash = `sha256:${sha256(
+      stableJson(records.map((record) => record.promptHash))
+    )}`
+    if (promptsHash !== derivedPromptsHash) {
+      throw new BenchError(
+        `verifier probe: ${at}.promptsHash is ${promptsHash}, but the records' prompts hash to ` +
+          `${derivedPromptsHash} — hand-edited?`
+      )
+    }
+    for (const record of records) {
+      const selectedGroup = selectionGroupById.get(record.id)
+      if (selectedGroup === undefined) {
+        throw new BenchError(
+          `verifier probe: ${at} holds pair ${record.id}, which is not in the committed ` +
+            'selection — hand-edited?'
+        )
+      }
+      if (selectedGroup !== record.group) {
+        throw new BenchError(
+          `verifier probe: ${at} files pair ${record.id} under "${record.group}", but the ` +
+            `committed selection puts it in "${selectedGroup}" — hand-edited?`
+        )
+      }
+    }
+    if (new Set(records.map((record) => record.id)).size !== records.length) {
+      throw new BenchError(`verifier probe: ${at} holds the same pair more than once`)
+    }
     const derived = priceProbeTotals(records)
     if (stableJson(derived) !== stableJson(entry.totals)) {
       throw new BenchError(
@@ -751,11 +802,51 @@ export function parsePriceAnchoringProbe(raw: unknown, what: string): PriceAncho
       definition,
       prompt: definition.prompt,
       completed: entry.completed,
-      promptsHash: needString(entry.promptsHash, `${at}.promptsHash`),
+      promptsHash,
       totals: derived,
       records,
     }
   })
+  const selectionSeed = needString(
+    (raw.selection as Record<string, unknown>).seed,
+    `${what}.selection.seed`
+  )
+  const selectionRule = needString(
+    (raw.selection as Record<string, unknown>).rule,
+    `${what}.selection.rule`
+  )
+  const selectionHash = needString(
+    (raw.selection as Record<string, unknown>).hash,
+    `${what}.selection.hash`
+  )
+  const derivedSelectionHash = `sha256:${sha256(stableJson({ seed: selectionSeed, ids }))}`
+  if (selectionHash !== derivedSelectionHash) {
+    throw new BenchError(
+      `verifier probe: ${what}.selection.hash is ${selectionHash}, but {seed, ids} hashes to ` +
+        `${derivedSelectionHash} — hand-edited?`
+    )
+  }
+  const declared = {
+    'gapped-control': selectionCounts.gappedControl,
+    'identity-pair': selectionCounts.identityPair,
+    'equal-price-control': selectionCounts.equalPriceControl,
+  } as const
+  for (const group of PROBE_GROUPS) {
+    if (ids[group].length !== declared[group]) {
+      throw new BenchError(
+        `verifier probe: ${what}.selection.ids.${group} has ${ids[group].length} id(s), but ` +
+          `selection.counts says ${declared[group]}`
+      )
+    }
+  }
+  if (
+    selectionCounts.gappedControl +
+      selectionCounts.identityPair +
+      selectionCounts.equalPriceControl !==
+    selectionCounts.total
+  ) {
+    throw new BenchError(`verifier probe: ${what}.selection.counts do not add up to their total`)
+  }
   return {
     schema: 1,
     kind: 'verifier.price-anchoring-probe',
@@ -779,11 +870,11 @@ export function parsePriceAnchoringProbe(raw: unknown, what: string): PriceAncho
       ),
     },
     selection: {
-      seed: needString((raw.selection as Record<string, unknown>).seed, `${what}.selection.seed`),
-      rule: needString((raw.selection as Record<string, unknown>).rule, `${what}.selection.rule`),
+      seed: selectionSeed,
+      rule: selectionRule,
       counts: selectionCounts,
       ids,
-      hash: needString((raw.selection as Record<string, unknown>).hash, `${what}.selection.hash`),
+      hash: selectionHash,
     },
     complete: Boolean(raw.complete),
     stopReason: raw.stopReason === null ? null : needString(raw.stopReason, `${what}.stopReason`),
@@ -826,16 +917,16 @@ export function parsePriceAnchoringProbe(raw: unknown, what: string): PriceAncho
   }
 }
 
-/** Load the committed probe artifact, or null when it has not been written. */
+/**
+ * Load the committed probe artifact, or null when it has not been written.
+ * Absence is the only reason to return null: a file that exists but cannot be
+ * read or parsed is evidence corruption, and reporting it as "not written"
+ * would silently hide a broken artifact.
+ */
 export function loadPriceAnchoringProbe(root: string): PriceAnchoringProbeArtifact | null {
   const file = priceAnchoringProbeFile(root)
-  let raw: unknown
-  try {
-    raw = readJson<unknown>(file)
-  } catch {
-    return null
-  }
-  return parsePriceAnchoringProbe(raw, relativeProbe(file))
+  if (!existsSync(file)) return null
+  return parsePriceAnchoringProbe(readJson<unknown>(file), relativeProbe(file))
 }
 
 function relativeProbe(file: string): string {
@@ -972,6 +1063,12 @@ export function probeConclusion(artifact: PriceAnchoringProbeArtifact): Conclusi
   const instructedFlips = flipped(instructed)
   const strippedRegressions = equalRegressions(stripped)
   const instructedRegressions = equalRegressions(instructed)
+  // Flipping the baseline NOs is not enough: an arm that also turns a
+  // previously-matched gapped control into a NO still splits identical
+  // products, so it cannot be called clean. The rule below reads the arm's own
+  // NO count, not just the flips against the baseline.
+  const strippedGappedNo = stripped.totals.groups['gapped-control'].no
+  const instructedGappedNo = instructed.totals.groups['gapped-control'].no
   const detail = [
     `Baseline: ${baselineGappedNo} of 11 gapped controls NO, ` +
       `${baseline.totals.groups['gapped-control'].yes} YES.`,
@@ -984,7 +1081,9 @@ export function probeConclusion(artifact: PriceAnchoringProbeArtifact): Conclusi
     strippedFlips === baselineGappedNo &&
     instructedFlips === baselineGappedNo &&
     strippedRegressions === 0 &&
-    instructedRegressions === 0
+    instructedRegressions === 0 &&
+    strippedGappedNo === 0 &&
+    instructedGappedNo === 0
   ) {
     return {
       headline:
@@ -997,6 +1096,7 @@ export function probeConclusion(artifact: PriceAnchoringProbeArtifact): Conclusi
   if (
     strippedFlips === baselineGappedNo &&
     strippedRegressions === 0 &&
+    strippedGappedNo === 0 &&
     instructedFlips < baselineGappedNo
   ) {
     return {

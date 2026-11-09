@@ -729,7 +729,7 @@ function parseProbeAttempt(raw: unknown, what: string): VerifierProbeAttempt {
 export function parseVerifierProbe(raw: unknown, what: string): VerifierProbe {
   if (!isRecord(raw)) throw new BenchError(`verifier samples: ${what} must be a JSON object`)
   if (Array.isArray(raw.variants)) {
-    if (!Array.isArray(raw.variants) || raw.variants.length === 0) {
+    if (raw.variants.length === 0) {
       throw new BenchError(`verifier samples: ${what}.variants must be a non-empty array`)
     }
     if (!isRecord(raw.spend)) {

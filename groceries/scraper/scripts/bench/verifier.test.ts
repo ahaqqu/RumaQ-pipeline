@@ -13,13 +13,16 @@ import { AI_PROMPT_TEMPLATE, buildVerifyPrompt, parseVerifyAnswer } from '../../
 import { createOpenRouterClient } from '../../src/util/openrouter.js'
 import { sha256 } from './store.js'
 import {
+  assertVerifierPromptHistory,
   callDecider,
   deciderState,
   parseVerifierDecisionBody,
   runVerifier,
+  VERIFIER_PROMPT_HISTORY,
   verifierDecisionBody,
   verifierPairPrompt,
   verifierPromptIdentity,
+  verifierPromptVersion,
   verifierQuestion,
   type VerifierRecord,
 } from './verifier.js'
@@ -607,6 +610,33 @@ describe('one attempt per pair', () => {
       expect(run.totals.verdicts).toEqual({ yes: 4, no: 0, unresolved: 0 })
     } finally {
       repo.cleanup()
+    }
+  })
+})
+
+describe('prompt identity registry', () => {
+  it('pins every historical identity as a literal and registers the current prompts', () => {
+    // The guard runs at module load; this asserts it passes today, i.e. the
+    // template this code sends has an entry that will still be readable after
+    // the next prompt change.
+    expect(() => assertVerifierPromptHistory()).not.toThrow()
+    const v1 = {
+      id: 'ocr.verifier.ai_prompt_template',
+      hash: 'sha256:9ce5ddc4242fc941185c2e4dbe262d5d0ee69d7b5e94f19bd52b7f711b17f235',
+    }
+    // v1 is still recognised (the committed shadow run's evidence) while the
+    // current template records v2.
+    expect(verifierPromptVersion('production-gemini', v1)).toBe(1)
+    expect(
+      verifierPromptVersion('production-gemini', verifierPromptIdentity('production-gemini'))
+    ).toBe(2)
+    // An unknown hash for a known id is still refused.
+    expect(
+      verifierPromptVersion('production-gemini', { ...v1, hash: 'sha256:deadbeef' })
+    ).toBeNull()
+    // Append-only: every hash is a literal pinned at the version that measured it.
+    for (const entry of VERIFIER_PROMPT_HISTORY) {
+      expect(entry.hash).toMatch(/^sha256:[0-9a-f]{64}$/u)
     }
   })
 })
