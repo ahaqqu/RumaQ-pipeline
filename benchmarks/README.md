@@ -320,14 +320,21 @@ dropping, not hidden behind a cheaper price.
 Read together: the only budget that changes the answer is `low`, it buys its
 62% with the product names, and the report's coverage column is what shows it.
 
-`off` is **refused by the provider for this model**: probed live on
-`google/gemini-3.8-flash` (2026-11-09), `reasoning: { max_tokens: 0 }` answers
-`HTTP 400 {"error":{"message":"Reasoning is mandatory for this endpoint and
-cannot be disabled."}}`. The field shape is accepted (the same field with an
-effort works); it is the _disable_ that this endpoint forbids. No run file can
-exist for it — every page would fail and `run` writes nothing — so the lever is
-the effort level, not on/off. The flag still maps `off` to `{ max_tokens: 0 }`:
-a future model that allows it needs no code change.
+`off` is **refused by the provider for this model**, and it is recorded here as
+a **probe, not a run**. The evidence is a **2-call probe on 2026-11-09** against
+`google/gemini-3.8-flash` — **no page calls**, so no run file, no row in the
+report. Both calls sent a body identical to a page request except for the
+budget:
+
+- `reasoning: { effort: "low" }` → **200**: the field shape is accepted;
+- `reasoning: { max_tokens: 0 }` →
+  `HTTP 400 {"error":{"message":"Reasoning is mandatory for this endpoint and cannot be disabled.","code":400}}`.
+
+It is the _disable_ that this endpoint forbids, not the field. No run file can
+exist for it — every page would 400 and `run` writes nothing when every page
+fails — so the lever here is the effort level, not on/off. The flag still maps
+`off` to `{ max_tokens: 0 }`: a future model that allows it needs no code change.
+Do not read the missing `off` row as "reasoning off is as expensive as default".
 
 ### Embedding — 5 models × 22 batches = 110 calls
 
@@ -550,7 +557,7 @@ already recorded.
 ## Tests and gates
 
 ```bash
-./scripts/test.sh bench          # 138 offline tests, fake clients only
+./scripts/test.sh bench          # 154 offline tests, fake clients only
 ./scripts/bench.sh status        # samples integrity + store inventory, no key
 ./scripts/style.sh --check       # formatting, lint, type-check
 ./scripts/github/ci.sh           # the full CI sequence, offline model-wise

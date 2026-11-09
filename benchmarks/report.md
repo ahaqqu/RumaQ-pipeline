@@ -22,7 +22,7 @@ Derived offline from the committed run files in `benchmarks/runs/**` — never h
 | `qwen/qwen3.7-flash` | vision/qwen-qwen3-7-flash.json | default | 10/10 | 135 | 13 | 8 | 0 | $0.001237 | $0.091620 | 58533 ms |
 | `z-ai/glm-5.3-flash` | vision/z-ai-glm-5-3-flash.json | default | 9/10 | 89 | 70 | 8 | 0 | $0.002582 | $0.261074 | 19911 ms |
 
-`Reasoning` is the budget the run sent: `default` = the request carried no `reasoning` field (the provider default), `off` = `{ max_tokens: 0 }`, `low`/`medium`/`high` = `{ effort }`. The same model at two budgets is two run files and two rows.
+`Reasoning` is the budget the run sent: `default` = the request carried no `reasoning` field (the provider default), `off` = `{ max_tokens: 0 }`, `low`/`medium`/`high` = `{ effort }`. The same model at two budgets is two run files and two rows. A budget the provider refuses never appears here: it is a probe, not a run (`benchmarks/README.md`).
 
 Rejects by reason:
 

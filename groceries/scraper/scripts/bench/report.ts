@@ -654,7 +654,8 @@ export function renderReport(report: BenchReport): string {
     lines.push(
       '`Reasoning` is the budget the run sent: `default` = the request carried no `reasoning` ' +
         'field (the provider default), `off` = `{ max_tokens: 0 }`, `low`/`medium`/`high` = ' +
-        '`{ effort }`. The same model at two budgets is two run files and two rows.'
+        '`{ effort }`. The same model at two budgets is two run files and two rows. A budget the ' +
+        'provider refuses never appears here: it is a probe, not a run (`benchmarks/README.md`).'
     )
     lines.push('')
     lines.push('Rejects by reason:')
