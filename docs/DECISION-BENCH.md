@@ -308,9 +308,10 @@ The only live evidence for v0.4 is
 [`probes/2026-11-09-stationery-alat-tulis-kantor.json`](../benchmarks/decisions/probes/2026-11-09-stationery-alat-tulis-kantor.json):
 **3 calls** (cap 5, one HTTP attempt each, no retries), model
 `perplexity/pplx-decider-v1.2`, **$0.000118 total** from the committed
-`usage.cost`. Each call records the raw request body (with the key redacted) and
-the raw response body, both pinned by SHA-256, so the claim is auditable without
-trusting this page:
+`usage.cost`. Each call records the request body (the Authorization header is
+stored redacted and is not part of the pinned body) and the parsed response
+body, both pinned by SHA-256 over their committed JSON, so the probe can be
+re-verified offline without trusting this page:
 
 | Name                  | Expected                  | Decision answer           | Confidence | Rules head                |
 | --------------------- | ------------------------- | ------------------------- | ---------- | ------------------------- |

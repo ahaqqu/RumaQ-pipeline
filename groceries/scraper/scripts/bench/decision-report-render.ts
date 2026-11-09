@@ -477,7 +477,7 @@ export function renderDecisionReport(report: DecisionReport): string {
       'fail this check — the point is to know which it is.'
   )
   lines.push('')
-  if (focusArms.every((arm) => arm.calibration.items === 0)) {
+  if (focusArms.every((arm) => arm.calibration.items === 0 && !arm.goldPinnedToCommitted)) {
     lines.push(
       'Calibration is not measurable for these rows: it needs per-answer correctness, and their ' +
         'gold pins are not the committed gold bytes. The report will not re-score them against ' +

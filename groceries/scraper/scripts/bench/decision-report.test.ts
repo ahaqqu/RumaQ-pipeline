@@ -510,6 +510,35 @@ describe('report assembly and rendering', () => {
     }
   })
 
+  it('does not blame a moved gold pin when a MEASURED run answered no gold item', () => {
+    const repo = makeDecisionRepo()
+    try {
+      // Every gold call fails. The run is still measured at the committed seal
+      // (its gold pin IS the committed gold), so the "gold pins are not the
+      // committed gold bytes" explanation would be a lie; per-arm "No answered
+      // gold items" is the honest line.
+      const answers = Object.fromEntries(
+        repo.decision.gold.items.map((item) => [item.sourceEntryId, false])
+      )
+      const run = decisionRunFixture({
+        samples: repo.decision,
+        model: 'perplexity/pplx-decider-v1.2',
+        answers,
+      })
+      writeDecisionRun(repo.root, run)
+      const report = buildDecisionReport({ root: repo.root, baseline: null })
+      const arm = report.arms[0]!
+      expect(report.measuredRuns).toBe(1)
+      expect(arm.goldPinnedToCommitted).toBe(true)
+      expect(arm.calibration.items).toBe(0)
+      const markdown = renderDecisionReport(report)
+      expect(markdown).not.toContain('gold pins are not the committed gold bytes')
+      expect(markdown).toContain('No answered gold items: calibration is not measurable.')
+    } finally {
+      repo.cleanup()
+    }
+  })
+
   it('does not invent a baseline when the production default is not committed', () => {
     const { repo } = makeRuns()
     try {

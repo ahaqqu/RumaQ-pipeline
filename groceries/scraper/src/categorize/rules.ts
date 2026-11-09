@@ -154,11 +154,16 @@ export const RULES: ReadonlyArray<readonly [RegExp, string]> = [
   // bucket with no competing claim, so the v0.3 negation is gone — paper no
   // longer needs anyone to exclude it, it needs a place to land. LAST on
   // purpose: a name any other rule claims keeps that answer (`handuk kertas`
-  // is still tissue-towel; "Marvel Puzzle Tempat Pensil" is still a toy), and
-  // an unmatched name stays null, never guessed. `\bmap\b` rather than bare
-  // `map`: "maple" is a flavour, not a folder.
+  // is still tissue-towel; the catalog's "Marvel Puzzle Tempat Pensil + Puzzle
+  // Mainan Anak Assorted" is still a toy, because `mainan` wins before
+  // `pensil`), and an unmatched name stays null, never guessed. Every v0.3
+  // alternative is re-homed here, not dropped: `kertas a4`/`kertas f4`/
+  // `alat tulis`/`stationery` stay in the pattern even though none of them
+  // spells "HVS" or "printer", because the bucket's own text names A4/F4 and
+  // "alat tulis". `\bmap\b` rather than bare `map`: "maple" is a flavour, not a
+  // folder (and `map plastik`/`plastik map` both still hit the word).
   [
-    /kertas hvs|kertas printer|buku tulis|pulpen|pensil|spidol|\bmap\b|ordner|staples|tinta|toner|amplop|kwitansi/,
+    /kertas hvs|kertas printer|kertas a4|kertas f4|alat tulis|stationery|buku tulis|pulpen|pensil|spidol|\bmap\b|ordner|staples|tinta|toner|amplop|kwitansi/,
     'alat-tulis-kantor',
   ],
 ]

@@ -95,7 +95,15 @@ describe('committed decision samples', () => {
         choice: string | null
         confidence: number | null
         request: { body: { state: string[]; questions: unknown }; bodySha256: string }
-        response: { status: number }
+        response: {
+          status: number
+          bodySha256: string
+          body: {
+            answers: { kategori: { choice: string; confidence: number } }
+            usage: { input_tokens: number; output_tokens: number; cost: number }
+          }
+        }
+        usage: { promptTokens: number | null; completionTokens: number | null; cost: number }
       }>
     }
     expect(record.taxonomy).toEqual({
@@ -115,13 +123,20 @@ describe('committed decision samples', () => {
     ])
     for (const call of record.calls) {
       // The record is self-verifying: the request carries the committed prompt,
-      // its hash pins the exact bytes sent, and the recorded answer matches the
-      // recorded expectation.
+      // both bodies are hash-pinned, and every summarised field is derived from
+      // the committed reply rather than asserted next to it. A tampered answer
+      // (not just a tampered request) therefore fails here.
       expect(call.request.body.questions).toEqual(kategoriQuestion())
       expect(call.request.body.state).toEqual([call.name])
       expect(call.request.bodySha256).toBe(`sha256:${sha256(JSON.stringify(call.request.body))}`)
+      expect(call.response.bodySha256).toBe(`sha256:${sha256(JSON.stringify(call.response.body))}`)
       expect(expected.get(call.name)).toBe(call.expected)
       expect(call.response.status).toBe(200)
+      expect(call.choice).toBe(call.response.body.answers.kategori.choice)
+      expect(call.confidence).toBe(call.response.body.answers.kategori.confidence)
+      expect(call.usage.cost).toBe(call.response.body.usage.cost)
+      expect(call.usage.promptTokens).toBe(call.response.body.usage.input_tokens)
+      expect(call.usage.completionTokens).toBe(call.response.body.usage.output_tokens)
       expect(call.choice).toBe(call.expected)
       expect(call.rulesHead).toBe(call.expected)
       expect(call.confidence).toBeGreaterThan(0.5)

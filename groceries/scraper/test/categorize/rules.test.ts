@@ -134,6 +134,19 @@ describe('taxonomy v0.4 — the stationery bucket and the two v0.3 boundaries', 
     // the gold item, its F4 sibling, kitchen paper, and baby wipes.
     expect(classifyByRules('Kertas Hvs A4 75gr')).toBe('alat-tulis-kantor')
     expect(classifyByRules('Kertas Hvs F4 75gr')).toBe('alat-tulis-kantor')
+    // Every v0.3 alternative is re-homed, not dropped: a plain A4/F4 sheet, or
+    // a name that spells "alat tulis"/"stationery" without an HVS/printer
+    // token, still answers the bucket (the criteria text names A4, F4 and
+    // "Alat tulis"). Leaving these null would be a fallback regression the
+    // v0.3 head did not have.
+    expect(classifyByRules('Kertas A4 75gr')).toBe('alat-tulis-kantor')
+    expect(classifyByRules('Kertas F4 70gr')).toBe('alat-tulis-kantor')
+    expect(classifyByRules('Alat Tulis Set Joyko')).toBe('alat-tulis-kantor')
+    expect(classifyByRules('Stationery Set')).toBe('alat-tulis-kantor')
+    expect(classifyByRules('Map Plastik')).toBe('alat-tulis-kantor')
+    // `\bmap\b`, not bare `map`: "maple" is a flavour, not a folder. The bare
+    // word is null (no other rule claims it either), so this pins the boundary.
+    expect(classifyByRules('Maple')).toBeNull()
     expect(classifyByRules('Handuk Kertas 2 ply')).toBe('tissue-towel')
     expect(classifyByRules('Tisu Basah Bayi')).toBe('popok-perlengkapan-bayi')
     // …and an adult wet tissue still is tissue-towel (the `bayi` boundary).
@@ -165,12 +178,13 @@ describe('taxonomy v0.4 — the stationery bucket and the two v0.3 boundaries', 
     expect(positiveClaim('lainnya')).not.toMatch(/kertas|alat tulis|stationery/i)
     // No bucket is claimed twice: no other bucket's POSITIVE text names a
     // stationery item, which is why alat-tulis-kantor needs no `BUKAN` and can
-    // always win its own names.
-    const stationeryClaim =
-      /kertas hvs|kertas printer|buku tulis|pulpen|pensil|spidol|\bmap\b|ordner|staples|tinta|toner|amplop|kwitansi/i
+    // always win its own names. The scan reuses the sealed RULE PATTERN instead
+    // of retyping it, lowercased the way `classifyByRules` matches — so adding
+    // an alternative cannot leave the scan checking a stale token set.
+    const stationeryRule = RULES.find(([, bucket]) => bucket === 'alat-tulis-kantor')![0]
     for (const slug of BUCKETS) {
       if (slug === 'alat-tulis-kantor') continue
-      expect(positiveClaim(slug), slug).not.toMatch(stationeryClaim)
+      expect(positiveClaim(slug).toLowerCase(), slug).not.toMatch(stationeryRule)
     }
     // Real tissue keeps its answer. The fixture must NOT lean on `paseo`: it
     // has to be answered through the `handuk kertas` alternative itself, or a
@@ -182,9 +196,15 @@ describe('taxonomy v0.4 — the stationery bucket and the two v0.3 boundaries', 
     // a toy. Moving the stationery rule above tissue flips the bundle, which is
     // exactly what the position buys.
     expect(classifyByRules('Kertas Hvs A4 75gr + Tisu Wajah')).toBe('tissue-towel')
+    // The catalog name keeps its toy answer through the `mainan` alternative,
+    // which is earlier in the table — not through "puzzle": the sealed head has
+    // no puzzle token (the frozen pins hold 'Puzzle Anak 100 pcs' → null), so a
+    // toy that says only "tempat pensil" is stationery here. Pin both halves so
+    // the comment in rules.ts cannot drift from what the head does.
     expect(classifyByRules('Marvel Puzzle Tempat Pensil + Puzzle Mainan Anak Assorted')).toBe(
       'mainan'
     )
+    expect(classifyByRules('Marvel Puzzle Tempat Pensil')).toBe('alat-tulis-kantor')
     expect(RULES.findIndex(([, bucket]) => bucket === 'alat-tulis-kantor')).toBeGreaterThan(
       RULES.findIndex(([, bucket]) => bucket === 'tissue-towel')
     )
@@ -296,9 +316,17 @@ describe('fallback rules head v0.4 — sealed behavior', () => {
       ['Tisu Basah Dettol 50s', 'tissue-towel'],
       ['Kertas Hvs A4 75gr', 'alat-tulis-kantor'],
       ['Kertas Hvs F4 75gr', 'alat-tulis-kantor'],
+      // The v0.3 alternatives are re-homed, not dropped: A4/F4 without "HVS",
+      // and the words "alat tulis"/"stationery" the criteria text itself uses.
+      ['Kertas A4 75gr', 'alat-tulis-kantor'],
+      ['Kertas F4 70gr', 'alat-tulis-kantor'],
+      ['Alat Tulis Set Joyko', 'alat-tulis-kantor'],
+      ['Stationery Set', 'alat-tulis-kantor'],
       ['Buku Tulis Sidu 38', 'alat-tulis-kantor'],
       ['Pulpen Standard AE7', 'alat-tulis-kantor'],
       ['Map Plastik', 'alat-tulis-kantor'],
+      // \bmap\b, not bare `map`: 'maple' is a flavour, not a folder.
+      ['Gula Maple', null],
       ['Amplop Coklat', 'alat-tulis-kantor'],
       ['Tinta Printer Epson', 'alat-tulis-kantor'],
       ['Deterjen Rinso Anti Noda 770gr', 'cuci-baju'],

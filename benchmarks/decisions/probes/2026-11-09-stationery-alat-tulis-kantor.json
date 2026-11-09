@@ -14,7 +14,7 @@
     "calls": 3,
     "spendUsd": 0.000118
   },
-  "note": "Each request.body is the parsed JSON; bodySha256 is the SHA-256 of the exact bytes sent (JSON.stringify(body)). Each response.body is the parsed reply; bodySha256 is the SHA-256 of the exact reply text. One HTTP attempt per call, no retries.",
+  "note": "Each request.body is the parsed JSON; bodySha256 is the SHA-256 of the exact bytes sent (JSON.stringify(body)). Each response.body is the parsed reply as committed; bodySha256 is the SHA-256 of JSON.stringify(body) \u2014 the wire text itself is not committed, so the response pin covers the committed reply body, not its original bytes. One HTTP attempt per call, no retries.",
   "calls": [
     {
       "name": "Kertas Hvs A4 75gr",
@@ -176,8 +176,8 @@
       "resolvedModel": "perplexity/pplx-decider-v1.2-20261016",
       "provider": "Perplexity",
       "usage": {
-        "promptTokens": null,
-        "completionTokens": null,
+        "promptTokens": 1966,
+        "completionTokens": 1,
         "cost": 3.932e-05
       }
     },
@@ -341,8 +341,8 @@
       "resolvedModel": "perplexity/pplx-decider-v1.2-20261016",
       "provider": "Perplexity",
       "usage": {
-        "promptTokens": null,
-        "completionTokens": null,
+        "promptTokens": 1963,
+        "completionTokens": 1,
         "cost": 3.926e-05
       }
     },
@@ -506,8 +506,8 @@
       "resolvedModel": "perplexity/pplx-decider-v1.2-20261016",
       "provider": "Perplexity",
       "usage": {
-        "promptTokens": null,
-        "completionTokens": null,
+        "promptTokens": 1961,
+        "completionTokens": 1,
         "cost": 3.922e-05
       }
     }
