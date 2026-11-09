@@ -1,8 +1,6 @@
 // Self-check tests — the post-deploy gate must fail by name, not vibes.
 
-import { mkdtemp, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import path from 'node:path'
+import { rm } from 'node:fs/promises'
 
 import { describe, expect, it, vi } from 'vite-plus/test'
 import { Effect } from 'effect'
@@ -13,6 +11,7 @@ import {
   runSelfCheck,
   type CatalogListing,
 } from '../src/selfcheck.js'
+import { tempStateDir } from './support/temp-dir.js'
 import { DEFAULT_EMBEDDING_MODEL, DEFAULT_VISION_MODEL } from '../src/config.js'
 import type { BrowserLauncher } from '../src/fetch/browser.js'
 import type { FetchLike } from '../src/fetch/strategy.js'
@@ -70,7 +69,7 @@ function modelResult(results: { name: string; ok: boolean; detail: string }[]) {
 
 describe('runSelfCheck', () => {
   it('passes with env, writable state dir, a launching browser, and a visible model', async () => {
-    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-selfcheck-'))
+    const stateDir = await tempStateDir('rumaq-selfcheck')
     try {
       const results = await Effect.runPromise(
         runSelfCheck({
@@ -100,7 +99,7 @@ describe('runSelfCheck', () => {
   })
 
   it('fails by name when the OpenRouter key is missing', async () => {
-    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-selfcheck-'))
+    const stateDir = await tempStateDir('rumaq-selfcheck')
     try {
       const results = await Effect.runPromise(
         runSelfCheck({
@@ -125,7 +124,7 @@ describe('runSelfCheck', () => {
   })
 
   it('dry-run tolerates missing ingest credentials; publish mode does not', async () => {
-    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-selfcheck-'))
+    const stateDir = await tempStateDir('rumaq-selfcheck')
     try {
       const noIngest = env({ RUMAQ_INGEST_SECRET: '', RUMAQ_INGEST_URL: '' })
       const dry = await Effect.runPromise(
@@ -159,7 +158,7 @@ describe('runSelfCheck', () => {
   })
 
   it('a missing chromium revision fails the browser check with the current recovery hint', async () => {
-    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-selfcheck-'))
+    const stateDir = await tempStateDir('rumaq-selfcheck')
     try {
       const results = await Effect.runPromise(
         runSelfCheck({
@@ -196,7 +195,7 @@ async function runAuthProbe(
   results: { name: string; ok: boolean; detail: string }[]
   logs: string[]
 }> {
-  const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-selfcheck-'))
+  const stateDir = await tempStateDir('rumaq-selfcheck')
   const logs: string[] = []
   try {
     const results = await Effect.runPromise(
@@ -303,7 +302,7 @@ describe('runSelfCheck — openrouter-auth probe (issue #58)', () => {
     // The transport test above only exercises the probe's own redaction, so
     // deleting push()'s redactSecrets survived the suite before this case.
     const key = 'sk-or-v1-catalog-secret'
-    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-selfcheck-'))
+    const stateDir = await tempStateDir('rumaq-selfcheck')
     const logs: string[] = []
     try {
       const results = await Effect.runPromise(
@@ -368,7 +367,7 @@ describe('runSelfCheck — openrouter-model probe', () => {
     // and the live `/models?output_modalities=embeddings` listing carries it,
     // but the default chat listing does not. Validating it against the chat
     // listing is what failed every deploy.
-    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-selfcheck-'))
+    const stateDir = await tempStateDir('rumaq-selfcheck')
     try {
       const results = await Effect.runPromise(
         runSelfCheck({
@@ -392,7 +391,7 @@ describe('runSelfCheck — openrouter-model probe', () => {
   })
 
   it('the configured vision id absent from the chat catalog fails the deploy — hard, no fallback', async () => {
-    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-selfcheck-'))
+    const stateDir = await tempStateDir('rumaq-selfcheck')
     try {
       const results = await Effect.runPromise(
         runSelfCheck({
@@ -426,7 +425,7 @@ describe('runSelfCheck — openrouter-model probe', () => {
   it('a verifier-only override absent from the chat catalog fails — both ids are checked', async () => {
     // OCR_MODEL is healthy and the shipped default is present; only the
     // verifier id is wrong. A gate that checked one id would pass this.
-    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-selfcheck-'))
+    const stateDir = await tempStateDir('rumaq-selfcheck')
     try {
       const results = await Effect.runPromise(
         runSelfCheck({
@@ -450,7 +449,7 @@ describe('runSelfCheck — openrouter-model probe', () => {
     // A systemd `EnvironmentFile` line `OCR_MODEL=` is "not configured", never
     // an empty id: the gate must validate the default the run will actually
     // send, or a deploy goes red for an env the pipeline treats as unset.
-    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-selfcheck-'))
+    const stateDir = await tempStateDir('rumaq-selfcheck')
     try {
       const results = await Effect.runPromise(
         runSelfCheck({
@@ -473,7 +472,7 @@ describe('runSelfCheck — openrouter-model probe', () => {
   it('the shipped vision default absent from the chat catalog fails too', async () => {
     // No override in play: the default id itself must be visible. There is no
     // second rung to fall back to, so this is a dead nightly, not a warning.
-    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-selfcheck-'))
+    const stateDir = await tempStateDir('rumaq-selfcheck')
     try {
       const results = await Effect.runPromise(
         runSelfCheck({
@@ -498,7 +497,7 @@ describe('runSelfCheck — openrouter-model probe', () => {
   })
 
   it('checks the OCR_MODEL override, not the shipped default', async () => {
-    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-selfcheck-'))
+    const stateDir = await tempStateDir('rumaq-selfcheck')
     try {
       const results = await Effect.runPromise(
         runSelfCheck({
@@ -527,7 +526,7 @@ describe('runSelfCheck — openrouter-model probe', () => {
     // read here: the default id is what is validated, so a chain pointing at
     // ids the catalog carries cannot mask a missing default.
     const probe = catalog(['google/gemini-x'], [DEFAULT_EMBEDDING_MODEL])
-    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-selfcheck-'))
+    const stateDir = await tempStateDir('rumaq-selfcheck')
     try {
       const results = await Effect.runPromise(
         runSelfCheck({
@@ -551,7 +550,7 @@ describe('runSelfCheck — openrouter-model probe', () => {
   })
 
   it('an EMBEDDING_MODEL absent from both listings fails with the actionable message', async () => {
-    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-selfcheck-'))
+    const stateDir = await tempStateDir('rumaq-selfcheck')
     try {
       const results = await Effect.runPromise(
         runSelfCheck({
@@ -578,7 +577,7 @@ describe('runSelfCheck — openrouter-model probe', () => {
   })
 
   it('the shipped embedding default absent from the filtered listing also fails', async () => {
-    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-selfcheck-'))
+    const stateDir = await tempStateDir('rumaq-selfcheck')
     try {
       const results = await Effect.runPromise(
         runSelfCheck({
@@ -606,7 +605,7 @@ describe('runSelfCheck — openrouter-model probe', () => {
   it('a chat id used as EMBEDDING_MODEL still fails — the filtered listing is authoritative', async () => {
     // Not a union: an id that only the CHAT listing carries cannot answer
     // `POST /embeddings`, so accepting it would weaken the check.
-    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-selfcheck-'))
+    const stateDir = await tempStateDir('rumaq-selfcheck')
     try {
       const results = await Effect.runPromise(
         runSelfCheck({
@@ -628,7 +627,7 @@ describe('runSelfCheck — openrouter-model probe', () => {
   })
 
   it('probes the EMBEDDING_MODEL override, not the shipped default', async () => {
-    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-selfcheck-'))
+    const stateDir = await tempStateDir('rumaq-selfcheck')
     try {
       const results = await Effect.runPromise(
         runSelfCheck({
@@ -650,7 +649,7 @@ describe('runSelfCheck — openrouter-model probe', () => {
   })
 
   it('a probe transport failure fails the deploy with the raw error', async () => {
-    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-selfcheck-'))
+    const stateDir = await tempStateDir('rumaq-selfcheck')
     try {
       const results = await Effect.runPromise(
         runSelfCheck({
@@ -681,7 +680,7 @@ describe('runSelfCheck — openrouter-model probe', () => {
       }
       return [...VISION_IDS]
     })
-    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-selfcheck-'))
+    const stateDir = await tempStateDir('rumaq-selfcheck')
     try {
       const results = await Effect.runPromise(
         runSelfCheck({

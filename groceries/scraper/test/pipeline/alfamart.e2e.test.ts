@@ -5,13 +5,14 @@
 // riding through as a surfaced warning, and the gateway-401 churn signature
 // sentineling the cycle with nothing published.
 
-import { mkdtemp, readFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { describe, expect, it } from 'vite-plus/test'
 import { Effect } from 'effect'
+
+import { tempStateDir } from '../support/temp-dir.js'
 
 import type { IngestPayloadV2 } from '@rumaq/contract'
 
@@ -33,7 +34,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
 describe('alfamart catalog E2E (issue #322)', () => {
   it('runs the catalog store through the browser tier — launcher forwarded, items land without OCR', async () => {
-    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const stateDir = await tempStateDir('rumaq-pipeline')
     const listingHtml = await readFile(
       path.join(__dirname, '../fixtures/alfamart/promo.html'),
       'utf8'
@@ -141,7 +142,7 @@ describe('alfamart catalog E2E (issue #322)', () => {
   })
 
   it('publishes around a zero-card teaser campaign with its warning surfaced (issue #322 A4)', async () => {
-    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const stateDir = await tempStateDir('rumaq-pipeline')
     const listingHtml = await readFile(
       path.join(__dirname, '../fixtures/alfamart/promo.html'),
       'utf8'
@@ -203,7 +204,7 @@ describe('alfamart catalog E2E (issue #322)', () => {
   })
 
   it('sentinels when the whole cycle renders zero cards — nothing published (issue #322 A4)', async () => {
-    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const stateDir = await tempStateDir('rumaq-pipeline')
     const listingHtml = await readFile(
       path.join(__dirname, '../fixtures/alfamart/promo.html'),
       'utf8'

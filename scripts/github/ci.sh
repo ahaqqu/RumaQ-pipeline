@@ -23,7 +23,10 @@ echo "=== CI: bench sample integrity ==="
 echo "=== CI: bench fresh-clone proof (empty TMPDIR, no key) ==="
 # The vision pages are committed, so a clean checkout can verify and plan a run
 # with no lab fetch. TMPDIR is an empty throwaway dir and the key is unset:
-# a reintroduced fetch or key probe fails here. The directory must stay empty.
+# a reintroduced fetch or key probe fails here. The directory must stay empty —
+# which is now also the proof that bench.sh removed its run-scoped TMPDIR: the
+# "the dry run wrote nothing" half moved inside bench.sh, whose empty-TMPDIR
+# assertion fails the run (naming the path) before the scope is removed.
 BENCH_FRESH_TMP="$(mktemp -d)"
 trap 'rm -rf "$BENCH_FRESH_TMP"' EXIT
 env -u OPEN_ROUTER_KEY TMPDIR="$BENCH_FRESH_TMP" bash "$ROOT_DIR/scripts/bench.sh" status
@@ -42,6 +45,12 @@ echo "=== CI: VPS deploy artifact ==="
 # oversized, ..): these failures would otherwise surface on the box after
 # the upload.
 bash "$ROOT_DIR/scripts/test/vps-deploy.sh"
+
+echo "=== CI: temp-dir guard tests ==="
+# Issue #70: the sweep's age filter (aged rumaq-* goes, fresh stays, the current
+# run's scope is never touched), the empty-TMPDIR assertion, the run scope, what
+# a SIGKILLed run leaves behind, and both entrypoints end to end.
+bash "$ROOT_DIR/scripts/test/tmp-dirs.sh"
 
 echo "=== CI: audit ==="
 bun audit --audit-level=critical

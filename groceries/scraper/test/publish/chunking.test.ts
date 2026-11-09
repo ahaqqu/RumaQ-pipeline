@@ -5,12 +5,12 @@
 // failure fails the run — the outbox is only retired after every chunk.
 
 import { readFileSync } from 'node:fs'
-import { mkdtemp, readFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import path from 'node:path'
+import { readFile } from 'node:fs/promises'
 
 import { describe, expect, it } from 'vite-plus/test'
 import { Effect } from 'effect'
+import { tempStateDir } from '../support/temp-dir.js'
+
 import type { IngestPayloadV2, IngestReceipt } from '@rumaq/contract'
 
 import { exitError } from '../helpers.js'
@@ -89,10 +89,6 @@ function receiptFor(
   }
 }
 
-async function tempStateDir(): Promise<string> {
-  return mkdtemp(path.join(tmpdir(), 'rumaq-chunking-'))
-}
-
 function decodeBody(init: RequestInit | undefined): IngestPayloadV2 {
   return JSON.parse(init!.body as string)
 }
@@ -143,7 +139,7 @@ describe('publishPayload — chunked POSTs and the merged receipt', () => {
     }
     const result = await Effect.runPromise(
       publishPayload(payload, {
-        stateDir: await tempStateDir(),
+        stateDir: await tempStateDir('rumaq-chunking'),
         dryRun: false,
         ingestUrl: 'https://api.example.com/api/internal/ingest/prices',
         ingestSecret: 's3cret',
@@ -182,7 +178,7 @@ describe('publishPayload — chunked POSTs and the merged receipt', () => {
     }
     const exit = await Effect.runPromiseExit(
       publishPayload(payload, {
-        stateDir: await tempStateDir(),
+        stateDir: await tempStateDir('rumaq-chunking'),
         dryRun: false,
         ingestUrl: 'https://api.example.com/api/internal/ingest/prices',
         ingestSecret: 's3cret',
@@ -199,7 +195,7 @@ describe('publishPayload — chunked POSTs and the merged receipt', () => {
   })
 
   it('writes one full payload file on a dry-run and posts nothing', async () => {
-    const stateDir = await tempStateDir()
+    const stateDir = await tempStateDir('rumaq-chunking')
     let calls = 0
     const result = await Effect.runPromise(
       publishPayload(payloadWithItems(850), {
@@ -226,7 +222,7 @@ describe('receipt handling — invalid, skipped, product map', () => {
     )
     const exit = await Effect.runPromiseExit(
       publishPayload(payloadWithItems(1), {
-        stateDir: await tempStateDir(),
+        stateDir: await tempStateDir('rumaq-chunking'),
         dryRun: false,
         ingestUrl: 'https://api.example.com/api/internal/ingest/prices',
         ingestSecret: 's3cret',
@@ -248,7 +244,7 @@ describe('receipt handling — invalid, skipped, product map', () => {
     payload.items[0]!.productKey = 'filma-minyak-goreng-pch-2l--filma--2-l'
     const result = await Effect.runPromise(
       publishPayload(payload, {
-        stateDir: await tempStateDir(),
+        stateDir: await tempStateDir('rumaq-chunking'),
         dryRun: false,
         ingestUrl: 'https://api.example.com/api/internal/ingest/prices',
         ingestSecret: 's3cret',
@@ -268,7 +264,7 @@ describe('receipt handling — invalid, skipped, product map', () => {
     const partial = receiptFor(payload, 42, { products: [receiptFor(payload, 42).products[0]!] })
     const exit = await Effect.runPromiseExit(
       publishPayload(payload, {
-        stateDir: await tempStateDir(),
+        stateDir: await tempStateDir('rumaq-chunking'),
         dryRun: false,
         ingestUrl: 'https://api.example.com/api/internal/ingest/prices',
         ingestSecret: 's3cret',
@@ -295,7 +291,7 @@ describe('receipt handling — invalid, skipped, product map', () => {
     })
     const exit = await Effect.runPromiseExit(
       publishPayload(payload, {
-        stateDir: await tempStateDir(),
+        stateDir: await tempStateDir('rumaq-chunking'),
         dryRun: false,
         ingestUrl: 'https://api.example.com/api/internal/ingest/prices',
         ingestSecret: 's3cret',
@@ -313,7 +309,7 @@ describe('receipt handling — invalid, skipped, product map', () => {
     const payload = payloadWithItems(2)
     const exit = await Effect.runPromiseExit(
       publishPayload(payload, {
-        stateDir: await tempStateDir(),
+        stateDir: await tempStateDir('rumaq-chunking'),
         dryRun: false,
         ingestUrl: 'https://api.example.com/api/internal/ingest/prices',
         ingestSecret: 's3cret',

@@ -3,13 +3,13 @@
 // fake; the state dir is a temp directory; the clock is injected so the 47 h /
 // 49 h boundaries are exact.
 
-import { mkdtemp, readFile, writeFile } from 'node:fs/promises'
+import { readFile, writeFile } from 'node:fs/promises'
 import { readFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import path from 'node:path'
 
 import { describe, expect, it } from 'vite-plus/test'
 import { Effect } from 'effect'
+import { tempStateDir } from '../support/temp-dir.js'
+
 import type { CanonicalIndex } from '@rumaq/contract'
 
 import { exitError } from '../helpers.js'
@@ -50,10 +50,6 @@ function cacheFile(over: Partial<CanonicalIndexCacheFile> = {}): CanonicalIndexC
     index,
     ...over,
   }
-}
-
-async function tempStateDir(): Promise<string> {
-  return mkdtemp(path.join(tmpdir(), 'rumaq-canonical-index-'))
 }
 
 async function seedCache(stateDir: string, cache: CanonicalIndexCacheFile): Promise<void> {
@@ -103,7 +99,7 @@ describe('deriveCanonicalIndexUrl', () => {
 
 describe('loadCanonicalIndex — fetch, validate, cache', () => {
   it('fetches with the ingest bearer, validates, and writes the metadata cache atomically', async () => {
-    const stateDir = await tempStateDir()
+    const stateDir = await tempStateDir('rumaq-canonical-index')
     const calls: Array<{ url: string; init?: RequestInit }> = []
     const fetchMock = async (url: string, init?: RequestInit) => {
       calls.push({ url, init })
@@ -126,7 +122,7 @@ describe('loadCanonicalIndex — fetch, validate, cache', () => {
   })
 
   it('rejects an invalid body and fails when no fresh cache exists (no local fallback)', async () => {
-    const stateDir = await tempStateDir()
+    const stateDir = await tempStateDir('rumaq-canonical-index')
     const invalid = JSON.parse(
       readFileSync(new URL('invalid/index-bad-status.json', FIXTURES), 'utf8')
     )
@@ -138,7 +134,7 @@ describe('loadCanonicalIndex — fetch, validate, cache', () => {
   })
 
   it('fails on a missing index with no cache — a failed run, never the local catalog', async () => {
-    const stateDir = await tempStateDir()
+    const stateDir = await tempStateDir('rumaq-canonical-index')
     const exit = await Effect.runPromiseExit(load(stateDir, { fetch: failFetch }))
     expect(exit._tag).toBe('Failure')
     expect(String(exitError(exit))).toContain('no cached snapshot exists')
@@ -147,7 +143,7 @@ describe('loadCanonicalIndex — fetch, validate, cache', () => {
 
 describe('loadCanonicalIndex — §6.3 freshness fallback', () => {
   it('uses a 47-hour-old cache when the fetch fails (both timestamps fresh)', async () => {
-    const stateDir = await tempStateDir()
+    const stateDir = await tempStateDir('rumaq-canonical-index')
     await seedCache(stateDir, {
       fetchedAt: new Date(NOW_MS - 47 * HOUR).toISOString(),
       generatedAt: new Date(NOW_MS - 47 * HOUR).toISOString(),
@@ -163,7 +159,7 @@ describe('loadCanonicalIndex — §6.3 freshness fallback', () => {
   })
 
   it('fails when the cache was fetched 49 hours ago, even if generated recently', async () => {
-    const stateDir = await tempStateDir()
+    const stateDir = await tempStateDir('rumaq-canonical-index')
     const generatedAt = new Date(NOW_MS - HOUR).toISOString()
     await seedCache(stateDir, {
       fetchedAt: new Date(NOW_MS - 49 * HOUR).toISOString(),
@@ -177,7 +173,7 @@ describe('loadCanonicalIndex — §6.3 freshness fallback', () => {
   })
 
   it('fails when the snapshot was generated 49 hours ago, even if fetched recently', async () => {
-    const stateDir = await tempStateDir()
+    const stateDir = await tempStateDir('rumaq-canonical-index')
     const generatedAt = new Date(NOW_MS - 49 * HOUR).toISOString()
     await seedCache(stateDir, {
       fetchedAt: new Date(NOW_MS - HOUR).toISOString(),
@@ -191,7 +187,7 @@ describe('loadCanonicalIndex — §6.3 freshness fallback', () => {
   })
 
   it('falls back to a fresh cache when the body is invalid', async () => {
-    const stateDir = await tempStateDir()
+    const stateDir = await tempStateDir('rumaq-canonical-index')
     const cached = cacheFile()
     await seedCache(stateDir, cached)
     const invalid = JSON.parse(
@@ -203,7 +199,7 @@ describe('loadCanonicalIndex — §6.3 freshness fallback', () => {
   })
 
   it('fails when the body is invalid AND the cache is stale', async () => {
-    const stateDir = await tempStateDir()
+    const stateDir = await tempStateDir('rumaq-canonical-index')
     const generatedAt = new Date(NOW_MS - 49 * HOUR).toISOString()
     await seedCache(stateDir, {
       fetchedAt: new Date(NOW_MS - 49 * HOUR).toISOString(),
@@ -220,7 +216,7 @@ describe('loadCanonicalIndex — §6.3 freshness fallback', () => {
   })
 
   it('fails when the endpoint is unconfigured and there is no fresh cache', async () => {
-    const stateDir = await tempStateDir()
+    const stateDir = await tempStateDir('rumaq-canonical-index')
     const exit = await Effect.runPromiseExit(
       load(stateDir, { ingestUrl: '', ingestSecret: '', fetch: failFetch })
     )
@@ -229,7 +225,7 @@ describe('loadCanonicalIndex — §6.3 freshness fallback', () => {
   })
 
   it('uses a fresh cache when the endpoint is unconfigured (offline rehearsal)', async () => {
-    const stateDir = await tempStateDir()
+    const stateDir = await tempStateDir('rumaq-canonical-index')
     await seedCache(stateDir, cacheFile())
     const snapshot = await Effect.runPromise(
       load(stateDir, { ingestUrl: '', ingestSecret: '', fetch: failFetch })
@@ -273,7 +269,7 @@ describe('loadCanonicalIndex — §6.3 freshness fallback', () => {
 
 describe('loadCanonicalIndex — §6.3 version rule', () => {
   it('keeps the cached copy when the fetched version is equal', async () => {
-    const stateDir = await tempStateDir()
+    const stateDir = await tempStateDir('rumaq-canonical-index')
     const generatedAt = new Date(NOW_MS - 2 * HOUR).toISOString()
     const cached = {
       fetchedAt: new Date(NOW_MS - 2 * HOUR).toISOString(),
@@ -291,7 +287,7 @@ describe('loadCanonicalIndex — §6.3 version rule', () => {
   })
 
   it('replaces the cache when the fetched version is higher', async () => {
-    const stateDir = await tempStateDir()
+    const stateDir = await tempStateDir('rumaq-canonical-index')
     await seedCache(stateDir, cacheFile({ indexVersion: 42 }))
     const fresh = indexVersion(43, { generatedAt: new Date(NOW_MS).toISOString() })
     const snapshot = await Effect.runPromise(load(stateDir, { fetch: respondWith(fresh) }))
@@ -301,7 +297,7 @@ describe('loadCanonicalIndex — §6.3 version rule', () => {
   })
 
   it('fails the run on a version regression, even with a fresh cache', async () => {
-    const stateDir = await tempStateDir()
+    const stateDir = await tempStateDir('rumaq-canonical-index')
     await seedCache(stateDir, cacheFile({ indexVersion: 43 }))
     const exit = await Effect.runPromiseExit(
       load(stateDir, { fetch: respondWith(indexVersion(42)) })
@@ -313,7 +309,7 @@ describe('loadCanonicalIndex — §6.3 version rule', () => {
 
 describe('loadCanonicalIndex — cache-write failure', () => {
   it('leaves the previous snapshot intact and fails closed', async () => {
-    const stateDir = await tempStateDir()
+    const stateDir = await tempStateDir('rumaq-canonical-index')
     const previous = cacheFile({ indexVersion: 41 })
     await seedCache(stateDir, previous)
     const fresh = indexVersion(42, { generatedAt: new Date(NOW_MS).toISOString() })

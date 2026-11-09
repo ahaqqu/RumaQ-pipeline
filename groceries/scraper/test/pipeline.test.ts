@@ -6,14 +6,14 @@
 // test/pipeline/stubs.ts.
 
 import { existsSync } from 'node:fs'
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { describe, expect, it } from 'vite-plus/test'
 import { Effect } from 'effect'
 
+import { tempStateDir } from './support/temp-dir.js'
 import { runPipeline, type PipelineOptions, type PipelineStatus } from '../src/pipeline.js'
 import { exitError, fakeBrowserLauncher, fakeChatClient, fakeEmbeddingClient } from './helpers.js'
 import { POST_DEADLINE_HEADROOM_MS } from '../src/deadlines.js'
@@ -193,7 +193,7 @@ async function setupChallengedLotte() {
 
 describe('runPipeline', () => {
   it('runs the superindo flow end to end in dry-run mode', async () => {
-    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const stateDir = await tempStateDir('rumaq-pipeline')
     const katalogHtml = await readFile(
       path.join(__dirname, 'fixtures/superindo/katalog-super-hemat.html'),
       'utf8'
@@ -337,7 +337,7 @@ describe('runPipeline', () => {
   })
 
   it('replays and retires the outbox across a failed then successful publish', async () => {
-    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const stateDir = await tempStateDir('rumaq-pipeline')
     const katalogHtml = await readFile(
       path.join(__dirname, 'fixtures/superindo/katalog-super-hemat.html'),
       'utf8'
@@ -429,7 +429,7 @@ describe('runPipeline', () => {
   })
 
   it('a vision page that spends its ladder fails the store and the run — no fallback (fail closed)', async () => {
-    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const stateDir = await tempStateDir('rumaq-pipeline')
     const katalogHtml = await readFile(
       path.join(__dirname, 'fixtures/superindo/katalog-super-hemat.html'),
       'utf8'
@@ -545,7 +545,7 @@ describe('runPipeline', () => {
   })
 
   it("keeps a failed store's mid-run OCR in the outbox despite the successful publish", async () => {
-    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const stateDir = await tempStateDir('rumaq-pipeline')
     const katalogHtml = await readFile(
       path.join(__dirname, 'fixtures/superindo/katalog-super-hemat.html'),
       'utf8'
@@ -684,7 +684,7 @@ describe('runPipeline', () => {
   })
 
   it('re-OCRs an image whose outbox append failed — items are never stranded', async () => {
-    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const stateDir = await tempStateDir('rumaq-pipeline')
     const katalogHtml = await readFile(
       path.join(__dirname, 'fixtures/superindo/katalog-super-hemat.html'),
       'utf8'
@@ -751,7 +751,7 @@ describe('runPipeline', () => {
   })
 
   it('fails at preflight with zero fetches when OPEN_ROUTER_KEY is unset', async () => {
-    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const stateDir = await tempStateDir('rumaq-pipeline')
     let fetchCalls = 0
     const fetchMock = async (
       url: string,
@@ -785,7 +785,7 @@ describe('runPipeline', () => {
   })
 
   it('refuses an over-budget embedding cache before any fetch (issue #63)', async () => {
-    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const stateDir = await tempStateDir('rumaq-pipeline')
     // A header for 20,000 × 4,096 vectors: 327,680,000 bytes of working set,
     // over the shipped 256 MiB (268,435,456 byte) limit. Header only — the
     // guard must fail before any payload is decoded or matrix allocated.
@@ -837,7 +837,7 @@ describe('runPipeline', () => {
   })
 
   it('writes status.json even when the run fails', async () => {
-    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const stateDir = await tempStateDir('rumaq-pipeline')
     const failingFetch = async () => new Response('nope', { status: 500 })
     await Effect.runPromiseExit(
       runPipeline({
@@ -870,7 +870,7 @@ describe('runPipeline', () => {
   })
 
   it('reports a failed live run to the backend (§7.1)', async () => {
-    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const stateDir = await tempStateDir('rumaq-pipeline')
     const reported: RunReport[] = []
     const failingFetch = async (url: string, init?: RequestInit) => {
       if (url.endsWith('/api/internal/canonical-index')) {
@@ -922,7 +922,7 @@ describe('runPipeline', () => {
   })
 
   it('embedding quota exhaustion aborts before publish and leaves clean state', async () => {
-    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const stateDir = await tempStateDir('rumaq-pipeline')
     const katalogHtml = await readFile(
       path.join(__dirname, 'fixtures/superindo/katalog-super-hemat.html'),
       'utf8'
@@ -1012,7 +1012,7 @@ describe('runPipeline', () => {
   })
 
   it('a non-quota embedding failure aborts as embedding_unavailable (exit 1)', async () => {
-    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const stateDir = await tempStateDir('rumaq-pipeline')
     const katalogHtml = await readFile(
       path.join(__dirname, 'fixtures/superindo/katalog-super-hemat.html'),
       'utf8'
@@ -1069,7 +1069,7 @@ describe('runPipeline', () => {
   })
 
   it('a single 429 that succeeds on retry is transient — the run completes and publishes', async () => {
-    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const stateDir = await tempStateDir('rumaq-pipeline')
     const katalogHtml = await readFile(
       path.join(__dirname, 'fixtures/superindo/katalog-super-hemat.html'),
       'utf8'
@@ -1119,7 +1119,7 @@ describe('runPipeline', () => {
   })
 
   it('reports a needs-proxy skip as a successful run with the store marker (§7.1)', async () => {
-    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const stateDir = await tempStateDir('rumaq-pipeline')
     const harness = await setupChallengedLotte()
     const { reported, publishFetch } = makeReportCapture()
     harness.setProxy(undefined)
@@ -1154,7 +1154,7 @@ describe('runPipeline', () => {
     // body carries the TSP markers raises AntiBotChallenge — the run stays
     // green with the store row marked, exactly like a challenged browser
     // store, until the per-store proxy env var is configured.
-    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const stateDir = await tempStateDir('rumaq-pipeline')
     const { reported, publishFetch } = makeReportCapture()
     const challengeHtml = await readFile(
       path.join(__dirname, 'fixtures/challenge/tsp-interstitial.html'),
@@ -1192,7 +1192,7 @@ describe('runPipeline', () => {
     // from the TSP challenge) raises AntiBotChallenge from the sniff and
     // rides the SAME dispatcher mapping — the run stays green with the
     // store row marked until the per-store proxy env var is configured.
-    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const stateDir = await tempStateDir('rumaq-pipeline')
     const { reported, publishFetch } = makeReportCapture()
     const f5BlockHtml = await readFile(
       path.join(__dirname, 'fixtures/challenge/f5-request-rejected.html'),
@@ -1225,7 +1225,7 @@ describe('runPipeline', () => {
   })
 
   it('caps the review pairs on the run report at 200 with the truncation visible (issue #294)', async () => {
-    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const stateDir = await tempStateDir('rumaq-pipeline')
     const { reported, posted, publishFetch } = makeReportCapture()
     // Enough unique ambiguous names that a single image's sweep holds more
     // than 200 pairs: the first item founds the entry, the rest hold against
@@ -1315,7 +1315,7 @@ describe('runPipeline', () => {
   })
 
   it('skips a challenged browser store by design when no proxy is configured', async () => {
-    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const stateDir = await tempStateDir('rumaq-pipeline')
     const harness = await setupChallengedLotte()
     harness.setProxy(undefined)
     try {
@@ -1345,7 +1345,7 @@ describe('runPipeline', () => {
   })
 
   it("isolates stores — one store failing never blocks the other stores' publish", async () => {
-    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const stateDir = await tempStateDir('rumaq-pipeline')
     const harness = await setupChallengedLotte()
     // With the Tier-3 proxy configured, a persisting challenge is a real
     // failure again — a fatal BrowserTierRequired for that store alone.
@@ -1375,7 +1375,7 @@ describe('runPipeline', () => {
   })
 
   it("retires a needs-proxy skipped store's pre-run outbox with the publish", async () => {
-    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const stateDir = await tempStateDir('rumaq-pipeline')
     const harness = await setupChallengedLotte()
     const { reported, posted, publishFetch } = makeReportCapture()
     // A previous run OCR'd one Lotte image but never published — its batch
@@ -1430,7 +1430,7 @@ describe('runPipeline', () => {
   })
 
   it('carries the one modelsUsed id on the run report and leaves it absent where no OCR ran', async () => {
-    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const stateDir = await tempStateDir('rumaq-pipeline')
     const katalogHtml = await readFile(
       path.join(__dirname, 'fixtures/superindo/katalog-super-hemat.html'),
       'utf8'
@@ -1494,7 +1494,7 @@ describe('runPipeline', () => {
   })
 
   it('caps the per-item reject reasons on the report at 10 with the count honest (issue #362)', async () => {
-    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const stateDir = await tempStateDir('rumaq-pipeline')
     const katalogHtml = await readFile(
       path.join(__dirname, 'fixtures/superindo/katalog-super-hemat.html'),
       'utf8'
@@ -1546,7 +1546,7 @@ describe('runPipeline', () => {
   })
 
   it('publishes catalog prices above the OCR misread cap (issue #363)', async () => {
-    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const stateDir = await tempStateDir('rumaq-pipeline')
     const pageUrl = 'https://www.astronauts.id/c/kebutuhan-pokok-2721/beras-lokal-5858'
     // Twelve genuine premium prices above MAX_PRICE (1M): the OCR misread cap
     // used to reject every one at validation. A catalog price comes from the
@@ -1585,7 +1585,7 @@ describe('runPipeline', () => {
   })
 
   it('turns the Tip Top period header into validFrom/validUntil on the payload (issue #375)', async () => {
-    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const stateDir = await tempStateDir('rumaq-pipeline')
     // The katalog fixture's "Periode 01-15 November 2026" header rides every
     // item as CatalogItem.period; the payload's parsePeriod turns it into the
     // ISO pair. The dormant jsm page warns and contributes nothing — a
@@ -1632,7 +1632,7 @@ describe('runPipeline', () => {
   })
 
   it('carries catalog-path rejects with the campaign URL as source (issue #362)', async () => {
-    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const stateDir = await tempStateDir('rumaq-pipeline')
     const pageUrl = 'https://www.astronauts.id/c/kebutuhan-pokok-2721/beras-lokal-5858'
     // Twelve too-short names: the plugin's own gate (toCatalogItem) accepts
     // them, the shared validator rejects — proving the catalog path rides the
@@ -1689,7 +1689,7 @@ describe('runPipeline', () => {
     // strictly (one over-cap field would 400 every store's run data off the
     // monitor). The report copy truncates to the schema's 300/300/200; the
     // rejected-items.log line below keeps the full strings.
-    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const stateDir = await tempStateDir('rumaq-pipeline')
     const longName = 'B'.repeat(400)
     const longPrice = '9'.repeat(250)
     const allBad = Array.from({ length: 12 }, () => ({
@@ -1798,7 +1798,7 @@ describe('runPipeline', () => {
 })
 
 it('runs the lotte flow through the Tier-2 browser ladder and cross-matches with superindo', async () => {
-  const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+  const stateDir = await tempStateDir('rumaq-pipeline')
   const katalogHtml = await readFile(
     path.join(__dirname, 'fixtures/superindo/katalog-super-hemat.html'),
     'utf8'
@@ -1873,7 +1873,7 @@ it('runs the lotte flow through the Tier-2 browser ladder and cross-matches with
 })
 
 it('runs the astro catalog store end to end — no OCR, outbox like the brochure stores', async () => {
-  const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+  const stateDir = await tempStateDir('rumaq-pipeline')
   const astroHtml = await readFile(path.join(__dirname, 'fixtures/astro/category.html'), 'utf8')
   const fetchMock = async (
     url: string,
@@ -1950,7 +1950,7 @@ it('runs the astro catalog store end to end — no OCR, outbox like the brochure
 
 describe('runPipeline --stores scoping (docs/plan/scrape-now.md §2)', () => {
   it('runs only the requested stores — the status map covers nothing else', async () => {
-    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const stateDir = await tempStateDir('rumaq-pipeline')
     const katalogHtml = await readFile(
       path.join(__dirname, 'fixtures/superindo/katalog-super-hemat.html'),
       'utf8'
@@ -1976,7 +1976,7 @@ describe('runPipeline --stores scoping (docs/plan/scrape-now.md §2)', () => {
   })
 
   it('fails a scope that matches nothing — never a "successful" empty run', async () => {
-    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const stateDir = await tempStateDir('rumaq-pipeline')
     const exit = await Effect.runPromiseExit(
       runPipeline(
         scopedOptions(stateDir, ['unknown-store'], {
@@ -1997,7 +1997,7 @@ describe('runPipeline --stores scoping (docs/plan/scrape-now.md §2)', () => {
     // RUMAQ_BUILD_COMMIT); every run's first log line carries it, so a stale
     // or wrong-repo artifact — the 2026-11-03 nightly's actual root cause —
     // is visible in the run's own output instead of as an unexplained 413.
-    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const stateDir = await tempStateDir('rumaq-pipeline')
     const logs: string[] = []
     process.env.RUMAQ_BUILD_COMMIT = 'f4c49c744a3a'
     try {
@@ -2016,7 +2016,7 @@ describe('runPipeline --stores scoping (docs/plan/scrape-now.md §2)', () => {
   })
 
   it('logs the commit as unknown when the build carried no stamp (dev/test)', async () => {
-    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const stateDir = await tempStateDir('rumaq-pipeline')
     const logs: string[] = []
     delete process.env.RUMAQ_BUILD_COMMIT
     await Effect.runPromiseExit(
@@ -2059,7 +2059,7 @@ describe('brochure uploads (issue #293)', () => {
   }
 
   async function liveScenario(jpeg: Uint8Array<ArrayBuffer> = fakeJpegBytes()) {
-    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const stateDir = await tempStateDir('rumaq-pipeline')
     const katalogHtml = await readFile(
       path.join(__dirname, 'fixtures/superindo/katalog-super-hemat.html'),
       'utf8'
@@ -2345,7 +2345,7 @@ describe('shadow-OCR audit (issue #367)', () => {
   ]
 
   it('makes ZERO shadow calls and reports no audit when the gate is unset (issue #367)', async () => {
-    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const stateDir = await tempStateDir('rumaq-pipeline')
     const fetchMock = await twoFreshPagesFetch()
     let ocrCalls = 0
     const ocrClient = fakeChatClient((request) => {
@@ -2380,7 +2380,7 @@ describe('shadow-OCR audit (issue #367)', () => {
   })
 
   it('runs the shadow diff on every fresh page when RUMAQ_OCR_AUDIT=all and rides the report (issue #367)', async () => {
-    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const stateDir = await tempStateDir('rumaq-pipeline')
     const fetchMock = await twoFreshPagesFetch()
     let ocrCalls = 0
     const ocrClient = fakeChatClient((request) => {
@@ -2440,7 +2440,7 @@ describe('shadow-OCR audit (issue #367)', () => {
   })
 
   it('keeps the store green when the shadow model fails and reports no audit (issue #367)', async () => {
-    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const stateDir = await tempStateDir('rumaq-pipeline')
     const fetchMock = await twoFreshPagesFetch()
     let ocrCalls = 0
     const ocrClient = fakeChatClient((request) => {
@@ -2482,7 +2482,7 @@ describe('shadow-OCR audit (issue #367)', () => {
   })
 
   it('samples 1-in-N fresh pages when RUMAQ_OCR_AUDIT=sample:N (issue #367)', async () => {
-    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const stateDir = await tempStateDir('rumaq-pipeline')
     const fetchMock = await twoFreshPagesFetch()
     let ocrCalls = 0
     const ocrClient = fakeChatClient(() => {
@@ -2529,7 +2529,7 @@ describe('status ai + monitoring block (issue #373 review items 1, 3 and 4)', ()
   }
 
   it('records ai + monitoring, counts banner_like, and never publishes a banner row', async () => {
-    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const stateDir = await tempStateDir('rumaq-pipeline')
     const katalogHtml = await readFile(
       path.join(__dirname, 'fixtures/superindo/katalog-super-hemat.html'),
       'utf8'
@@ -2674,7 +2674,7 @@ describe('status ai + monitoring block (issue #373 review items 1, 3 and 4)', ()
 // object's own field, so a failure after the calls must keep every count.
 describe('AI usage accounting in status.json (owner decision 2026-11-08)', () => {
   it('records per-stage calls, tokens and cost for a successful run', async () => {
-    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const stateDir = await tempStateDir('rumaq-pipeline')
     const katalogHtml = await readFile(
       path.join(__dirname, 'fixtures/superindo/katalog-super-hemat.html'),
       'utf8'
@@ -2726,7 +2726,7 @@ describe('AI usage accounting in status.json (owner decision 2026-11-08)', () =>
   })
 
   it('keeps the counts already spent when the run fails mid-way', async () => {
-    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const stateDir = await tempStateDir('rumaq-pipeline')
     const katalogHtml = await readFile(
       path.join(__dirname, 'fixtures/superindo/katalog-super-hemat.html'),
       'utf8'
@@ -2788,7 +2788,7 @@ describe('run deadlines (issues #54, #64)', () => {
   }
 
   it('times out a hung browser store, closes it, and publishes the next store — the run continues', async () => {
-    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const stateDir = await tempStateDir('rumaq-pipeline')
     const astroHtml = await astroFixture()
     const previousProxy = process.env.LOTTE_PROXY_URL
     delete process.env.LOTTE_PROXY_URL
@@ -2876,7 +2876,7 @@ describe('run deadlines (issues #54, #64)', () => {
   })
 
   it('does not trip the fetch budget on a slow OCR leg — a busy store finishes (issue #64)', async () => {
-    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const stateDir = await tempStateDir('rumaq-pipeline')
     const katalogHtml = await readFile(
       path.join(__dirname, 'fixtures/superindo/katalog-super-hemat.html'),
       'utf8'
@@ -2937,7 +2937,7 @@ describe('run deadlines (issues #54, #64)', () => {
   })
 
   it('records a fetch leg that outlives its budget even when the store finishes first (issue #64)', async () => {
-    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const stateDir = await tempStateDir('rumaq-pipeline')
     const katalogHtml = await readFile(
       path.join(__dirname, 'fixtures/superindo/katalog-super-hemat.html'),
       'utf8'
@@ -2990,7 +2990,7 @@ describe('run deadlines (issues #54, #64)', () => {
   })
 
   it('bounds the novelty image-download leg with the fetch budget (issue #64)', async () => {
-    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const stateDir = await tempStateDir('rumaq-pipeline')
     const katalogHtml = await readFile(
       path.join(__dirname, 'fixtures/superindo/katalog-super-hemat.html'),
       'utf8'
@@ -3036,7 +3036,7 @@ describe('run deadlines (issues #54, #64)', () => {
   })
 
   it('stops fetching at RUN_DEADLINE_MS, records the rest as deadline skips, and still publishes', async () => {
-    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const stateDir = await tempStateDir('rumaq-pipeline')
     const katalogHtml = await readFile(
       path.join(__dirname, 'fixtures/superindo/katalog-super-hemat.html'),
       'utf8'
@@ -3117,7 +3117,7 @@ describe('run deadlines (issues #54, #64)', () => {
   })
 
   it("keeps the run deadline as OCR's global bound — an in-flight OCR leg is interrupted (issue #64)", async () => {
-    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const stateDir = await tempStateDir('rumaq-pipeline')
     const katalogHtml = await readFile(
       path.join(__dirname, 'fixtures/superindo/katalog-super-hemat.html'),
       'utf8'
@@ -3168,7 +3168,7 @@ describe('run deadlines (issues #54, #64)', () => {
   })
 
   it('lets the EARLIER deadline own the class when the run clock steps past both (issue #64)', async () => {
-    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const stateDir = await tempStateDir('rumaq-pipeline')
     const katalogHtml = await readFile(
       path.join(__dirname, 'fixtures/superindo/katalog-super-hemat.html'),
       'utf8'
@@ -3220,7 +3220,7 @@ describe('run deadlines (issues #54, #64)', () => {
   })
 
   it('extends the lock lease when fetching ends EARLY, so a publishing run is never reaped (issue #54)', async () => {
-    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const stateDir = await tempStateDir('rumaq-pipeline')
     const astroHtml = await astroFixture()
     const startedAt = Date.parse('2026-10-24T23:00:05Z')
     const runDeadlineMs = 5 * 60 * 1000
@@ -3287,7 +3287,7 @@ describe('run deadlines (issues #54, #64)', () => {
   })
 
   it('leaves the normal path unchanged with generous budgets', async () => {
-    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const stateDir = await tempStateDir('rumaq-pipeline')
     const astroHtml = await astroFixture()
     const fetchMock = async (url: string): Promise<Response> => {
       if (url.includes('beras-lokal-5858')) return new Response(astroHtml, { status: 200 })

@@ -4,13 +4,14 @@
 // render → classify → OCR → R2 PUTs → outbox, then the determinism run
 // (identical PDF → identical render → identical md5 → novelty skips).
 
-import { mkdtemp, readFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { describe, expect, it } from 'vite-plus/test'
 import { Effect } from 'effect'
+
+import { tempStateDir } from '../support/temp-dir.js'
 
 import type { IngestPayloadV2 } from '@rumaq/contract'
 
@@ -31,7 +32,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
 describe('indomaret render path E2E (issue #322)', () => {
   it('runs end to end — rendered bytes ride classify → OCR → outbox without a download', async () => {
-    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const stateDir = await tempStateDir('rumaq-pipeline')
     const hubHtml = await readFile(
       path.join(__dirname, '../fixtures/indomaret/promosi.html'),
       'utf8'

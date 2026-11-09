@@ -1,12 +1,12 @@
 // Outbox tests — pending run-*.jsonl replay and retire-on-publish.
 
-import { mkdtemp, mkdir, readdir, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { mkdir, readdir, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 
 import { describe, expect, it } from 'vite-plus/test'
 import { Effect } from 'effect'
 
+import { tempStateDir } from '../support/temp-dir.js'
 import { loadOutbox, retireOutbox } from '../../src/publish/outbox.js'
 import type { ImageProducts } from '../../src/publish/payload.js'
 
@@ -29,7 +29,7 @@ const batch: ImageProducts = {
 }
 
 async function seedStoreDir(): Promise<string> {
-  const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-outbox-'))
+  const stateDir = await tempStateDir('rumaq-outbox')
   const storeDir = path.join(stateDir, 'superindo')
   await mkdir(storeDir, { recursive: true })
   await writeFile(

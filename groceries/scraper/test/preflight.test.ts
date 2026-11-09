@@ -4,8 +4,7 @@
 // fail-closed replacement: no key → typed failure in the first second, zero
 // fetch attempts, zero browser launches, no per-store state.
 
-import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { readdir, readFile, rm } from 'node:fs/promises'
 import path from 'node:path'
 
 import { describe, expect, it } from 'vite-plus/test'
@@ -16,6 +15,7 @@ import {
   MISSING_OPENROUTER_KEY_MESSAGE,
   preflightOpenRouter,
 } from '../src/preflight.js'
+import { tempStateDir } from './support/temp-dir.js'
 import { isMissingCredential, PipelineFailure, runPipeline } from '../src/pipeline.js'
 import { exitError, fakeBrowserLauncher } from './helpers.js'
 import {
@@ -73,7 +73,7 @@ describe('preflightOpenRouter (issue #58)', () => {
 
 describe('runPipeline credential preflight (issue #58)', () => {
   it('blocks before any fetch, browser launch or store-state write', async () => {
-    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-preflight-'))
+    const stateDir = await tempStateDir('rumaq-preflight')
     try {
       const fetchCalls: string[] = []
       const browser = fakeBrowserLauncher('<html><body></body></html>')
@@ -153,7 +153,7 @@ describe('runPipeline credential preflight (issue #58)', () => {
   it('posts the typed failure with no key material when the run is live', async () => {
     // Probe 2: the run report is the one place the failure leaves the box. It
     // must carry the stable reason and never the credential.
-    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-preflight-report-'))
+    const stateDir = await tempStateDir('rumaq-preflight-report')
     try {
       const reports: { exitCode: number; status: string; stage: string; error: string }[] = []
       const exit = await Effect.runPromiseExit(

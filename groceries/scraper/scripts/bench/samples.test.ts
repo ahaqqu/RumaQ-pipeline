@@ -4,11 +4,12 @@
 // catalog/pages fixtures only — no box access, no network.
 
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { mkdtempSync, rmSync } from 'node:fs'
-import os from 'node:os'
+import { rmSync } from 'node:fs'
 import path from 'node:path'
 
 import { describe, expect, it } from 'vite-plus/test'
+
+import { tempStateDirSync } from '../../test/support/temp-dir.js'
 
 import {
   buildItems,
@@ -51,10 +52,6 @@ const CANONICAL = {
   },
 }
 
-function tempDir(prefix: string): string {
-  return mkdtempSync(path.join(os.tmpdir(), `rumaq-${prefix}-`))
-}
-
 function writePlan(pagesDir: string): void {
   const pages = Array.from({ length: VISION_PAGE_COUNT }, (_, index) => {
     const filename = `img-${String(index).padStart(2, '0')}.jpg`
@@ -73,7 +70,7 @@ function setup(): {
   canonicalPath: string
   cleanup: () => void
 } {
-  const root = tempDir('samples')
+  const root = tempStateDirSync('rumaq-samples')
   const pagesDir = path.join(root, 'pages')
   mkdirSync(pagesDir, { recursive: true })
   writePlan(pagesDir)
@@ -128,7 +125,7 @@ describe('buildItems', () => {
 
 describe('buildVisionPages', () => {
   it('sorts the plan and hashes the local images', () => {
-    const dir = tempDir('vision-pages')
+    const dir = tempStateDirSync('rumaq-vision-pages')
     try {
       const files = ['b.jpg', 'a.png']
       for (const filename of files) {
@@ -155,7 +152,7 @@ describe('buildVisionPages', () => {
   })
 
   it('keeps a future version’s pages in its own directory so v1 never moves', () => {
-    const dir = tempDir('vision-v2-pages')
+    const dir = tempStateDirSync('rumaq-vision-v2-pages')
     try {
       const filePath = path.join(dir, 's', 'images', '20260101', 'a.png')
       mkdirSync(path.dirname(filePath), { recursive: true })
@@ -172,7 +169,7 @@ describe('buildVisionPages', () => {
   })
 
   it('refuses a plan that lists the same page twice instead of shrinking the set', () => {
-    const dir = tempDir('vision-dupes')
+    const dir = tempStateDirSync('rumaq-vision-dupes')
     try {
       const filePath = path.join(dir, 's', 'images', '20260101', 'a.png')
       mkdirSync(path.dirname(filePath), { recursive: true })

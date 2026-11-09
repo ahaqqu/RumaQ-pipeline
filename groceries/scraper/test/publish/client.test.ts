@@ -2,13 +2,12 @@
 // and fail-fast on credential rejection. publishPayload is an Effect —
 // driven through Effect.runPromise.
 
-import { mkdtemp, readFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import path from 'node:path'
+import { readFile } from 'node:fs/promises'
 
 import { describe, expect, it, vi } from 'vite-plus/test'
 import { Effect } from 'effect'
 
+import { tempStateDir } from '../support/temp-dir.js'
 import { exitError } from '../helpers.js'
 
 import { publishPayload, PublishHttpStatus, PublishRejected } from '../../src/publish/client.js'
@@ -64,13 +63,9 @@ function receipt(over: Record<string, unknown> = {}) {
   }
 }
 
-async function tempStateDir(): Promise<string> {
-  return mkdtemp(path.join(tmpdir(), 'rumaq-publish-'))
-}
-
 describe('publishPayload — dry-run', () => {
   it('writes the payload as JSON into the state dir', async () => {
-    const stateDir = await tempStateDir()
+    const stateDir = await tempStateDir('rumaq-publish')
     const result = await Effect.runPromise(publishPayload(payload, { stateDir, dryRun: true }))
     expect(result.mode).toBe('dry-run')
     expect(result.payloadFile).toBeDefined()
@@ -87,7 +82,7 @@ describe('publishPayload — POST', () => {
     )
     const result = await Effect.runPromise(
       publishPayload(payload, {
-        stateDir: await tempStateDir(),
+        stateDir: await tempStateDir('rumaq-publish'),
         dryRun: false,
         ingestUrl: 'https://api.example.com/api/internal/ingest/prices',
         ingestSecret: 's3cret',
@@ -114,7 +109,7 @@ describe('publishPayload — POST', () => {
     const sleep = vi.fn(async () => {})
     const result = await Effect.runPromise(
       publishPayload(payload, {
-        stateDir: await tempStateDir(),
+        stateDir: await tempStateDir('rumaq-publish'),
         dryRun: false,
         ingestUrl: 'https://api.example.com/ingest',
         ingestSecret: 's3cret',
@@ -134,7 +129,7 @@ describe('publishPayload — POST', () => {
     const sleep = vi.fn(async () => {})
     const failure = await Effect.runPromiseExit(
       publishPayload(payload, {
-        stateDir: await tempStateDir(),
+        stateDir: await tempStateDir('rumaq-publish'),
         dryRun: false,
         ingestUrl: 'https://api.example.com/ingest',
         ingestSecret: 'wrong',
@@ -155,7 +150,7 @@ describe('publishPayload — POST', () => {
     const sleep = vi.fn(async () => {})
     const failure = await Effect.runPromiseExit(
       publishPayload(payload, {
-        stateDir: await tempStateDir(),
+        stateDir: await tempStateDir('rumaq-publish'),
         dryRun: false,
         ingestUrl: 'https://api.example.com/wrong-ingest-route',
         ingestSecret: 's3cret',
@@ -181,7 +176,7 @@ describe('publishPayload — POST', () => {
     const fetchMock = vi.fn(async () => new Response(body, { status: 400 }))
     const failure = await Effect.runPromiseExit(
       publishPayload(payload, {
-        stateDir: await tempStateDir(),
+        stateDir: await tempStateDir('rumaq-publish'),
         dryRun: false,
         ingestUrl: 'https://api.example.com/api/internal/ingest/prices',
         ingestSecret: 's3cret',
@@ -204,7 +199,7 @@ describe('publishPayload — POST', () => {
     const fetchMock = vi.fn(async () => new Response('x'.repeat(5000), { status: 500 }))
     const failure = await Effect.runPromiseExit(
       publishPayload(payload, {
-        stateDir: await tempStateDir(),
+        stateDir: await tempStateDir('rumaq-publish'),
         dryRun: false,
         ingestUrl: 'https://api.example.com/api/internal/ingest/prices',
         ingestSecret: 's3cret',
@@ -228,7 +223,7 @@ describe('publishPayload — POST', () => {
     const sleep = vi.fn(async () => {})
     const result = await Effect.runPromise(
       publishPayload(payload, {
-        stateDir: await tempStateDir(),
+        stateDir: await tempStateDir('rumaq-publish'),
         dryRun: false,
         ingestUrl: 'https://api.example.com/ingest',
         ingestSecret: 's3cret',
@@ -254,7 +249,7 @@ describe('publishPayload — POST', () => {
     const sleep = vi.fn(async () => {})
     const result = await Effect.runPromise(
       publishPayload(payload, {
-        stateDir: await tempStateDir(),
+        stateDir: await tempStateDir('rumaq-publish'),
         dryRun: false,
         ingestUrl: 'https://api.example.com/ingest',
         ingestSecret: 's3cret',
@@ -280,7 +275,7 @@ describe('publishPayload — POST', () => {
     await expect(
       Effect.runPromise(
         publishPayload(payload, {
-          stateDir: await tempStateDir(),
+          stateDir: await tempStateDir('rumaq-publish'),
           dryRun: false,
           ingestUrl: 'https://api.example.com/ingest',
           ingestSecret: 's3cret',
@@ -299,7 +294,7 @@ describe('publishPayload — POST', () => {
   })
 
   it('requires URL and secret from options or env', async () => {
-    const stateDir = await tempStateDir()
+    const stateDir = await tempStateDir('rumaq-publish')
     await expect(
       Effect.runPromise(
         publishPayload(payload, {

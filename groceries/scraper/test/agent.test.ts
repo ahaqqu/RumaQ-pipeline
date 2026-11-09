@@ -3,8 +3,7 @@
 // stream → finish) with the spawn and fetch seams faked. Timers are kept
 // long/never-firing; the line-count cadence and the final drain do the work.
 
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 
 import { describe, expect, it } from 'vite-plus/test'
@@ -25,6 +24,8 @@ import {
   readRunLockMetadata,
   writeRunLockMetadata,
 } from '../src/run-lock.js'
+
+import { tempStateDir } from './support/temp-dir.js'
 
 const baseConfig: AgentConfig = {
   scrapeBase: 'https://api.example.com/api/internal/scrape',
@@ -339,7 +340,7 @@ describe('runCommand lifecycle', () => {
   })
 
   it('takes over a stale lock before spawning and proceeds (issue #54)', async () => {
-    const dir = await mkdtemp(path.join(tmpdir(), 'rumaq-agent-lock-'))
+    const dir = await tempStateDir('rumaq-agent-lock')
     const lockPath = path.join(dir, 'run.lock')
     try {
       const startedAtMs = Date.parse('2026-11-08T13:00:00Z')
@@ -395,7 +396,7 @@ describe('runCommand lifecycle', () => {
   })
 
   it('does not kill a live, young holder — the flock -w wrapper still blocks (issue #54)', async () => {
-    const dir = await mkdtemp(path.join(tmpdir(), 'rumaq-agent-lock-'))
+    const dir = await tempStateDir('rumaq-agent-lock')
     const lockPath = path.join(dir, 'run.lock')
     try {
       const startedAtMs = Date.parse('2026-11-08T13:00:00Z')

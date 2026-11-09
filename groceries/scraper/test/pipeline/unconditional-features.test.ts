@@ -12,12 +12,13 @@
 //   - the name-hash cache still holds across runs (the second run makes zero
 //     decision calls).
 
-import { mkdtemp, readFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 
 import { afterEach, describe, expect, it } from 'vite-plus/test'
 import { Effect } from 'effect'
+
+import { tempStateDir } from '../support/temp-dir.js'
 
 import type { CanonicalIndex } from '@rumaq/contract'
 
@@ -160,7 +161,7 @@ interface RunOptions {
 }
 
 async function runOnce(options: RunOptions = {}) {
-  const stateDir = options.stateDir ?? (await mkdtemp(path.join(tmpdir(), 'rumaq-uncond-')))
+  const stateDir = options.stateDir ?? (await tempStateDir('rumaq-uncond'))
   const decision = decisionStub()
   const capture = makeReportCapture({ canonicalIndex: options.canonicalIndex })
   const logs: string[] = []
@@ -294,7 +295,7 @@ describe('unconditional features over the real pipeline (#373, #489)', () => {
     // Run twice over THE SAME state dir: the second run's fresh image
     // re-scrapes (a new render each run), so the names reclassify — from the
     // cache, not from the decision model.
-    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-uncond-cache-'))
+    const stateDir = await tempStateDir('rumaq-uncond-cache')
     const first = await runOnce({ stateDir, salt: 1 })
     expect(first.decision.calls.length).toBe(2)
     const second = await runOnce({ stateDir, salt: 2 })

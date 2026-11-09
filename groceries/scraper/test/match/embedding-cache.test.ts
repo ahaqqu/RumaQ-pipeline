@@ -22,10 +22,10 @@ import { existsSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { describe, expect, it, vi } from 'vite-plus/test'
 import { Effect } from 'effect'
-import { mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises'
+import { readFile, rm, utimes, writeFile } from 'node:fs/promises'
 import path from 'node:path'
-import os from 'node:os'
 
+import { tempStateDir } from '../support/temp-dir.js'
 import { cosineSimilarity } from '../../src/match/embedding.js'
 import {
   allocateEmbeddingCache,
@@ -83,13 +83,9 @@ function cacheWith(model: string, texts: string[], dims: number) {
   return cache
 }
 
-async function tempDir(): Promise<string> {
-  return mkdtemp(path.join(os.tmpdir(), 'rumaq-embedding-cache-'))
-}
-
 describe('embedding cache file format (issue #63)', () => {
   it('round-trips vectors within float32 precision and keeps cosines within the documented epsilon', async () => {
-    const dir = await tempDir()
+    const dir = await tempStateDir('rumaq-embedding-cache')
     try {
       const file = path.join(dir, 'embeddings.json')
       const dims = 96
@@ -167,7 +163,7 @@ describe('embedding cache file format (issue #63)', () => {
   })
 
   it('round-trips the empty cache and a re-added (overwritten) vector', async () => {
-    const dir = await tempDir()
+    const dir = await tempStateDir('rumaq-embedding-cache')
     try {
       const file = path.join(dir, 'embeddings.json')
       const empty = emptyCache('m')
@@ -226,7 +222,7 @@ describe('embedding cache file format (issue #63)', () => {
 
 describe('embedding cache migration from the pre-#63 decimal JSON', () => {
   it('parses the old file once, writes the new format in place, and keeps every vector', async () => {
-    const dir = await tempDir()
+    const dir = await tempStateDir('rumaq-embedding-cache')
     try {
       const file = path.join(dir, 'embeddings.json')
       // JSON strings with escapes and multi-byte UTF-8 exercise the legacy
@@ -269,7 +265,7 @@ describe('embedding cache migration from the pre-#63 decimal JSON', () => {
   })
 
   it('a failed migration leaves the old file byte-for-byte usable', async () => {
-    const dir = await tempDir()
+    const dir = await tempStateDir('rumaq-embedding-cache')
     try {
       const file = path.join(dir, 'embeddings.json')
       const legacyBytes = JSON.stringify({ model: 'm', vectors: { A: [1, 2] } })
@@ -300,7 +296,7 @@ describe('embedding cache migration from the pre-#63 decimal JSON', () => {
   })
 
   it('a corrupt legacy document is discarded, not fatal', async () => {
-    const dir = await tempDir()
+    const dir = await tempStateDir('rumaq-embedding-cache')
     try {
       const file = path.join(dir, 'embeddings.json')
       const truncated = '{"model":"m","vectors":{"A":[1,2,'
@@ -322,7 +318,7 @@ describe('embedding cache migration from the pre-#63 decimal JSON', () => {
     // another tool) can invert the order. Identity must still win: the payload
     // belongs to another model, so its size is irrelevant and the run must not
     // die with `embedding_cache_too_large` for a cache it was going to discard.
-    const dir = await tempDir()
+    const dir = await tempStateDir('rumaq-embedding-cache')
     try {
       const file = path.join(dir, 'embeddings.json')
       const vectors = Object.fromEntries(
@@ -345,7 +341,7 @@ describe('embedding cache migration from the pre-#63 decimal JSON', () => {
   it('still fails typed when a matching model has its `vectors` first and is over budget', async () => {
     // The deferral must not weaken the guard: identity matching means the
     // budget applies, whichever order the keys were written in.
-    const dir = await tempDir()
+    const dir = await tempStateDir('rumaq-embedding-cache')
     try {
       const file = path.join(dir, 'embeddings.json')
       const vectors = Object.fromEntries(
@@ -365,7 +361,7 @@ describe('embedding cache migration from the pre-#63 decimal JSON', () => {
 
 describe('embedding cache identity and corruption', () => {
   it('discards another model’s cache instead of merging vector spaces', async () => {
-    const dir = await tempDir()
+    const dir = await tempStateDir('rumaq-embedding-cache')
     try {
       const file = path.join(dir, 'embeddings.json')
       await Effect.runPromise(saveEmbeddingCache(cacheWith('old-model', ['A', 'B'], 4), file))
@@ -382,7 +378,7 @@ describe('embedding cache identity and corruption', () => {
   })
 
   it('a truncated payload fails with the byte counts, and the loader starts empty', async () => {
-    const dir = await tempDir()
+    const dir = await tempStateDir('rumaq-embedding-cache')
     try {
       const file = path.join(dir, 'embeddings.json')
       await Effect.runPromise(saveEmbeddingCache(cacheWith('m', ['A', 'B', 'C'], 8), file))
@@ -404,7 +400,7 @@ describe('embedding cache identity and corruption', () => {
   })
 
   it('discards a payload with one flipped byte — sha256 catches what the length checks cannot', async () => {
-    const dir = await tempDir()
+    const dir = await tempStateDir('rumaq-embedding-cache')
     try {
       const file = path.join(dir, 'embeddings.json')
       await Effect.runPromise(saveEmbeddingCache(cacheWith('m', ['A', 'B', 'C'], 8), file))
@@ -436,7 +432,7 @@ describe('embedding cache identity and corruption', () => {
   })
 
   it('a truncated payload and a digest mismatch take the same discard path', async () => {
-    const dir = await tempDir()
+    const dir = await tempStateDir('rumaq-embedding-cache')
     try {
       const file = path.join(dir, 'embeddings.json')
       await Effect.runPromise(saveEmbeddingCache(cacheWith('m', ['A', 'B'], 4), file))
@@ -468,7 +464,7 @@ describe('embedding cache identity and corruption', () => {
   })
 
   it('reaps a stale temp file from an interrupted save, but leaves a young one', async () => {
-    const dir = await tempDir()
+    const dir = await tempStateDir('rumaq-embedding-cache')
     try {
       const file = path.join(dir, 'embeddings.json')
       await Effect.runPromise(saveEmbeddingCache(cacheWith('m', ['A'], 2), file))
@@ -495,7 +491,7 @@ describe('embedding cache identity and corruption', () => {
   })
 
   it('a non-base64 payload fails with a clear reason instead of decoding garbage', async () => {
-    const dir = await tempDir()
+    const dir = await tempStateDir('rumaq-embedding-cache')
     try {
       const file = path.join(dir, 'embeddings.json')
       await Effect.runPromise(saveEmbeddingCache(cacheWith('m', ['A'], 4), file))
@@ -511,7 +507,7 @@ describe('embedding cache identity and corruption', () => {
   })
 
   it('an unreadable header or an unknown version is a clear error, not a crash', async () => {
-    const dir = await tempDir()
+    const dir = await tempStateDir('rumaq-embedding-cache')
     try {
       const file = path.join(dir, 'embeddings.json')
       const goodHeader = {
@@ -618,7 +614,7 @@ describe('embedding cache working-set guard', () => {
   }
 
   it('fails typed before allocating when count × dims × 4 exceeds the limit', async () => {
-    const dir = await tempDir()
+    const dir = await tempStateDir('rumaq-embedding-cache')
     try {
       const file = path.join(dir, 'embeddings.json')
       await writeFile(file, oversizedCacheFile('m'))
@@ -645,7 +641,7 @@ describe('embedding cache working-set guard', () => {
   })
 
   it('the startup check reads the header only and fails with the same typed error', async () => {
-    const dir = await tempDir()
+    const dir = await tempStateDir('rumaq-embedding-cache')
     try {
       const file = path.join(dir, 'embeddings.json')
       await writeFile(file, oversizedCacheFile('m'))
@@ -661,7 +657,7 @@ describe('embedding cache working-set guard', () => {
   })
 
   it('the startup check passes the real cache shape and reports its projected working set', async () => {
-    const dir = await tempDir()
+    const dir = await tempStateDir('rumaq-embedding-cache')
     try {
       const file = path.join(dir, 'embeddings.json')
       // The production shape: 2,932 vectors × 4,096 dims = 48,037,888 bytes.
@@ -704,7 +700,7 @@ describe('embedding cache working-set guard', () => {
   })
 
   it('an append over the budget fails typed, and a save re-checks it', async () => {
-    const dir = await tempDir()
+    const dir = await tempStateDir('rumaq-embedding-cache')
     try {
       const cache = emptyCache('m', { maxBytes: 8 })
       cacheAdd(cache, 'A', [1, 2]) // 8 bytes: exactly at the limit

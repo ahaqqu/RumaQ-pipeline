@@ -493,6 +493,7 @@ page whose scrolling is slow loses the warm-up, never every crop.
 
 - [README](../README.md) — high-level run and store summary.
 - [DEPLOY](DEPLOY.md) — operator deploy and verification runbook.
+- [TESTING](TESTING.md) — test entrypoints and temp-dir hygiene (issue #70).
 - [RumaQ](https://github.com/ahaqqu/RumaQ) — public app, ingest backend and
   contract source.
 - [ahaqqu/vps](https://github.com/ahaqqu/vps) — host configuration and

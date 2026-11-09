@@ -3,6 +3,7 @@
 import { describe, expect, it, vi } from 'vite-plus/test'
 import { Effect } from 'effect'
 
+import { tempStateDir } from '../support/temp-dir.js'
 import { embeddingCacheModel, embedNames } from '../../src/match/embedding.js'
 import {
   cacheAdd,
@@ -22,9 +23,8 @@ import { emptyCatalog, type Catalog, type CatalogEntry } from '../../src/match/m
 import { DEFAULT_EMBEDDING_MODEL } from '../../src/config.js'
 import { QuotaExhausted } from '../../src/util/retry.js'
 import { exitError, fakeEmbeddingClient } from '../helpers.js'
-import { mkdtemp, readFile, readdir, writeFile, rm } from 'node:fs/promises'
+import { readFile, readdir, writeFile, rm } from 'node:fs/promises'
 import path from 'node:path'
-import os from 'node:os'
 
 describe('embedNames', () => {
   it('fills cache misses through the client and skips cached texts', async () => {
@@ -196,7 +196,7 @@ describe('embedding cache identity follows the model id', () => {
   })
 
   it('discards a gemini-era cache file: the next run re-embeds instead of comparing spaces', async () => {
-    const dir = await mkdtemp(path.join(os.tmpdir(), 'rumaq-embed-'))
+    const dir = await tempStateDir('rumaq-embed')
     try {
       const file = path.join(dir, 'embeddings.json')
       // Exactly the pre-#63 shape the gemini pipeline wrote.
@@ -230,7 +230,7 @@ describe('embedding cache identity follows the model id', () => {
 
 describe('catalog-store', () => {
   it('round-trips a catalog and an embedding cache', async () => {
-    const dir = await mkdtemp(path.join(os.tmpdir(), 'rumaq-match-'))
+    const dir = await tempStateDir('rumaq-match')
     try {
       const entry: CatalogEntry = {
         productKey: 'indomie-goreng--indomie--85-g',
@@ -272,7 +272,7 @@ describe('catalog-store', () => {
   })
 
   it('a corrupt file is a fresh start, not a dead nightly job', async () => {
-    const dir = await mkdtemp(path.join(os.tmpdir(), 'rumaq-match-'))
+    const dir = await tempStateDir('rumaq-match')
     try {
       // E.g. a catalog truncated by a crash before saves became atomic, and a
       // cache header that is not even complete.
@@ -290,7 +290,7 @@ describe('catalog-store', () => {
   })
 
   it('missing files are a fresh start, not an error', async () => {
-    const dir = await mkdtemp(path.join(os.tmpdir(), 'rumaq-match-'))
+    const dir = await tempStateDir('rumaq-match')
     try {
       expect(await Effect.runPromise(loadCatalog(path.join(dir, 'nope.json')))).toEqual(
         emptyCatalog()
@@ -304,7 +304,7 @@ describe('catalog-store', () => {
   })
 
   it('discards vectors from a different embedding model', async () => {
-    const dir = await mkdtemp(path.join(os.tmpdir(), 'rumaq-match-'))
+    const dir = await tempStateDir('rumaq-match')
     try {
       const file = path.join(dir, 'embeddings.json')
       const old = emptyCache('old-model')
@@ -318,7 +318,7 @@ describe('catalog-store', () => {
   })
 
   it('drops junk entries instead of crashing the run', async () => {
-    const dir = await mkdtemp(path.join(os.tmpdir(), 'rumaq-match-'))
+    const dir = await tempStateDir('rumaq-match')
     try {
       const file = path.join(dir, 'catalog.json')
       await writeFile(

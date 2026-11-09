@@ -5,8 +5,7 @@
 // (mkdtemp), which is exactly what the sidecar is.
 
 import { openSync, closeSync } from 'node:fs'
-import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { readFile, rm, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 
 import { describe, expect, it } from 'vite-plus/test'
@@ -26,6 +25,8 @@ import {
   writeRunLockMetadata,
 } from '../src/run-lock.js'
 
+import { tempStateDir } from './support/temp-dir.js'
+
 const NOW = Date.parse('2026-11-08T13:00:00Z')
 
 async function tempLock(): Promise<{
@@ -33,7 +34,7 @@ async function tempLock(): Promise<{
   lockPath: string
   cleanup: () => Promise<void>
 }> {
-  const dir = await mkdtemp(path.join(tmpdir(), 'rumaq-lock-'))
+  const dir = await tempStateDir('rumaq-lock')
   return {
     dir,
     lockPath: path.join(dir, 'run.lock'),

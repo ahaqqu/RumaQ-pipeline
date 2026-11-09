@@ -3,12 +3,12 @@
 // (issue #373 checklist items 1/6/7). the decision model is always a stub here.
 
 import { describe, expect, it } from 'vite-plus/test'
-import { mkdtemp, readFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 
 import { Effect } from 'effect'
 
+import { tempStateDir } from '../support/temp-dir.js'
 import { emptyCache, loadCategoryCache, nameHash } from '../../src/categorize/cache.js'
 import {
   CLASSIFY_CONCURRENCY_DEFAULT,
@@ -93,7 +93,7 @@ function item(name: string, storeSlug = 'superindo'): ClassifyItem {
 
 describe('classifyItems (#373)', () => {
   it('the decision model answers first; the cache answers on the second run with zero calls', async () => {
-    const dir = await mkdtemp(path.join(tmpdir(), 'rumaq-classify-'))
+    const dir = await tempStateDir('rumaq-classify')
     const cacheFile = path.join(dir, 'category-cache.json')
     const first = decisionStub({ 'Beras Ramos 5kg': { choice: 'beras', confidence: 1 } })
 
@@ -129,7 +129,7 @@ describe('classifyItems (#373)', () => {
   })
 
   it('a rules-sourced cache entry upgrades to the decision model when it is reachable', async () => {
-    const dir = await mkdtemp(path.join(tmpdir(), 'rumaq-classify-'))
+    const dir = await tempStateDir('rumaq-classify')
     const cacheFile = path.join(dir, 'category-cache.json')
     const cache = emptyCache('v0.2')
     cache.entries[nameHash('Tepung Terigu 1kg')] = {
@@ -462,7 +462,7 @@ describe('classifyItems — bounded name pass (concurrency)', () => {
     const answers = Object.fromEntries(
       names.map((name) => [name, { choice: 'snack', confidence: 0.9 }])
     )
-    const dir = await mkdtemp(path.join(tmpdir(), 'rumaq-classify-'))
+    const dir = await tempStateDir('rumaq-classify')
     // Same names and answers, opposite completion orders: concurrency 1 with a
     // uniform latency writes A,B,C,D; concurrency 1 on the reversed list writes
     // D,C,B,A. The saved file must not care.
