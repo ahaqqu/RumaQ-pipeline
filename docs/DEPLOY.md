@@ -377,13 +377,13 @@ receipt` (malformed 200),
 not trust the IDs), `ingest receipt does not map the payload's productKeys`
 (a valid-shaped receipt that omits or invents a key — the run keeps the
 staged items), `backend indexVersion regressed between chunks` (the canonical
-index moved backwards mid-run; the same posture as §6.3), and `store timed
-out:` / `deadline:` (a store or the run hit its wall-clock budget; see the
-#54 section below). A fatal 4xx also carries the backend's own `{error,
-issues}` excerpt (≤400 chars), so the journal names the failing field path
-instead of only the status code.
+index moved backwards mid-run; the same posture as §6.3), and `fetch timed
+out:` / `deadline:` (a store's fetch leg or the whole run hit its wall-clock
+budget; see the #54/#64 section below). A fatal 4xx also carries the backend's
+own `{error, issues}` excerpt (≤400 chars), so the journal names the failing
+field path instead of only the status code.
 
-## Run deadlines and the stale-lock breaker (issue #54)
+## Run deadlines and the stale-lock breaker (issues #54, #64)
 
 The 2026-11-08 13:00Z nightly never finished: it looped on the Alfamart
 browser fetch (`ERR_PROXY_CONNECTION_FAILED` → retry → repeat) for **12 h**,
@@ -392,10 +392,10 @@ waited 30 min and failed; the next nightly (`flock -n`) exited immediately —
 no store scraped, no failure recorded, nothing alerted. Two wall-clock budgets
 plus a lock owner now make that shape impossible.
 
-| env var                  | default            | meaning                                                                         |
-| ------------------------ | ------------------ | ------------------------------------------------------------------------------- |
-| `STORE_FETCH_TIMEOUT_MS` | `600000` (10 min)  | one store's whole scrape leg, abort + `store timed out` + continue              |
-| `RUN_DEADLINE_MS`        | `5400000` (90 min) | the run's fetching budget; stop fetching, `deadline` skips, still match/publish |
+| env var                  | default            | meaning                                                                                   |
+| ------------------------ | ------------------ | ----------------------------------------------------------------------------------------- |
+| `STORE_FETCH_TIMEOUT_MS` | `600000` (10 min)  | one store's **fetch leg**, abort + `fetch timed out` + continue                           |
+| `RUN_DEADLINE_MS`        | `5400000` (90 min) | the run's fetching budget (and OCR's global bound); `deadline` skips, still match/publish |
 
 Both are positive integers; unset, garbage and `<= 0` fall back to the shipped
 default. There is deliberately no env path to an unlimited budget — an
@@ -403,36 +403,77 @@ unbounded run is the incident. The values are resolved in
 `groceries/scraper/src/deadlines.ts` so the pipeline, the CLI and the agent
 cannot drift.
 
-**Per-store budget.** A store that exceeds `STORE_FETCH_TIMEOUT_MS` is
-interrupted: the store fiber is interrupted (its browser session closes, its
-fetch signal aborts), `status.stores.<slug>.failureClass` is `store timed out`,
-its `error` opens `store timed out:`, and the run continues with the next
-store. The healthy stores' snapshot still publishes; the run exits 1 after
-publish, exactly like any other failed store.
+**What the per-store budget covers — the fetch leg only (#64).** A store that
+exceeds `STORE_FETCH_TIMEOUT_MS` in its **fetch leg** is interrupted: the
+store fiber is interrupted (its browser session closes, its fetch signal
+aborts), `status.stores.<slug>.failureClass` is `fetch timed out`, its `error`
+opens `fetch timed out:`, `deadlines.fetchTimedOutStores` names it, and the run
+continues with the next store. The healthy stores' snapshot still publishes;
+the run exits 1 after publish, exactly like any other failed store.
+
+The leg the budget races is the store's network work: browser navigation, the
+listing scrape (for a catalogue/hybrid source, including the per-page evidence
+uploads that ride inside it), PDF page renders, and the novelty pass's
+candidate-image downloads. A fetch that completes _past_ its deadline is still
+recorded as `fetch timed out` — the store loop decides that off the fetch leg's
+own completion, so a store that finishes within the 250 ms budget poll cannot
+slip through as green. The pipeline disarms the budget the moment that leg
+reports done (`PipelineOptions.onFetchLegDone`), **before** the first OCR call.
+Issue #64 is why: on 2026-11-09 the run published 7,915 rows but aborted `yogya`
+as "store timed out" after 21 fresh pages needed ~16 min of OCR at ~45–50 s/page.
+The store was healthy — OCR time scales with the page count, and page count is
+only known after the fetch, so a whole-leg budget silently encoded a
+pages-per-store assumption that one big brochure broke. OCR is therefore
+bounded by its **own** limits instead: the OpenRouter client's per-attempt
+timeout (180 s default) with the OCR retry ladder, and the global
+`RUN_DEADLINE_MS` below. A fetch that really is wedged (the #54 Alfamart loop)
+still aborts at the budget.
+
+**Budget ordering — per-store fetch < global run deadline < systemd kill.**
+
+1. `STORE_FETCH_TIMEOUT_MS` (10 min) bounds **one store's fetch leg**. OCR and
+   uploads are outside it. Setting it at or above `RUN_DEADLINE_MS` just lets
+   the run deadline decide first.
+2. `RUN_DEADLINE_MS` (90 min) bounds **all fetching, OCR included**: it is the
+   only wall-clock bound on a run whose stores are simply long. Once reached,
+   no further store starts; an in-flight store (fetch or OCR leg) is
+   interrupted.
+3. systemd `TimeoutStartSec=150 min` on the unit is the hard kill, and it is
+   host configuration in [ahaqqu/vps](https://github.com/ahaqqu/vps)
+   (`rumaq/systemd/rumaq-scraper.service`), not a repo value. The ordering
+   leaves room for the post-deadline work: 90 min run deadline + the 30 min
+   publish headroom is 120 min < 150 min, so systemd only fires on a process
+   that ignored both budgets. **Raising `RUN_DEADLINE_MS` means checking that
+   unit** (a host change), or the kill lands mid-publish.
 
 **Run deadline and the partial-publish decision.** Once
 `RUN_DEADLINE_MS` is reached, no further store starts. The stores not fetched
 are recorded with `failureClass: "deadline"` and a `deadline:` error prefix
-(including the one whose in-flight leg was interrupted). Matching, taxonomy
-and publishing then run over whatever is already staged — including the
-outbox replay loaded at run start. **A partial publish is better than a silent
-zero:** the freshness gate and the monitor see a red/degraded night, the
-already-validated rows land, and the stores that were skipped are explicit
-rather than absent. The cost is that a deadline night can publish less than a
-complete run; ingest is idempotent, so the next run's replay/refresh repairs
-coverage. The run deliberately exits 1 (not 0) even though some rows
-published, so the deadline can never be mistaken for a healthy night.
+(including the one whose in-flight leg was interrupted — fetch or OCR).
+Matching, taxonomy and publishing then run over whatever is already staged —
+including the outbox replay loaded at run start. **A partial publish is better
+than a silent zero:** the freshness gate and the monitor see a red/degraded
+night, the already-validated rows land, and the stores that were skipped are
+explicit rather than absent. The cost is that a deadline night can publish
+less than a complete run; ingest is idempotent, so the next run's
+replay/refresh repairs coverage. The run deliberately exits 1 (not 0) even
+though some rows published, so the deadline can never be mistaken for a
+healthy night.
 
 **Where it is visible.** `status.json` always carries a `deadlines` block
 (`storeFetchTimeoutMs`, `runDeadlineMs`, `hitAt`, `skippedStores`,
-`interruptedStore`) and the per-store `failureClass`; the monitoring block
-mirrors the class per store. The strict run-report schema has no typed failure
-or deadline field, so the report carries the classes as free text: the
-per-store `error` (e.g. `store timed out: …`) and the run-level `error`
-(`Store failure(s) (N store(s) timed out; M skipped at the run deadline): …`)
-next to `stage`/`exitCode`. A typed report field is a **RumaQ-first contract
-follow-up** (add the field there, then re-vendor); this PR does not touch the
-contract.
+`interruptedStore`, `fetchTimedOutStores`) and the per-store `failureClass`;
+the monitoring block mirrors the class per store, and the per-store `timing`
+block separates the legs (`fetchMs` vs `ocrMs`) so "busy OCR" (small fetch,
+large OCR) is distinguishable from "broken fetch" (fetch cut off at the
+budget, OCR zero). A deadline skip appears in `skippedStores`; a fetch timeout
+appears in `fetchTimedOutStores` — never in both. The strict run-report schema
+has no typed failure or deadline field, so the report carries the classes as
+free text: the per-store `error` (e.g. `fetch timed out: …`) and the run-level
+`error` (`Store failure(s) (N store fetch(es) timed out; M skipped at the run
+deadline): …`) next to `stage`/`exitCode`. A typed report field (failure
+class, deadlines block) is a **RumaQ-first contract follow-up** (add the field
+there, then re-vendor); this PR does not touch the contract.
 
 **The stale-lock breaker.** The pipeline now writes its owner beside the
 flock: `<stateDir>/run.lock.json` carries `{ pid, startedAt, startedAtMs,

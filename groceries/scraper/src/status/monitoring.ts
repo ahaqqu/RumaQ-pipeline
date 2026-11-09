@@ -276,8 +276,10 @@ export interface StoreMonitoring {
   /** The store's failure, when it had one (mirrors status.stores[slug].error). */
   error?: string
   /**
-   * Issue #54: `store timed out` / `deadline` when a budget (not a scrape
-   * error) decided this store's outcome. Mirrors the top-level store entry;
+   * Issue #54: `fetch timed out` / `deadline` when a budget (not a scrape
+   * error) decided this store's outcome. `fetch timed out` is the per-store
+   * FETCH budget (issue #64: OCR is not inside it, so a busy store finishes);
+   * `deadline` is the run's global cut-off. Mirrors the top-level store entry;
    * status.json only (the run-report contract has no field for it).
    */
   failureClass?: string

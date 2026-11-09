@@ -373,9 +373,10 @@ export interface BrowserFetcherOptions {
   sleep?: (ms: number) => Promise<void>
   log?: (message: string) => void
   /**
-   * Issue #54: the store's deadline signal. Aborting it closes the browser
+   * Issue #54/#64: the store's deadline signal. Aborting it closes the browser
    * session (and with it any in-flight navigation/wait), so a wedged page
-   * cannot outlive the store's budget. Unset = today's behaviour.
+   * cannot outlive the store's FETCH budget (or the run deadline, which
+   * interrupts an in-flight store). Unset = today's behaviour.
    */
   signal?: AbortSignal
 }
@@ -644,7 +645,7 @@ export function createBrowserFetcher(
   }
   if (options.signal) {
     const onAbort = (): void => {
-      log(`[browser ${store.slug}] store budget aborted — closing the browser session`)
+      log(`[browser ${store.slug}] store abort signalled — closing the browser session`)
       void close()
     }
     if (options.signal.aborted) onAbort()
