@@ -18,7 +18,7 @@ import { playwrightLauncher } from './fetch/browser.js'
 import type { FetchLike } from './fetch/strategy.js'
 import { DEFAULT_EMBEDDING_MODEL, DEFAULT_VISION_MODEL_CHAIN } from './config.js'
 import { parseModelChain } from './util/model-chain.js'
-import { resolveOpenRouterBaseUrl } from './util/openrouter.js'
+import { resolveOpenRouterBaseUrl, resolveOpenRouterKey } from './util/openrouter.js'
 
 export class SelfCheckFailure extends Error {
   constructor(message: string) {
@@ -82,9 +82,9 @@ const BROWSER_REVISION_RECOVERY =
 function checkEnv(options: SelfCheckOptions): CheckResult {
   const env = options.env ?? process.env
   const missing: string[] = []
-  // Whitespace is unset — the same rule resolveOpenRouterKey applies, so the
-  // deploy gate cannot pass a key the run-start preflight would reject.
-  if (!env.OPEN_ROUTER_KEY?.trim()) missing.push('OPEN_ROUTER_KEY')
+  // One resolver with the run-start preflight: whitespace is unset, so the
+  // deploy gate cannot pass a key the run would reject.
+  if (!resolveOpenRouterKey(undefined, env)) missing.push('OPEN_ROUTER_KEY')
   if (options.publish) {
     if (!env.RUMAQ_INGEST_URL) missing.push('RUMAQ_INGEST_URL')
     if (!env.RUMAQ_INGEST_SECRET) missing.push('RUMAQ_INGEST_SECRET')
@@ -245,7 +245,7 @@ export async function probeOpenRouterAuth(
  */
 async function checkOpenRouterAuth(options: SelfCheckOptions): Promise<CheckResult | null> {
   const env = options.env ?? process.env
-  const apiKey = env.OPEN_ROUTER_KEY?.trim()
+  const apiKey = resolveOpenRouterKey(undefined, env)
   if (!apiKey) return null
   const doFetch = options.openRouterFetch ?? (fetch as FetchLike)
   const result = await probeOpenRouterAuth(
@@ -283,7 +283,7 @@ async function checkModelChain(options: SelfCheckOptions): Promise<CheckResult |
   const env = options.env ?? process.env
   // The env check already reports a missing key, and the public catalog needs
   // no key — but a keyless run still has nothing to prove about its models.
-  if (!env.OPEN_ROUTER_KEY?.trim()) return null
+  if (!resolveOpenRouterKey(undefined, env)) return null
   const chainEnv = env.OCR_MODEL_CHAIN
   const scalar = env.OCR_MODEL?.trim() ?? ''
   const chain = parseModelChain(chainEnv, scalar || undefined, DEFAULT_VISION_MODEL_CHAIN)

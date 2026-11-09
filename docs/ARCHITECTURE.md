@@ -55,8 +55,8 @@ matching. Host configuration is operator-managed in
   report; failures are visible without reading logs first. A failed run records
   its stage and a stable reason (`missing_credential`, `embedding_quota`,
   `embedding_unavailable`, or the generic message) in status.json; the run
-  report carries the same reason as its `error` prefix next to the exit code
-  and stage. A blank OpenRouter credential fails before any fetch:
+  report carries the reason as its `error` text next to the exit code and
+  stage. A blank OpenRouter credential fails before any fetch:
   `missing_credential` with `ai.credentials.ok: false` and no store state,
   which keeps a credential outage distinguishable from a model outage. Deadline
   outcomes are first-class: a store cut off by its budget is `store timed out`,
