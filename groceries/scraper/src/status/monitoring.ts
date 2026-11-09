@@ -193,12 +193,32 @@ export function formatAiUsage(usage: AiUsage): string {
   ].join('; ')
 }
 
+/**
+ * The run-start credential preflight (issue #58), surfaced on status.json so a
+ * **missing** credential is distinguishable from a model outage: `ok: false`
+ * means the run never reached a store because `OPEN_ROUTER_KEY` was
+ * empty/whitespace, while a model/catalog failure leaves this `ok: true`.
+ * Presence is all a run can prove without spending a request, so a
+ * present-but-rejected/revoked key ALSO leaves this `ok: true` and fails at its
+ * first paid call after the fetch; only the deploy self-check's
+ * `openrouter-auth` probe proves the key is accepted. The field is
+ * pipeline-private (status.json only — the strict run report has no AI block),
+ * so no gate or monitor consumes it today.
+ */
+export interface AiCredentialCheck {
+  ok: boolean
+  /** ISO time the preflight read the transport config (run start). */
+  checkedAt: string
+}
+
 export interface AiConfig {
   ocr: AiStageConfig & { promptId: string; promptHash: string }
   verifier: AiStageConfig
   classifier: AiClassifierConfig
   /** Per-stage spend, accumulated live during the run (see AiStageUsage). */
   usage: AiUsage
+  /** Issue #58: the run-start credential preflight (always present). */
+  credentials: AiCredentialCheck
 }
 
 /**
@@ -212,6 +232,8 @@ export function buildAiConfig(input: {
   verifierChain: readonly string[]
   ocrRetries: number
   verifierRetries: number
+  /** Issue #58: the run's transport preflight, read before any fetch. */
+  credentials: AiCredentialCheck
 }): AiConfig {
   const generation = deterministicConfig()
   return {
@@ -235,6 +257,7 @@ export function buildAiConfig(input: {
     },
     classifier: { kind: 'questions', url: DECISION_URL, model: resolveDecisionModel() },
     usage: emptyAiUsage(),
+    credentials: input.credentials,
   }
 }
 

@@ -168,18 +168,25 @@ export interface OpenRouterOptions {
  * double up. A blank env value counts as unset (the systemd `EnvironmentFile`
  * convention: `OPENROUTER_BASE_URL=` means "not configured", not "").
  */
-export function resolveOpenRouterBaseUrl(override?: string): string {
-  const trimmed = (override ?? process.env.OPENROUTER_BASE_URL ?? '').trim()
+export function resolveOpenRouterBaseUrl(
+  override?: string,
+  env: NodeJS.ProcessEnv = process.env
+): string {
+  const trimmed = (override ?? env.OPENROUTER_BASE_URL ?? '').trim()
   return (trimmed || DEFAULT_OPENROUTER_BASE_URL).replace(/\/+$/, '')
 }
 
 /**
- * The effective key. Resolved per call (not at construction) so a run whose
- * calls all hit caches or never reaches a stage still boots without
- * `OPEN_ROUTER_KEY` — the same lazy contract the retired SDK bootstrap had.
+ * The effective key. Resolution stays per call for the library clients (so a
+ * unit test or the OCR lab can construct one without a key), but `runPipeline`
+ * preflights this at run start — issue #58, a run that cannot authenticate must
+ * fail before its first fetch rather than at the first paid call.
  */
-export function resolveOpenRouterKey(override?: string): string | undefined {
-  const trimmed = (override ?? process.env.OPEN_ROUTER_KEY ?? '').trim()
+export function resolveOpenRouterKey(
+  override?: string,
+  env: NodeJS.ProcessEnv = process.env
+): string | undefined {
+  const trimmed = (override ?? env.OPEN_ROUTER_KEY ?? '').trim()
   return trimmed || undefined
 }
 

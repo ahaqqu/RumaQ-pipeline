@@ -53,7 +53,10 @@ function store(over: Partial<MonitoringStoreInput> = {}): MonitoringStoreInput {
   }
 }
 
+const CREDENTIALS = { ok: true, checkedAt: '2026-11-09T00:00:00.000Z' }
+
 const AI = buildAiConfig({
+  credentials: CREDENTIALS,
   ocrChain: ['google/gemini-3.8-flash', 'google/gemini-3.7-flash'],
   verifierChain: ['google/gemini-3.8-flash'],
   ocrRetries: 2,
@@ -159,6 +162,7 @@ describe('buildAiConfig (issue #373 review item 1)', () => {
     delete process.env.DECISION_MODEL
     try {
       const config = buildAiConfig({
+        credentials: CREDENTIALS,
         ocrChain: ['gemini-3.8-flash'],
         verifierChain: ['gemini-3.8-flash'],
         ocrRetries: 0,
@@ -181,6 +185,7 @@ describe('buildAiConfig (issue #373 review item 1)', () => {
     process.env.DECISION_MODEL = ''
     try {
       const config = buildAiConfig({
+        credentials: CREDENTIALS,
         ocrChain: ['gemini-3.8-flash'],
         verifierChain: ['gemini-3.8-flash'],
         ocrRetries: 0,
@@ -198,6 +203,7 @@ describe('buildAiConfig (issue #373 review item 1)', () => {
     process.env.DECISION_MODEL = '~typesafe/jev-latest'
     try {
       const config = buildAiConfig({
+        credentials: CREDENTIALS,
         ocrChain: ['gemini-3.8-flash'],
         verifierChain: ['gemini-3.8-flash'],
         ocrRetries: 0,
@@ -439,6 +445,7 @@ describe('AI usage accounting (owner decision 2026-11-08)', () => {
 
   it('exposes the accumulator on the ai config block, so status.json carries it', () => {
     const config = buildAiConfig({
+      credentials: CREDENTIALS,
       ocrChain: ['google/gemini-3.8-flash'],
       verifierChain: ['google/gemini-3.8-flash'],
       ocrRetries: 2,

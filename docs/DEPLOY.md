@@ -104,6 +104,117 @@ The helper installs the artifact's revision into the preserved
 `/srv/rumaq-scraper/browsers` cache as `rumaq-deploy` and heals the modes the
 Chromium installer leaves for the service user.
 
+## OpenRouter credential preflight and key rotation (issue #58)
+
+The 2026-11-09T02:14:07Z first production run on the OpenRouter bundle spent
+the whole fetch (Superindo 13 pages / 2 new, Yogya 40 pages / 21 new — 36
+brochure pages and ~1 min of browser/proxy work) plus two OCR calls before
+OpenRouter answered `HTTP 401 Missing Authentication header`. The deploy
+self-check had gone green because `openrouter-chain` validates model **ids**
+against the public `/models` catalog, which needs no credential. Two gates now
+close that hole.
+
+### Run-start preflight (before any fetch)
+
+`runPipeline` reads the OpenRouter transport **before the store loop** — before
+any source fetch, browser launch, novelty/outbox read or per-store state write.
+The effective key is the explicit `openRouterApiKey` override (tests/embedded
+runs) else `OPEN_ROUTER_KEY`, trimmed; unset, empty and whitespace-only are all
+the same "missing" state (`resolveOpenRouterKey`). A missing key fails the run
+with the typed failure:
+
+```
+missing credential: OPEN_ROUTER_KEY
+```
+
+- `exitCode: 1`, and `status.json` carries
+  `failure.code: "missing_credential"` plus `failure.message` above.
+- `ai.credentials` is `{ ok: false, checkedAt: <ISO> }`. A model/catalog outage
+  later in the run leaves `ai.credentials.ok: true` and fails at `ocr` /
+  `match` / `publish` instead. The field is pipeline-private (`status.json`
+  only; the strict run report has no AI block), so it makes a **missing**
+  credential distinguishable from a model outage for whoever reads the file —
+  not for the freshness gate or the Scrape Monitor, neither of which reads
+  it. A present-but-rejected/revoked key also records `ok: true` and fails at
+  its first paid call **after** the fetch; only the deploy self-check's
+  `openrouter-auth` proves acceptance. Surfacing this signal in the report
+  needs a RumaQ-first contract PR (the same boundary `docs/OPENROUTER.md`
+  records for `ai.usage`).
+- Zero fetch attempts, zero browser pages, no per-store directory or state
+  file. Direct/embedded runs write only the run-level `status.json`; the box's
+  CLI additionally writes its usual run-lock sidecar before it can know the
+  credential is missing (the lock is held, not a store read).
+- The preflight makes **no network call** — presence is all it proves. Proving
+  the key is accepted is the deploy self-check's job (next section), so a
+  rotation is verified once at deploy time and each nightly pays nothing. The
+  failure path still posts the usual best-effort failed run report (or no-ops
+  when the ingest endpoint is unconfigured), so the monitor sees the reason;
+  no store fetch happens before or after it.
+- The nightly's usual soft exit 0 does **not** apply to this code: a missing
+  credential cannot heal by tomorrow's timer, so the unit goes red beside the
+  failed deploy self-check. Every other nightly failure keeps the long-standing
+  soft exit.
+
+### What the self-check now proves
+
+`rumaq-scraper-selfcheck.service` runs, in order:
+
+| check              | what it proves                                                                       |
+| ------------------ | ------------------------------------------------------------------------------------ |
+| `env`              | required variables present (whitespace counts as unset)                              |
+| `openrouter-auth`  | the credential is **accepted** — `GET {OPENROUTER_BASE_URL}/key` with the bearer key |
+| `state-dir`        | the run state directory is writable                                                  |
+| `browser`          | the installed chromium revision launches                                             |
+| `openrouter-chain` | the configured chat ids and `EMBEDDING_MODEL` exist in the two OpenRouter catalogs   |
+
+`openrouter-auth` answers `ok openrouter-auth — GET /key accepted the bearer
+credential` on 200. `401`/`403` prints the operator sentence `FAIL
+openrouter-auth — OPEN_ROUTER_KEY is missing or rejected`; any other status or
+a network failure prints its status (or the redacted transport cause). The
+response body is never read or printed, and every self-check result and log
+line passes through `redactSecrets`, so neither the key nor a key-shaped string
+can appear in the journal. The catalog check is unchanged and still runs: auth
+proves the credential, the catalog still catches retired/typo'd model ids.
+
+Both checks are needed. The catalog check cannot authenticate (public,
+keyless); auth alone cannot tell whether the configured ids still exist.
+
+### Rotating `OPEN_ROUTER_KEY` (operator sequence)
+
+The value lives only in the box's root-only `/etc/rumaq/scraper.env`; the
+variable **name** lives in the host template (`ahaqqu/vps`
+`rumaq/env/scraper.env.example`) and `groceries/scraper/env.example`. Never put
+the key in a repo, PR, shell history or ticket.
+
+1. **Create the new key** in the OpenRouter dashboard. Keep the old one active
+   for the whole window.
+2. **LAPTOP** (host config repo): if the template/units need a change, PR
+   `ahaqqu/vps` under `rumaq/`. The secret value itself is edited only on the
+   box, never committed.
+3. **VPS**: as root, set `OPEN_ROUTER_KEY=<new>` in the root-owned, mode-0600
+   `/etc/rumaq/scraper.env` (systemd reads it as root and passes the value to
+   the unit; never put it in a repo or a world-readable file), then
+   `systemctl restart rumaq-scraper-agent`. The agent service is long-lived and
+   spawns the on-demand CLI, so it must be restarted to inherit the new value;
+   the nightly timer starts a fresh process and reads the file each run.
+4. **Verify the credential before trusting the night**:
+   `systemctl start rumaq-scraper-selfcheck.service` and confirm
+   `ok openrouter-auth — GET /key accepted the bearer credential` plus
+   `ok openrouter-chain`. If the deploy gate itself ran, a red
+   `openrouter-auth` already blocks the swap.
+5. **Prove the nightly path**: trigger a scoped Superindo run from
+   `/admin/scrape` (the Scrape Now agent runs the CLI with the same env, so it
+   exercises the fresh process end to end). The journal must log
+   `[preflight] OpenRouter transport …; credential present` and `status.json`
+   must carry `ai.credentials.ok: true` with no 401 anywhere in the run.
+6. **Revoke the old key** in the OpenRouter dashboard once step 4–5 are green.
+
+If the rotation is botched, the next run fails at preflight in under a second:
+no fetch is spent, `status.json` says `missing_credential`, and the nightly
+unit is red. Restore the previous key (or finish the edit), restart the agent,
+re-run the self-check. There is no retry path that can succeed with a blank
+key, which is why it must not be soft.
+
 ## Ingest secret rotation (owner morning checklist)
 
 The backend accepts both `HAQITA_INGEST_SECRET` and
@@ -178,7 +289,9 @@ the vendored schema + fixtures are in `contract/`).
   (`POST /chat/completions`, `POST /embeddings`), authorised by the same
   `OPEN_ROUTER_KEY` the classifier already uses. The retired `@google/genai`
   SDK and its `GEMINI_API_KEY` are gone from the pipeline: the box env only
-  needs `OPEN_ROUTER_KEY`, and the model knobs are `OCR_MODEL_CHAIN` /
+  needs `OPEN_ROUTER_KEY` (the run now refuses to start without it — see
+  [OpenRouter credential preflight](#openrouter-credential-preflight-and-key-rotation-issue-58)),
+  and the model knobs are `OCR_MODEL_CHAIN` /
   `OCR_MODEL`, `OCR_VERIFIER_MODEL_CHAIN` / `OCR_VERIFIER_MODEL` and
   `EMBEDDING_MODEL` (OpenRouter wire ids, `<provider>/<model>`). The one-time
   migration is the env edit itself — **no cache invalidation, no data

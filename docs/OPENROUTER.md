@@ -85,6 +85,13 @@ usable key — every store failing through per-store isolation and the embedding
 stage failing closed. Template ownership is a code change in `ahaqqu/vps`, not
 a box edit; the two PRs should land together.
 
+Since issue #58 the run itself also refuses to start without the key (typed
+`missing credential: OPEN_ROUTER_KEY`, zero fetch attempts) and the deploy
+self-check authenticates it (`openrouter-auth`, `GET /key`) instead of only
+reading the public catalog. Both gates and the operator rotation sequence are
+in
+[DEPLOY.md](DEPLOY.md#openrouter-credential-preflight-and-key-rotation-issue-58).
+
 ## Post-topup probe
 
 After the owner tops up OpenRouter credit, this is the end-to-end check. It

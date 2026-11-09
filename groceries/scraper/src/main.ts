@@ -20,6 +20,11 @@
 // NOT soft-exit: the scrape agent depends on the real exit code to finish
 // its command failed, so scoped failures exit 1/2. The deploy-time
 // self-check still exits 1 so a tree that cannot run fails its deploy.
+//
+// One nightly failure is NOT soft (issue #58): `missing_credential`. A blank
+// OPEN_ROUTER_KEY is a deploy misconfiguration that tomorrow's timer cannot
+// heal, and the operator must see the unit red next to the failed self-check
+// instead of a fresh status.json on an otherwise silent box.
 
 import path from 'node:path'
 
@@ -27,7 +32,7 @@ import { Effect } from 'effect'
 
 import { parseArgs } from './args.js'
 import { resolveDeadlines } from './deadlines.js'
-import { PipelineFailure, runPipeline } from './pipeline.js'
+import { isMissingCredential, PipelineFailure, runPipeline } from './pipeline.js'
 import { holdRunLockMetadata } from './run-lock.js'
 import { runSelfCheck } from './selfcheck.js'
 
@@ -104,6 +109,15 @@ if (args.selfCheck) {
         const exitCode = error instanceof PipelineFailure ? error.exitCode : 1
         process.stderr.write(`[scraper] scoped run failed (exit ${exitCode}): ${String(error)}\n`)
         process.exit(exitCode === 2 ? 2 : 1)
+      }
+      // Issue #58: the one nightly failure that is not soft. A missing
+      // OpenRouter credential cannot heal overnight; keep the unit red so the
+      // operator sees it beside the failed deploy self-check.
+      if (isMissingCredential(error)) {
+        process.stderr.write(
+          `[scraper] nightly run blocked at preflight (exit 1, no store touched): ${String(error)}\n`
+        )
+        process.exit(1)
       }
       // Soft on purpose — see the header: a failed nightly run is logged
       // (journal + status.json) and retried by tomorrow's timer, not turned
