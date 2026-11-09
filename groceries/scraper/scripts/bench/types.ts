@@ -192,13 +192,34 @@ export interface EmbeddingBatchRun {
   latencyMs: number
 }
 
-/** One scored item: the prediction and its similarity, never the vectors. */
+/**
+ * One scored item: the prediction and its similarities, never the vectors.
+ *
+ * The three similarity fields are the calibration block `bench.sh report`
+ * derives the cosine-cutoff sweep from: the bench scores the argmax, while
+ * production matches on a cutoff, so the constant in `src/config.ts` is
+ * re-derived from the positive side (`trueSimilarity`) and the negative side
+ * (`runnerUpSimilarity`), not assumed. All are optional because the field was
+ * added after the first committed runs: a pre-calibration file carries the
+ * top-1 score as `similarity` and no pair, and must keep parsing.
+ */
 export interface EmbeddingItemRun {
   id: string
   entryId: string
   predictedEntryId: string
-  /** Cosine similarity, rounded to 6 decimals for a stable file. */
-  similarity: number
+  /** Cosine similarity of the top-1 pick (the argmax over the canonical set). */
+  top1Similarity?: number
+  /** Cosine similarity of the item's TRUE canonical entry — the recall label. */
+  trueSimilarity?: number
+  /**
+   * Best cosine over a WRONG entry: the highest score among entries whose name
+   * differs from the true entry's name. A duplicate canonical name is the same
+   * product name under another contract id, so it cannot discriminate and is
+   * excluded. Null when the entry set carries no other name.
+   */
+  runnerUpSimilarity?: number | null
+  /** Pre-calibration name for `top1Similarity`; no consumer reads it. */
+  similarity?: number
   correct: boolean
 }
 

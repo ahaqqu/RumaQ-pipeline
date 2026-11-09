@@ -5,7 +5,7 @@
 
 import { describe, expect, it } from 'vite-plus/test'
 
-import { buildReport, renderReport } from './report.js'
+import { buildReport, embeddingCalibration, renderReport, THRESHOLD_SWEEP } from './report.js'
 import {
   bumpSamples,
   embeddingRunFixture,
@@ -69,14 +69,18 @@ function embeddingFixture(model: string) {
         id: 'v001',
         entryId: 'entry-coklat',
         predictedEntryId: 'entry-coklat',
-        similarity: 1,
+        top1Similarity: 1,
+        trueSimilarity: 1,
+        runnerUpSimilarity: 0.6,
         correct: true,
       },
       {
         id: 'v002',
         entryId: 'entry-beras',
         predictedEntryId: 'entry-sabun',
-        similarity: 0.4,
+        top1Similarity: 0.4,
+        trueSimilarity: 0.2,
+        runnerUpSimilarity: 0.4,
         correct: false,
       },
     ],
@@ -282,7 +286,9 @@ describe('buildReport', () => {
         id: 'v002',
         entryId: 'entry-beras',
         predictedEntryId: 'entry-coklat',
-        similarity: 0.6,
+        top1Similarity: 0.6,
+        trueSimilarity: 0.2,
+        runnerUpSimilarity: 0.6,
         correct: false,
       }
       writeRunFixture(repo.root, 'embedding', modelB)
@@ -388,6 +394,113 @@ describe('buildReport', () => {
   })
 })
 
+describe('embeddingCalibration', () => {
+  const calibrated = () =>
+    embeddingRunFixture({
+      model: EMB_A,
+      items: [
+        {
+          id: 'v001',
+          entryId: 'e1',
+          predictedEntryId: 'e1',
+          top1Similarity: 0.95,
+          trueSimilarity: 0.95,
+          runnerUpSimilarity: 0.8,
+          correct: true,
+        },
+        {
+          id: 'v002',
+          entryId: 'e2',
+          predictedEntryId: 'e2',
+          top1Similarity: 0.9,
+          trueSimilarity: 0.9,
+          runnerUpSimilarity: 0.6,
+          correct: true,
+        },
+        {
+          id: 'v003',
+          entryId: 'e3',
+          predictedEntryId: 'e3',
+          top1Similarity: 0.85,
+          trueSimilarity: 0.85,
+          runnerUpSimilarity: 0.4,
+          correct: true,
+        },
+        {
+          id: 'v004',
+          entryId: 'e4',
+          predictedEntryId: 'e4',
+          top1Similarity: 0.7,
+          trueSimilarity: 0.7,
+          runnerUpSimilarity: null,
+          correct: true,
+        },
+        {
+          id: 'v005',
+          entryId: 'e5',
+          predictedEntryId: 'e9',
+          top1Similarity: 0.93,
+          trueSimilarity: 0.8,
+          runnerUpSimilarity: 0.93,
+          correct: false,
+        },
+      ],
+    })
+
+  it('sweeps the fixed cutoffs over the measured positive/negative spread', () => {
+    const calibration = embeddingCalibration(calibrated())!
+    expect(THRESHOLD_SWEEP).toEqual([0.7, 0.75, 0.8, 0.85, 0.9])
+    expect(calibration.items).toBe(5)
+    expect(calibration.positiveMin).toBeCloseTo(0.7, 12)
+    expect(calibration.positiveP50).toBeCloseTo(0.85, 12)
+    expect(calibration.positiveMax).toBeCloseTo(0.95, 12)
+    // Null runner-ups (no other canonical name) never enter the negative side.
+    expect(calibration.negativeP50).toBeCloseTo(0.6, 12)
+    expect(calibration.negativeMax).toBeCloseTo(0.93, 12)
+    expect(calibration.rows).toEqual([
+      { threshold: 0.7, matched: 5, correct: 4, wrong: 1, below: 0, recall: 0.8, precision: 0.8 },
+      { threshold: 0.75, matched: 4, correct: 3, wrong: 1, below: 1, recall: 0.6, precision: 0.75 },
+      { threshold: 0.8, matched: 4, correct: 3, wrong: 1, below: 1, recall: 0.6, precision: 0.75 },
+      { threshold: 0.85, matched: 4, correct: 3, wrong: 1, below: 1, recall: 0.6, precision: 0.75 },
+      { threshold: 0.9, matched: 3, correct: 2, wrong: 1, below: 2, recall: 0.4, precision: 2 / 3 },
+    ])
+  })
+
+  it('has nothing to derive from a pre-calibration run file', () => {
+    const legacy = embeddingRunFixture({
+      model: EMB_A,
+      items: [
+        {
+          id: 'v001',
+          entryId: 'e1',
+          predictedEntryId: 'e1',
+          similarity: 0.9,
+          correct: true,
+        },
+      ],
+    })
+    expect(embeddingCalibration(legacy)).toBeNull()
+    expect(embeddingCalibration(embeddingRunFixture({ model: EMB_A, items: [] }))).toBeNull()
+  })
+
+  it('ignores an incomplete pair instead of reporting a zero negative', () => {
+    const partial = embeddingRunFixture({
+      model: EMB_A,
+      items: [
+        {
+          id: 'v001',
+          entryId: 'e1',
+          predictedEntryId: 'e1',
+          top1Similarity: 0.9,
+          trueSimilarity: 0.9,
+          correct: true,
+        },
+      ],
+    })
+    expect(embeddingCalibration(partial)).toBeNull()
+  })
+})
+
 describe('renderReport', () => {
   it('is byte-for-byte deterministic and independent of run file creation order', () => {
     const renderFrom = (order: [string, string]): string => {
@@ -425,6 +538,44 @@ describe('renderReport', () => {
       expect(markdown).toContain('**No human labels.**')
       expect(markdown).toContain('vision/alpha-vision-model.json')
       expect(markdown.endsWith('\n')).toBe(true)
+    } finally {
+      repo.cleanup()
+    }
+  })
+
+  it('prints the cutoff sweep only for runs that carry the calibration block', () => {
+    const repo = makeRepo()
+    try {
+      // Legacy shape: only the top-1 score, no calibration pair.
+      writeRunFixture(
+        repo.root,
+        'embedding',
+        embeddingRunFixture({
+          model: EMB_A,
+          items: [
+            {
+              id: 'v001',
+              entryId: 'e1',
+              predictedEntryId: 'e1',
+              similarity: 0.9,
+              correct: true,
+            },
+          ],
+        })
+      )
+      const legacy = renderReport(buildReport({ root: repo.root }))
+      expect(legacy).toContain('### Cosine-cutoff calibration')
+      expect(legacy).toContain('No committed embedding run carries the per-item calibration')
+
+      writeRunFixture(repo.root, 'embedding', embeddingFixture(EMB_B))
+      const markdown = renderReport(buildReport({ root: repo.root }))
+      expect(markdown).toContain(
+        '| Model | Cutoff | Correct | Wrong | Below cutoff | Matched | Recall | Precision |'
+      )
+      expect(markdown).toContain('| `beta/embedding-model` | 0.70 |')
+      expect(markdown).toContain('| `beta/embedding-model` | 0.90 |')
+      expect(markdown).toContain('0.200 / 0.200 / 1.000')
+      expect(markdown).toContain('the matcher commits to the best candidate')
     } finally {
       repo.cleanup()
     }

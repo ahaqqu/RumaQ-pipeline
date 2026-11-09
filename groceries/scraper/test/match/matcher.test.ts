@@ -6,6 +6,7 @@
 import { describe, expect, it } from 'vite-plus/test'
 import { Effect } from 'effect'
 
+import { EMBEDDING_AMBIGUOUS_LOW, EMBEDDING_AUTO_MATCH } from '../../src/config.js'
 import { allGates, type MatchGateConfig } from '../../src/match/gates.js'
 import { cosineSimilarity, emptyCache, EmbeddingError } from '../../src/match/embedding.js'
 import {
@@ -36,8 +37,10 @@ function product(over: Partial<ValidatedProduct> = {}): ValidatedProduct {
 
 const CFG: MatchGateConfig = {
   tokenJaccardMin: 0.3,
-  embeddingAutoMatch: 0.85,
-  embeddingAmbiguousLow: 0.55,
+  // The shipped pair (config.ts): a scenario that depends on where the cutoff
+  // sits must not be reading a fixture-only value.
+  embeddingAutoMatch: EMBEDDING_AUTO_MATCH,
+  embeddingAmbiguousLow: EMBEDDING_AMBIGUOUS_LOW,
   unitTolerancePct: 15,
   priceRatioMax: 3.0,
   gates: allGates(),
@@ -135,6 +138,117 @@ describe('runMatch — embedding tier', () => {
     expect(outcomes[0]!.matchMethod).toBe('embedding')
     expect(outcomes[0]!.matchConfidence).toBeCloseTo(1.0, 4)
     expect(stats.embedding).toBe(1)
+  })
+
+  // The production cutoff is a measured constant (config.ts reads it off the
+  // committed calibration), and CFG now carries the shipped pair — these cases
+  // land on either side of the value the pipeline actually runs.
+  describe('the measured cutoff', () => {
+    /** A 2-D vector whose cosine against [1, 0] is exactly `cosine`. */
+    function at(cosine: number): number[] {
+      return [cosine, Math.sqrt(1 - cosine * cosine)]
+    }
+
+    async function seededWith(vectors: Record<string, number[]>) {
+      const seeded = emptyCatalog()
+      const seed: MatchInputItem = {
+        storeSlug: 'superindo',
+        product: product({ name: 'Indomie Goreng Spesial' }),
+      }
+      await run([seed], deps({ cfg: CFG, embedClient: embedClient(vectors) }), seeded)
+      return seeded
+    }
+
+    it('auto-matches a pair above the cutoff', async () => {
+      const vectors = { 'Indomie Goreng Spesial': [1, 0], 'Indomie Goreng': at(0.95) }
+      const seeded = await seededWith(vectors)
+      const fresh: MatchInputItem = { storeSlug: 'lotte-mart', product: product() }
+      const { outcomes } = await run(
+        [fresh],
+        deps({ cfg: CFG, embedClient: embedClient(vectors) }),
+        seeded
+      )
+      expect(outcomes[0]!.matchMethod).toBe('embedding')
+      expect(outcomes[0]!.matchConfidence).toBeCloseTo(0.95, 3)
+    })
+
+    it('holds a pair in the ambiguous band for the verifier', async () => {
+      const mid = (EMBEDDING_AUTO_MATCH + EMBEDDING_AMBIGUOUS_LOW) / 2
+      const vectors = { 'Indomie Goreng Spesial': [1, 0], 'Indomie Goreng': at(mid) }
+      const seeded = await seededWith(vectors)
+      const fresh: MatchInputItem = { storeSlug: 'lotte-mart', product: product() }
+      const { outcomes } = await run(
+        [fresh],
+        deps({
+          cfg: CFG,
+          embedClient: embedClient(vectors),
+          verifyClient: verifyClient(['YES']),
+        }),
+        seeded
+      )
+      // Below the cutoff the embedding stage does not match on its own: the
+      // pair is verified, and the YES keeps it as an AI-resolved match.
+      expect(outcomes[0]!.matchMethod).toBe('ai')
+      expect(outcomes[0]!.productKey).toBe(Object.keys(seeded.entries)[0])
+    })
+
+    it('founds a new entry below the ambiguous floor — the existing path', async () => {
+      const vectors = { 'Indomie Goreng Spesial': [1, 0], 'Indomie Goreng': at(0.4) }
+      const seeded = await seededWith(vectors)
+      const seededKey = Object.keys(seeded.entries)[0]!
+      const fresh: MatchInputItem = { storeSlug: 'lotte-mart', product: product() }
+      const { outcomes } = await run(
+        [fresh],
+        deps({ cfg: CFG, embedClient: embedClient(vectors) }),
+        seeded
+      )
+      expect(outcomes[0]!.matchMethod).toBe('solo')
+      expect(outcomes[0]!.isNew).toBe(true)
+      expect(outcomes[0]!.productKey).not.toBe(seededKey)
+    })
+
+    // The real near-tie the calibration cites (benchmarks/report.md, samples
+    // v1): a `Cap Lang Minyak Kayu Putih 210 ml` item scores 0.958 against
+    // `Cap Lang Minyak Kayu Putih Plus 30 ml` and 0.953 against its own label.
+    // Gate 4's unit-VALUE check is what keeps that pair from attaching, so the
+    // outcome is a new entry — not a wrong match — and the 0.958 score never
+    // reaches the catalog. Without this the cutoff would have to carry a job
+    // the measured spreads say it cannot.
+    it('refuses an above-cutoff candidate whose unit value disagrees', async () => {
+      const vectors = {
+        'Cap Lang Minyak Kayu Putih 30 ml': [1, 0],
+        'Cap Lang Minyak Kayu Putih 210 ml': at(0.958),
+      }
+      const seeded = emptyCatalog()
+      const seed: MatchInputItem = {
+        storeSlug: 'superindo',
+        product: product({
+          name: 'Cap Lang Minyak Kayu Putih 30 ml',
+          brand: 'Cap Lang',
+          unit: '30 ml',
+        }),
+      }
+      await run([seed], deps({ cfg: CFG, embedClient: embedClient(vectors) }), seeded)
+      const seededKey = Object.keys(seeded.entries)[0]!
+
+      const fresh: MatchInputItem = {
+        storeSlug: 'lotte-mart',
+        product: product({
+          name: 'Cap Lang Minyak Kayu Putih 210 ml',
+          brand: 'Cap Lang',
+          unit: '210 ml',
+        }),
+      }
+      const { outcomes } = await run(
+        [fresh],
+        deps({ cfg: CFG, embedClient: embedClient(vectors) }),
+        seeded
+      )
+      // No attach: 210 ml is not the 30 ml product, whatever the cosine says.
+      expect(outcomes[0]!.matchMethod).toBe('solo')
+      expect(outcomes[0]!.isNew).toBe(true)
+      expect(outcomes[0]!.productKey).not.toBe(seededKey)
+    })
   })
 
   it('fails the run when embeddings are unavailable — no exact-only fallback', async () => {

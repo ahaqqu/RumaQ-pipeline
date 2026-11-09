@@ -22,7 +22,10 @@ report is derived offline from the committed files.
   names are embedded in **batches of 100** through the production
   `/embeddings` client, then each variant's **top-1** pick over the canonical
   set is scored by cosine similarity (the production `cosineSimilarity`).
-  Vectors are never written to disk.
+  Vectors are never written to disk. Each item keeps the top-1 score, the score
+  of its **true** canonical entry and its best **wrong** entry — the
+  positive/negative pair [`report`](#cosine-cutoff-calibration-why-the-threshold-in-src-configts-is-what-it-is)
+  turns into the cosine-cutoff sweep that justifies the production threshold.
 
 Run files keep the validator's **valid name + price pairs** per page so the
 report can compute name/price agreement offline when a baseline is added later
@@ -132,7 +135,7 @@ copy off the box; images are never committed.
 
 # 0 calls: print the plan before spending (call counts, output path, no key read)
 ./scripts/bench.sh run --task vision --model google/gemini-3.8-flash --dry-run
-./scripts/bench.sh run --task embedding --model google/gemini-embedding-001 --dry-run
+./scripts/bench.sh run --task embedding --model qwen/qwen3-embedding-8b --dry-run
 ```
 
 ### Vision — 5 models × 10 pages = 50 calls
@@ -167,21 +170,21 @@ done
 The first row is the production model; the rest are the candidate comparison set
 in the first committed batch.
 
-| Role             | OpenRouter id                    |
-| ---------------- | -------------------------------- |
-| Production       | `google/gemini-embedding-001`    |
-| OpenAI small     | `openai/text-embedding-3-small`  |
-| BAAI open-weight | `baai/bge-m3`                    |
-| Microsoft E5     | `intfloat/multilingual-e5-large` |
-| Qwen 8B          | `qwen/qwen3-embedding-8b`        |
+| Role                | OpenRouter id                    |
+| ------------------- | -------------------------------- |
+| Production          | `qwen/qwen3-embedding-8b`        |
+| Previous production | `google/gemini-embedding-001`    |
+| OpenAI small        | `openai/text-embedding-3-small`  |
+| BAAI open-weight    | `baai/bge-m3`                    |
+| Microsoft E5        | `intfloat/multilingual-e5-large` |
 
 ```bash
 for model in \
+  qwen/qwen3-embedding-8b \
   google/gemini-embedding-001 \
   openai/text-embedding-3-small \
   baai/bge-m3 \
-  intfloat/multilingual-e5-large \
-  qwen/qwen3-embedding-8b; do
+  intfloat/multilingual-e5-large; do
   ./scripts/bench.sh run --task embedding --model "$model"
 done
 ```
@@ -235,6 +238,11 @@ recall@1 on the 26-item hard slice, cost, cost per 1,000 items, p50 latency.
 The cost numerator includes embedding the canonical side; it is the cost of
 scoring 1,000 items against this catalogue, not a marginal per-item price.
 
+**Cosine-cutoff calibration** — the measured positive/negative spread and the
+0.70/0.75/0.80/0.85/0.90 sweep; see
+[its section](#cosine-cutoff-calibration-why-the-threshold-in-src-configts-is-what-it-is)
+below for how to read it.
+
 **Agreement vs the baseline** —
 
 - Vision: every row is paired on the same page after normalising the name
@@ -262,6 +270,53 @@ scoring 1,000 items against this catalogue, not a marginal per-item price.
   report always names the baseline it used. The committed report was rendered
   with `--baseline google/gemini-3.8-flash,google/gemini-embedding-001`, the
   production models; re-render with the same ids to reproduce it byte-for-byte.
+
+## Cosine-cutoff calibration (why the threshold in `src/config.ts` is what it is)
+
+The embedding table scores the **argmax**; production matches on a cosine
+**cutoff** (`EMBEDDING_AUTO_MATCH` in `groceries/scraper/src/config.ts`). Those
+are different questions, and similarity scales differ between models, so a
+cutoff cannot be copied from one model to the next. The run file therefore
+keeps, per item, the top-1 score (`top1Similarity`), the score of the item's
+true canonical entry (`trueSimilarity`) and the best score over a wrong entry
+whose name differs from it (`runnerUpSimilarity`) — a duplicate canonical name
+is the same product under another id and is excluded, it cannot discriminate.
+`./scripts/bench.sh report` derives, for every run that carries those fields:
+
+- the measured spread — positive min / p50 / max and negative p50 / max;
+- a sweep at **0.70 / 0.75 / 0.80 / 0.85 / 0.90**: how many items the embedding
+  stage would auto-match at that cutoff, how many of those are right, how many
+  fall to the verifier band, and the resulting recall/precision.
+
+The sweep is deterministic (frozen items, fixed cutoff list, no clock), so the
+same run files always render the same table — that table is the justification
+for the constant in code. A model change means re-running that model and
+reading a new sweep; never edit the constant to match an assumption.
+
+**Read the sweep as an item decision, not a candidate score.** The matcher
+commits to its best candidate, so `Precision` is `correct / matched` over the
+decisions the stage would make, and `Below cutoff` is the verifier's share (the
+candidate gates — unit, brand, token — are not applied here, so the sweep is
+the embedding stage's own view, not a full-pipeline prediction):
+candidates in `[EMBEDDING_AMBIGUOUS_LOW, EMBEDDING_AUTO_MATCH)` go to the AI
+verifier, and only below that floor does the item found or attach by the
+existing path. A wrong candidate that never outranks the true entry cannot win
+— which is why the raw negative spread, though high, is not by itself the
+false-positive rate.
+
+The committed `qwen/qwen3-embedding-8b` calibration (82 items, 2,032 entries)
+is in `report.md`. Its spreads overlap (positives 0.804–0.997, p50 0.990; best
+wrong 0.765–0.983, p50 0.954), so the cutoff is **not** a precision lever for
+this model — the matcher is right 81/82 at every swept cutoff. What the cutoff
+decides is how many items the embedding stage settles on its own; 0.80 is the
+highest cutoff at or below every measured positive, and it keeps all 82 in the
+auto band.
+
+> The qwen run file was re-executed with this bench version (same samples
+> version, `--force`) to add the calibration fields; the previous bytes remain
+> in git history. Embedding inference is not bit-reproducible: one near-tie
+> (0.012 margin) flipped between the two runs, so the committed recall moved
+> from 80/82 to 81/82. Read one run as one observation, not an exact replay.
 
 ## Upgrading the samples (v2)
 
@@ -294,7 +349,7 @@ append-only store cannot have v1 mean two sample sets. After a v2:
 ## Tests and gates
 
 ```bash
-./scripts/test.sh bench          # 113 offline tests, fake clients only
+./scripts/test.sh bench          # 120 offline tests, fake clients only
 ./scripts/bench.sh status        # samples integrity + store inventory, no key
 ./scripts/style.sh --check       # formatting, lint, type-check
 ./scripts/github/ci.sh           # the full CI sequence, offline model-wise

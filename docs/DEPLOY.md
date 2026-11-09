@@ -293,15 +293,17 @@ the vendored schema + fixtures are in `contract/`).
   [OpenRouter credential preflight](#openrouter-credential-preflight-and-key-rotation-issue-58)),
   and the model knobs are `OCR_MODEL_CHAIN` /
   `OCR_MODEL`, `OCR_VERIFIER_MODEL_CHAIN` / `OCR_VERIFIER_MODEL` and
-  `EMBEDDING_MODEL` (OpenRouter wire ids, `<provider>/<model>`). The one-time
-  migration is the env edit itself — **no cache invalidation, no data
-  migration**: the disk embedding cache keeps its `gemini-embedding-001`
-  identity (the wire id carries a `google/` prefix that is stripped before the
-  cache lookup), so the existing vectors stay valid and the first OpenRouter
-  run embeds only genuinely new names. That equality is the one thing no
-  offline test can prove, so the **post-topup probe in `docs/OPENROUTER.md`
-  must show `cosine >= 0.999` against a cached vector before the first
-  nightly** (a matching dimension alone proves nothing). The host template in
+  `EMBEDDING_MODEL` (OpenRouter wire ids, `<provider>/<model>`). The embedding
+  default is `qwen/qwen3-embedding-8b`; the disk cache is keyed by the model
+  identity, so the switch **self-invalidates the gemini-era vectors once** —
+  the first nightly after deploy re-embeds the cached names and then hits its
+  own cache. That is the whole migration: no dual-write, no data migration, no
+  compatibility shim (vectors from different models are not comparable). No env
+  edit is required for it — the default moved — and the
+  [cache-identity section](OPENROUTER.md#cache-identity-the-model-id--no-dual-write-no-migration)
+  records the probe that checks a cached vector against a fresh one
+  (`cosine >= 0.999`) if the provider changes underneath the model. The host
+  template in
   `ahaqqu/vps` (`rumaq/env/scraper.env.example`) needs a companion PR: it still
   lists only `GEMINI_API_KEY`/`GEMINI_MODEL*` and no `OPEN_ROUTER_KEY`, so a
   fresh env from it would leave the nightly keyless. Per-stage spend for the

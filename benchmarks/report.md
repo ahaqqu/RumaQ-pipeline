@@ -33,9 +33,25 @@ Rejects by reason:
 | `google/gemini-embedding-001` | embedding/google-gemini-embedding-001.json | 22/22 | 76.8% | 80.8% | 63/82 | 21/26 | $0.004505 | $0.054942 | 7948 ms |
 | `intfloat/multilingual-e5-large` | embedding/intfloat-multilingual-e5-large.json | 22/22 | 76.8% | 65.4% | 63/82 | 17/26 | $0.000322 | $0.003932 | 3039 ms |
 | `openai/text-embedding-3-small` | embedding/openai-text-embedding-3-small.json | 22/22 | 93.9% | 96.2% | 77/82 | 25/26 | $0.000634 | $0.007726 | 2919 ms |
-| `qwen/qwen3-embedding-8b` | embedding/qwen-qwen3-embedding-8b.json | 22/22 | 97.6% | 96.2% | 80/82 | 25/26 | $0.000365 | $0.004450 | 9657 ms |
+| `qwen/qwen3-embedding-8b` | embedding/qwen-qwen3-embedding-8b.json | 22/22 | 98.8% | 100.0% | 81/82 | 26/26 | $0.000410 | $0.004997 | 5341 ms |
 
 `Cost / 1,000 items` includes embedding the full canonical side (2,032 entries); it is the cost of scoring, not a marginal per-item price.
+
+### Cosine-cutoff calibration
+
+Production matches on a cosine **cutoff**, not on the argmax recall is scored against, and similarity scales differ between models — so the cutoff is re-derived from the committed items, never assumed. The two spreads are the positive side (item → its true canonical entry, the frozen label) and the negative side (item → its best wrong entry; a duplicate canonical name is the same product name under another id and is excluded). The sweep then applies each cutoff to the matcher's actual decision: an item is auto-matched to its top-1 when that score clears the cutoff, so `Correct`/`Wrong` count the decisions the embedding stage would make and `Below cutoff` counts the items the verifier band (or, below its floor, a new entry) would receive. `Precision` is `correct / matched` — the share of its own decisions the stage gets right — not a per-candidate score, because the matcher commits to the best candidate. The candidate gates (unit, brand, token) are not applied here: the bench ranks against the whole catalogue, so this is the embedding stage's own view, not a full-pipeline prediction.
+
+| Model | Positive min / p50 / max | Negative p50 / max | Items |
+| --- | --- | --- | --- |
+| `qwen/qwen3-embedding-8b` | 0.804 / 0.990 / 0.997 | 0.954 / 0.983 | 82 |
+
+| Model | Cutoff | Correct | Wrong | Below cutoff | Matched | Recall | Precision |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `qwen/qwen3-embedding-8b` | 0.70 | 81 | 1 | 0 | 82 | 98.8% | 98.8% |
+| `qwen/qwen3-embedding-8b` | 0.75 | 81 | 1 | 0 | 82 | 98.8% | 98.8% |
+| `qwen/qwen3-embedding-8b` | 0.80 | 81 | 1 | 0 | 82 | 98.8% | 98.8% |
+| `qwen/qwen3-embedding-8b` | 0.85 | 80 | 1 | 1 | 81 | 97.6% | 98.8% |
+| `qwen/qwen3-embedding-8b` | 0.90 | 79 | 1 | 2 | 80 | 96.3% | 98.8% |
 
 ## Agreement
 
@@ -61,7 +77,7 @@ Baseline: `google/gemini-embedding-001`.
 | `baai/bge-m3` | 82 | 85.4% |
 | `intfloat/multilingual-e5-large` | 82 | 85.4% |
 | `openai/text-embedding-3-small` | 82 | 76.8% |
-| `qwen/qwen3-embedding-8b` | 82 | 74.4% |
+| `qwen/qwen3-embedding-8b` | 82 | 75.6% |
 
 > 1 call(s) carried no `usage.cost`; cost totals exclude them — never estimated.
 

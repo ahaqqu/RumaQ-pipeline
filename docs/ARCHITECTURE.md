@@ -283,8 +283,10 @@ page whose scrolling is slow loses the warm-up, never every crop.
   blind audit is visible instead of silent. A category pass uses OpenRouter's
   decisions API with a fixed-rule fallback; low-confidence answers and
   disagreements go to review.
-- Vision, embeddings and the verifier all call Google's models through
-  OpenRouter. A fallback chain of vision models absorbs quota, capacity and
+- Vision and the verifier call Google's models through OpenRouter; embeddings
+  call `qwen/qwen3-embedding-8b` (chosen by the committed benchmark, with the
+  match cutoff re-derived from it). A fallback chain of vision models absorbs
+  quota, capacity and
   model-retirement failures; the embedding model is a single model with no
   fallback, so its quota exhaustion aborts the run instead of degrading the
   matches. Provider spend is metered per stage (`ai.usage` in status.json) so a

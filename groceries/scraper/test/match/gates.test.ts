@@ -3,6 +3,7 @@
 
 import { describe, expect, it } from 'vite-plus/test'
 
+import { EMBEDDING_AMBIGUOUS_LOW, EMBEDDING_AUTO_MATCH } from '../../src/config.js'
 import {
   allGates,
   gate0UnitType,
@@ -17,8 +18,10 @@ import {
 function cfg(overrides: Partial<MatchGateConfig> = {}): MatchGateConfig {
   return {
     tokenJaccardMin: 0.3,
-    embeddingAutoMatch: 0.85,
-    embeddingAmbiguousLow: 0.55,
+    // The shipped pair, not a copy of it: gate 4's boundary cases below must
+    // land on either side of the value production actually runs.
+    embeddingAutoMatch: EMBEDDING_AUTO_MATCH,
+    embeddingAmbiguousLow: EMBEDDING_AMBIGUOUS_LOW,
     unitTolerancePct: 15,
     priceRatioMax: 3.0,
     gates: allGates(),
@@ -168,6 +171,37 @@ describe('gate4Embedding', () => {
     expect(gate4Embedding({ name: 'A', unit: '100 g' }, { name: 'B', unit: '1 L' }, c, 0.99)).toBe(
       'no_match'
     )
+  })
+
+  // The gate's VALUE check, not its type check: gate 0 already skips a
+  // weight-vs-volume pair, so a type-only assertion here would stay green even
+  // if gate 4 lost the tolerance comparison. This is the case the qwen
+  // calibration leans on — the benchmark's one wrong pick is a 210 ml item
+  // scoring 0.958 against a 30 ml entry.
+  it('high similarity with same-type but incompatible values is no_match', () => {
+    expect(
+      gate4Embedding({ name: 'A', unit: '210 ml' }, { name: 'B', unit: '30 ml' }, cfg(), 0.958)
+    ).toBe('no_match')
+  })
+
+  it('high similarity within the unit tolerance is a match', () => {
+    // 85 g vs 90 g: a 5.6% ratio, inside the 15% OCR-noise allowance.
+    expect(
+      gate4Embedding({ name: 'A', unit: '85 g' }, { name: 'B', unit: '90 g' }, cfg(), 0.958)
+    ).toBe('match')
+  })
+
+  // Documented leniency, pinned so it cannot change silently: a side with no
+  // parseable unit makes the value check abstain, and the high score then
+  // matches. The score is the only evidence left, which is why the calibration
+  // comment must not claim the unit check rejects a pair unconditionally.
+  it('high similarity with a missing unit matches — the value check abstains', () => {
+    expect(
+      gate4Embedding({ name: 'A', unit: null }, { name: 'B', unit: '30 ml' }, cfg(), 0.958)
+    ).toBe('match')
+    expect(
+      gate4Embedding({ name: 'A', unit: '210 ml' }, { name: 'B', unit: null }, cfg(), 0.958)
+    ).toBe('match')
   })
 
   it('no_match below the ambiguous floor', () => {

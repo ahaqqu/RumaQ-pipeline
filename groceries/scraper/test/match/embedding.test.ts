@@ -120,23 +120,26 @@ describe('embedNames', () => {
   })
 })
 
-// Migration guard (owner decision 2026-11-08): moving embeddings to OpenRouter
-// must NOT invalidate the production cache. The wire id carries a provider
-// prefix; the cache identity keeps the bare id the direct-Google era wrote,
-// and the vectors are verified identical through both transports.
-describe('embedding cache compatibility across the transport move', () => {
-  it('maps the OpenRouter wire id back to the bare cache model string', () => {
-    expect(DEFAULT_EMBEDDING_MODEL).toBe('google/gemini-embedding-001')
-    expect(embeddingCacheModel(DEFAULT_EMBEDDING_MODEL)).toBe('gemini-embedding-001')
-    // The legacy bare id is already the cache identity.
+// The model switch (google/gemini-embedding-001 → qwen/qwen3-embedding-8b) is
+// deliberately cache-invalidating: the on-disk cache is keyed by the model id,
+// so the gemini-era vectors self-invalidate and the first run re-embeds once.
+// There is no dual-write and no migration — vectors from different models are
+// not comparable.
+describe('embedding cache identity follows the model id', () => {
+  it('keys the default model by its full wire id, stripping only the rollback prefix', () => {
+    expect(DEFAULT_EMBEDDING_MODEL).toBe('qwen/qwen3-embedding-8b')
+    expect(embeddingCacheModel(DEFAULT_EMBEDDING_MODEL)).toBe('qwen/qwen3-embedding-8b')
+    // Rollback path: the gemini-era cache is keyed by the bare id, so a return
+    // to `google/gemini-embedding-001` reuses it instead of re-embedding.
+    expect(embeddingCacheModel('google/gemini-embedding-001')).toBe('gemini-embedding-001')
     expect(embeddingCacheModel('gemini-embedding-001')).toBe('gemini-embedding-001')
-    // A REAL model change still changes the identity (the cache discards).
+    // Any other model id is its own identity.
     expect(embeddingCacheModel('openai/text-embedding-3-large')).toBe(
       'openai/text-embedding-3-large'
     )
   })
 
-  it('reuses a warm cache with zero embed calls — no re-embedding after the move', async () => {
+  it('reuses a warm cache written under the same model id — zero embed calls', async () => {
     const embed = vi.fn()
     const c = fakeEmbeddingClient(() => {
       embed()
@@ -151,11 +154,11 @@ describe('embedding cache compatibility across the transport move', () => {
     expect(vectors['Indomie Goreng']).toEqual([0.1, 0.2])
   })
 
-  it('a cache file written by the Google-era model loads under the OpenRouter config', async () => {
+  it('discards a gemini-era cache file: the next run re-embeds instead of comparing spaces', async () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), 'rumaq-embed-'))
     try {
       const file = path.join(dir, 'embeddings.json')
-      // Exactly the shape the pre-migration pipeline wrote.
+      // Exactly the shape the gemini pipeline wrote.
       await writeFile(
         file,
         JSON.stringify({ model: 'gemini-embedding-001', vectors: { A: [1, 2, 3] } })
@@ -163,8 +166,8 @@ describe('embedding cache compatibility across the transport move', () => {
       const cache = await Effect.runPromise(
         loadEmbeddingCache(file, embeddingCacheModel(DEFAULT_EMBEDDING_MODEL))
       )
-      expect(cache.model).toBe('gemini-embedding-001')
-      expect(cache.vectors).toEqual({ A: [1, 2, 3] })
+      expect(cache.model).toBe('qwen/qwen3-embedding-8b')
+      expect(cache.vectors).toEqual({})
       const embed = vi.fn()
       const c = fakeEmbeddingClient(() => {
         embed()
@@ -173,8 +176,8 @@ describe('embedding cache compatibility across the transport move', () => {
       const vectors = await Effect.runPromise(
         embedNames(['A'], cache, { model: DEFAULT_EMBEDDING_MODEL, client: c })
       )
-      expect(embed).not.toHaveBeenCalled()
-      expect(vectors['A']).toEqual([1, 2, 3])
+      expect(embed).toHaveBeenCalledTimes(1)
+      expect(vectors['A']).toEqual([0, 0, 0])
     } finally {
       await rm(dir, { recursive: true, force: true })
     }

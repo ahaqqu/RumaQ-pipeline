@@ -7,9 +7,10 @@ import { existsSync } from 'node:fs'
 import { Effect } from 'effect'
 import { describe, expect, it } from 'vite-plus/test'
 
-import type { EmbeddingClient } from '../../src/match/embedding.js'
+import { cosineSimilarity, type EmbeddingClient } from '../../src/match/embedding.js'
 import { OpenRouterError } from '../../src/util/openrouter.js'
 import {
+  bestWrongEntry,
   EMBEDDING_BATCH_SIZE,
   planTexts,
   plannedBatchCount,
@@ -111,6 +112,47 @@ describe('topEntry', () => {
   })
 })
 
+describe('bestWrongEntry', () => {
+  it('takes the best entry whose name differs from the true entry', () => {
+    const entries = [
+      { id: 'true', name: 'Indomie Goreng' },
+      { id: 'close', name: 'Indomie Goreng Jumbo' },
+      { id: 'far', name: 'Ultra Milk' },
+    ]
+    const vectors = new Map<string, number[]>([
+      ['true', [1, 0]],
+      ['close', [2, 0.5]],
+      ['far', [0, 1]],
+    ])
+    const wrong = bestWrongEntry([1, 0], entries[0]!, entries, vectors)
+    expect(wrong).toEqual({ entryId: 'close', similarity: cosineSimilarity([1, 0], [2, 0.5]) })
+  })
+
+  it('ignores a duplicate canonical name — the same product under another id', () => {
+    const entries = [
+      { id: 'true', name: 'AQUVIVA Air Mineral' },
+      { id: 'duplicate-name', name: 'AQUVIVA Air Mineral' },
+      { id: 'other', name: 'Ultra Milk' },
+    ]
+    const vectors = new Map<string, number[]>([
+      ['true', [1, 0]],
+      ['duplicate-name', [1, 0]],
+      ['other', [0, 1]],
+    ])
+    // The duplicate scores 1.0 but is the same name; it cannot discriminate.
+    expect(bestWrongEntry([1, 0], entries[0]!, entries, vectors)).toEqual({
+      entryId: 'other',
+      similarity: 0,
+    })
+  })
+
+  it('returns null when the entry set has no other name', () => {
+    const entries = [{ id: 'only', name: 'Only Product' }]
+    const vectors = new Map<string, number[]>([['only', [1, 0]]])
+    expect(bestWrongEntry([1, 0], entries[0]!, entries, vectors)).toBeNull()
+  })
+})
+
 describe('runEmbedding', () => {
   it('embeds items + entries in batches of 100, preserving input order', async () => {
     const repo = fixture()
@@ -134,8 +176,24 @@ describe('runEmbedding', () => {
       )
 
       expect(run.items).toEqual([
-        { id: 'v001', entryId: 'e000', predictedEntryId: 'e000', similarity: 1, correct: true },
-        { id: 'v002', entryId: 'e001', predictedEntryId: 'e005', similarity: 1, correct: false },
+        {
+          id: 'v001',
+          entryId: 'e000',
+          predictedEntryId: 'e000',
+          top1Similarity: 1,
+          trueSimilarity: 1,
+          runnerUpSimilarity: 0,
+          correct: true,
+        },
+        {
+          id: 'v002',
+          entryId: 'e001',
+          predictedEntryId: 'e005',
+          top1Similarity: 1,
+          trueSimilarity: 0,
+          runnerUpSimilarity: 1,
+          correct: false,
+        },
       ])
       expect(run.totals.batches).toBe(2)
       expect(run.totals.items).toBe(2)

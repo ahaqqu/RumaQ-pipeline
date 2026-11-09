@@ -17,7 +17,7 @@
 
 import { REJECT_REASONS, type RejectHistogram, type RejectReason } from '../../src/ocr/parse.js'
 import { BenchError, listRuns, loadSamples } from './store.js'
-import { normalizeAgreementName, stringSimilarity } from './text.js'
+import { normalizeAgreementName, percentile, stringSimilarity } from './text.js'
 import type { BenchRun, EmbeddingRun, Samples, SamplesCounts, VisionRun } from './types.js'
 
 const REJECT_COLUMNS: readonly (RejectReason | 'other')[] = [...REJECT_REASONS, 'other']
@@ -100,6 +100,114 @@ export interface EmbeddingAgreement {
   agreement: number | null
 }
 
+/** Cutoffs the calibration table sweeps — one row each, in this order. */
+export const THRESHOLD_SWEEP = [0.7, 0.75, 0.8, 0.85, 0.9] as const
+
+/**
+ * One cutoff's measured outcome, from the matcher's point of view: the matcher
+ * commits to the BEST candidate, so the unit of measurement is the item's
+ * decision, not an individual candidate pair.
+ */
+export interface EmbeddingThresholdRow {
+  threshold: number
+  /** Items whose top-1 (best) score clears the cutoff — auto-matched. */
+  matched: number
+  /** Auto-matched to their true canonical entry (the correct decisions). */
+  correct: number
+  /** Auto-matched to a wrong entry (false positives). */
+  wrong: number
+  /** Items below the cutoff: the verifier band, or a new entry below its floor. */
+  below: number
+  /** `correct / items` — the embedding stage's recall at this cutoff. */
+  recall: number | null
+  /** `correct / matched` — precision among the decisions the stage made. */
+  precision: number | null
+}
+
+/** The measured similarity spread a cutoff has to separate. */
+export interface EmbeddingCalibration {
+  model: string
+  slug: string
+  items: number
+  /** True-entry similarity: min / p50 / max over the scored items. */
+  positiveMin: number
+  positiveP50: number
+  positiveMax: number
+  /** Best-wrong-entry similarity: p50 / max; null when no negative exists. */
+  negativeP50: number | null
+  negativeMax: number | null
+  rows: EmbeddingThresholdRow[]
+}
+
+/**
+ * Derive the cosine-cutoff sweep from a run's per-item similarities.
+ *
+ * The benchmark scores the argmax; production matches on a cutoff, and a
+ * cutoff only transfers across models if it is re-derived. Two measured spreads
+ * feed it: the positive side (item → its true canonical entry, the frozen
+ * label) and the negative side (item → its best wrong entry). The row that
+ * matters is the item decision, because the matcher holds only the best
+ * candidate — an item is auto-matched to its top-1 when that score clears the
+ * cutoff, and is correct only if that top-1 is the true entry. Items below the
+ * cutoff fall to the verifier (the ambiguous band) or to a new entry (below the
+ * ambiguous floor). Deterministic: the items are frozen and the sweep is a
+ * fixed list, so the same run files always render the same table.
+ *
+ * Returns null for a run file written before the calibration fields existed
+ * (the committed pre-calibration runs); the report then has nothing to derive.
+ */
+export function embeddingCalibration(run: EmbeddingRun): EmbeddingCalibration | null {
+  if (run.items.length === 0) return null
+  const items: {
+    top1: number
+    trueSimilarity: number
+    runnerUp: number | null
+    correct: boolean
+  }[] = []
+  for (const item of run.items) {
+    // All three keys must be present: that is the shape this version writes,
+    // and a missing one means the file predates the calibration block.
+    if (
+      item.top1Similarity === undefined ||
+      item.trueSimilarity === undefined ||
+      item.runnerUpSimilarity === undefined
+    ) {
+      return null
+    }
+    items.push({
+      top1: item.top1Similarity,
+      trueSimilarity: item.trueSimilarity,
+      runnerUp: item.runnerUpSimilarity,
+      correct: item.correct,
+    })
+  }
+  const positives = items.map((item) => item.trueSimilarity)
+  const negatives = items.flatMap((item) => (item.runnerUp === null ? [] : [item.runnerUp]))
+  return {
+    model: run.model,
+    slug: run.modelSlug,
+    items: items.length,
+    positiveMin: Math.min(...positives),
+    positiveP50: percentile(positives, 0.5)!,
+    positiveMax: Math.max(...positives),
+    negativeP50: percentile(negatives, 0.5),
+    negativeMax: negatives.length === 0 ? null : Math.max(...negatives),
+    rows: THRESHOLD_SWEEP.map((threshold) => {
+      const matchedItems = items.filter((item) => item.top1 >= threshold)
+      const correct = matchedItems.filter((item) => item.correct).length
+      return {
+        threshold,
+        matched: matchedItems.length,
+        correct,
+        wrong: matchedItems.length - correct,
+        below: items.length - matchedItems.length,
+        recall: correct / items.length,
+        precision: matchedItems.length === 0 ? null : correct / matchedItems.length,
+      }
+    }),
+  }
+}
+
 export interface BenchReport {
   samplesVersion: number
   samplesCounts: SamplesCounts
@@ -108,6 +216,8 @@ export interface BenchReport {
   runsVersionNote: string | null
   vision: VisionModelSummary[]
   embedding: EmbeddingModelSummary[]
+  /** Runs that carry the per-item calibration block, in file-name order. */
+  embeddingCalibrations: EmbeddingCalibration[]
   visionBaseline: string | null
   embeddingBaseline: string | null
   visionAgreements: VisionAgreement[]
@@ -348,6 +458,9 @@ export function buildReport(options: ReportOptions): BenchReport {
         : null,
     vision: visionRuns.map(visionSummary),
     embedding: embeddingRuns.map(embeddingSummary),
+    embeddingCalibrations: embeddingRuns
+      .map(embeddingCalibration)
+      .filter((calibration): calibration is EmbeddingCalibration => calibration !== null),
     visionBaseline: visionBaseline?.model ?? null,
     embeddingBaseline: embeddingBaseline?.model ?? null,
     visionAgreements:
@@ -404,6 +517,11 @@ function agreement(agree: number, total: number): string {
 
 function ms(value: number | null): string {
   return value === null ? '—' : `${value} ms`
+}
+
+/** Similarities print at 3 decimals: the cutoff table is compared at 2. */
+function sim(value: number | null): string {
+  return value === null ? '—' : value.toFixed(3)
 }
 
 /** Thousands separators without a locale (deterministic across machines). */
@@ -525,6 +643,62 @@ export function renderReport(report: BenchReport): string {
       '`Cost / 1,000 items` includes embedding the full canonical side ' +
         `(${formatInt(counts.embeddingEntries)} entries); it is the cost of scoring, not a marginal ` +
         'per-item price.'
+    )
+  }
+  lines.push('')
+
+  lines.push('### Cosine-cutoff calibration')
+  lines.push('')
+  if (report.embeddingCalibrations.length === 0) {
+    lines.push(
+      'No committed embedding run carries the per-item calibration similarities yet; re-run a ' +
+        'model with this bench version to derive a cutoff.'
+    )
+  } else {
+    lines.push(
+      'Production matches on a cosine **cutoff**, not on the argmax recall is scored against, and ' +
+        'similarity scales differ between models — so the cutoff is re-derived from the committed ' +
+        'items, never assumed. The two spreads are the positive side (item → its true canonical ' +
+        'entry, the frozen label) and the negative side (item → its best wrong entry; a duplicate ' +
+        'canonical name is the same product name under another id and is excluded). The sweep then ' +
+        "applies each cutoff to the matcher's actual decision: an item is auto-matched to its " +
+        'top-1 when that score clears the cutoff, so `Correct`/`Wrong` count the decisions the ' +
+        'embedding stage would make and `Below cutoff` counts the items the verifier band (or, ' +
+        'below its floor, a new entry) would receive. `Precision` is `correct / matched` — the ' +
+        'share of its own decisions the stage gets right — not a per-candidate score, because the ' +
+        'matcher commits to the best candidate. The candidate gates (unit, brand, token) are ' +
+        'not applied here: the bench ranks against the whole catalogue, so this is the ' +
+        "embedding stage's own view, not a full-pipeline prediction."
+    )
+    lines.push('')
+    lines.push(
+      table(
+        ['Model', 'Positive min / p50 / max', 'Negative p50 / max', 'Items'],
+        report.embeddingCalibrations.map((calibration) => [
+          `\`${calibration.model}\``,
+          `${sim(calibration.positiveMin)} / ${sim(calibration.positiveP50)} / ${sim(calibration.positiveMax)}`,
+          `${sim(calibration.negativeP50)} / ${sim(calibration.negativeMax)}`,
+          String(calibration.items),
+        ])
+      )
+    )
+    lines.push('')
+    lines.push(
+      table(
+        ['Model', 'Cutoff', 'Correct', 'Wrong', 'Below cutoff', 'Matched', 'Recall', 'Precision'],
+        report.embeddingCalibrations.flatMap((calibration) =>
+          calibration.rows.map((row) => [
+            `\`${calibration.model}\``,
+            row.threshold.toFixed(2),
+            String(row.correct),
+            String(row.wrong),
+            String(row.below),
+            String(row.matched),
+            pct(row.recall),
+            pct(row.precision),
+          ])
+        )
+      )
     )
   }
   lines.push('')
