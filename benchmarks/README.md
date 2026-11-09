@@ -1,4 +1,4 @@
-# Model benchmark — vision + embedding + decision (append-only)
+# Model benchmark — vision + embedding + decision + verifier shadow (append-only)
 
 **Status: framework + frozen v1 vision/embedding samples + the 10 committed page
 images + 12 vision and 5 embedding runs, plus decision samples **v3** (taxonomy
@@ -6,9 +6,12 @@ v0.4) that are **unmeasured by owner decision**: the last measurement is v2 (3
 arms, 500-name draw + 60 hand-labelled gold items, 3 × 541 = **1,623 calls,
 $0.0919**), kept as frozen history under `decisions/superseded/v2/` with the v1
 generation (1,632 calls, $0.0895) under `decisions/superseded/v1/`. A 3-call,
-$0.000118 probe is the only live evidence for v3.** Building the framework and
-committing the pages made no live model call; the runs were executed afterwards
-(with the exported key) and are committed as the evidence. Every test in the
+$0.000118 probe is the only live evidence for v3. The **verifier shadow** is a
+separate, additive store (`verifier/`): 344 frozen pending review pairs, two
+arms measured once each, agreement only — see
+[docs/VERIFIER-SHADOW.md](../docs/VERIFIER-SHADOW.md).** Building the framework
+and committing the pages made no live model call; the runs were executed
+afterwards (with the exported key) and are committed as the evidence. Every test in the
 suite uses a fake client/fetch, and `status` makes no request. Three of the
 vision runs are the production model at three reasoning budgets (`default`,
 `low`, `medium`) — the cost lever this benchmark exists to measure.
@@ -52,6 +55,17 @@ why, and for the growth policy that keeps this honest.
   interval, cost per 1,000 decisions, p50/p95 latency, coverage, pairwise
   agreement raw and at confidence ≥ 0.60, the confidence-calibration gap, and
   the disagreement list. One attempt per name: a call is a call.
+- **Verifier shadow** — two arms answer ONE question per borderline pair, _are
+  these two listings the same product?_ over the frozen pending
+  `match_review_items` rows: `production-gemini` replays the production
+  verifier prompt (`buildVerifyPrompt` in `src/ocr/verify.ts`, imported) through
+  the production chat path with `temperature 0` / `seed 42`, and `decider` asks
+  the same rules through the decisions API as one two-criteria `choice`
+  question with the two product names in `state`. The derived verdict is
+  `yes` / `no` / `unresolved`; the report measures **agreement between the
+  arms, not accuracy** (the queue has zero decided rows). The run measures its
+  first 10 calls, projects the full-arm cost and refuses to continue above the
+  budget (default $0.60); `--max-calls` can only lower the frozen plan.
 
 Run files keep the validator's **valid name + price pairs** per page so the
 report can compute name/price agreement offline when a baseline is added later,
@@ -92,6 +106,16 @@ benchmarks/
                                history the report prints superseded; its sample
                                manifest sits beside it at v<n>/samples/version.json
   decisions/report.md          generated offline; never hand-edited
+  verifier/samples/version.json  verifier manifest: source table + EXACT query,
+                               snapshot date, identity/self-pair counts, pairs
+                               hash, the identity-pair rule
+  verifier/samples/pairs.json    every frozen pending row: review columns plus
+                               the contract pair verbatim
+  verifier/probes/<date>-<topic>.json  raw request/response of a deliberate live
+                               probe (the decisions question-type check)
+  verifier/runs/<model-slug>.json  one committed arm run (raw response, verdict,
+                               latency, tokens, cost per pair)
+  verifier/report.md           generated offline; never hand-edited
   report.md                    generated offline; never hand-edited
 scripts/bench.sh               run | report | status | samples
 groceries/scraper/scripts/bench/ TypeScript implementation + offline tests
@@ -620,6 +644,13 @@ When aliases accumulate, or the vision page set changes, regenerate deliberately
 # 0 calls: the same deterministic 10-page lab plan, images fetched locally.
 ./scripts/ocr-lab.sh fetch --dest /tmp/ocr-pages --pages 10
 
+# Verifier shadow: both arms over the frozen queue, then the offline report.
+./scripts/bench.sh run --task verifier --arm production-gemini \
+  --model google/gemini-3.8-flash
+./scripts/bench.sh run --task verifier --arm decider \
+  --model perplexity/pplx-decider-v1.2
+./scripts/bench.sh report --task verifier
+
 # Writes the three sample files + version.json at v2 (refuses to redefine v1).
 ./scripts/bench.sh samples --version 2 \
   --catalog /tmp/catalog.json \
@@ -673,15 +704,16 @@ already recorded.
 ## Tests and gates
 
 ```bash
-./scripts/test.sh bench          # 248 offline tests, fake clients only
+./scripts/test.sh bench          # 333 offline tests, fake clients only
 ./scripts/bench.sh status        # samples integrity + store inventory, no key
 ./scripts/style.sh --check       # formatting, lint, type-check
 ./scripts/github/ci.sh           # the full CI sequence, offline model-wise
 ```
 
 CI runs the bench tests, `status`, and a **fresh-clone proof** that repeats
-`status` + `run --task vision --dry-run` with an empty `$TMPDIR` and
-`OPEN_ROUTER_KEY` unset, then asserts the temp dir stayed empty. It never runs a
+`status` + `run --task vision --dry-run` + `run --task verifier --dry-run` with
+an empty `$TMPDIR` and `OPEN_ROUTER_KEY` unset, then asserts the temp dir stayed
+empty. It never runs a
 model; `run` is a deliberate owner action. The unit suite includes
 `fresh-clone.test.ts`, which runs the same two commands against the real
 committed sample set with the key probe set to throw.

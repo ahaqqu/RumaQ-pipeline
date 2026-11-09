@@ -14,12 +14,18 @@ import {
 } from './decision-samples.js'
 import { isTask, UsageError } from './store.js'
 import type { Task } from './types.js'
+import { isVerifierArm, VERIFIER_ARMS, type VerifierArm } from './verifier.js'
+import { VERIFIER_SAMPLES_DIR } from './verifier-samples.js'
 
-/** Every task `run --task` accepts: the vision/embedding store plus decision. */
-export type BenchTask = Task | 'decision'
+/**
+ * Every task `run --task` accepts: the vision/embedding store, the decision
+ * benchmark and the verifier shadow. The three have separate run stores
+ * (`benchmarks/runs/`, `benchmarks/decisions/runs/`, `benchmarks/verifier/runs/`).
+ */
+export type BenchTask = Task | 'decision' | 'verifier'
 
 export function isBenchTask(value: string): value is BenchTask {
-  return value === 'decision' || isTask(value)
+  return value === 'decision' || value === 'verifier' || isTask(value)
 }
 
 export type Command =
@@ -39,9 +45,16 @@ export type Command =
        * null = the field is not sent at all (the provider's default budget).
        */
       reasoning: ChatReasoning | null
+      /** Verifier runs only: which arm is measured; null for the other tasks. */
+      arm: VerifierArm | null
+      /** Verifier runs only: hard call cap (may only lower the frozen plan). */
+      maxCalls: number | null
+      /** Verifier runs only: task budget the spend gate compares against. */
+      budgetUsd: number | null
     }
   | { kind: 'report'; baseline: string[]; out: string | null }
   | { kind: 'report-decision'; baseline: string[]; out: string | null }
+  | { kind: 'report-verifier'; baseline: string[]; out: string | null }
   | { kind: 'status' }
   | {
       kind: 'samples'
@@ -63,6 +76,13 @@ export type Command =
       out: string
       force: boolean
     }
+  | {
+      kind: 'samples-verifier'
+      version: number
+      /** `cf d1 query` output of the frozen snapshot query. */
+      source: string
+      out: string
+    }
   | { kind: 'help' }
 
 /** The `run` command, named so a helper can take the parsed command whole. */
@@ -77,19 +97,24 @@ export const DEFAULT_DECISION_SAMPLES_OUT = DECISION_SAMPLES_DIR
 
 export const USAGE = `Usage: ./scripts/bench.sh <command> [flags]
 
-  run      --task vision|embedding|decision --model <openrouter-id>
+  run      --task vision|embedding|decision|verifier --model <openrouter-id>
            [--force] [--dry-run] [--pages-dir <dir>]
            [--reasoning off|low|medium|high]
+           [--arm production-gemini|decider] [--max-calls <n>] [--budget-usd <n>]
                                        one bounded model run; writes
                                        benchmarks/runs/<task>/<model-slug>.json
                                        (a vision run with --reasoning writes
                                        <model-slug>-reasoning-<setting>.json;
                                        a decision run writes
-                                       benchmarks/decisions/runs/<model-slug>.json)
-  report   [--baseline <id>[,<id>]] [--out <file|->] [--task decision]
+                                       benchmarks/decisions/runs/<model-slug>.json;
+                                       a verifier run writes
+                                       benchmarks/verifier/runs/<model-slug>.json and
+                                       needs --arm)
+  report   [--baseline <id>[,<id>]] [--out <file|->] [--task decision|verifier]
                                        offline report from committed run files
                                        (default out: benchmarks/report.md;
                                        --task decision: benchmarks/decisions/report.md;
+                                       --task verifier: benchmarks/verifier/report.md;
                                        - = stdout)
   status                              sample/run-store inventory; no key, no network
   samples  --version <n> --catalog <catalog.json> --canonical <canonical-index.json>
@@ -103,6 +128,10 @@ export const USAGE = `Usage: ./scripts/bench.sh <command> [flags]
                                        (gold.json is hand-labelled and never generated;
                                        --notes seals free-text notes — why this
                                        generation exists, whether it was measured)
+  samples  --task verifier --version <n> --source <d1-query-output.json> [--out <dir>]
+                                       freeze the pending match-review queue: the
+                                       source is the read-only \`cf d1 query\` output
+                                       of the query recorded in the manifest
   help                                this text
 
 Vision runs read the 10 committed pages by default (benchmarks/samples/vision/),
@@ -117,6 +146,14 @@ what every committed run before this flag did. It applies to --task vision only.
 --task decision measures the production categorization decision (one POST per
 name to the alpha decisions endpoint, one attempt each) against the frozen
 500-name draw plus the hand-labelled gold set. --dry-run spends nothing.
+
+--task verifier shadows the pair verifier across two arms on the frozen pending
+queue: --arm production-gemini sends the production verifier prompt through the
+production chat path, --arm decider asks the same question through the decisions
+API with the verifier's rules as criteria. The run measures its first 10 calls,
+projects the full-arm cost and refuses to continue above the budget
+(--budget-usd, default $0.60); --max-calls can only lower the frozen plan.
+--dry-run spends nothing.
 `
 
 interface Parsed {
@@ -224,6 +261,14 @@ function parsePositiveInt(value: string, what: string): number {
   return Number.parseInt(value, 10)
 }
 
+/** A positive USD amount, e.g. `0.60`; the spend gate's ceiling. */
+function parseCurrency(value: string, what: string): number {
+  if (!/^[0-9]+(\.[0-9]{1,6})?$/.test(value) || Number(value) <= 0) {
+    throw new UsageError(`${what} must be a positive USD amount like "0.60", got "${value}"`)
+  }
+  return Number(value)
+}
+
 function parseBaseline(value: string | undefined): string[] {
   if (value === undefined) return []
   const ids = value.split(',').map((part) => part.trim())
@@ -262,11 +307,21 @@ export function parseCommand(argv: readonly string[]): Command {
   switch (parsed.command) {
     case 'run': {
       assertNoPositionals(parsed)
-      assertKnownFlags(parsed, ['task', 'model', 'force', 'dry-run', 'pages-dir', 'reasoning'])
+      assertKnownFlags(parsed, [
+        'task',
+        'model',
+        'force',
+        'dry-run',
+        'pages-dir',
+        'reasoning',
+        'arm',
+        'max-calls',
+        'budget-usd',
+      ])
       const taskValue = requiredString(parsed, 'task')
       if (!isBenchTask(taskValue)) {
         throw new UsageError(
-          `--task must be "vision", "embedding" or "decision", got "${taskValue}"`
+          `--task must be "vision", "embedding", "decision" or "verifier", got "${taskValue}"`
         )
       }
       const reasoningValue = stringFlag(parsed, 'reasoning')
@@ -274,6 +329,24 @@ export function parseCommand(argv: readonly string[]): Command {
         throw new UsageError(
           '--reasoning applies only to --task vision; the embeddings endpoint has no reasoning field'
         )
+      }
+      const armValue = stringFlag(parsed, 'arm')
+      if (taskValue === 'verifier') {
+        if (armValue === undefined) {
+          throw new UsageError(
+            `--task verifier needs --arm (${VERIFIER_ARMS.join(' or ')}); the arm decides which ` +
+              'production path builds the request'
+          )
+        }
+        if (!isVerifierArm(armValue)) {
+          throw new UsageError(`--arm must be ${VERIFIER_ARMS.join(' or ')}, got "${armValue}"`)
+        }
+      } else {
+        for (const flag of ['arm', 'max-calls', 'budget-usd']) {
+          if (stringFlag(parsed, flag) !== undefined) {
+            throw new UsageError(`--${flag} applies only to --task verifier`)
+          }
+        }
       }
       return {
         kind: 'run',
@@ -283,6 +356,15 @@ export function parseCommand(argv: readonly string[]): Command {
         dryRun: booleanFlag(parsed, 'dry-run'),
         pagesDir: stringFlag(parsed, 'pages-dir') ?? null,
         reasoning: reasoningValue === undefined ? null : parseReasoning(reasoningValue),
+        arm: armValue === undefined ? null : (armValue as VerifierArm),
+        maxCalls:
+          stringFlag(parsed, 'max-calls') === undefined
+            ? null
+            : parsePositiveInt(stringFlag(parsed, 'max-calls')!, '--max-calls'),
+        budgetUsd:
+          stringFlag(parsed, 'budget-usd') === undefined
+            ? null
+            : parseCurrency(stringFlag(parsed, 'budget-usd')!, '--budget-usd'),
       }
     }
     case 'report': {
@@ -292,9 +374,11 @@ export function parseCommand(argv: readonly string[]): Command {
       const taskValue = stringFlag(parsed, 'task')
       const baseline = parseBaseline(stringFlag(parsed, 'baseline'))
       if (taskValue === 'decision') return { kind: 'report-decision', baseline, out }
+      if (taskValue === 'verifier') return { kind: 'report-verifier', baseline, out }
       if (taskValue !== undefined && taskValue !== 'vision' && taskValue !== 'embedding') {
         throw new UsageError(
-          `--task for report must be "vision", "embedding" or "decision", got "${taskValue}"`
+          `--task for report must be "vision", "embedding", "decision" or "verifier", got ` +
+            `"${taskValue}"`
         )
       }
       return { kind: 'report', baseline, out }
@@ -321,6 +405,24 @@ export function parseCommand(argv: readonly string[]): Command {
       ])
       const version = parsePositiveInt(requiredString(parsed, 'version'), '--version')
       const taskValue = stringFlag(parsed, 'task')
+      if (taskValue === 'verifier') {
+        for (const flag of ['catalog', 'canonical', 'pages-dir', 'seed', 'probes', 'notes']) {
+          if (stringFlag(parsed, flag) !== undefined) {
+            throw new UsageError(`--${flag} does not apply to --task verifier`)
+          }
+        }
+        if (booleanFlag(parsed, 'force')) {
+          throw new UsageError(
+            '--force does not apply to --task verifier; a snapshot is a new version'
+          )
+        }
+        return {
+          kind: 'samples-verifier',
+          version,
+          source: requiredString(parsed, 'source'),
+          out: stringFlag(parsed, 'out') ?? VERIFIER_SAMPLES_DIR,
+        }
+      }
       if (taskValue === 'decision') {
         for (const flag of ['catalog', 'canonical', 'pages-dir']) {
           if (stringFlag(parsed, flag) !== undefined) {
@@ -340,7 +442,8 @@ export function parseCommand(argv: readonly string[]): Command {
       }
       if (taskValue !== undefined && taskValue !== 'vision' && taskValue !== 'embedding') {
         throw new UsageError(
-          `--task for samples must be "vision", "embedding" or "decision", got "${taskValue}"`
+          `--task for samples must be "vision", "embedding", "decision" or "verifier", got ` +
+            `"${taskValue}"`
         )
       }
       if (taskValue !== undefined) {

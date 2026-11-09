@@ -23,6 +23,7 @@ export default defineConfig({
       'benchmarks/runs/**',
       'benchmarks/report.md',
       'benchmarks/decisions/**',
+      'benchmarks/verifier/**',
     ],
     overrides: [
       {

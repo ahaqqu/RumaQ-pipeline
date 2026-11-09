@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vite-plus/test'
 
 import { loadSamples, sha256, VISION_PAGES_DIR, visionPagePath } from './store.js'
+import { loadVerifierSamples } from './verifier-samples.js'
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../..')
 
@@ -65,5 +66,43 @@ describe('committed samples', () => {
   it('carries 2,032 canonical entries with unique ids', () => {
     expect(samples.entries).toHaveLength(2032)
     expect(new Set(samples.entries.map((entry) => entry.id)).size).toBe(2032)
+  })
+})
+
+describe('committed verifier sample', () => {
+  const verifier = loadVerifierSamples(repoRoot)
+
+  it('is v1: the 344 pending pairs frozen on 2026-11-09, with zero labels', () => {
+    expect(verifier.version).toBe(1)
+    expect(verifier.counts.pairs).toBe(344)
+    expect(verifier.counts.identityPairs).toBe(28)
+    expect(verifier.counts.selfPairs).toBe(316)
+    expect(verifier.counts.identityPairs + verifier.counts.selfPairs).toBe(344)
+    expect(verifier.counts.byReason).toEqual({ price_ratio: 39, taxonomy: 305 })
+    expect(verifier.source).toMatchObject({
+      table: 'match_review_items',
+      status: 'pending',
+      snapshotDate: '2026-11-09',
+      decided: 0,
+      aiVerdicts: 10,
+    })
+    expect(verifier.manifestHash).toMatch(/^[0-9a-f]{64}$/)
+  })
+
+  it('freezes every pair with a unique review item and a stable sample id', () => {
+    expect(new Set(verifier.pairs.map((pair) => pair.id)).size).toBe(344)
+    expect(new Set(verifier.pairs.map((pair) => pair.reviewItemId)).size).toBe(344)
+    expect(verifier.pairs[0]!.id).toBe('p001')
+    for (const pair of verifier.pairs) {
+      expect(pair.pair.itemName.length).toBeGreaterThan(0)
+      expect(pair.pair.entryName.length).toBeGreaterThan(0)
+      expect(pair.flagCount).toBeGreaterThanOrEqual(1)
+    }
+  })
+
+  it('records the read-only snapshot query as the sample provenance', () => {
+    expect(verifier.source.query).toContain('FROM match_review_items')
+    expect(verifier.source.query).toContain("WHERE status = 'pending'")
+    expect(verifier.source.query).toContain('review_ai_verdicts')
   })
 })

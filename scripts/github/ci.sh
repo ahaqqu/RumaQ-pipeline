@@ -34,6 +34,9 @@ env -u OPEN_ROUTER_KEY TMPDIR="$BENCH_FRESH_TMP" \
   bash "$ROOT_DIR/scripts/bench.sh" run --task vision --model google/gemini-3.8-flash --dry-run
 env -u OPEN_ROUTER_KEY TMPDIR="$BENCH_FRESH_TMP" \
   bash "$ROOT_DIR/scripts/bench.sh" run --task decision --model perplexity/pplx-decider-v1.2 --dry-run
+env -u OPEN_ROUTER_KEY TMPDIR="$BENCH_FRESH_TMP" \
+  bash "$ROOT_DIR/scripts/bench.sh" run --task verifier --arm production-gemini \
+  --model google/gemini-3.8-flash --dry-run
 if [ -n "$(ls -A "$BENCH_FRESH_TMP")" ]; then
   echo "bench fresh-clone proof: the dry run wrote into TMPDIR ($BENCH_FRESH_TMP)" >&2
   exit 1

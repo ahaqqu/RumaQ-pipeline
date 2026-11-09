@@ -1,0 +1,31 @@
+{
+  "attempts": [
+    {
+      "accepted": false,
+      "error": "[ { \"code\": \"invalid_union\", \"errors\": [], \"note\": \"No matching discriminator\", \"discriminator\": \"type\", \"options\": [ \"noul\", \"choice\", \"score\", \"box\" ], \"path\": [ \"questions\", \"verdict\", \"type\" ], \"message\": \"Invalid discriminator value. Expected 'noul' | 'choice' | 'score' | 'box'\" } ]",
+      "httpStatus": 400,
+      "questionType": "single_choice",
+      "rawResponse": null
+    },
+    {
+      "accepted": true,
+      "error": null,
+      "httpStatus": 200,
+      "questionType": "choice",
+      "rawResponse": "{\"model\":\"perplexity/pplx-decider-v1.2-20261016\",\"answers\":{\"verdict\":{\"type\":\"choice\",\"choice\":\"sama\",\"probabilities\":{\"sama\":0.9948805957751351,\"beda\":0.005119404224864757},\"confidence\":0.9897611915502702}},\"usage\":{\"input_tokens\":205,\"output_tokens\":1,\"cost\":0.0000041,\"is_byok\":false,\"cost_details\":{\"upstream_inference_cost\":0.0000041,\"upstream_inference_prompt_cost\":0.0000041,\"upstream_inference_completions_cost\":0}},\"id\":\"gen-dec-1794233885-ZyhORVMwxJzEpeWM94cy\",\"provider\":\"Perplexity\"}"
+    },
+    {
+      "accepted": true,
+      "error": null,
+      "httpStatus": 200,
+      "questionType": "choice",
+      "rawResponse": "{\"model\":\"perplexity/pplx-decider-v1.2-20261016\",\"answers\":{\"verdict\":{\"type\":\"choice\",\"choice\":\"beda\",\"probabilities\":{\"sama\":0.0014285360040518103,\"beda\":0.9985714639959482},\"confidence\":0.9971429279918964}},\"usage\":{\"input_tokens\":207,\"output_tokens\":0,\"cost\":0.000003933,\"is_byok\":false,\"cost_details\":{\"upstream_inference_cost\":0.000003933,\"upstream_inference_prompt_cost\":0.000003933,\"upstream_inference_completions_cost\":0}},\"id\":\"gen-dec-1794233886-wLoaFejMcnWIVNwDB6fR\",\"provider\":\"Makora\"}"
+    }
+  ],
+  "calls": 3,
+  "costUsd": 0.000008032999999999999,
+  "kind": "decider-question",
+  "model": "perplexity/pplx-decider-v1.2",
+  "probedAt": "2026-11-09T14:18:07.238Z",
+  "resolvedModel": "perplexity/pplx-decider-v1.2-20261016"
+}
