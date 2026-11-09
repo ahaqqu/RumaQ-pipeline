@@ -302,6 +302,51 @@ describe('embedding cache migration from the pre-#63 decimal JSON', () => {
       await rm(dir, { recursive: true, force: true })
     }
   })
+
+  it('discards a foreign legacy cache whose `vectors` precede `model` instead of failing over budget', async () => {
+    // Our writer emits `model` first, but a re-serialised file (jq, a hand edit,
+    // another tool) can invert the order. Identity must still win: the payload
+    // belongs to another model, so its size is irrelevant and the run must not
+    // die with `embedding_cache_too_large` for a cache it was going to discard.
+    const dir = await tempDir()
+    try {
+      const file = path.join(dir, 'embeddings.json')
+      const vectors = Object.fromEntries(
+        Array.from({ length: 200 }, (_, index) => [`n${index}`, new Array(64).fill(0.5)])
+      )
+      await writeFile(file, JSON.stringify({ vectors, model: 'gemini-embedding-001' }))
+      const log = vi.fn<(message: string) => void>()
+      const cache = await Effect.runPromise(loadEmbeddingCache(file, 'm', { log, maxBytes: 1024 }))
+      expect(cacheCount(cache)).toBe(0)
+      expect(log.mock.calls.map(([message]) => message).join('\n')).toContain(
+        'gemini-embedding-001'
+      )
+      // Discarded, not rewritten: the next successful save replaces it.
+      expect(JSON.parse(await readFile(file, 'utf8')).model).toBe('gemini-embedding-001')
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('still fails typed when a matching model has its `vectors` first and is over budget', async () => {
+    // The deferral must not weaken the guard: identity matching means the
+    // budget applies, whichever order the keys were written in.
+    const dir = await tempDir()
+    try {
+      const file = path.join(dir, 'embeddings.json')
+      const vectors = Object.fromEntries(
+        Array.from({ length: 200 }, (_, index) => [`n${index}`, new Array(64).fill(0.5)])
+      )
+      await writeFile(file, JSON.stringify({ vectors, model: 'm' }))
+      const exit = await Effect.runPromiseExit(loadEmbeddingCache(file, 'm', { maxBytes: 1024 }))
+      expect(exit._tag).toBe('Failure')
+      const error = exitError(exit)!
+      expect(error).toBeInstanceOf(EmbeddingCacheTooLarge)
+      expect(error.message).toContain('embedding_cache_too_large')
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
 })
 
 describe('embedding cache identity and corruption', () => {
@@ -413,6 +458,32 @@ describe('embedding cache identity and corruption', () => {
   })
 })
 
+/**
+ * Count `Float32Array` constructions while `run` executes, so "the guard runs
+ * before the matrix is allocated" is an assertion and not just a comment.
+ * Every other assertion in this file passes for a guard that allocates first
+ * and checks afterwards — the error is still typed and still names the limit —
+ * so this counter is what actually pins the ordering.
+ */
+async function countMatrixAllocations<T>(
+  run: () => Promise<T>
+): Promise<{ result: T; allocations: number }> {
+  const Real = globalThis.Float32Array
+  let allocations = 0
+  const counting = new Proxy(Real, {
+    construct(target, args) {
+      allocations++
+      return Reflect.construct(target, args)
+    },
+  })
+  globalThis.Float32Array = counting as unknown as Float32ArrayConstructor
+  try {
+    return { result: await run(), allocations }
+  } finally {
+    globalThis.Float32Array = Real
+  }
+}
+
 describe('embedding cache working-set guard', () => {
   /** A header-only file: if the guard ran late, the loader would report truncation. */
   function oversizedCacheFile(model: string): string {
@@ -438,8 +509,13 @@ describe('embedding cache working-set guard', () => {
       const file = path.join(dir, 'embeddings.json')
       await writeFile(file, oversizedCacheFile('m'))
       const limit = 1024 * 1024
-      const exit = await Effect.runPromiseExit(loadEmbeddingCache(file, 'm', { maxBytes: limit }))
+      const { result: exit, allocations } = await countMatrixAllocations(() =>
+        Effect.runPromiseExit(loadEmbeddingCache(file, 'm', { maxBytes: limit }))
+      )
       expect(exit._tag).toBe('Failure')
+      // Not one matrix was allocated: the guard reads the header and fails
+      // before `count × dims × 4` bytes of Float32Array exist.
+      expect(allocations).toBe(0)
       const error = exitError(exit)!
       expect(error).toBeInstanceOf(EmbeddingCacheTooLarge)
       expect(error.message).toContain('embedding_cache_too_large')
@@ -459,9 +535,12 @@ describe('embedding cache working-set guard', () => {
     try {
       const file = path.join(dir, 'embeddings.json')
       await writeFile(file, oversizedCacheFile('m'))
-      const exit = await Effect.runPromiseExit(checkEmbeddingCacheBudget(file, 'm', 1024 * 1024))
+      const { result: exit, allocations } = await countMatrixAllocations(() =>
+        Effect.runPromiseExit(checkEmbeddingCacheBudget(file, 'm', 1024 * 1024))
+      )
       expect(exit._tag).toBe('Failure')
       expect(exitError(exit)).toBeInstanceOf(EmbeddingCacheTooLarge)
+      expect(allocations).toBe(0)
     } finally {
       await rm(dir, { recursive: true, force: true })
     }

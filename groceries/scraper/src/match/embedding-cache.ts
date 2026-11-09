@@ -3,9 +3,10 @@
 // (`{"model":…,"vectors":{"name":[0.0123,…]}}`) parsed wholesale into JS
 // number arrays and rewritten whole. After the qwen switch the production
 // file was 216,883,109 bytes for 2,932 × 4,096 vectors: ~74 KB of decimal
-// text per vector and a parse that inflated into ~1 GB of V8 heap, which the
-// agent's 1 GiB cgroup OOM-killed mid-run (ahaqqu/vps#25 raised the ceiling
-// to 2 GiB as a backstop).
+// text per vector and a parse that held ~410 MB of RSS on its own (measured;
+// see docs/DEPLOY.md) inside a run whose total peaked at anon-rss:1037060kB —
+// which the agent's 1 GiB cgroup OOM-killed mid-rebuild (ahaqqu/vps#25 raised
+// the ceiling to 2 GiB as a backstop).
 //
 // This module replaces that with a two-part file:
 //
@@ -115,8 +116,9 @@ export function embeddingCacheTooLarge(
     message:
       `embedding_cache_too_large: the embedding cache's projected working set is ` +
       `${formatBytes(projectedBytes)} (${count} vectors × ${dims} dims × 4 bytes), over the ` +
-      `${formatBytes(limitBytes)} limit (EMBEDDING_CACHE_MAX_MB); raise the limit or shrink the ` +
-      'cache before the run',
+      `${formatBytes(limitBytes)} limit (EMBEDDING_CACHE_MAX_MB); raise the limit, or delete the ` +
+      'cache file to re-embed from scratch (a cache is derived data — re-creating it costs ' +
+      'money, never results)',
   })
 }
 
@@ -613,12 +615,29 @@ export type LegacyEmbeddingCacheParse =
   | { kind: 'mismatch'; model: string }
 
 /**
+ * The parsed payload plus a *deferred* budget failure. The failure is not
+ * thrown from here because the document's `model` may still be ahead of
+ * `vectors` in a re-serialised file: a foreign model's oversized payload must
+ * be discarded, not turned into a run failure. The caller throws it once
+ * identity is known.
+ */
+interface LegacyVectorsParse {
+  cache: EmbeddingCache
+  overBudget?: EmbeddingCacheTooLarge
+}
+
+/**
  * Parse a pre-#63 cache document into the post-#63 cache. Rows are added one
  * at a time through the same budget check and the same matrix, so the legacy
  * path obeys the working-set guard too. Junk rows (non-number arrays, or a
  * width that contradicts the first vector) are dropped exactly like the old
  * loader dropped junk entries; a model id that is not the requested one
  * returns `mismatch` (the caller discards it — never merges spaces).
+ *
+ * The budget failure is deferred until the document's identity is known: our
+ * writer emits `model` first, but a re-serialised file can put `vectors` in
+ * front of it, and a *foreign* model's oversized cache must be discarded, not
+ * turned into a run failure. A matching model still fails typed.
  */
 export function parseLegacyEmbeddingCache(
   bytes: Uint8Array,
@@ -630,6 +649,7 @@ export function parseLegacyEmbeddingCache(
   cursor.expect(C_OPEN_BRACE, '{')
   let model: string | null = null
   let cache: EmbeddingCache | null = null
+  let overBudget: EmbeddingCacheTooLarge | undefined
   cursor.skipWhitespace()
   if (cursor.peek() === C_CLOSE_BRACE) {
     throw new EmbeddingCacheCorruptError('legacy cache: the document is empty')
@@ -650,7 +670,9 @@ export function parseLegacyEmbeddingCache(
       // discarded without parsing its payload (the gemini-era case).
       if (model !== requestedModel) return { kind: 'mismatch', model }
     } else if (key === 'vectors') {
-      cache = parseLegacyVectors(cursor, requestedModel, maxBytes)
+      const payload = parseLegacyVectors(cursor, requestedModel, maxBytes)
+      cache = payload.cache
+      overBudget = payload.overBudget
     } else {
       throw new EmbeddingCacheCorruptError(
         `legacy cache: unexpected top-level key ${JSON.stringify(key)} at byte ${cursor.pos}`
@@ -678,18 +700,27 @@ export function parseLegacyEmbeddingCache(
   }
   if (model === null)
     throw new EmbeddingCacheCorruptError('legacy cache: the document has no "model"')
+  // Reaching here means `model` matched the request (a mismatch returned
+  // above), so an over-budget payload is this model's cache and the guard
+  // applies. A foreign model's oversized payload was discarded instead.
+  if (overBudget !== undefined) throw overBudget
   return { kind: 'ok', cache: cache ?? emptyCache(requestedModel, { maxBytes }) }
 }
 
-function parseLegacyVectors(cursor: LegacyCursor, model: string, maxBytes: number): EmbeddingCache {
+function parseLegacyVectors(
+  cursor: LegacyCursor,
+  model: string,
+  maxBytes: number
+): LegacyVectorsParse {
   const cache = emptyCache(model, { maxBytes })
   cursor.expect(C_OPEN_BRACE, '{')
   let dims = 0
+  let overBudget: EmbeddingCacheTooLarge | undefined
   for (;;) {
     cursor.skipWhitespace()
     if (cursor.peek() === C_CLOSE_BRACE) {
       cursor.pos++
-      return cache
+      return { cache, overBudget }
     }
     const text = cursor.readString()
     cursor.skipWhitespace()
@@ -701,28 +732,35 @@ function parseLegacyVectors(cursor: LegacyCursor, model: string, maxBytes: numbe
       )
     }
     const { start, end } = cursor.skipArray()
-    let values: unknown
-    try {
-      values = JSON.parse(Buffer.from(cursor.bytes.subarray(start, end)).toString('utf8'))
-    } catch (cause) {
-      throw new EmbeddingCacheCorruptError(
-        `legacy cache: the vector for "${text.slice(0, 60)}" is not JSON ` +
-          `(${cause instanceof Error ? cause.message : String(cause)})`
-      )
-    }
-    if (
-      Array.isArray(values) &&
-      values.length > 0 &&
-      values.every((value) => typeof value === 'number' && Number.isFinite(value))
-    ) {
-      if (dims === 0) dims = values.length
-      // A width that contradicts the cache is dropped, never rescaled: the
-      // matrix has one width and a padded/truncated row would poison cosines.
-      if (values.length === dims) {
-        if (projectedEmbeddingCacheBytes(cache.ids.length + 1, dims) > maxBytes) {
-          throw embeddingCacheTooLarge(cache.ids.length + 1, dims, maxBytes)
+    // Once the payload is over budget no further row can be kept, so the rest
+    // are skipped without parsing them: the document's `model` may still be
+    // ahead, and a foreign model's oversized cache must be discarded rather
+    // than failed (see LegacyVectorsParse).
+    if (overBudget === undefined) {
+      let values: unknown
+      try {
+        values = JSON.parse(Buffer.from(cursor.bytes.subarray(start, end)).toString('utf8'))
+      } catch (cause) {
+        throw new EmbeddingCacheCorruptError(
+          `legacy cache: the vector for "${text.slice(0, 60)}" is not JSON ` +
+            `(${cause instanceof Error ? cause.message : String(cause)})`
+        )
+      }
+      if (
+        Array.isArray(values) &&
+        values.length > 0 &&
+        values.every((value) => typeof value === 'number' && Number.isFinite(value))
+      ) {
+        if (dims === 0) dims = values.length
+        // A width that contradicts the cache is dropped, never rescaled: the
+        // matrix has one width and a padded/truncated row would poison cosines.
+        if (values.length === dims) {
+          if (projectedEmbeddingCacheBytes(cache.ids.length + 1, dims) > maxBytes) {
+            overBudget = embeddingCacheTooLarge(cache.ids.length + 1, dims, maxBytes)
+          } else {
+            cacheAdd(cache, text, values as number[])
+          }
         }
-        cacheAdd(cache, text, values as number[])
       }
     }
     cursor.skipWhitespace()
@@ -733,7 +771,7 @@ function parseLegacyVectors(cursor: LegacyCursor, model: string, maxBytes: numbe
     }
     if (next === C_CLOSE_BRACE) {
       cursor.pos++
-      return cache
+      return { cache, overBudget }
     }
     throw new EmbeddingCacheCorruptError(
       `legacy cache: expected ',' or '}' after a vector at byte ${cursor.pos}${next === -1 ? ' (end of file)' : ''}`

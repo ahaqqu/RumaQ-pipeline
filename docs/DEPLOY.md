@@ -373,10 +373,10 @@ The match stage's embedding cache (`<state-dir>/embeddings.json`) used to be one
 JSON object of decimal floats (`{"model":…,"vectors":{"name":[0.0123,…]}}`),
 parsed wholesale into JS number arrays and rewritten whole on save. After the
 qwen switch the production file was **216,883,109 bytes** for 2,932 vectors of
-4,096 dims (~74 KB of decimal text per vector); the parse alone inflated to
-~1 GB and the agent's 1 GiB cgroup OOM-killed the run mid-rebuild
-(`anon-rss:1037060kB`, ahaqqu/vps#25 raised the ceiling to 2 GiB as a
-backstop). The cache is now a two-part file:
+4,096 dims (~74 KB of decimal text per vector); the parse held ~410 MB of RSS
+on its own, inside a run whose total peaked at `anon-rss:1037060kB` — which the
+agent's 1 GiB cgroup OOM-killed mid-rebuild (ahaqqu/vps#25 raised the ceiling to
+2 GiB as a backstop). The cache is now a two-part file:
 
 ```
 {"schema":"rumaq.scraper.embedding-cache","version":2,"model":"qwen/qwen3-embedding-8b",
@@ -409,10 +409,14 @@ replaced after the complete new file exists). The old file is never deleted
 before a successful write: if the migration write fails (disk full, EACCES),
 the run continues with the parsed in-memory copy, the journal says so, and the
 old file stays byte-for-byte usable for the next attempt. Measured on a
-synthetic 237 MB / 2,932 × 4,096 pre-#63 file: **~2.2 s, peak ~0.6 GB RSS**
-(the legacy document is resident while it is parsed; this is a one-time
-cost, and the run has not launched a browser at that point). After the first
-run the file is the new format and every later load is the warm path below.
+synthetic 217.4 MB / 2,932 × 4,096 pre-#63 file: **~3.2–3.3 s CPU, peak
+~535–540 MB RSS** (the legacy document is resident while it is parsed). This is
+a one-time cost, and the run has not launched a browser at that point — but on
+the migration night it is _slower and hungrier than the old loader it replaces_
+(the same synthetic file parses whole in ~1.3–1.5 s / ~410 MB), so budget the
+first post-deploy night for it rather than expecting the warm-path profile.
+After the first run the file is the new format and every later load is the warm
+path below.
 
 **The bound.** `EMBEDDING_CACHE_MAX_MB` (default **256 MiB**) caps the
 projected working set `vectors × dims × 4`. The check runs at **run start,
@@ -428,21 +432,29 @@ working set < **MemoryHigh 1.5 GiB** < **MemoryMax 2 GiB**; 256 MiB leaves
 > still allows **16,384 vectors at 4,096 dims — 5.6× the current cache**. Set
 > `EMBEDDING_CACHE_MAX_MB` only to raise it deliberately.
 
-Measured on this repo's machine with the current cache shape (2,932 × 4,096,
-synthetic vectors, no API calls; fresh bun process, `/proc/self/status`
-VmHWM):
+Measured with the current cache shape (2,932 × 4,096, synthetic vectors, no API
+calls; fresh bun process, `/proc/self/status` VmHWM; bun 1.4.0, 8-core x86_64
+with a cold page cache for the first run of each path). Times are **CPU time**
+(`process.cpuUsage`) so they do not depend on what else the host is doing; wall
+times on an idle machine track them within ~10 %:
 
-| path                                  | file size | load time  | peak RSS   |
-| ------------------------------------- | --------- | ---------- | ---------- |
-| pre-#63 decimal JSON (old loader)     | 237.5 MB  | 987–1071ms | 442 MB     |
-| post-#63 base64 float32 (warm loader) | 64.1 MB   | 129–145ms  | 181–184 MB |
-| cold rebuild (fill + save, post-#63)  | 64.1 MB   | 611 + 79ms | 245 MB     |
+| path                                  | file size          | load time (CPU)           | peak RSS   |
+| ------------------------------------- | ------------------ | ------------------------- | ---------- |
+| pre-#63 decimal JSON (old loader)     | 217.4 MB           | 1.30–1.47 s               | ~408 MB    |
+| post-#63 base64 float32 (warm loader) | 64.1 MB            | 0.31–0.36 s               | 170–193 MB |
+| cold rebuild (fill + save, post-#63)  | 64.1 MB            | 0.35–0.38 s + 0.10–0.15 s | 209–214 MB |
+| migration (legacy → post-#63, once)   | 217.4 MB → 64.1 MB | 3.18–3.27 s               | 534–541 MB |
 
-The warm-load peak is the 48 MB matrix plus bun's baseline (~24 MB) and the
-base64 decode churn; the cold-rebuild peak is the matrix grown to 67 MB
-capacity plus one 100-vector API response during the fill. Both sit far below
-the 1.5 GiB watermark. `status.json`/the journal carry one `[embedding-cache]`
-line per run with the vector count, dims and projected working set.
+The floor for the warm path is the base64 decode itself: reading the 64.1 MB
+file and decoding it into the 48 MB matrix with no framework code takes
+0.15–0.18 s CPU on the same host, so a whole warm load below ~150 ms is not
+physically reachable here. The warm-load peak is the 48 MB matrix plus bun's
+baseline (~24 MB) and the 1 MiB decode chunks; the cold-rebuild peak is the
+matrix grown to 64 MiB capacity plus one 100-vector API response during the
+fill. All of them sit far below the 1.5 GiB watermark — the file is 3.39×
+smaller and the warm load is 4.1–4.7× faster with half the peak RSS of the old
+loader. `status.json`/the journal carry one `[embedding-cache]` line per run
+with the vector count, dims and projected working set.
 
 **Corruption is disposable; an over-budget cache is not.** A truncated,
 non-base64 or unreadable payload (or a file from a newer format version) is
