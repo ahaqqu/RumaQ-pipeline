@@ -6,10 +6,12 @@
 // ONE model id, no fallback chain (the owner's fail-closed rule: a failed
 // night is retried, wrong rows are harder to repair than a re-ingest). A
 // retryable provider error (429/5xx/timeout) is retried ON THE SAME ID with
-// backoff by the quota-aware ladder; when the ladder is spent the page fails,
-// the store fails, the run exits non-zero — visibly — and the next nightly
-// re-ingests. A permanent 4xx fails fast (retrying cannot change it). The
-// client is injected so tests never touch the network.
+// backoff by the quota-aware ladder; when the ladder is spent the page fails
+// and isolates the store, the run records exitCode 1 with a failed report,
+// and the next nightly re-ingests. (The nightly TIMER still exits 0 by design
+// — main.ts logs the failure and lets tomorrow's run retry; a scoped run is
+// the one whose process exits 1.) A permanent 4xx fails fast (retrying cannot
+// change it). The client is injected so tests never touch the network.
 //
 // Failures stay typed: `VisionModelError` is the per-store code for a vision
 // call that spent its ladder (it rides per-store isolation exactly as the

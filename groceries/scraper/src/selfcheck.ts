@@ -287,11 +287,18 @@ async function checkModel(options: SelfCheckOptions): Promise<CheckResult | null
   // no key — but a keyless run still has nothing to prove about its models.
   if (!resolveOpenRouterKey(undefined, env)) return null
   // Mirrors loadConfig's read exactly (trimmed; blank/unset means the default).
-  const visionModels = [
-    ...new Set(
-      [env.OCR_MODEL, env.OCR_VERIFIER_MODEL].map((value) => value?.trim() || DEFAULT_VISION_MODEL)
-    ),
-  ]
+  // Each id remembers which knob carries it, so a retired SHIPPED default (the
+  // self-check's whole reason to exist) reads differently from a typo'd
+  // override: "(the shipped default)" names no env var the operator must find.
+  const visionSurfaces = [
+    { surface: 'OCR_MODEL', value: env.OCR_MODEL },
+    { surface: 'OCR_VERIFIER_MODEL', value: env.OCR_VERIFIER_MODEL },
+  ].map(({ surface, value }) => ({
+    surface,
+    overridden: Boolean(value?.trim()),
+    id: value?.trim() || DEFAULT_VISION_MODEL,
+  }))
+  const visionModels = [...new Set(visionSurfaces.map((entry) => entry.id))]
   const embeddingModel = env.EMBEDDING_MODEL?.trim() || DEFAULT_EMBEDDING_MODEL
 
   const probe =
@@ -313,17 +320,25 @@ async function checkModel(options: SelfCheckOptions): Promise<CheckResult | null
     return { name, ok: false, detail: `OpenRouter models probe failed: ${String(cause)}` }
   }
   // The vision ids are a CHAT capability — only the chat listing counts.
-  const missingVision = visionModels.filter((id) => !chatIds.includes(id))
+  const missingVision = visionSurfaces.filter((entry) => !chatIds.includes(entry.id))
   if (missingVision.length > 0) {
+    // Group by id: both surfaces can carry the same one, and dedupe must not
+    // lose the second knob's name (nor repeat it when both are unset).
+    const sources = new Map<string, string[]>()
+    for (const entry of missingVision) {
+      const label = entry.overridden ? entry.surface : 'the shipped default'
+      sources.set(entry.id, [...new Set([...(sources.get(entry.id) ?? []), label])])
+    }
+    const named = [...sources].map(([id, labels]) => `${id} (${labels.join(' / ')})`)
     return {
       name,
       ok: false,
       detail:
-        `${missingVision.join(', ')} (OCR_MODEL / OCR_VERIFIER_MODEL) ` +
-        'not in the OpenRouter chat catalog (GET /models) — the vision stage has no ' +
-        'fallback, so every page would fail closed at its first call. ' +
-        `Catalog sample: ${chatIds.slice(0, 8).join(', ') || 'none returned'} — ` +
-        'fix the id, or point OCR_MODEL / OCR_VERIFIER_MODEL at one the catalog carries',
+        `${named.join(', ')} not in the OpenRouter chat catalog (GET /models) — ` +
+        'the vision stage has no fallback, so every page would fail closed at its first ' +
+        `call. Catalog sample: ${chatIds.slice(0, 8).join(', ') || 'none returned'} — ` +
+        'set OCR_MODEL / OCR_VERIFIER_MODEL to an id the catalog carries, or update the ' +
+        'shipped default when that model has been retired',
     }
   }
   // No failover behind the embedding id either: an unknown EMBEDDING_MODEL is

@@ -15,11 +15,13 @@ scope; see §10). No prompt was changed; the candidate prompt in
 > failover the cheaper loss. Every call is paid now and the owner's standing
 > rule is fail closed rather than degrade, so the pipeline runs ONE vision
 > model with retries on the same id; the 2026-11-07 `rung advanced` evidence
-> below is therefore history, not current behaviour. The telemetry sections
-> (§5.3's shape, `modelsUsed`, the per-stage usage counters) remain the
-> monitoring vocabulary; `ocr_chain_exhausted` now means "the vision model
-> spent its retry ladder" (`VisionModelError`). See README §"Which models are
-> used, and why".
+> below is therefore history, not current behaviour. The telemetry vocabulary
+> survives — `modelsUsed` (now a one-id list per store), the per-stage usage
+> counters, and `ocr_chain_exhausted`, which now means "the vision model spent
+> its retry ladder" (`VisionModelError`) — but the chain field did not: the
+> `chain` entry in §5.3's block, the multi-rung `modelsUsed` samples and the
+> `modelsUsed.length > 1` alert are the historical shape, not the current one.
+> See README §"Which models are used, and why".
 
 ---
 
@@ -299,7 +301,6 @@ Per run:
     "id": "ocr-brochure-v1",
     "hash": "sha256:95fab45e88fdba8a",
     "model": "gemini-3.8-flash",
-    "chain": ["gemini-3.8-flash", "gemini-3.7-flash"],
     "temperature": null,
     "topP": null,
     "seed": null,
@@ -369,10 +370,11 @@ Derivation notes:
   zero-item success once that policy lands.
 - `prompt.*`: set once from the config used to build the OCR client; `hash`
   from the prompt table (the lab already computes it); `modelsUsed` already
-  exists per store. Per-page model attribution would be a `model` field on each
-  OCR call record, not on every item. The `report` command hashes the **current**
-  prompt table, so treat its hash as a config fingerprint, not as a historical
-  record of the run.
+  exists per store — one id since the vision chain retired, so the two-id
+  value in the sample above is the historical shape. Per-page model attribution
+  would be a `model` field on each OCR call record, not on every item. The
+  `report` command hashes the **current** prompt table, so treat its hash as a
+  config fingerprint, not as a historical record of the run.
 
 **Contract order.** `runReportSchema` is `strictObject`, so these are additive
 only if the RumaQ contract ships first (Worker-first deploy). `status.json` is
@@ -395,8 +397,9 @@ same RumaQ PR that extends the contract.
 - **Alerts:** `embedding_quota` / `publish_auth` → page the owner;
   `audit.sampled > 0 && audit.failed === audit.sampled` → "audit blind";
   `rejects.price_invalid > 0` or `quality.unitMissing / accepted > 0.15` → warn;
-  `status === 'success' && publish.accepted === 0` → page (quiet-zero guard);
-  `match.modelsUsed.length > 1` → info (chain drift).
+  `status === 'success' && publish.accepted === 0` → page (quiet-zero guard).
+  (The former `match.modelsUsed.length > 1` → info "chain drift" alert is
+  retired: every store records one vision id now, so it can never fire.)
 - **Admin scrape run detail:** no migration for the per-store fields; render the JSON blob.
 
 The `report` command in the lab already emits this shape from today's

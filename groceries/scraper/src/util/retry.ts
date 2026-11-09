@@ -294,7 +294,9 @@ export function withRetries<A, E>(
 
 /**
  * Quota-aware retry for model calls: `QuotaExhausted` propagates
- * immediately (the caller aborts the run — exit code 2), model-gone errors
+ * immediately — out of this engine, so the CALLER decides what a spent cap
+ * means (the embedding stage aborts the run, exit code 2; the OCR stage maps
+ * it into its own per-store `VisionModelError`) — model-gone errors
  * (404 NOT_FOUND / invalid-model 400, `isModelFatalError`) fail fast — a
  * deprecated model never recovers by retrying —, per-minute rate limits
  * sleep the delay parsed from the error payload (60s fallback), everything

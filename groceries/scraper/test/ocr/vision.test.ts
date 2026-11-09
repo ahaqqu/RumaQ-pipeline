@@ -330,6 +330,33 @@ describe('createOcr — one model, no fallback', () => {
     // Fatal means ONE call: a dead id never burns the ladder.
     expect(calls).toHaveLength(1)
   })
+
+  it('retries a per-attempt timeout on the SAME id — a transport failure is transient', async () => {
+    // The shape the OpenRouter client produces for an exhausted attempt
+    // (`failure()`: retryable, no status). A timeout must not be classified
+    // fatal: one attempt would silently drop a paid page from the night.
+    const TIMEOUT = () =>
+      new OpenRouterError({
+        message: 'OpenRouter chat timed out after 120000ms',
+        retryable: true,
+      })
+    const { client, calls } = recordingClient(() => TIMEOUT())
+    const ocr = createOcr({
+      model: 'google/gemini-3.8-flash',
+      storeSlug: 'superindo',
+      client,
+      retries: 2,
+      sleep: async () => {},
+    })
+    const error = await Effect.runPromise(ocr.ocrImage(new Uint8Array(4)).pipe(Effect.flip))
+    expect(error).toBeInstanceOf(VisionModelError)
+    expect(error.message).toContain('timed out')
+    expect(calls.map((call) => call.model)).toEqual([
+      'google/gemini-3.8-flash',
+      'google/gemini-3.8-flash',
+      'google/gemini-3.8-flash',
+    ])
+  })
 })
 
 // Issue #373 review item 1: the generation config must be ON THE WIRE. The

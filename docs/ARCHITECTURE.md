@@ -305,16 +305,20 @@ page whose scrolling is slow loses the warm-up, never every crop.
 - Vision and the verifier call Google's models through OpenRouter; embeddings
   call `qwen/qwen3-embedding-8b` (chosen by the committed benchmark, with the
   match cutoff re-derived from it). Every AI stage runs ONE model id: a
-  retryable failure (429/5xx/timeout) is retried on that id with backoff, and a
-  spent ladder fails the page/store/run visibly instead of degrading to an
-  older model — the owner's fail-closed rule (a failed night is retried, wrong
-  rows are harder to repair than a re-ingest). `OCR_MODEL` /
-  `OCR_VERIFIER_MODEL` / `EMBEDDING_MODEL` are the deliberate overrides, and
-  the post-deploy self-check validates the vision ids against the OpenRouter
-  chat catalogue. Provider spend is metered per stage (`ai.usage` in
-  status.json) so a night's cost is visible without opening the provider
-  dashboard. LLM output is always bounded by deterministic validation and
-  review paths.
+  retryable failure (429/5xx/timeout) is retried on that id with backoff, and
+  no stage degrades to an older model. What a spent ladder does depends on the
+  stage, because the stages differ in what a wrong answer costs: OCR fails the
+  page, and with it the store and the run — the owner's fail-closed rule (a
+  failed night is retried, wrong rows are harder to repair than a re-ingest);
+  the verifier stops the sweep and leaves the remaining pairs flagged for
+  review rather than guessing; the embedding sweep aborts the run before
+  publish (above); and a decisions-provider outage falls back to sealed rules.
+  `OCR_MODEL` / `OCR_VERIFIER_MODEL` / `EMBEDDING_MODEL` are the deliberate
+  overrides, and the post-deploy self-check validates the vision ids against
+  the OpenRouter chat catalogue. Provider spend is metered per stage
+  (`ai.usage` in status.json) so a night's cost is visible without opening the
+  provider dashboard. LLM output is always bounded by deterministic validation
+  and review paths.
 
 ## Delivery and consistency
 

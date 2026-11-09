@@ -407,13 +407,64 @@ describe('runSelfCheck — openrouter-model probe', () => {
       const model = modelResult(results)!
       expect(model.ok).toBe(false)
       expect(model.detail).toContain('google/gemini-9.9-flash')
-      expect(model.detail).toContain('(OCR_MODEL / OCR_VERIFIER_MODEL)')
+      // The detail names the knob that actually carries the missing id — the
+      // verifier here is unset, so blaming it would send the operator hunting
+      // a var that is not in play.
+      expect(model.detail).toContain('(OCR_MODEL)')
+      expect(model.detail).not.toContain('(OCR_MODEL / OCR_VERIFIER_MODEL)')
       expect(model.detail).toContain('OpenRouter chat catalog')
       expect(model.detail).toContain('no fallback')
       expect(model.detail).toContain('fail closed')
       // The catalog sample names what the listing does carry.
       expect(model.detail).toContain(`Catalog sample: ${DEFAULT_VISION_MODEL}`)
       expect(results.some((result) => !result.ok)).toBe(true)
+    } finally {
+      await rm(stateDir, { recursive: true, force: true })
+    }
+  })
+
+  it('a verifier-only override absent from the chat catalog fails — both ids are checked', async () => {
+    // OCR_MODEL is healthy and the shipped default is present; only the
+    // verifier id is wrong. A gate that checked one id would pass this.
+    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-selfcheck-'))
+    try {
+      const results = await Effect.runPromise(
+        runSelfCheck({
+          stateDir,
+          publish: false,
+          env: env({ OCR_MODEL: DEFAULT_VISION_MODEL, OCR_VERIFIER_MODEL: 'google/verify-9.9' }),
+          launcher: okLauncher,
+          openRouterFetch: authOk,
+          listModels: catalog(VISION_IDS, [DEFAULT_EMBEDDING_MODEL]),
+        })
+      )
+      const model = modelResult(results)!
+      expect(model.ok).toBe(false)
+      expect(model.detail).toContain('google/verify-9.9 (OCR_VERIFIER_MODEL)')
+    } finally {
+      await rm(stateDir, { recursive: true, force: true })
+    }
+  })
+
+  it('a blank override means the shipped default — the same rule as loadConfig', async () => {
+    // A systemd `EnvironmentFile` line `OCR_MODEL=` is "not configured", never
+    // an empty id: the gate must validate the default the run will actually
+    // send, or a deploy goes red for an env the pipeline treats as unset.
+    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-selfcheck-'))
+    try {
+      const results = await Effect.runPromise(
+        runSelfCheck({
+          stateDir,
+          publish: false,
+          env: env({ OCR_MODEL: '   ', OCR_VERIFIER_MODEL: '' }),
+          launcher: okLauncher,
+          openRouterFetch: authOk,
+          listModels: catalog(VISION_IDS, [DEFAULT_EMBEDDING_MODEL]),
+        })
+      )
+      const model = modelResult(results)!
+      expect(model.ok).toBe(true)
+      expect(model.detail).toContain(`vision ${DEFAULT_VISION_MODEL} in the chat catalog`)
     } finally {
       await rm(stateDir, { recursive: true, force: true })
     }
@@ -437,7 +488,9 @@ describe('runSelfCheck — openrouter-model probe', () => {
       const model = modelResult(results)!
       expect(model.ok).toBe(false)
       expect(model.detail).toContain(DEFAULT_VISION_MODEL)
-      expect(model.detail).toContain('OCR_MODEL')
+      // The shipped default, not an override: the retirement diagnosis must
+      // not point at a knob the operator never set.
+      expect(model.detail).toContain('(the shipped default)')
       expect(model.detail).toContain('google/gemini-2.0-flash')
     } finally {
       await rm(stateDir, { recursive: true, force: true })
