@@ -238,14 +238,17 @@ scoring 1,000 items against this catalogue, not a marginal per-item price.
 **Agreement vs the baseline** —
 
 - Vision: every row is paired on the same page after normalising the name
-  (**one** documented function, `normalizeName`: NFKD + combining-mark removal,
-  lower-case, every non-alphanumeric run → one space, whitespace collapsed). A
-  baseline row takes the model row with the highest normalised-string
-  similarity — Ratcliff/Obershelp, the `difflib.SequenceMatcher.ratio()` rule —
-  at or above **0.85**. Pairing is one-to-one best-first (similarity DESC, then
-  baseline row order, then model row order), so it is deterministic and a
-  one-character OCR difference (`AUTAN Borol` vs `AUTAN Botol`, `serah` vs
-  `sereh`) still pairs. The table reports **baseline rows covered**
+  (**one** documented function, `normalizeAgreementName`: NFKD + combining-mark
+  removal, lower-case, every non-alphanumeric run → one space, whitespace
+  collapsed). A baseline row takes the model row with the highest normalised-
+  string similarity — Ratcliff/Obershelp, the `difflib.SequenceMatcher.ratio()`
+  rule — at or above **0.85**. Pairing is one-to-one best-first (similarity
+  DESC, then baseline row order, then model row order), so it is deterministic.
+  A one-character OCR difference survives only when the rest of the name is long
+  enough to absorb it: `AUTAN Borol` vs `AUTAN Botol` is 0.909 and the real rows
+  `… siwak lime/sereh jeruk nipis 600ml` vs `… siwak lime/serah jeruk 600ml`
+  are 0.926, while a bare `serah` vs `sereh` is 0.800 and does **not** pair.
+  The table reports **baseline rows covered**
   (matched / baseline rows on the compared pages), **price agreement** on
   matched pairs only (the denominator is matched pairs, never all rows), and
   **extra rows** (model rows with no baseline counterpart). Raw-name equality

@@ -17,7 +17,7 @@
 
 import { REJECT_REASONS, type RejectHistogram, type RejectReason } from '../../src/ocr/parse.js'
 import { BenchError, listRuns, loadSamples } from './store.js'
-import { normalizeName, stringSimilarity } from './text.js'
+import { normalizeAgreementName, stringSimilarity } from './text.js'
 import type { BenchRun, EmbeddingRun, Samples, SamplesCounts, VisionRun } from './types.js'
 
 const REJECT_COLUMNS: readonly (RejectReason | 'other')[] = [...REJECT_REASONS, 'other']
@@ -178,22 +178,27 @@ function embeddingSummary(run: EmbeddingRun): EmbeddingModelSummary {
 /**
  * Pair each baseline row with at most one model row on the same page.
  *
- * Similarity is `stringSimilarity` on `normalizeName` output, thresholded at
- * `VISION_MATCH_THRESHOLD`; it is the ratio the manual analysis used, so a
- * one-character OCR difference (`Borol` vs `Botol`, `serah` vs `sereh`) still
- * pairs while different products do not. Pairing is best-first greedy over all
- * threshold-passing pairs (similarity DESC, baseline row ASC, candidate row
- * ASC), so the result is deterministic and independent of Map/Set iteration:
+ * Similarity is `stringSimilarity` on `normalizeAgreementName` output,
+ * thresholded at `VISION_MATCH_THRESHOLD`; it is the ratio the manual analysis
+ * used, so a one-character OCR difference (`AUTAN Borol` vs `AUTAN Botol`,
+ * 0.909) still pairs while different products (`Beras` vs `Beras Pandan`, 0.588)
+ * do not. A bare `serah` vs `sereh` is 0.800: a single-letter slip survives only
+ * when the rest of the name is long enough to absorb it. Pairing is best-first
+ * greedy over all threshold-passing pairs (similarity DESC, baseline row ASC,
+ * candidate row ASC), so the result is deterministic and independent of any
+ * Map/Set iteration order:
  * the strongest pairs win, and an exact tie always favours the earlier row on
- * each side. Rows with an empty normalised name are never paired. Duplicate
- * names on a page remain distinct rows, exactly as the validator emitted them.
+ * each side. Rows with an empty normalised name are never paired, though they
+ * still count in the coverage denominator (the validator's 3-char floor makes
+ * them unreachable in practice). Duplicate names on a page remain distinct
+ * rows, exactly as the validator emitted them.
  */
 export function pairVisionRows(
   baseline: readonly { name: string }[],
   candidates: readonly { name: string }[]
 ): VisionRowPair[] {
-  const left = baseline.map((row) => normalizeName(row.name))
-  const right = candidates.map((row) => normalizeName(row.name))
+  const left = baseline.map((row) => normalizeAgreementName(row.name))
+  const right = candidates.map((row) => normalizeAgreementName(row.name))
   const scored: VisionRowPair[] = []
   for (let i = 0; i < left.length; i++) {
     if (left[i]!.length === 0) continue

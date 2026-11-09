@@ -48,12 +48,17 @@ export function isHardVariant(variant: string, canonicalName: string): boolean {
  * identically (`AUTAN Botol/spray` vs `AUTAN Borol spray`), which is a metric
  * artefact, not a model difference.
  *
+ * Deliberately NOT the pipeline's `normalizeName` (`src/match/normalize.ts`):
+ * that one strips unit and size tokens so the production matcher can compare
+ * products across pack sizes, which would erase exactly the size drift this
+ * agreement metric wants to see. Hence the distinct name.
+ *
  * `\p{L}\p{N}` (not `[a-z0-9]`) keeps letters of any script: dropping
  * non-ASCII letters would erase a whole name instead of normalising it.
  * Punctuation (`/`, `.`, `'`, `-`) becomes a space so `50ml/100ml` and
  * `50ml 100ml` normalise to the same text.
  */
-export function normalizeName(name: string | null | undefined): string {
+export function normalizeAgreementName(name: string | null | undefined): string {
   return String(name ?? '')
     .normalize('NFKD')
     .replace(/\p{M}+/gu, '')

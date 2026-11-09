@@ -41,12 +41,29 @@ describe('pairVisionRows', () => {
     expect(pairVisionRows(rows('Sabun Lifebuoy'), rows('Beras Pandan Wangi'))).toEqual([])
   })
 
+  it('pins the threshold either side of a real 0.880 and 0.836 pair', () => {
+    // Both come from the committed v1 vision runs: the same row with the brand
+    // dropped (0.880, above 0.85) and a different product with the same brand
+    // and size (0.83636, below). Moving VISION_MATCH_THRESHOLD past either one
+    // fails here instead of drifting silently over the report.
+    const above = pairVisionRows(
+      rows('SIMBA Choco chips bag 950 gr'),
+      rows('Choco chips bag 950 gr')
+    )
+    expect(above).toHaveLength(1)
+    expect(above[0]!.similarity).toBeCloseTo(0.88, 12)
+    expect(
+      pairVisionRows(rows('BAGUS Serap air refill 450 ml'), rows('BAGUS Sampoo refill 450 ml'))
+    ).toEqual([])
+  })
+
   it('is one-to-one and keeps the strongest pairs first', () => {
-    // `Sabun Lifebuoy` is an exact match; `Sabun Lifebuoy 2` is 0.933. Both
-    // pass the threshold and compete for the same candidate, so the exact pair
-    // wins and the weaker baseline row stays unmatched.
-    const pairs = pairVisionRows(rows('Sabun Lifebuoy', 'Sabun Lifebuoy 2'), rows('Sabun Lifebuoy'))
-    expect(pairs).toEqual([{ baselineIndex: 0, candidateIndex: 0, similarity: 1 }])
+    // `Sabun Lifebuoy` is an exact match; `Sabun Lifebuoy 2` is 0.933. Both pass
+    // the threshold and compete for the single candidate. The weaker row comes
+    // first on purpose: a first-match scan would take row 0 (0.933), best-first
+    // takes row 1 (1.0), so only this order proves the rule.
+    const pairs = pairVisionRows(rows('Sabun Lifebuoy 2', 'Sabun Lifebuoy'), rows('Sabun Lifebuoy'))
+    expect(pairs).toEqual([{ baselineIndex: 1, candidateIndex: 0, similarity: 1 }])
   })
 
   it('breaks exact ties by row order on both sides', () => {

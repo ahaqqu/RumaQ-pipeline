@@ -4,28 +4,30 @@
 
 import { describe, expect, it } from 'vite-plus/test'
 
-import { normalizeName, stringSimilarity } from './text.js'
+import { normalizeAgreementName, stringSimilarity } from './text.js'
 
-describe('normalizeName', () => {
+describe('normalizeAgreementName', () => {
   it('lower-cases, folds accents through NFKD and turns punctuation into spaces', () => {
-    expect(normalizeName('AUTAN Botol/spray 50ml/100ml')).toBe('autan botol spray 50ml 100ml')
-    expect(normalizeName('Crème Brûlée 2×250g')).toBe('creme brulee 2 250g')
-    expect(normalizeName("Sari' Roti - Coklat")).toBe('sari roti coklat')
+    expect(normalizeAgreementName('AUTAN Botol/spray 50ml/100ml')).toBe(
+      'autan botol spray 50ml 100ml'
+    )
+    expect(normalizeAgreementName('Crème Brûlée 2×250g')).toBe('creme brulee 2 250g')
+    expect(normalizeAgreementName("Sari' Roti - Coklat")).toBe('sari roti coklat')
   })
 
   it('collapses every whitespace run and trims the edges', () => {
-    expect(normalizeName('  Susu \t UHT \n Coklat  ')).toBe('susu uht coklat')
+    expect(normalizeAgreementName('  Susu \t UHT \n Coklat  ')).toBe('susu uht coklat')
   })
 
   it('is idempotent and treats null/undefined as the empty string', () => {
-    expect(normalizeName('')).toBe('')
-    expect(normalizeName(null)).toBe('')
-    expect(normalizeName(undefined)).toBe('')
-    expect(normalizeName(normalizeName('Sabun/ Mandi'))).toBe('sabun mandi')
+    expect(normalizeAgreementName('')).toBe('')
+    expect(normalizeAgreementName(null)).toBe('')
+    expect(normalizeAgreementName(undefined)).toBe('')
+    expect(normalizeAgreementName(normalizeAgreementName('Sabun/ Mandi'))).toBe('sabun mandi')
   })
 
   it('keeps letters of non-Latin scripts instead of erasing the whole name', () => {
-    expect(normalizeName('Teh Hijau 绿茶')).toBe('teh hijau 绿茶')
+    expect(normalizeAgreementName('Teh Hijau 绿茶')).toBe('teh hijau 绿茶')
   })
 })
 
@@ -51,7 +53,7 @@ describe('stringSimilarity', () => {
   })
 
   it('is symmetric and treats punctuation-only differences as identical after normalisation', () => {
-    expect(stringSimilarity(normalizeName('a/b'), normalizeName('a b'))).toBe(1)
+    expect(stringSimilarity(normalizeAgreementName('a/b'), normalizeAgreementName('a b'))).toBe(1)
     expect(stringSimilarity('beras pandan', 'beras')).toBe(
       stringSimilarity('beras', 'beras pandan')
     )
