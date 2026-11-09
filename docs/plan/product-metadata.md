@@ -11,16 +11,20 @@
 >   [`docs/PRODUCT_METADATA.md`](https://github.com/ahaqqu/RumaQ/blob/main/docs/PRODUCT_METADATA.md).
 > - **Executable schemas:** [ahaqqu/RumaQ#453](https://github.com/ahaqqu/RumaQ/pull/453) —
 >   [`contract/src/index.ts`](https://github.com/ahaqqu/RumaQ/blob/main/contract/src/index.ts),
->   vendored here at a pinned SHA.
+>   vendored under [`contract/`](../../contract/) at the SHA recorded in
+>   [`CONTRACT_SOURCE_SHA`](../../contract/CONTRACT_SOURCE_SHA) (the pin may trail RumaQ
+>   `main`; it advances only through `./scripts/sync-contract.sh`).
 > - **This document's unique value:** the live-catalog audit — coverage, per-store gaps,
 >   unit formats, name patterns, alias pollution, and first-sighting freeze evidence —
 >   feeding [ahaqqu/RumaQ-pipeline#21](https://github.com/ahaqqu/RumaQ-pipeline/issues/21).
 > - **Snapshot:** production catalog 2026-11-04, 2,056 entries — the v1 pipeline's own
->   output. That data is reset rather than migrated, so every number here measures v1
->   behaviour and is the baseline for #21.
+>   output as measured on that date. The catalog has since evolved rather than being
+>   replaced wholesale (contract v2, the qwen embedding switch, taxonomy v0.4); as of
+>   2026-11-09 the canonical catalog holds ~2,032 products. Every number here therefore
+>   measures v1 behaviour — a dated baseline for #21, not today's counts.
 > - Related: [#21](https://github.com/ahaqqu/RumaQ-pipeline/issues/21) (identity/naming),
->   [RumaQ#423](https://github.com/ahaqqu/RumaQ/issues/423) (admin rename),
->   [#22](https://github.com/ahaqqu/RumaQ-pipeline/issues/22) (Jev benchmark).
+>   [RumaQ#423](https://github.com/ahaqqu/RumaQ/issues/423) (admin rename, shipped),
+>   [#22](https://github.com/ahaqqu/RumaQ-pipeline/issues/22) (verifier: Jev vs Gemini).
 
 ## 1. Purpose
 
@@ -28,16 +32,17 @@ This is the evidence base for [ahaqqu/RumaQ-pipeline#21](https://github.com/ahaq
 an audit of the metadata the pipeline actually produced, measured on the live catalog
 rather than reasoned from the schema. It answers four questions:
 
-- how much of the catalog has brand, unit, and size at all, and which store's output it
-  came from;
+- how much of the catalog has brand and unit at all, and which store's output it came
+  from;
 - which name shapes the pipeline produces (casing, retailer abbreviations, ranges, pack
   counts);
 - how reliable the catalog's own identity is — both over-merges and under-merges;
 - how much of the gap is the first-sighting freeze rather than extraction.
 
 Ownership, the v2 payload, the receipt, the canonical index, alias approval, status
-semantics, and the clean reset are settled in the RumaQ contract. §4 maps each finding to
-the field or rule that settles it; §5 lists what the evidence leaves to this side.
+semantics, and the reset/rollout sequence are settled in the RumaQ contract. §4 maps each
+finding to the field or rule that settles it; §5 lists what the evidence leaves to this
+side.
 
 ## 2. Metadata inventory by layer
 
@@ -71,7 +76,7 @@ product status.
 The v2 ingest shape renames the raw fields and adds the receipt and canonical index. That
 shape is the RumaQ contract's decision and is not restated here.
 
-### 2.3 Public database
+### 2.3 Public database (v1 schema, at snapshot)
 
 `price_products` had `id` (UUID), `product_key`, `name`, `brand`, `unit`, `category`,
 `first_seen_at`, `last_seen_at`. `price_observations` carried price,
@@ -81,6 +86,9 @@ and `scraped_at`. Observations were already the right home for price/promo/sourc
 evidence; products lacked canonical metadata and field provenance.
 
 ## 3. Audit findings
+
+All figures in this section are the 2026-11-04 v1 snapshot (2,056 entries); they are a
+dated baseline, not today's counts.
 
 ### 3.1 Coverage (production catalog, 2,056 entries)
 
@@ -153,9 +161,9 @@ first-name/OCR variance. The catalog has both problems.
 
 ### 3.5 First-sighting freeze
 
-The catalog entry is created once and enriched never: `name`, `brand`, and `unit` are
-written from the first sighting, and later sightings only update price, store, and
-`nameVariants`. Two consequences are visible in the numbers:
+In the v1 catalog measured here, the entry was created once and enriched never: `name`,
+`brand`, and `unit` were written from the first sighting, and later sightings only updated
+price, store, and `nameVariants`. Two consequences are visible in the numbers:
 
 - a product founded by a store with no brand or unit stays incomplete even when a richer
   store sees it later — the Alfamart group in 3.2 never inherits Superindo's or
@@ -164,7 +172,9 @@ written from the first sighting, and later sightings only update price, store, a
   whose sighting founded an entry, and that store is not recorded.
 
 The freeze is why "48.1% no brand" and "42.9% no unit" are not just extraction misses:
-they are sticky, and no later evidence can repair them.
+they are sticky, and no later evidence could repair the entry in this snapshot. v2 keeps
+`rawName`/`rawBrand`/`rawUnit` on every observation and moves the canonical values to the
+backend, so this is a property of the v1 baseline, not a ceiling on today's catalog.
 
 ### 3.6 Missing everywhere
 
@@ -179,9 +189,9 @@ catalog.
 Each finding is answered by an already-settled field or rule in the RumaQ contract. This
 table is a pointer for #21, not a proposal: the contract wins.
 
-| Audit finding (evidence)                                                                                                                                                                          | Where the RumaQ contract answers it                                                                                                                                                  |
+| Audit finding (2026-11-04 v1 snapshot)                                                                                                                                                            | Where the RumaQ contract answers it                                                                                                                                                  |
 | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `name` is the first raw OCR sighting, never promoted; 681 entries (33.1%) all-caps-ish, 645 (31.4%) with retailer abbreviations                                                                   | `canonicalName` is backend/admin-owned; the raw name stays evidence as `rawName` and becomes a candidate alias. The rename path is RumaQ#423.                                        |
+| `name` is the first raw OCR sighting, never promoted; 681 entries (33.1%) all-caps-ish, 645 (31.4%) with retailer abbreviations                                                                   | `canonicalName` is backend/admin-owned; the raw name stays evidence as `rawName` and becomes a candidate alias. The rename path shipped under RumaQ#423.                             |
 | `brand` is frozen at first sighting; 988 entries (48.1%) have none                                                                                                                                | `brand` belongs to the canonical product; missing metadata surfaces as product `status`, not as a confirmed product with a silent hole                                               |
 | `unit` frozen; 882 entries (42.9%) have none, 171 strings the numeric parser cannot read, 53 are pack-style                                                                                       | `rawUnit` stays raw on the observation; the canonical side carries structured `size`; `unitQty`/`unitQtyUnit` carry the normalized observation quantity                              |
 | Ranges (`450-550gram`) and pack counts (`N x M`) cannot be expressed as one unit string                                                                                                           | `size.quantityMin` / `quantityMax` for ranges; `size.packCount` and `size.totalQuantity` for packs (midpoint is never guessed)                                                       |
@@ -198,7 +208,7 @@ table is a pointer for #21, not a proposal: the contract wins.
 
 Settled in RumaQ and not reopened here: ownership, the v2 payload, the receipt, the
 canonical index and its freshness, alias approval, status semantics, range/pack handling,
-and the clean-reset sequence. Everything below is pipeline work that the audit measures
+and the reset/rollout sequence. Everything below is pipeline work that the audit measures
 but does not decide.
 
 - **Over-merge classification.** The method for splitting the 453 multi-variant entries
@@ -213,7 +223,8 @@ but does not decide.
   multi-variant and 31.4% abbreviation load without adding new merges — measured, not
   decided here.
 - **Review throughput.** 453 multi-variant entries plus 12 under-merged names is the
-  alias/merge backlog this audit implies for admin review (RumaQ#423).
+  alias/merge backlog this audit implies for admin review. RumaQ#423 shipped rename only;
+  merge/split remains a separate follow-up.
 
 ## 6. Baseline numbers to re-measure
 
@@ -229,9 +240,9 @@ but does not decide.
 | Seen-once entries                        |                    39.1% |
 | Normalized names under more than one key |                       12 |
 
-Re-measure the same set against v2 output after the reset; these are the before/after
-numbers for #21. The contract's own acceptance criteria are checked in RumaQ and are not
-duplicated here.
+Re-measure the same set against v2-era output (contract v2, qwen embeddings, taxonomy
+v0.4); these are the before/after numbers for #21. The contract's own acceptance criteria
+are checked in RumaQ and are not duplicated here.
 
 ## 7. Related
 
@@ -239,9 +250,11 @@ duplicated here.
   identity: canonical naming standard + AI-assisted normalization (this document is its
   evidence base).
 - [ahaqqu/RumaQ#423](https://github.com/ahaqqu/RumaQ/issues/423) — admin rename with
-  stable identity, aliases, and audit.
+  stable identity, aliases, and audit (shipped).
 - [ahaqqu/RumaQ-pipeline#22](https://github.com/ahaqqu/RumaQ-pipeline/issues/22) — verifier
-  benchmark (Jev); the ambiguity safety net for matching.
+  benchmark (Jev vs Gemini), the ambiguity safety net for matching. The committed
+  [decision benchmark](https://github.com/ahaqqu/RumaQ-pipeline/blob/main/benchmarks/decisions/report.md)
+  measures Jev as the category decider — a different task.
 - [ahaqqu/RumaQ#424](https://github.com/ahaqqu/RumaQ/pull/424) —
   [`docs/plan/pipeline-contract.md`](https://github.com/ahaqqu/RumaQ/blob/main/docs/plan/pipeline-contract.md),
   the canonical boundary and target model.
@@ -249,4 +262,4 @@ duplicated here.
   — the product-level explanation of that contract.
 - [ahaqqu/RumaQ#453](https://github.com/ahaqqu/RumaQ/pull/453) —
   [`contract/src/index.ts`](https://github.com/ahaqqu/RumaQ/blob/main/contract/src/index.ts),
-  the executable schemas vendored here under `contract/`.
+  the executable schemas; this repo vendors the contract under `contract/` at a pinned SHA.
