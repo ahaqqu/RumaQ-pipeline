@@ -447,10 +447,10 @@ with a cold page cache for the first run of each path). Times are **CPU time**
 (`process.cpuUsage`) so they do not depend on what else the host is doing; wall
 times on an idle machine track them within ~10 %:
 
-| path                                  | file size          | load time (CPU)               | peak RSS   |
-| ------------------------------------- | ------------------ | ----------------------------- | ---------- |
-| pre-#63 decimal JSON (old loader)     | 217.4 MB           | 1.30–1.47 s                   | ~408 MB    |
-| post-#63 base64 float32 (warm loader) | 64.1 MB            | 0.31–0.36 s                   | 170–193 MB |
+| path                                  | file size          | load time (CPU)               | peak RSS      |
+| ------------------------------------- | ------------------ | ----------------------------- | ------------- |
+| pre-#63 decimal JSON (old loader)     | 217.4 MB           | 1.30–1.47 s                   | ~408 MB       |
+| post-#63 base64 float32 (warm loader) | 64.1 MB            | 0.31–0.36 s                   | 170–193 MB    |
 | cold rebuild (fill + save, post-#63)  | 64.1 MB            | 0.35–0.38 s + 0.23–0.28 s     | ~0.25–0.30 GB |
 | migration (legacy → post-#63, once)   | 217.4 MB → 64.1 MB | 3.18–3.27 s (+0.13–0.16 hash) | ~0.60–0.63 GB |
 
