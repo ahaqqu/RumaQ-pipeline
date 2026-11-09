@@ -1,0 +1,417 @@
+// Report math on tiny fixtures: per-model tables, reject breakdown, cost
+// normalisation, p50, agreement (name Jaccard + price, top-1), baseline
+// selection, version mixing and byte-for-byte determinism. No network.
+
+import { describe, expect, it } from 'vite-plus/test'
+
+import { buildReport, renderReport } from './report.js'
+import {
+  bumpSamples,
+  embeddingRunFixture,
+  emptyRejects,
+  makeRepo,
+  visionPage,
+  visionRunFixture,
+  writeRunFixture,
+} from './test-helpers.js'
+import type { VisionRun } from './types.js'
+
+const MODEL_A = 'alpha/vision-model'
+const MODEL_B = 'beta/vision-model'
+const EMB_A = 'alpha/embedding-model'
+const EMB_B = 'beta/embedding-model'
+
+function visionFixture(model: string, overrides: Partial<VisionRun> = {}): VisionRun {
+  return {
+    ...visionRunFixture({
+      model,
+      pages: [
+        visionPage({
+          id: 'p01',
+          validItems: [
+            { name: 'Sabun Lifebuoy', price: 6500 },
+            { name: 'Sabun Wangi', price: 5000 },
+          ],
+          rejects: emptyRejects({ banner_like: 1 }),
+          usage: { promptTokens: 100, completionTokens: 20, cost: 0.001 },
+          latencyMs: 100,
+        }),
+        visionPage({
+          id: 'p02',
+          validItems: [{ name: 'Beras', price: 10000 }],
+          rejects: emptyRejects({ price_missing: 2 }),
+          usage: { promptTokens: 100, completionTokens: 20, cost: 0.002 },
+          latencyMs: 200,
+        }),
+      ],
+      totals: {
+        pages: 2,
+        pagesOk: 2,
+        parsedRows: 8,
+        validRows: 3,
+        invalidJson: 0,
+        bannerRows: 1,
+        rejects: emptyRejects({ banner_like: 1, price_missing: 2 }),
+        usage: { promptTokens: 200, completionTokens: 40, cost: 0.003, costMissing: 1 },
+        latencyMs: { p50: 150, max: 200 },
+      },
+    }),
+    ...overrides,
+  }
+}
+
+function embeddingFixture(model: string) {
+  return embeddingRunFixture({
+    model,
+    items: [
+      {
+        id: 'v001',
+        entryId: 'entry-coklat',
+        predictedEntryId: 'entry-coklat',
+        similarity: 1,
+        correct: true,
+      },
+      {
+        id: 'v002',
+        entryId: 'entry-beras',
+        predictedEntryId: 'entry-sabun',
+        similarity: 0.4,
+        correct: false,
+      },
+    ],
+    totals: {
+      entries: 3,
+      texts: 5,
+      items: 2,
+      correct: 1,
+      recallAt1: 0.5,
+      hardItems: 1,
+      hardCorrect: 0,
+      hardRecallAt1: 0,
+      usage: { promptTokens: 50, completionTokens: 0, cost: 0.004, costMissing: 0 },
+      latencyMs: { p50: 300, max: 300 },
+    },
+  })
+}
+
+describe('buildReport', () => {
+  it('derives vision table numbers, cost normalisation and p50', () => {
+    const repo = makeRepo()
+    try {
+      writeRunFixture(repo.root, 'vision', visionFixture(MODEL_A))
+      const report = buildReport({ root: repo.root })
+      const model = report.vision[0]!
+      expect(model.model).toBe(MODEL_A)
+      expect(model.calls).toBe(2)
+      expect(model.callsOk).toBe(2)
+      expect(model.validRows).toBe(3)
+      expect(model.bannerRows).toBe(1)
+      expect(model.invalidJson).toBe(0)
+      expect(model.totalCost).toBeCloseTo(0.003, 12)
+      expect(model.costMissing).toBe(1)
+      expect(model.costPerPage).toBeCloseTo(0.0015, 12)
+      expect(model.costPerThousandRows).toBeCloseTo(1, 12)
+      expect(model.p50LatencyMs).toBe(150)
+      expect(Object.values(model.rejects).reduce((sum, value) => sum + value, 0)).toBe(3)
+    } finally {
+      repo.cleanup()
+    }
+  })
+
+  it('computes vision name Jaccard and price agreement on matched names', () => {
+    const repo = makeRepo()
+    try {
+      writeRunFixture(repo.root, 'vision', visionFixture(MODEL_A))
+      const modelB = visionFixture(MODEL_B)
+      // Same p01; p02 names a different product → one disagreement.
+      modelB.pages[1] = visionPage({
+        id: 'p02',
+        validItems: [{ name: 'Beras Pandan', price: 10000 }],
+      })
+      writeRunFixture(repo.root, 'vision', modelB)
+
+      const report = buildReport({ root: repo.root, baselineIds: [MODEL_A] })
+      expect(report.visionBaseline).toBe(MODEL_A)
+      const pair = report.visionAgreements[0]!
+      expect(pair.model).toBe(MODEL_B)
+      expect(pair.pagesCompared).toBe(2)
+      // p01: |∩| 2, |∪| 2. p02: |∩| 0, |∪| 2. Micro Jaccard = 2/4.
+      expect(pair.nameJaccard).toBe(0.5)
+      expect(pair.matchedNames).toBe(2)
+      expect(pair.priceAgreement).toBe(1)
+    } finally {
+      repo.cleanup()
+    }
+  })
+
+  it('flags a price disagreement on an otherwise matched name', () => {
+    const repo = makeRepo()
+    try {
+      writeRunFixture(repo.root, 'vision', visionFixture(MODEL_A))
+      const modelB = visionFixture(MODEL_B)
+      modelB.pages = [
+        visionPage({
+          id: 'p01',
+          validItems: [
+            { name: 'Sabun Lifebuoy', price: 9999 },
+            { name: 'Sabun Wangi', price: 5000 },
+          ],
+        }),
+      ]
+      writeRunFixture(repo.root, 'vision', modelB)
+      const report = buildReport({ root: repo.root, baselineIds: [MODEL_A] })
+      const pair = report.visionAgreements[0]!
+      expect(pair.pagesCompared).toBe(1)
+      expect(pair.matchedNames).toBe(2)
+      expect(pair.priceAgreement).toBe(0.5)
+    } finally {
+      repo.cleanup()
+    }
+  })
+
+  it('treats a failed or unparseable page as a missing observation, not a disagreement', () => {
+    const repo = makeRepo()
+    try {
+      writeRunFixture(repo.root, 'vision', visionFixture(MODEL_A))
+      const modelB = visionFixture(MODEL_B, {
+        pages: [
+          // p01 agrees with A.
+          visionPage({
+            id: 'p01',
+            validItems: [
+              { name: 'Sabun Lifebuoy', price: 6500 },
+              { name: 'Sabun Wangi', price: 5000 },
+            ],
+          }),
+          // p02's call FAILED for B: no rows, no evidence either way.
+          visionPage({ id: 'p02', ok: false, error: 'HTTP 500', validItems: [] }),
+          // p03 came back as text with no JSON array.
+          visionPage({ id: 'p03', invalidJson: true, parsedRows: 0, validItems: [] }),
+        ],
+        totals: {
+          pages: 3,
+          pagesOk: 2,
+          parsedRows: 2,
+          validRows: 2,
+          invalidJson: 1,
+          bannerRows: 0,
+          rejects: emptyRejects(),
+          usage: { promptTokens: 300, completionTokens: 40, cost: 0.004, costMissing: 1 },
+          latencyMs: { p50: 100, max: 200 },
+        },
+      })
+      writeRunFixture(repo.root, 'vision', modelB)
+
+      const report = buildReport({ root: repo.root, baselineIds: [MODEL_A] })
+      const pair = report.visionAgreements[0]!
+      // Only p01 is comparable: the failure and the unparseable reply are
+      // missing observations, so they must not enter the denominator.
+      expect(pair.pagesCompared).toBe(1)
+      expect(pair.nameJaccard).toBe(1)
+      expect(pair.matchedNames).toBe(2)
+      expect(pair.priceAgreement).toBe(1)
+      // ...they are reported in the model table instead, where they belong.
+      expect(report.vision[1]!.callsOk).toBe(2)
+      expect(report.vision[1]!.invalidJson).toBe(1)
+      expect(report.vision[1]!.costMissing).toBe(1)
+    } finally {
+      repo.cleanup()
+    }
+  })
+
+  it('divides cost per page by SUCCESSFUL pages, not attempts', () => {
+    const repo = makeRepo()
+    try {
+      // 3 attempts, 2 billable: the failed call carries no cost and is only
+      // counted in costMissing. cost/page must use the 2 pages that produced a
+      // reply, so a flaky model does not look cheaper than it is.
+      writeRunFixture(
+        repo.root,
+        'vision',
+        visionFixture(MODEL_A, {
+          pages: [
+            visionPage({ id: 'p01', validItems: [{ name: 'Sabun', price: 1000 }] }),
+            visionPage({ id: 'p02', ok: false, error: 'HTTP 500', validItems: [] }),
+            visionPage({ id: 'p03', validItems: [{ name: 'Beras', price: 2000 }] }),
+          ],
+          totals: {
+            pages: 3,
+            pagesOk: 2,
+            parsedRows: 2,
+            validRows: 2,
+            invalidJson: 0,
+            bannerRows: 0,
+            rejects: emptyRejects(),
+            usage: { promptTokens: 300, completionTokens: 40, cost: 0.006, costMissing: 1 },
+            latencyMs: { p50: 100, max: 300 },
+          },
+        })
+      )
+      const model = buildReport({ root: repo.root }).vision[0]!
+      expect(model.calls).toBe(3)
+      expect(model.callsOk).toBe(2)
+      expect(model.costPerPage).toBeCloseTo(0.003, 12) // 0.006 / 2, not / 3
+      expect(model.costPerThousandRows).toBeCloseTo(3, 12)
+      expect(model.costMissing).toBe(1)
+    } finally {
+      repo.cleanup()
+    }
+  })
+
+  it('derives embedding recall, hard recall, cost per 1,000 items and top-1 agreement', () => {
+    const repo = makeRepo()
+    try {
+      writeRunFixture(repo.root, 'embedding', embeddingFixture(EMB_A))
+      const modelB = embeddingFixture(EMB_B)
+      modelB.items[1] = {
+        id: 'v002',
+        entryId: 'entry-beras',
+        predictedEntryId: 'entry-coklat',
+        similarity: 0.6,
+        correct: false,
+      }
+      writeRunFixture(repo.root, 'embedding', modelB)
+
+      const report = buildReport({ root: repo.root, baselineIds: [EMB_A] })
+      const model = report.embedding[0]!
+      expect(model.items).toBe(2)
+      expect(model.recallAt1).toBe(0.5)
+      expect(model.hardRecallAt1).toBe(0)
+      expect(model.costPerThousandItems).toBeCloseTo(2, 12)
+      expect(report.embeddingAgreements[0]!.itemsCompared).toBe(2)
+      expect(report.embeddingAgreements[0]!.agreement).toBe(0.5)
+    } finally {
+      repo.cleanup()
+    }
+  })
+
+  it('defaults each task baseline to its first run in file-name order', () => {
+    const repo = makeRepo()
+    try {
+      writeRunFixture(repo.root, 'vision', visionFixture(MODEL_B))
+      writeRunFixture(repo.root, 'vision', visionFixture(MODEL_A))
+      const report = buildReport({ root: repo.root })
+      expect(report.visionBaseline).toBe(MODEL_A)
+      expect(report.visionAgreements.map((pair) => pair.model)).toEqual([MODEL_B])
+    } finally {
+      repo.cleanup()
+    }
+  })
+
+  it('applies a comma-separated baseline to the task each id belongs to', () => {
+    const repo = makeRepo()
+    try {
+      writeRunFixture(repo.root, 'vision', visionFixture(MODEL_A))
+      writeRunFixture(repo.root, 'vision', visionFixture(MODEL_B))
+      writeRunFixture(repo.root, 'embedding', embeddingFixture(EMB_A))
+      writeRunFixture(repo.root, 'embedding', embeddingFixture(EMB_B))
+      const report = buildReport({
+        root: repo.root,
+        baselineIds: [MODEL_B, EMB_B],
+      })
+      expect(report.visionBaseline).toBe(MODEL_B)
+      expect(report.embeddingBaseline).toBe(EMB_B)
+    } finally {
+      repo.cleanup()
+    }
+  })
+
+  it('refuses an unknown baseline id', () => {
+    const repo = makeRepo()
+    try {
+      writeRunFixture(repo.root, 'vision', visionFixture(MODEL_A))
+      expect(() => buildReport({ root: repo.root, baselineIds: ['nope/nope'] })).toThrow(
+        /is not a committed run/
+      )
+    } finally {
+      repo.cleanup()
+    }
+  })
+
+  it('refuses a store that mixes samples versions', () => {
+    const repo = makeRepo()
+    try {
+      writeRunFixture(repo.root, 'vision', visionFixture(MODEL_A))
+      writeRunFixture(
+        repo.root,
+        'vision',
+        visionFixture(MODEL_B, { samples: { version: 2, manifestHash: 'other' } })
+      )
+      expect(() => buildReport({ root: repo.root })).toThrow(/mixes samples versions 1, 2/)
+    } finally {
+      repo.cleanup()
+    }
+  })
+
+  it('notes runs produced at a different samples version than the current files', () => {
+    const repo = makeRepo()
+    try {
+      writeRunFixture(repo.root, 'vision', visionFixture(MODEL_A))
+      bumpSamples(repo.root, 2)
+      const report = buildReport({ root: repo.root })
+      expect(report.samplesVersion).toBe(2)
+      expect(report.runsVersion).toBe(1)
+      expect(report.runsVersionNote).toMatch(/Runs were produced at samples v1/)
+    } finally {
+      repo.cleanup()
+    }
+  })
+
+  it('renders an empty store without pretending there are runs', () => {
+    const repo = makeRepo()
+    try {
+      const report = buildReport({ root: repo.root })
+      expect(report.vision).toEqual([])
+      expect(report.embedding).toEqual([])
+      const markdown = renderReport(report)
+      expect(markdown).toContain('No vision runs committed yet.')
+      expect(markdown).toContain('No embedding runs committed yet.')
+      expect(markdown).toContain('Derived offline from the committed run files')
+    } finally {
+      repo.cleanup()
+    }
+  })
+})
+
+describe('renderReport', () => {
+  it('is byte-for-byte deterministic and independent of run file creation order', () => {
+    const renderFrom = (order: [string, string]): string => {
+      const repo = makeRepo()
+      try {
+        for (const model of order) {
+          writeRunFixture(repo.root, 'vision', visionFixture(model))
+        }
+        writeRunFixture(repo.root, 'embedding', embeddingFixture(EMB_A))
+        return renderReport(buildReport({ root: repo.root, baselineIds: [MODEL_A] }))
+      } finally {
+        repo.cleanup()
+      }
+    }
+    const first = renderFrom([MODEL_A, MODEL_B])
+    const second = renderFrom([MODEL_B, MODEL_A])
+    expect(first).toBe(second)
+    expect(renderFrom([MODEL_A, MODEL_B])).toBe(first)
+  })
+
+  it('prints the reject breakdown, agreement and caveats', () => {
+    const repo = makeRepo()
+    try {
+      writeRunFixture(repo.root, 'vision', visionFixture(MODEL_A))
+      writeRunFixture(repo.root, 'vision', visionFixture(MODEL_B))
+      writeRunFixture(repo.root, 'embedding', embeddingFixture(EMB_A))
+      const markdown = renderReport(buildReport({ root: repo.root, baselineIds: [MODEL_A, EMB_A] }))
+      expect(markdown).toContain('| Model | name_too_short | price_missing |')
+      expect(markdown).toContain('`alpha/vision-model`')
+      expect(markdown).toContain('$0.001500')
+      expect(markdown).toContain('$1.000000')
+      expect(markdown).toContain('150 ms')
+      expect(markdown).toContain('50.0%')
+      expect(markdown).toContain('**Agreement is not truth.**')
+      expect(markdown).toContain('**No human labels.**')
+      expect(markdown).toContain('vision/alpha-vision-model.json')
+      expect(markdown.endsWith('\n')).toBe(true)
+    } finally {
+      repo.cleanup()
+    }
+  })
+})

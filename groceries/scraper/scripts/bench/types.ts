@@ -1,0 +1,235 @@
+// Shared shapes for the append-only model benchmark (vision + embedding).
+// Pure data only: nothing here imports the network, reads env, or touches the
+// clock, so every run/report shape is unit-testable offline.
+//
+// The store's contract is in benchmarks/README.md:
+//   - a run file is written once, never rewritten without --force;
+//   - a run is comparable to another run only at the same samples version;
+//   - the report is derived from committed run files and is never hand-edited.
+
+import type { RejectHistogram } from '../../src/ocr/parse.js'
+
+export type Task = 'vision' | 'embedding'
+
+export const TASKS: readonly Task[] = ['vision', 'embedding']
+
+/** The three frozen sample files, keyed as `version.json.hashes` keys. */
+export interface SamplesHashes {
+  visionPages: string
+  embeddingItems: string
+  embeddingEntries: string
+}
+
+/** Counts duplicated in the manifest so `status` can print them without parsing. */
+export interface SamplesCounts {
+  visionPages: number
+  embeddingItems: number
+  embeddingHardItems: number
+  embeddingEntries: number
+}
+
+/** `samples/version.json` — the manifest every run records and every report checks. */
+export interface SamplesVersionFile {
+  version: number
+  tasks: Task[]
+  hashes: SamplesHashes
+  counts: SamplesCounts
+  created: string
+  /** Provenance of the snapshot the samples were derived from (no secrets). */
+  sources?: {
+    canonicalIndexVersion?: number
+    canonicalIndexFetchedAt?: string
+    catalogEntries?: number
+  }
+}
+
+/** One frozen vision page: the lab plan entry plus the local-image digest. */
+export interface VisionPageSample {
+  /** Stable short id (`p01`…), assigned in sorted page order. */
+  id: string
+  store: string
+  period: string
+  filename: string
+  /** SHA-256 of the page image; the run verifies its local copy against it. */
+  sha256: string
+}
+
+/** One real catalog name variant scored against the canonical catalog. */
+export interface EmbeddingItemSample {
+  /** Stable short id (`v001`…), assigned in sorted (entryId, text) order. */
+  id: string
+  /** The variant spelling as the pipeline observed it. */
+  text: string
+  /** Canonical product id the entry points at (`embedding-entries.json[].id`). */
+  entryId: string
+  /** Token Jaccard(variant, canonical name) < 0.7 — the shortfall bucket. */
+  hard: boolean
+}
+
+/** One canonical product the embedding task scores against. */
+export interface EmbeddingEntrySample {
+  /** Canonical product id (RumaQ contract). */
+  id: string
+  name: string
+}
+
+/** The loaded sample set: manifest fields plus the parsed arrays. */
+export interface Samples {
+  version: number
+  counts: SamplesCounts
+  hashes: SamplesHashes
+  created: string
+  sources?: SamplesVersionFile['sources']
+  /** SHA-256 of `samples/version.json` itself, recorded in every run. */
+  manifestHash: string
+  pages: VisionPageSample[]
+  items: EmbeddingItemSample[]
+  entries: EmbeddingEntrySample[]
+}
+
+/** What a run records about the sample set it used. */
+export interface RunSamplesRef {
+  version: number
+  /** SHA-256 of `samples/version.json` when the run executed. */
+  manifestHash: string
+}
+
+/** One billable reply's usage, as the provider reported it. */
+export interface UsageRecord {
+  promptTokens: number
+  completionTokens: number
+  /** Provider `usage.cost` in USD; null when the reply carried none. */
+  cost: number | null
+}
+
+/** Aggregated usage: measured cost only (`costMissing` is never estimated). */
+export interface UsageTotals extends UsageRecord {
+  cost: number
+  /** Calls whose reply carried no `usage.cost`. */
+  costMissing: number
+}
+
+export interface LatencyTotals {
+  p50: number | null
+  max: number | null
+}
+
+// ---------------------------------------------------------------------------
+// Vision run
+// ---------------------------------------------------------------------------
+
+/** One page attempt. `ok` is call success; parse/validation defects are separate. */
+export interface VisionPageRun {
+  id: string
+  store: string
+  period: string
+  filename: string
+  /** Digest of the image bytes actually sent (verified against the sample). */
+  sha256: string
+  ok: boolean
+  /** Sanitized failure text for a failed call; null on a billable reply. */
+  error: string | null
+  /** Rows the model returned, before validation. */
+  parsedRows: number
+  validRows: number
+  /**
+   * The publishable rows, name + validated price only. The report's pairwise
+   * agreement (name Jaccard, price agreement) is computed from these offline,
+   * so a baseline model added later can still be compared without re-running.
+   */
+  validItems: { name: string; price: number }[]
+  /** The reply carried no parseable JSON array (the call was still paid for). */
+  invalidJson: boolean
+  rejects: RejectHistogram
+  usage: UsageRecord
+  latencyMs: number
+}
+
+export interface VisionTotals {
+  pages: number
+  pagesOk: number
+  parsedRows: number
+  validRows: number
+  invalidJson: number
+  /** `rejects.banner_like`: a banner tile rejected as a fake identity. */
+  bannerRows: number
+  rejects: RejectHistogram
+  usage: UsageTotals
+  latencyMs: LatencyTotals
+}
+
+export interface VisionRun {
+  schema: 1
+  task: 'vision'
+  /** The OpenRouter model id, verbatim. */
+  model: string
+  /** File-name identity; see `modelSlug`. */
+  modelSlug: string
+  samples: RunSamplesRef
+  /** The production prompt identity the run sent (imported, never retyped). */
+  prompt: { id: string; hash: string }
+  generation: { temperature: number; seed: number }
+  /** Local pages root the images were read from (not a secret). */
+  pagesDir: string
+  startedAt: string
+  finishedAt: string
+  pages: VisionPageRun[]
+  totals: VisionTotals
+}
+
+// ---------------------------------------------------------------------------
+// Embedding run
+// ---------------------------------------------------------------------------
+
+/** One `/embeddings` call. Raw vectors are never written to disk. */
+export interface EmbeddingBatchRun {
+  /** Zero-based batch index in text order. */
+  index: number
+  /** Texts in the batch (≤ 100). */
+  texts: number
+  usage: UsageRecord
+  latencyMs: number
+}
+
+/** One scored item: the prediction and its similarity, never the vectors. */
+export interface EmbeddingItemRun {
+  id: string
+  entryId: string
+  predictedEntryId: string
+  /** Cosine similarity, rounded to 6 decimals for a stable file. */
+  similarity: number
+  correct: boolean
+}
+
+export interface EmbeddingTotals {
+  /** Calls made (all succeeded — a failed batch aborts the run). */
+  batches: number
+  /** Distinct texts embedded (items first, then canonical entries). */
+  texts: number
+  entries: number
+  items: number
+  correct: number
+  recallAt1: number
+  hardItems: number
+  hardCorrect: number
+  hardRecallAt1: number
+  usage: UsageTotals
+  latencyMs: LatencyTotals
+}
+
+export interface EmbeddingRun {
+  schema: 1
+  task: 'embedding'
+  model: string
+  modelSlug: string
+  samples: RunSamplesRef
+  /** Texts per call; the API ceiling this bench pins. */
+  batchSize: number
+  startedAt: string
+  finishedAt: string
+  batches: EmbeddingBatchRun[]
+  items: EmbeddingItemRun[]
+  totals: EmbeddingTotals
+}
+
+export type BenchRun = VisionRun | EmbeddingRun

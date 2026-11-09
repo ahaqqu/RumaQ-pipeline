@@ -14,7 +14,15 @@ export default defineConfig({
     singleQuote: true,
     trailingComma: 'es5',
     // Verbatim scraped-site fixtures are test data, not source to format.
-    ignorePatterns: ['groceries/scraper/test/fixtures/**'],
+    // The benchmark's frozen samples and generated run/report files are data:
+    // samples/version.json hashes the sample bytes, so a formatter rewrite
+    // would break the store's integrity check by definition.
+    ignorePatterns: [
+      'groceries/scraper/test/fixtures/**',
+      'benchmarks/samples/**',
+      'benchmarks/runs/**',
+      'benchmarks/report.md',
+    ],
     overrides: [
       {
         files: ['**/*.sh'],
@@ -77,6 +85,21 @@ export default defineConfig({
           root: '.',
           environment: 'node',
           include: ['scripts/decision-bench/**/*.test.ts'],
+          testTimeout: 15000,
+          maxWorkers: Math.max(2, availableParallelism() - 1),
+        },
+      },
+      {
+        // Offline unit tests for the append-only benchmark framework
+        // (groceries/scraper/scripts/bench/): store/version guards, CLI parsing, vision request
+        // shape + parser reuse, embedding batching/top-1 math, report math.
+        // Fake clients only — no live calls, no key required.
+        extends: true,
+        test: {
+          name: 'bench',
+          root: '.',
+          environment: 'node',
+          include: ['groceries/scraper/scripts/bench/**/*.test.ts'],
           testTimeout: 15000,
           maxWorkers: Math.max(2, availableParallelism() - 1),
         },

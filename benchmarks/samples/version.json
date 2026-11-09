@@ -1,0 +1,24 @@
+{
+  "counts": {
+    "embeddingEntries": 2032,
+    "embeddingHardItems": 26,
+    "embeddingItems": 82,
+    "visionPages": 10
+  },
+  "created": "2026-11-09T00:58:36.113Z",
+  "hashes": {
+    "embeddingEntries": "sha256:720d73619a72f6a3f4b4c13683915a6bbe8a59122de5e5692b5f5ebfaaa1d68a",
+    "embeddingItems": "sha256:66b7a7893d3fe06074bc1c3e828647e8f08e815fe290f47a29699ca4361d3c58",
+    "visionPages": "sha256:c8bafa76c2483853231daa62cd970c0fc7a2111046dc99915b639ff532c1c276"
+  },
+  "sources": {
+    "canonicalIndexFetchedAt": "2026-11-07T13:27:34.595Z",
+    "canonicalIndexVersion": 22,
+    "catalogEntries": 2032
+  },
+  "tasks": [
+    "vision",
+    "embedding"
+  ],
+  "version": 1
+}
