@@ -368,6 +368,8 @@ describe('runCommand lifecycle', () => {
             now: () => startedAtMs + 12 * 60 * 60 * 1000,
             probe: async () => !alive,
             isAlive: () => alive,
+            // Identity check: /proc says this pid started when the sidecar says.
+            processStart: async () => startedAtMs,
             kill: (_pid, signal) => {
               signals.push(signal)
               alive = false

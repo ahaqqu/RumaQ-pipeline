@@ -9,9 +9,10 @@
 //
 //   1. The holder (the pipeline process, wrapped by `flock`) writes
 //      `<lock>.json` with its pid, start time, RUN_DEADLINE_MS and a lease.
-//      The lease starts at start+deadline and is refreshed once when the run
-//      deadline stops fetching, so the legitimate match/publish phase is not
-//      mistaken for a hung holder (a wedged publish is still reaped later).
+//      The lease starts at start+deadline and is extended once when fetching
+//      ends — the run deadline, or simply the last store finishing — so the
+//      legitimate match/publish phase is not mistaken for a hung holder (a
+//      wedged publish is still reaped later).
 //   2. `breakStaleRunLock` is the acquire-path check: a LIVE holder inside
 //      its lease still blocks exactly as before. A holder past its lease is
 //      signalled (SIGTERM, then SIGKILL after a grace window) and the lock is
@@ -27,9 +28,15 @@
 // (which also makes a pid reused by an unrelated process harmless). A held
 // lock with no sidecar (a pre-#54 holder) or a dead sidecar owner is resolved
 // to the actual fd owner via /proc and signalled only when that process is
-// past its lease. A holder that cannot be identified at all is reported as
-// `held-unknown` and never signalled. The CLI moreover refuses to write the
-// sidecar unless it can prove it inherited the flock fd.
+// past its lease. That fd owner must be the kernel's flock owner
+// (/proc/locks) or the process flock exec'd — a bystander that merely opened
+// the lock file is never signalled — and a sidecar pid is only signalled
+// after /proc confirms it started when the sidecar says it did, so a pid
+// recycled by an unrelated process is never signalled either. A holder that
+// cannot be identified or verified is reported as `held-unknown` and never
+// signalled. The sidecar itself is written by the CLI only when it can prove
+// it inherited the flock fd (when the fds cannot be inspected at all it
+// writes best-effort; the pid it names is still identity-checked).
 //
 // The module is deliberately dependency-free (node builtins only): the agent
 // bundle, the CLI and unit tests all share it without pulling the pipeline's
@@ -58,6 +65,20 @@ export const RUN_LOCK_METADATA_SUFFIX = '.json'
 
 /** The default flock binary — the same one the units and the agent use. */
 export const DEFAULT_FLOCK_PATH = '/usr/bin/flock'
+
+/**
+ * How far a `/proc/<pid>/stat` start estimate may differ from the sidecar's
+ * `startedAtMs` and still describe the SAME process: the sidecar is written a
+ * few hundred ms after the process starts (bun boot + imports), so a real
+ * holder's estimate is slightly EARLIER than the sidecar.
+ *
+ * The bound also rules out a recycled pid: a sidecar only becomes stale at
+ * `startedAtMs + runDeadlineMs`, so the owner was alive for minutes; a pid
+ * reused by an unrelated process therefore restarted minutes later — far
+ * outside this window. A pid that cannot be read at all is "unknown", which
+ * is never signalled.
+ */
+export const HOLDER_START_TOLERANCE_MS = 15_000
 
 export interface RunLockMetadata {
   /** The holder (pipeline) pid — the process the breaker signals. */
@@ -145,12 +166,16 @@ export async function writeRunLockMetadata(
 
 /**
  * Extend the current holder's lease (best effort, only when `pid` still owns
- * the sidecar). The pipeline calls this once when RUN_DEADLINE_MS stops
- * fetching: match/publish legitimately continue past the fetch deadline, and
- * the breaker must not kill that work. A wedged post-deadline phase is still
- * reaped after the headroom.
+ * the sidecar). The pipeline calls this once when fetching ends: match/publish
+ * legitimately continue past the fetch budget, and the breaker must not kill
+ * that work. A wedged post-fetch phase is still reaped after the headroom.
+ *
+ * Monotonic by construction (`max(existing, now + headroom)`): a run that
+ * finishes fetching EARLY must never end up with a lease shorter than the
+ * `startedAt + runDeadlineMs` it started with — shortening it would make the
+ * breaker reap a healthy run sooner than the run's own deadline promises.
  */
-export async function refreshRunLockLease(
+export async function extendRunLockLease(
   lockPath: string,
   pid: number,
   headroomMs: number,
@@ -159,7 +184,10 @@ export async function refreshRunLockLease(
   const metadata = await readRunLockMetadata(lockPath)
   if (metadata === null || metadata.pid !== pid) return false
   try {
-    await writeRunLockMetadata(lockPath, { ...metadata, leaseUntilMs: now() + headroomMs })
+    await writeRunLockMetadata(lockPath, {
+      ...metadata,
+      leaseUntilMs: Math.max(metadata.leaseUntilMs, now() + headroomMs),
+    })
     return true
   } catch {
     return false
@@ -222,39 +250,167 @@ export interface LockHolder {
 /** Injectable seam for holder discovery (tests fake it; production reads /proc). */
 export type LockHolderFinder = (lockPath: string) => Promise<LockHolder | null>
 
+/** The two `/proc/<pid>/stat` fields the holder checks need. */
+interface ProcStat {
+  /** Field 4 — the parent pid (flock's child has flock as its ppid). */
+  ppid: number
+  /** Field 22 — starttime in USER_HZ ticks since boot. */
+  startTicks: number
+}
+
 /**
- * Linux process-start epoch estimate. `starttime` in /proc/<pid>/stat is in
- * USER_HZ ticks since boot (field 22; `comm` may contain spaces/parens, so
- * parsing starts after the LAST ')'). USER_HZ is 100 on Linux/x86-64/Debian —
- * the box this runs on. An unreadable stat is null ("age unknown"), never 0.
+ * Parse `/proc/<pid>/stat`. `comm` (field 2) may contain spaces and parens, so
+ * parsing starts after the LAST ')'.
  */
-async function processStartMs(pid: number): Promise<number | null> {
+async function readProcStat(pid: number): Promise<ProcStat | null> {
   try {
     const stat = await readFile(`/proc/${pid}/stat`, 'utf8')
-    const afterComm = stat.slice(stat.lastIndexOf(')') + 2).split(' ')
-    // fields[0] is field 3 (state); starttime is field 22.
-    const startTicks = Number(afterComm[19])
-    const uptime = Number((await readFile('/proc/uptime', 'utf8')).split(' ')[0])
-    if (!Number.isFinite(startTicks) || !Number.isFinite(uptime)) return null
-    const ageSeconds = Math.max(0, uptime - startTicks / 100)
-    return Date.now() - ageSeconds * 1000
+    const fields = stat.slice(stat.lastIndexOf(')') + 2).split(' ')
+    // fields[0] is field 3 (state): ppid is field 4, starttime field 22.
+    const ppid = Number(fields[1])
+    const startTicks = Number(fields[19])
+    if (!Number.isInteger(ppid) || !Number.isFinite(startTicks)) return null
+    return { ppid, startTicks }
   } catch {
     return null
   }
 }
 
 /**
- * Find the process holding `lockPath`'s fd without a sidecar. Linux-only:
- * scans /proc/<pid>/fd for a symlink to the resolved lock path. Multiple
- * processes can hold it (flock opens and passes the fd to its child), so the
- * process flock EXEC'd (the scraper) is preferred over the `flock` wrapper —
- * killing only the wrapper would leave the inherited fd (and the lock) alive
- * in the child.
+ * Linux process-start epoch estimate. USER_HZ is 100 on Linux/x86-64/Debian —
+ * the box this runs on. An unreadable stat is null ("age unknown"), never 0.
+ * Exported as the injectable identity seam the breaker uses before signalling.
+ */
+export async function processStartMs(pid: number): Promise<number | null> {
+  try {
+    const stat = await readProcStat(pid)
+    if (stat === null) return null
+    const uptime = Number((await readFile('/proc/uptime', 'utf8')).split(' ')[0])
+    if (!Number.isFinite(uptime)) return null
+    const ageSeconds = Math.max(0, uptime - stat.startTicks / 100)
+    return Date.now() - ageSeconds * 1000
+  } catch {
+    return null
+  }
+}
+
+/** Injectable process-start seam (tests fake pids; production reads /proc). */
+export type ProcessStartReader = (pid: number) => Promise<number | null>
+
+/**
+ * The kernel's own answer to "who holds the flock on this inode": a `FLOCK`
+ * row in `/proc/locks`. `known: false` means the table could not be read
+ * (non-Linux, unreadable /proc) — the caller then falls back to the fd match;
+ * `known: true, pid: null` means the kernel reports NO flock, so no process
+ * may be signalled as its holder.
+ */
+export interface FlockOwner {
+  known: boolean
+  pid: number | null
+}
+
+/** `st_dev` in the `%02x:%02x` form /proc/locks prints. */
+function deviceKey(dev: number): string {
+  const major = (dev >> 8) & 0xfff
+  const minor = (dev & 0xff) | ((dev >> 12) & 0xfff00)
+  return `${major.toString(16).padStart(2, '0')}:${minor.toString(16).padStart(2, '0')}`
+}
+
+/**
+ * Find the pid holding the FLOCK on `device:inode` in `/proc/locks` contents.
+ * A row looks like
+ *
+ *   1: FLOCK  ADVISORY  WRITE 2280781 fe:04:530561 0 EOF
+ *
+ * and a `->` row is a BLOCKED waiter (the probe's own `flock -n`, a queued
+ * run), never the owner. Exported for the parser tests.
+ */
+export function parseFlockOwnerPid(contents: string, device: string, inode: number): number | null {
+  const suffix = ` ${device}:${inode} `
+  for (const line of contents.split('\n')) {
+    if (!line.includes('FLOCK') || line.includes('->') || !line.includes(suffix)) continue
+    // id: type mode access pid dev:inode start end
+    const pid = Number(line.trim().split(/\s+/)[4])
+    if (Number.isInteger(pid) && pid > 0) return pid
+  }
+  return null
+}
+
+/** Read the flock owner for `lockPath` from /proc/locks (see FlockOwner). */
+export async function findFlockOwner(lockPath: string): Promise<FlockOwner> {
+  if (process.platform !== 'linux') return { known: false, pid: null }
+  let dev: number
+  let ino: number
+  try {
+    const info = await stat(lockPath)
+    dev = info.dev
+    ino = info.ino
+  } catch {
+    // No lock file: flock cannot have created a lock on it.
+    return { known: true, pid: null }
+  }
+  let contents: string
+  try {
+    contents = await readFile('/proc/locks', 'utf8')
+  } catch {
+    return { known: false, pid: null }
+  }
+  return { known: true, pid: parseFlockOwnerPid(contents, deviceKey(dev), ino) }
+}
+
+/** One process whose fd points at the lock file, with what the checks need. */
+interface FdHolderCandidate {
+  pid: number
+  ppid: number | null
+  argv0: string
+}
+
+/**
+ * Pick the process to treat as the lock's holder from the fd candidates.
+ *
+ * Path matching alone does NOT prove ownership: any reader (`less run.lock`,
+ * an ops `tail -f`, a backup script) shows the same fd symlink. So when the
+ * kernel's flock owner is known, only that pid and its direct child (the
+ * process `flock <file> <cmd>` exec'd) are eligible — the fd owner that is
+ * NOT related to the flock is a bystander and is never signalled. The exec'd
+ * child is preferred over the `flock` wrapper: killing only the wrapper would
+ * leave the inherited fd (and the lock) alive in the child.
+ */
+export function selectFdHolder(
+  candidates: readonly FdHolderCandidate[],
+  owner: FlockOwner
+): FdHolderCandidate | null {
+  const isFlock = (candidate: FdHolderCandidate): boolean => /(^|\/)flock$/.test(candidate.argv0)
+  if (owner.known && owner.pid === null) return null
+  const eligible =
+    owner.pid === null
+      ? candidates
+      : candidates.filter(
+          (candidate) => candidate.pid === owner.pid || candidate.ppid === owner.pid
+        )
+  if (eligible.length === 0) return null
+  // Without a kernel owner (unreadable /proc/locks) the fd scan is blind to
+  // who a reader is; still prefer the process a `flock` candidate exec'd over
+  // an arbitrary fd owner, so a bystander reader is never the first pick.
+  const flockPids = new Set(eligible.filter(isFlock).map((candidate) => candidate.pid))
+  const execChild = eligible.find(
+    (candidate) => candidate.ppid !== null && flockPids.has(candidate.ppid)
+  )
+  return execChild ?? eligible.find((candidate) => !isFlock(candidate)) ?? eligible[0]!
+}
+
+/**
+ * Find the process holding `lockPath`'s flock without a sidecar. Linux-only:
+ * scans /proc/<pid>/fd for a symlink to the resolved lock path, then keeps
+ * only the candidates related to the kernel's flock owner (selectFdHolder).
  *
  * Returns null when the holder cannot be identified (non-Linux, hidepid,
- * a vanished pid): the caller then never kills.
+ * a vanished pid, a bystander fd): the caller then never kills.
  */
-export async function findLockHolder(lockPath: string): Promise<LockHolder | null> {
+export async function findLockHolder(
+  lockPath: string,
+  flockOwner: (lockPath: string) => Promise<FlockOwner> = findFlockOwner
+): Promise<LockHolder | null> {
   if (process.platform !== 'linux') return null
   let resolved: string
   try {
@@ -268,7 +424,7 @@ export async function findLockHolder(lockPath: string): Promise<LockHolder | nul
   } catch {
     return null
   }
-  const holders: Array<{ pid: number; argv0: string }> = []
+  const candidates: FdHolderCandidate[] = []
   for (const entry of entries) {
     if (!/^\d+$/.test(entry)) continue
     const pid = Number(entry)
@@ -290,10 +446,10 @@ export async function findLockHolder(lockPath: string): Promise<LockHolder | nul
     if (!holds) continue
     const argv0 =
       (await readFile(`/proc/${pid}/cmdline`, 'utf8').catch(() => '')).split('\0')[0] ?? ''
-    holders.push({ pid, argv0 })
+    candidates.push({ pid, ppid: (await readProcStat(pid))?.ppid ?? null, argv0 })
   }
-  if (holders.length === 0) return null
-  const winner = holders.find((holder) => !/(^|\/)flock$/.test(holder.argv0)) ?? holders[0]!
+  const winner = selectFdHolder(candidates, await flockOwner(lockPath))
+  if (winner === null) return null
   return { pid: winner.pid, startedAtMs: await processStartMs(winner.pid) }
 }
 
@@ -374,6 +530,8 @@ export interface StaleLockOptions {
   recheckMs?: number
   /** Holder discovery seam (production reads /proc; tests inject a fake). */
   findHolder?: LockHolderFinder
+  /** Process-start seam — the identity check before any signal. */
+  processStart?: ProcessStartReader
   log?: LogFn
 }
 
@@ -433,6 +591,19 @@ export async function breakStaleRunLock(
   }
 
   const findHolder = options.findHolder ?? findLockHolder
+  const processStart = options.processStart ?? processStartMs
+
+  /**
+   * Does `/proc` say `pid` started at `startedAtMs`? The only identity proof
+   * this module accepts before signalling: a pid alone is not enough, because
+   * the sidecar's owner may have exited and its pid been recycled by an
+   * unrelated process. `false` (unreadable, vanished, or a different start)
+   * means "cannot confirm" and is never signalled.
+   */
+  const startMatches = async (pid: number, startedAtMs: number): Promise<boolean> => {
+    const started = await processStart(pid).catch(() => null)
+    return started !== null && Math.abs(started - startedAtMs) <= HOLDER_START_TOLERANCE_MS
+  }
 
   /**
    * Identify the holder and its age. The fast path is the sidecar: a live,
@@ -440,11 +611,16 @@ export async function breakStaleRunLock(
    * missing, dead, or past the deadline, the fd owner is resolved from /proc
    * — that is how a pre-#54 holder (no sidecar) or a successor still in its
    * metadata-write window is identified without guessing.
+   *
+   * Every attributed holder carries `startedAtMs` so the identity can be
+   * re-verified before a signal, and a holder whose identity cannot be
+   * verified resolves to null ("unknown" — never signalled).
    */
   const resolveHolder = async (
     metadata: RunLockMetadata | null
   ): Promise<{
     pid: number
+    startedAtMs: number
     ageMs: number
     expired: boolean
     mode: string
@@ -457,13 +633,21 @@ export async function breakStaleRunLock(
           ? metadata.leaseUntilMs
           : metadata.startedAtMs + options.staleAfterMs
       if (isAlive(metadata.pid) && now() < leaseUntilMs) {
-        return { pid: metadata.pid, ageMs, expired: false, mode: metadata.mode, source: 'metadata' }
+        return {
+          pid: metadata.pid,
+          startedAtMs: metadata.startedAtMs,
+          ageMs,
+          expired: false,
+          mode: metadata.mode,
+          source: 'metadata',
+        }
       }
     }
     const found = await findHolder(lockPath).catch(() => null)
     if (found !== null && found.startedAtMs !== null) {
       return {
         pid: found.pid,
+        startedAtMs: found.startedAtMs,
         ageMs: Math.max(0, now() - found.startedAtMs),
         // A pre-#54/fd-only holder has no lease; the configured run deadline
         // is the only bound, so it is stale exactly like a sidecarless run.
@@ -473,8 +657,22 @@ export async function breakStaleRunLock(
       }
     }
     if (metadata !== null && isAlive(metadata.pid)) {
+      // The sidecar is past its lease and the fd owner could not be
+      // attributed. The pid being alive proves nothing — it may have been
+      // recycled — so it may only be signalled when /proc confirms the SAME
+      // process start. This is the pid-reuse guard the whole breaker needs:
+      // without it, a stale sidecar plus an unrelated process on that pid is
+      // a SIGKILL of innocent work.
+      if (!(await startMatches(metadata.pid, metadata.startedAtMs))) {
+        log(
+          `[lock] sidecar pid ${metadata.pid} is alive but its start time does not match ` +
+            'the recorded start — treating the holder as unknown (not signalling)'
+        )
+        return null
+      }
       return {
         pid: metadata.pid,
+        startedAtMs: metadata.startedAtMs,
         ageMs: Math.max(0, now() - metadata.startedAtMs),
         expired: true,
         mode: metadata.mode,
@@ -548,7 +746,10 @@ export async function breakStaleRunLock(
       }
     }
     if (!(await waitFree(termGraceMs))) {
-      if (killed) {
+      // Re-verify the identity before the escalation: the pid may have exited
+      // inside the grace window and been recycled by an unrelated process.
+      // A pid we cannot confirm is never SIGKILLed.
+      if (killed && (await startMatches(holder.pid, holder.startedAtMs))) {
         log(`[lock] stale holder ${holder.pid} ignored SIGTERM for ${termGraceMs}ms — SIGKILL`)
         try {
           kill(holder.pid, 'SIGKILL')
@@ -557,6 +758,11 @@ export async function breakStaleRunLock(
             log(`[lock] SIGKILL failed for ${holder.pid}: ${String(cause)}`)
           }
         }
+      } else if (killed) {
+        log(
+          `[lock] pid ${holder.pid} is no longer the process we attributed the lock to — ` +
+            'not escalating to SIGKILL'
+        )
       }
       if (!(await waitFree(releaseWaitMs))) {
         return {

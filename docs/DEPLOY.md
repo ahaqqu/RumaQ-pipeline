@@ -323,12 +323,15 @@ contract.
 flock: `<stateDir>/run.lock.json` carries `{ pid, startedAt, startedAtMs,
 runDeadlineMs, leaseUntilMs, mode, host }` and is removed on a clean exit
 (signal handlers clean it on SIGTERM/SIGINT; SIGKILL leaves it for the next
-sweep). `leaseUntilMs` starts at `startedAtMs + RUN_DEADLINE_MS`; when the run
-deadline stops fetching, the pipeline refreshes it by 30 min so a legitimate
-match/publish phase is never mistaken for a hung holder (a wedged publish is
-still reaped then). The CLI only writes the sidecar when it can prove it
-inherited the flock fd, so a direct run that bypassed the wrapper can never
-clobber the real holder's metadata. The acquire-path check
+sweep). `leaseUntilMs` starts at `startedAtMs + RUN_DEADLINE_MS`; when
+fetching ends — the run deadline, or simply the last store finishing — the
+pipeline extends it by 30 min, monotonically, so a legitimate match/publish
+phase is never mistaken for a hung holder (a wedged publish is still reaped
+then; an early finish never shortens the lease). The CLI only writes the
+sidecar when it can prove it inherited the flock fd (a run whose fds cannot be
+inspected at all still writes best-effort — it names its own pid, which the
+breaker identifies from `/proc` like any other holder), so a direct run that
+bypassed the wrapper does not clobber the real holder's metadata. The acquire-path check
 (`breakStaleRunLock` in `groceries/scraper/src/run-lock.ts`) probes the kernel
 lock first:
 
@@ -341,21 +344,27 @@ lock first:
   `flock -n` succeeds — the takeover;
 - **no sidecar (a pre-#54 holder) or a dead owner whose lock is still held** →
   the fd owner is identified from `/proc/<pid>/fd` and its start time from
-  `/proc/<pid>/stat`; it is signalled only when it is past the deadline. An
-  unidentifiable holder is logged and **never** signalled.
+  `/proc/<pid>/stat`; it is signalled only when it is past the deadline. It
+  must also be the kernel's flock owner (`/proc/locks`) or the process that
+  flock exec'd — a process that merely opened the lock file is a bystander and
+  is never signalled. A sidecar pid is only signalled after its start time
+  matches the recorded one, so a recycled pid is never signalled. An
+  unidentifiable or unverifiable holder is logged and **never** signalled.
 
 The Scrape Now agent runs that check on every poll (15 s) and immediately
 before spawning an on-demand run. That is what keeps the nightly's outer
 `flock -n` from skipping silently on a stale holder: by the next schedule the
-stale holder is gone (a new-code holder also self-terminates at its own
-deadline, so it cannot become stale in the first place). The nightly unit
+stale holder is gone (fetching stops at `RUN_DEADLINE_MS`, so a new-code
+holder's lease only runs out once it is genuinely wedged past the publish
+headroom). The nightly unit
 itself is host configuration in [ahaqqu/vps](https://github.com/ahaqqu/vps)
 and is unchanged. **Residual coupling:** if the agent service is down, nothing
-sweeps the sidecar; a new-code holder still self-terminates at its own
-deadline, but a pre-#54 holder survives until it exits. An operator can kill
-the pid named in `run.lock.json` (or the lock's `/proc` fd owner). Moving lock
-acquisition into the CLI is the clean follow-up and belongs in the same
-host-config change that can drop the outer `flock`.
+sweeps the sidecar; a new-code holder still stops fetching at
+`RUN_DEADLINE_MS` and exits once match/publish finish, but a holder wedged
+_past_ its lease (and a pre-#54 holder) survives until the agent returns. An
+operator can kill the pid named in `run.lock.json` (or the lock's `/proc` fd
+owner). Moving lock acquisition into the CLI is the clean follow-up and
+belongs in the same host-config change that can drop the outer `flock`.
 
 ## Shadow-OCR audit (opt-in — enabling it is a HOST change)
 

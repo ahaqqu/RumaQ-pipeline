@@ -359,8 +359,8 @@ page whose scrolling is slow loses the warm-up, never every crop.
   holder writes its pid, start time and own deadline beside the lock, and the
   on-demand agent sweeps that sidecar (and, when it is missing, the lock's fd
   owner) on every poll: a live, young holder still blocks, while a holder past
-  its lease (its deadline, refreshed once for the post-deadline publish phase)
-  is signalled and the lock retried. A colliding nightly skips only when the
+  its lease (its deadline, extended once when fetching ends so the
+  publish phase is not mistaken for a hang) is signalled and the lock retried. A colliding nightly skips only when the
   holder is genuinely alive and inside its lease.
 - One store's whole scrape leg is bounded by `STORE_FETCH_TIMEOUT_MS` and the
   run's fetching phase by `RUN_DEADLINE_MS`; a store past its budget is

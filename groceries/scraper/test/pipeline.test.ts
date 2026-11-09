@@ -16,6 +16,7 @@ import { Effect } from 'effect'
 
 import { runPipeline, type PipelineOptions, type PipelineStatus } from '../src/pipeline.js'
 import { exitError, fakeBrowserLauncher, fakeChatClient, fakeEmbeddingClient } from './helpers.js'
+import { POST_DEADLINE_HEADROOM_MS } from '../src/deadlines.js'
 import { readRunLockMetadata, writeRunLockMetadata } from '../src/run-lock.js'
 import { OCR_PROMPT_HASH, OCR_PROMPT_ID } from '../src/ocr/vision.js'
 import { md5Hash } from '../src/fetch/state.js'
@@ -3177,6 +3178,69 @@ describe('run deadlines (issue #54)', () => {
         0
       )
       expect(payload.items.filter((item) => item.storeSlug === 'astro')).toHaveLength(0)
+    } finally {
+      await rm(stateDir, { recursive: true, force: true })
+    }
+  })
+
+  it('extends the lock lease when fetching ends EARLY, so a publishing run is never reaped (issue #54)', async () => {
+    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const astroHtml = await astroFixture()
+    const startedAt = Date.parse('2026-10-24T23:00:05Z')
+    const runDeadlineMs = 5 * 60 * 1000
+    // The holder sidecar main.ts writes at startup: lease = start + deadline.
+    const lockPath = path.join(stateDir, 'run.lock')
+    await writeFile(lockPath, '')
+    await writeRunLockMetadata(lockPath, {
+      pid: process.pid,
+      startedAt: new Date(startedAt).toISOString(),
+      startedAtMs: startedAt,
+      runDeadlineMs,
+      leaseUntilMs: startedAt + runDeadlineMs,
+      mode: 'nightly',
+      host: 'test-box',
+    })
+    // The scrape leg finishes at start+4min, INSIDE the 5min deadline; the
+    // clock then crosses the deadline while match/publish runs — legitimate
+    // work the agent's sweep must not read as stale.
+    const fetchEndMs = startedAt + 4 * 60 * 1000
+    const publishStartMs = startedAt + 6 * 60 * 1000
+    let atMs = startedAt
+    const capture = makeReportCapture()
+    const publishFetch = async (url: string, init?: RequestInit) => {
+      atMs = publishStartMs
+      return capture.publishFetch(url, init)
+    }
+    const fetchMock = async (url: string): Promise<Response> => {
+      if (url.includes('beras-lokal-5858')) {
+        atMs = fetchEndMs
+        return new Response(astroHtml, { status: 200 })
+      }
+      return new Response('<html><body></body></html>', { status: 200 })
+    }
+    try {
+      const exit = await Effect.runPromiseExit(
+        runPipeline(
+          scopedOptions(stateDir, ['astro'], {
+            dryRun: false,
+            fetch: fetchMock,
+            publishFetch,
+            now: () => new Date(atMs),
+            deadlines: { storeFetchTimeoutMs: 60_000, runDeadlineMs },
+          })
+        )
+      )
+      // The run is green — nothing timed out, nothing was skipped.
+      expect(exitError(exit)).toBeNull()
+      expect(capture.posted).toHaveLength(1)
+      const lock = await readRunLockMetadata(lockPath)
+      // The fetch deadline alone (start+5min) would be in the past while this
+      // run is still publishing at start+6min; the lease must therefore cover
+      // the post-fetch headroom from when fetching ENDED, and never shrink.
+      expect(lock!.leaseUntilMs).toBe(
+        Math.max(startedAt + runDeadlineMs, fetchEndMs + POST_DEADLINE_HEADROOM_MS)
+      )
+      expect(lock!.leaseUntilMs).toBeGreaterThan(publishStartMs)
     } finally {
       await rm(stateDir, { recursive: true, force: true })
     }

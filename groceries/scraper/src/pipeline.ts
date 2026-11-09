@@ -125,7 +125,7 @@ import {
   type HybridStorePlugin,
   type StorePlugin,
 } from './stores/types.js'
-import { refreshRunLockLease } from './run-lock.js'
+import { extendRunLockLease } from './run-lock.js'
 import { wrapIo } from './util/io.js'
 import { createLog, logRejectedItem, type LogFn } from './util/log.js'
 import { createModelChain, type ModelChainState, type RungDeath } from './util/model-chain.js'
@@ -1890,21 +1890,26 @@ export function runPipeline(
   const markDeadlineHit = (at: string): void => {
     if (deadlineStatus.hitAt === undefined) deadlineStatus.hitAt = at
   }
-  // The post-deadline phase (match/taxonomy/publish/report) legitimately runs
-  // past RUN_DEADLINE_MS. Refresh the lock lease once when fetching stops, so
-  // the agent's stale-lock sweep does not kill a run that is publishing; a
-  // wedged publish is still reaped after the headroom. No-op outside the lock
-  // (tests, direct runs): the sidecar either does not exist or names another
-  // pid, and refreshRunLockLease refuses both.
-  let leaseRefreshed = false
-  const refreshDeadlineLease = Effect.suspend(() => {
-    if (leaseRefreshed) return Effect.void
-    leaseRefreshed = true
+  // The post-fetch phase (match/taxonomy/publish/report) legitimately runs
+  // past the fetching budget. Extend the lock lease once when fetching ends —
+  // however it ends: every store done, a store timed out, or the run deadline
+  // stopping the loop — so the agent's stale-lock sweep does not kill a run
+  // that is publishing; a wedged publish is still reaped after the headroom.
+  // It is monotonic (see extendRunLockLease), so an early finish never
+  // shortens the start+deadline lease. No-op outside the lock (tests, direct
+  // runs): the sidecar either does not exist or names another pid.
+  let leaseExtended = false
+  const extendLeaseForPostFetch = Effect.suspend(() => {
+    if (leaseExtended) return Effect.void
+    leaseExtended = true
     return Effect.promise(() =>
-      refreshRunLockLease(
+      extendRunLockLease(
         path.join(options.stateDir, 'run.lock'),
         process.pid,
-        POST_DEADLINE_HEADROOM_MS
+        POST_DEADLINE_HEADROOM_MS,
+        // The run's own clock, so an embedded/faked run's lease arithmetic
+        // matches the status it records (production `now` is Date.now).
+        () => now().getTime()
       )
     ).pipe(Effect.ignore)
   })
@@ -1974,7 +1979,6 @@ export function runPipeline(
         if (deadlineStatus.hitAt !== undefined || now().getTime() >= runDeadlineAtMs) {
           const at = deadlineStatus.hitAt ?? now().toISOString()
           markDeadlineHit(at)
-          yield* refreshDeadlineLease
           entry.failureClass = 'deadline'
           entry.error =
             `deadline: the run fetch deadline (${deadlines.runDeadlineMs}ms) was reached ` +
@@ -2131,10 +2135,17 @@ export function runPipeline(
         )
         if (budgetClass === 'deadline') {
           markDeadlineHit(now().toISOString())
-          yield* refreshDeadlineLease
           deadlineStatus.interruptedStore = slug
         }
       }
+
+      // Issue #54 review A1: fetching is over — every store done, a store
+      // timed out, or the run deadline stopped the loop — so extend the lock
+      // lease before the match/publish phase. Doing it only in the deadline
+      // branches left a run that finished fetching just under the deadline
+      // with a lease that expired while it was still legitimately publishing,
+      // and the agent's sweep then SIGTERMed it.
+      yield* extendLeaseForPostFetch
 
       // Match stage: every item (replayed outbox batches included — they were
       // never published, so they were never matched) resolves against the

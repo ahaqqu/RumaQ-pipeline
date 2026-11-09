@@ -15,12 +15,14 @@ import {
   breakStaleRunLock,
   clearRunLockMetadata,
   clearRunLockMetadataSync,
+  extendRunLockLease,
   holdRunLockMetadata,
   isProcessAlive,
   lockMetadataPath,
+  parseFlockOwnerPid,
   processHoldsLockFile,
   readRunLockMetadata,
-  refreshRunLockLease,
+  selectFdHolder,
   writeRunLockMetadata,
 } from '../src/run-lock.js'
 
@@ -77,17 +79,39 @@ describe('run-lock metadata', () => {
     }
   })
 
-  it('refreshes the lease for the owning pid only', async () => {
+  it('extends the lease for the owning pid only', async () => {
     const { lockPath, cleanup } = await tempLock()
     try {
       await seed(lockPath, { pid: 4242 })
-      expect(await refreshRunLockLease(lockPath, 9999, 30 * 60 * 1000, () => NOW)).toBe(false)
+      expect(await extendRunLockLease(lockPath, 9999, 30 * 60 * 1000, () => NOW)).toBe(false)
       expect((await readRunLockMetadata(lockPath))!.leaseUntilMs).toBe(NOW + 90 * 60 * 1000)
       expect(
-        await refreshRunLockLease(lockPath, 4242, 30 * 60 * 1000, () => NOW + 90 * 60 * 1000)
+        await extendRunLockLease(lockPath, 4242, 30 * 60 * 1000, () => NOW + 90 * 60 * 1000)
       ).toBe(true)
       expect((await readRunLockMetadata(lockPath))!.leaseUntilMs).toBe(
         NOW + 90 * 60 * 1000 + 30 * 60 * 1000
+      )
+    } finally {
+      await cleanup()
+    }
+  })
+
+  it('never shortens the lease when the run finishes fetching early (issue #54)', async () => {
+    const { lockPath, cleanup } = await tempLock()
+    try {
+      await seed(lockPath, { pid: 4242 })
+      // Fetching ended one minute in: now + 30 min headroom is EARLIER than
+      // the run's own start+deadline lease, so it must not be applied.
+      expect(await extendRunLockLease(lockPath, 4242, 30 * 60 * 1000, () => NOW + 60 * 1000)).toBe(
+        true
+      )
+      expect((await readRunLockMetadata(lockPath))!.leaseUntilMs).toBe(NOW + 90 * 60 * 1000)
+      // A late extension still moves it forward.
+      expect(
+        await extendRunLockLease(lockPath, 4242, 30 * 60 * 1000, () => NOW + 89 * 60 * 1000)
+      ).toBe(true)
+      expect((await readRunLockMetadata(lockPath))!.leaseUntilMs).toBe(
+        NOW + 89 * 60 * 1000 + 30 * 60 * 1000
       )
     } finally {
       await cleanup()
@@ -244,6 +268,9 @@ describe('breakStaleRunLock', () => {
         now: () => NOW + 12 * 60 * 60 * 1000,
         probe: async () => !alive,
         isAlive: () => alive,
+        // The identity check: /proc says this pid started when the sidecar
+        // says it did. A recycled pid would return a different start.
+        processStart: async () => NOW,
         kill: (pid, signal) => {
           signals.push([pid, signal])
           // SIGTERM releases (the holder exits cleanly); the probe then frees.
@@ -273,6 +300,7 @@ describe('breakStaleRunLock', () => {
         now: () => NOW + 12 * 60 * 60 * 1000,
         probe: async () => freed.value,
         isAlive: () => !freed.value,
+        processStart: async () => NOW,
         kill: (_pid, signal) => {
           signals.push(signal)
           if (signal === 'SIGKILL') freed.value = true
@@ -320,6 +348,63 @@ describe('breakStaleRunLock', () => {
       expect(dead).toMatchObject({ action: 'none', reason: 'holder-unknown' })
       expect(killed).toEqual([])
       expect(await readRunLockMetadata(lockPath)).not.toBeNull()
+    } finally {
+      await cleanup()
+    }
+  })
+
+  it('never signals a recycled sidecar pid whose start time does not match (issue #54)', async () => {
+    const { lockPath, cleanup } = await tempLock()
+    try {
+      // The sidecar owner died; its pid was recycled by an unrelated process
+      // and the fd scan could not attribute the (still held) lock. Pid alone
+      // is not identity — this must resolve to "unknown", never a signal.
+      await seed(lockPath, { pid: 4242, startedAtMs: NOW })
+      const signals: Array<[number, NodeJS.Signals]> = []
+      const result = await breakStaleRunLock(lockPath, {
+        staleAfterMs: 90 * 60 * 1000,
+        now: () => NOW + 12 * 60 * 60 * 1000,
+        probe: async () => false,
+        isAlive: () => true,
+        findHolder: async () => null,
+        // The live pid 4242 is an unrelated process that started 11 h later.
+        processStart: async () => NOW + 11 * 60 * 60 * 1000,
+        kill: (pid, signal) => signals.push([pid, signal]),
+        sleep: async () => {},
+        recheckMs: 0,
+      })
+      expect(signals).toEqual([])
+      expect(result).toMatchObject({ action: 'none', reason: 'holder-unknown' })
+      // The stale sidecar is left for the operator, not silently eaten.
+      expect(await readRunLockMetadata(lockPath)).not.toBeNull()
+    } finally {
+      await cleanup()
+    }
+  })
+
+  it('does not escalate to SIGKILL when the pid identity cannot be re-confirmed', async () => {
+    const { lockPath, cleanup } = await tempLock()
+    try {
+      await seed(lockPath, { pid: 4242, startedAtMs: NOW })
+      const signals: NodeJS.Signals[] = []
+      const starts: Array<number | null> = [NOW, NOW + 10 * 60 * 1000]
+      const result = await breakStaleRunLock(lockPath, {
+        staleAfterMs: 90 * 60 * 1000,
+        now: () => NOW + 12 * 60 * 60 * 1000,
+        probe: async () => false,
+        isAlive: () => true,
+        findHolder: async () => null,
+        // Verified for the SIGTERM, then the pid was reused inside the grace
+        // window: the escalation must not land on the new process.
+        processStart: async () => starts.shift() ?? null,
+        kill: (_pid, signal) => signals.push(signal),
+        sleep: async () => {},
+        termGraceMs: 0,
+        releaseWaitMs: 0,
+        pollMs: 0,
+      })
+      expect(signals).toEqual(['SIGTERM'])
+      expect(result).toMatchObject({ action: 'failed' })
     } finally {
       await cleanup()
     }
@@ -384,6 +469,7 @@ describe('breakStaleRunLock', () => {
         now: () => NOW + 12 * 60 * 60 * 1000,
         probe: async () => false,
         isAlive: () => true,
+        processStart: async () => NOW,
         kill: () => {
           throw Object.assign(new Error('not permitted'), { code: 'EPERM' })
         },
@@ -396,6 +482,41 @@ describe('breakStaleRunLock', () => {
     } finally {
       await cleanup()
     }
+  })
+})
+
+describe('flock ownership (issue #54)', () => {
+  it('reads the FLOCK owner for one device:inode from /proc/locks', () => {
+    const contents = [
+      '1: POSIX  ADVISORY  WRITE 999 00:19:1532 0 EOF',
+      '2: FLOCK  ADVISORY  WRITE 2280781 fe:04:530561 0 EOF',
+      '3: -> FLOCK  ADVISORY  WRITE 777 fe:04:530561 0 EOF',
+      '4: FLOCK  ADVISORY  WRITE 888 fe:04:999999 0 EOF',
+    ].join('\n')
+    expect(parseFlockOwnerPid(contents, 'fe:04', 530561)).toBe(2280781)
+    // A `->` row is a blocked waiter (the probe itself), never the owner.
+    expect(
+      parseFlockOwnerPid('3: -> FLOCK  ADVISORY  WRITE 777 fe:04:530561 0 EOF', 'fe:04', 530561)
+    ).toBe(null)
+    expect(parseFlockOwnerPid(contents, 'fe:04', 42)).toBeNull()
+    expect(parseFlockOwnerPid('garbage', 'fe:04', 530561)).toBeNull()
+  })
+
+  it('picks the flock exec child, never a bystander that merely opened the file', () => {
+    const owner = { known: true, pid: 200 }
+    const candidates = [
+      // An ops `tail -f run.lock`: same fd symlink, no flock at all.
+      { pid: 100, ppid: 1, argv0: '/usr/bin/tail' },
+      { pid: 200, ppid: 1, argv0: '/usr/bin/flock' },
+      { pid: 201, ppid: 200, argv0: '/usr/bin/bun' },
+    ]
+    expect(selectFdHolder(candidates, owner)).toMatchObject({ pid: 201 })
+    // No candidate is related to the kernel's flock owner: do not attribute.
+    expect(selectFdHolder([candidates[0]!], owner)).toBeNull()
+    // The kernel reports no flock on the inode: nothing may be signalled.
+    expect(selectFdHolder(candidates, { known: true, pid: null })).toBeNull()
+    // Unreadable /proc/locks keeps the old fd behaviour (still start-checked).
+    expect(selectFdHolder(candidates, { known: false, pid: null })).toMatchObject({ pid: 201 })
   })
 })
 
