@@ -45,21 +45,26 @@ pass() {
 # --- 1. the sweep's age filter ---------------------------------------------
 sweep_root="$WORK/sweep"
 mkdir -p "$sweep_root/rumaq-aged" "$sweep_root/rumaq-fresh" "$sweep_root/other-aged"
+mkdir -p "$sweep_root/container/rumaq-nested"
 printf 'state\n' >"$sweep_root/rumaq-aged/state.json"
 printf 'keep\n' >"$sweep_root/other-aged/payload"
+printf 'nested\n' >"$sweep_root/container/rumaq-nested/state.json"
 printf 'not a directory\n' >"$sweep_root/rumaq-aged-file"
-touch -d '4 hours ago' "$sweep_root/rumaq-aged" "$sweep_root/other-aged" "$sweep_root/rumaq-aged-file"
+touch -d '4 hours ago' "$sweep_root/rumaq-aged" "$sweep_root/other-aged" \
+  "$sweep_root/container" "$sweep_root/container/rumaq-nested" "$sweep_root/rumaq-aged-file"
 
 sweep_out="$(rumaq_tmp_sweep 60 "$sweep_root" 2>&1)" || fail "the sweep exited non-zero"
 [ ! -e "$sweep_root/rumaq-aged" ] || fail "an aged rumaq-* directory survived the sweep"
 [ -d "$sweep_root/rumaq-fresh" ] || fail "the sweep removed a fresh rumaq-* directory"
 [ -d "$sweep_root/other-aged" ] || fail "the sweep removed a directory that does not match rumaq-*"
+[ -d "$sweep_root/container/rumaq-nested" ] ||
+  fail "the sweep descended below depth 1 (a live scope's nested state would be at risk)"
 [ -f "$sweep_root/rumaq-aged-file" ] || fail "the sweep removed a non-directory rumaq-* entry"
 case "$sweep_out" in
   *"$sweep_root/rumaq-aged"*) ;;
   *) fail "the sweep did not print the path it removed: $sweep_out" ;;
 esac
-pass "the sweep removes aged rumaq-* dirs and prints them; fresh, non-matching and non-directory entries stay"
+pass "the sweep removes aged rumaq-* dirs and prints them; fresh, non-matching, nested and non-directory entries stay"
 
 # A caller asking for a window below the floor is clamped: a two-minute-old run
 # directory may belong to a suite that is still working.
@@ -79,6 +84,17 @@ RUMAQ_TMP_RUN_DIR="$sweep_root/rumaq-run-0wnsc0pe" rumaq_tmp_sweep 60 "$sweep_ro
   fail "the sweep removed the current run's own TMPDIR"
 rm -rf "$sweep_root/rumaq-run-0wnsc0pe"
 pass "the sweep never removes the current run's own TMPDIR, however old it looks"
+
+# The sweep root can itself be named rumaq-*: a run scope used as the base of a
+# nested entrypoint, or a caller's TMPDIR. The root is the boundary, not a
+# candidate — `find -mindepth 1` must keep it even when it is old enough.
+root_named="$WORK/rumaq-root"
+mkdir -p "$root_named/fresh"
+touch -d '4 hours ago' "$root_named"
+rumaq_tmp_sweep 60 "$root_named" >/dev/null 2>&1 || fail "the sweep exited non-zero on a rumaq-* root"
+[ -d "$root_named" ] || fail "the sweep removed the temp root itself"
+[ -d "$root_named/fresh" ] || fail "the sweep removed a fresh entry beside a rumaq-* root"
+pass "the sweep never removes its own root, even when the root is named like a leak"
 
 # --- 2. the empty-TMPDIR assertion -----------------------------------------
 assert_root="$WORK/assert"
@@ -117,6 +133,40 @@ mkdir -p "$scope_root"
 )
 [ -z "$(ls -A "$scope_root")" ] || fail "the run scope left entries under its base: $(ls -A "$scope_root")"
 pass "the run scope creates one TMPDIR under the base and removes it with everything inside"
+
+# `leave_scope` is the only recursive delete on a caller-supplied path; the run
+# name is the safety rail, so a path the scope did not name must be left alone.
+# The nested case is the one a whole-path glob gets wrong: anything below a
+# `rumaq-run-*` ancestor still contains the name, yet is not this run's scope.
+guard_root="$WORK/guard"
+mkdir -p "$guard_root/not-a-run" "$guard_root/rumaq-run-decoy/nested"
+printf 'keep\n' >"$guard_root/not-a-run/state.json"
+printf 'keep\n' >"$guard_root/rumaq-run-decoy/nested/state.json"
+for candidate in "$guard_root/not-a-run" "$guard_root/rumaq-run-decoy/nested"; do
+  if ! (RUMAQ_TMP_RUN_DIR="$candidate" rumaq_tmp_leave_scope) 2>/dev/null; then
+    fail "leaving a path that is not a run TMPDIR exited non-zero: $candidate"
+  fi
+  [ -f "$candidate/state.json" ] ||
+    fail "leave_scope removed a directory that is not a run TMPDIR: $candidate"
+done
+pass "leave_scope refuses to remove a path that is not a run TMPDIR (including a nested one)"
+
+# RUMAQ_KEEP_TMPDIR=1 is documented as the inspect-after-a-run escape hatch; it
+# must survive the EXIT trap that would otherwise remove the scope.
+keep_root="$WORK/keep"
+mkdir -p "$keep_root"
+if ! kept="$(
+  export RUMAQ_KEEP_TMPDIR=1 RUMAQ_TMP_SWEEP_ROOT="$keep_root"
+  rumaq_tmp_enter_scope
+  d="$TMPDIR"
+  rumaq_tmp_leave_scope
+  printf '%s\n' "$d"
+)" 2>/dev/null; then
+  fail "the RUMAQ_KEEP_TMPDIR=1 flow exited non-zero"
+fi
+[ -d "$kept" ] || fail "RUMAQ_KEEP_TMPDIR=1 did not keep the run TMPDIR: $kept"
+rm -rf "$kept"
+pass "RUMAQ_KEEP_TMPDIR=1 keeps the run TMPDIR for inspection"
 
 # --- 4. a SIGKILLed run leaves one directory, and the next run reclaims it --
 kill_root="$WORK/killed"

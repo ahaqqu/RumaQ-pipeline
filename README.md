@@ -164,7 +164,7 @@ bun install
 ./scripts/deploy.sh groceries vps           # ship to the box (self-check + doctor gated)
 ```
 
-Both test entrypoints run everything inside one run-scoped `TMPDIR`, sweep the
+Both entrypoints run everything inside one run-scoped `TMPDIR`, sweep the
 `rumaq-*` directories an older killed run left in the temp root, and fail the run
 when a state directory survived it (issue #70). Tests create state dirs with
 `tempStateDir()`, never with a raw `mkdtemp`. See `docs/TESTING.md`.

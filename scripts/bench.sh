@@ -18,8 +18,8 @@
 # EXIT/INT/TERM, `rumaq-*` directories an earlier killed run left in the temp
 # root are swept first, and a green run that still left temp entries fails
 # instead of adding to the pile. `--dry-run` in particular must write nothing,
-# so the empty-TMPDIR assertion is the proof that it stayed offline. Escape
-# hatches while debugging: RUMAQ_TMP_ALLOW_LEFTOVERS=1, RUMAQ_KEEP_TMPDIR=1. See
+# so the empty-TMPDIR assertion proves it wrote nothing. Escape hatches while
+# debugging: RUMAQ_TMP_ALLOW_LEFTOVERS=1, RUMAQ_KEEP_TMPDIR=1. See
 # docs/TESTING.md and scripts/lib/tmp.sh.
 #
 # Live runs read OPEN_ROUTER_KEY from the CALLER's environment. --no-env-file is

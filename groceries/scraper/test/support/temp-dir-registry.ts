@@ -108,15 +108,6 @@ export function tempStateDirSync(prefix: string): string {
   return register(state, mkdtempSync(path.join(tmpdir(), `${prefix}-`)))
 }
 
-/**
- * Track a directory some other code created (the benchmark's sample-repo
- * fixture makes its own `mkdtempSync`). Tracking is enough: the hooks and the
- * exit handler own the removal.
- */
-export function trackTempDir(dir: string): string {
-  return register(registry(), dir)
-}
-
 /** The creation counter's current value — the "everything before this is shared" mark. */
 export function tempDirMark(): number {
   return registry().sequence

@@ -51,14 +51,32 @@ Each layer alone is insufficient; together a leak is either impossible or loud.
    older than 180 minutes, printing what it removed. That is what retires the
    directories a KILLed run left behind.
 
-The sweep is safe next to another suite using the same temp root, and safe next
-to a live run: it only looks at direct children, only at directories (a symlink
-is never followed), only older than the age floor (60 minutes, even if a caller
-asks for less), and never at this run's own `TMPDIR`. A concurrently running
-suite's scope is minutes old at most, so it can never match.
+The sweep is safe next to another suite using the same temp root: it only looks
+at direct children, only at directories (a symlink is never followed), only
+older than the age floor (60 minutes, even if a caller asks for less), and never
+at this run's own `TMPDIR`. The age window is also the limit of that safety: a
+scope that has not been touched for the whole window — a hung suite, or a run
+that has idled for hours — looks exactly like an abandoned one, so a second
+entrypoint started after that can retire it. For a run expected to idle longer
+than the window, raise `RUMAQ_TMP_SWEEP_MAX_AGE_MINUTES` above its expected
+duration, or give it a `RUMAQ_TMP_SWEEP_ROOT` of its own.
 
 **What a killed run leaves behind:** one `rumaq-run-*` directory, which the next
 run of the same entrypoint sweeps once it is a few hours old.
+
+## Scope notes
+
+Two gaps are deliberate and bounded:
+
+- The sweep matches only the `rumaq-*` prefix from the incident. A state dir
+  with another prefix (e.g. `ocr-lab-*`) is still inside the run scope, so it is
+  removed with the scope and, on a green run, fails the empty-`TMPDIR`
+  assertion — but a killed run's such dir is not swept.
+- `scripts/github/check-contract-sync.sh` still creates its work dir with a bare
+  `mktemp -d`. `ci.sh` runs it directly rather than through `scripts/test.sh`,
+  so a killed invocation can leave one `/tmp/tmp.*` directory that the sweep
+  does not match. It is one directory per invocation, not one per test, and its
+  normal `EXIT` trap removes it.
 
 ## Writing a test that needs a state dir
 
@@ -89,8 +107,9 @@ yanked after the first of them.
   so it can be inspected after the run.
 - `RUMAQ_TMP_SWEEP_MAX_AGE_MINUTES=<n>` — widen or narrow the sweep window
   (clamped to the 60-minute floor).
-- `RUMAQ_TMP_SWEEP_ROOT=<dir>` — sweep a different temp root; the guard's own
-  tests use it instead of touching `/tmp`.
+- `RUMAQ_TMP_SWEEP_ROOT=<dir>` — use `<dir>` as the temp root for both the
+  sweep and this run's scope; the guard's own tests use it instead of touching
+  `/tmp`.
 - `scripts/test/tmp-dirs.sh` — the guard's self-test: the age filter, the
   assertion, the run scope, what a SIGKILL leaves, and both entrypoints.
 

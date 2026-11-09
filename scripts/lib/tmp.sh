@@ -5,7 +5,8 @@
 # Sourced by scripts/test.sh, scripts/bench.sh and scripts/test/tmp-dirs.sh
 # (which unit-tests the pieces below). Source-only: never executed, and it sets
 # no shell options, so sourcing it leaves the caller's `set -euo pipefail`
-# behaviour alone.
+# behaviour alone. `rumaq_tmp_enter_scope` does install the EXIT/INT/TERM traps:
+# use it only in an entrypoint that owns process teardown.
 #
 # The incident (RumaQ-pipeline issue #70): every suite leaked a state dir when a
 # run was killed, timed out, or threw in `beforeAll` before its cleanup existed.
@@ -25,8 +26,9 @@
 #
 # The sweep is safe next to another suite sharing the temp root: it only looks
 # at direct children of that root, only at directories, only older than the age
-# floor, and never at this run's own TMPDIR. A concurrently running suite's run
-# directory is minutes old and can never match.
+# floor, and never at this run's own TMPDIR. The window is also the bound: a
+# scope untouched for the whole window (a hung suite, a long idle) is
+# indistinguishable from an abandoned one and may be swept. See docs/TESTING.md.
 #
 # Documented in docs/TESTING.md.
 
@@ -99,9 +101,12 @@ rumaq_tmp_leave_scope() {
   fi
   # A safety rail, not a formality: this is the only `rm -rf` in the repo that
   # would take a caller-supplied path, so refuse anything the scope itself did
-  # not name.
-  case "$dir" in
-    */rumaq-run-*[!/]) ;;
+  # not name. Only the final path component is checked: a glob over the whole
+  # path would also match a directory nested under a `rumaq-run-*` ancestor
+  # (i.e. anything inside the run scope, which is exactly where a stale or
+  # nested value can point).
+  case "${dir##*/}" in
+    rumaq-run-*) ;;
     *)
       printf 'scripts/lib/tmp.sh: refusing to remove %s (not a run TMPDIR)\n' "$dir" >&2
       return 0

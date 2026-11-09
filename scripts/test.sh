@@ -14,7 +14,7 @@
 #
 #   TMPDIR=$(mktemp -d "${TMPDIR:-/tmp}/rumaq-run-XXXXXX")
 #   trap remove EXIT INT TERM
-#   sweep rumaq-* older than 3 h  (never today's run, never another live run)
+#   sweep rumaq-* older than 3 h  (never today's run; the window is the bound)
 #   run the suite
 #   assert the run TMPDIR is empty, listing what is left if it is not
 #

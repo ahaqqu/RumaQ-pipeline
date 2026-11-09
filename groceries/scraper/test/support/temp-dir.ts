@@ -32,7 +32,6 @@ import {
   tempDirMark,
   tempStateDir,
   tempStateDirSync,
-  trackTempDir,
 } from './temp-dir-registry.js'
 
 // The mark of the test currently running. Directories created after it belong
@@ -53,4 +52,4 @@ afterAll(() => {
   releaseAllTempDirs()
 })
 
-export { tempStateDir, tempStateDirSync, trackTempDir }
+export { tempStateDir, tempStateDirSync }
