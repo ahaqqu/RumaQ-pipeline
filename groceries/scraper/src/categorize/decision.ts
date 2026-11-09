@@ -135,10 +135,10 @@ function finiteOrZero(value: unknown): number {
  * The `usage` block of a decisions reply, normalised to the pipeline's
  * OpenRouterUsage (issue #537). This wire names the token counts differently
  * from the chat-completions wire the other stages ride (`input_tokens` /
- * `output_tokens` here, `prompt_tokens` / `completion_tokens` there — the
- * benchmark's captured envelopes, scripts/decision-bench/payload.ts), so the
- * mapping lives next to the wire it belongs to rather than in a shared parser
- * that would read zeros off the wrong keys.
+ * `output_tokens` here, `prompt_tokens` / `completion_tokens` there) — see the
+ * recorded envelopes in `benchmarks/decisions/probes/` — so the mapping lives
+ * next to the wire it belongs to rather than in a shared parser that would
+ * read zeros off the wrong keys.
  *
  * `cost` stays null when the response carried no cost (never fabricate 0: a
  * missing cost is exactly what the stage aggregate's `costMissing` counter

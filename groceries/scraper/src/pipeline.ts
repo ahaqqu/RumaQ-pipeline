@@ -42,9 +42,9 @@ import {
   type ScraperState,
 } from './fetch/state.js'
 import type { BrowserLauncher } from './fetch/browser.js'
-import { AntiBotChallenge, BrowserTierRequired, type FetchError } from './fetch/errors.js'
+import { BrowserTierRequired, type FetchError } from './fetch/errors.js'
 import { createStoreFetcher, type FetchLike, type StoreFetcher } from './fetch/strategy.js'
-import { createOcr, type Ocr, OcrError, VisionModelError } from './ocr/vision.js'
+import { createOcr, type Ocr, type OcrError, type VisionModelError } from './ocr/vision.js'
 import {
   createAuditPlan,
   createShadowOcr,
@@ -82,6 +82,12 @@ import {
   type AiUsageRecorder,
   type RunMonitoring,
 } from './status/monitoring.js'
+import {
+  runLevelFailure,
+  scrapeFailureCode,
+  storeFailure,
+  type StoreFailure,
+} from './status/failures.js'
 import { type ChatClient, type OpenRouterError } from './util/openrouter.js'
 import { preflightOpenRouter } from './preflight.js'
 import {
@@ -103,15 +109,12 @@ import {
 } from './publish/brochures.js'
 import {
   REJECTED_ITEM_LIMITS,
-  RUN_FAILURE_LIMITS,
   RUN_FAILURES_LIMIT,
   type IngestReceiptProduct,
   type RejectedItem,
   type RunAudit,
   type RunFailure,
-  type RunFailureCode,
   type RunReport,
-  type RunReportStore,
   type RunTaxonomy,
 } from '@rumaq/contract'
 import {
@@ -218,81 +221,6 @@ export type PipelineStage = 'scrape' | 'match' | 'publish' | 'done'
  * maps to `fetch_timed_out`, `deadline` to `deadline`.
  */
 export type StoreFailureClass = 'fetch timed out' | 'deadline'
-
-/**
- * Issue #537: the store's typed failure as the run report carries it — derived
- * from the contract schema (`RunReportStore['failure']`) rather than mirrored
- * by hand, so the producer cannot drift from the contract it validates
- * against. The free-text `error` above stays for humans and journald.
- */
-export type StoreFailure = NonNullable<RunReportStore['failure']>
-
-/**
- * Issue #537: build one store's typed failure, truncating the human message to
- * the contract's cap. The message is a nested error string of unbounded
- * length; an over-cap copy would 400 the WHOLE report at the strict ingest and
- * the monitor would then see nothing at all. status.json keeps `error`
- * untruncated — only the report copy is bounded.
- */
-function storeFailure(
-  store: string,
-  code: RunFailureCode,
-  message: string,
-  options: { blocked?: boolean } = {}
-): StoreFailure {
-  const max = RUN_FAILURE_LIMITS.message
-  return {
-    store,
-    code,
-    message: message.length > max ? `${message.slice(0, max - 1)}…` : message,
-    ...(options.blocked ? { blocked: true } : {}),
-  }
-}
-
-/**
- * Issue #537: the typed code for a store's scrape error. A bot challenge is
- * `blocked` regardless of the proxy configuration — it is an external outcome
- * (the store refuses this egress), not a pipeline bug, and the run must not
- * fail on it (pipeline #75). The vision ladder's failures are `ocr_failed`;
- * everything else is `other` until it earns its own class. The two budget
- * classes never reach here: the store loop's race decides them.
- */
-function scrapeFailureCode(error: unknown): RunFailureCode {
-  if (error instanceof BrowserTierRequired || error instanceof AntiBotChallenge) return 'blocked'
-  if (error instanceof OcrError || error instanceof VisionModelError) return 'ocr_failed'
-  return 'other'
-}
-
-/**
- * Issue #537: the run-level report failure a `PipelineFailure` produces, or
- * null when the run-level summary should carry none. `store_failed` is null on
- * purpose: that failure IS the per-store mirror (the report's `failures` array
- * already lists each store), so a synthetic run-level entry would only repeat
- * them. The store-less codes (`embedding_unavailable`, `publish_failed`) are
- * the ones no single store owns.
- */
-function runLevelFailure(
-  failure: { code?: PipelineFailureCode; message: string } | undefined,
-  stage: PipelineStage
-): RunFailure | null {
-  if (!failure) return null
-  if (failure.code === 'store_failed') return null
-  const code: RunFailureCode =
-    failure.code === 'embedding_unavailable' || failure.code === 'embedding_quota'
-      ? 'embedding_unavailable'
-      : failure.code === 'publish_failed'
-        ? 'publish_failed'
-        : stage === 'publish'
-          ? 'publish_failed'
-          : 'other'
-  const max = RUN_FAILURE_LIMITS.message
-  return {
-    store: null,
-    code,
-    message:
-      failure.message.length > max ? `${failure.message.slice(0, max - 1)}…` : failure.message,
-  }
-}
 
 /**
  * Issue #54: the run's wall-clock budgets and what they did. Always present on
@@ -1923,9 +1851,51 @@ function toPipelineFailure(error: unknown): PipelineFailure {
  * nothing about the other stores' data. It is reported per store (typed
  * `failure`, `blocked: true`) and must not fail a night where the others
  * published. Every other failure keeps the fail-the-run behaviour.
+ *
+ * The verdict read here is the contract's own `blocked` flag, NOT a re-check
+ * of the code list or of `needsProxy`: `blocked` means "expected external
+ * block, must not fail the run" and the producer sets it on both expected
+ * states (a needs-proxy skip and a proxy-configured block). Re-deriving the
+ * policy from `code`/`needsProxy` would be a second definition of one fact —
+ * and a future non-fatal code that sets the flag would not red the run
+ * automatically. `runsThatRedTheNight` below is what makes "the others
+ * published" true before this predicate's leniency is trusted.
  */
 function storeFailed(entry: PipelineStatus['stores'][string]): boolean {
-  return entry.error !== undefined && !entry.needsProxy && entry.failure?.code !== 'blocked'
+  return entry.error !== undefined && entry.failure?.blocked !== true
+}
+
+/** One store's slot in a run: its plugin (for the slug) and its status entry. */
+type StoreRun = { plugin: { config: { slug: string } }; entry: PipelineStatus['stores'][string] }
+
+/**
+ * Issue #537 / pipeline #75: the stores whose outcome reds the night.
+ *
+ * `storeFailed` answers per store, and it is deliberately lenient about a
+ * `blocked` outcome — but only because the REST of the run still did the
+ * work. A night where every store was blocked (a whole-egress block, exactly
+ * the night the Tier-3 proxies exist for) published nothing at all: exiting 0
+ * there would reset the monitor's last-success age and show health on the
+ * worst run of the month, since the typed fields the monitor would need to
+ * tell the difference are not read by any consumer yet. So "blocked is not a
+ * failure" is scoped to what the ticket says — a night where the others
+ * published — and a run with no clean store reds.
+ *
+ * A needs-proxy skip stays exempt in every combination: with no proxies
+ * configured no store can come through, and that is the documented Tier-3
+ * posture (a configuration gap the operator fixes, not a nightly failure).
+ */
+function runsThatRedTheNight(runs: ReadonlyArray<StoreRun>): StoreRun[] {
+  const failed = runs.filter(({ entry }) => storeFailed(entry))
+  if (failed.length > 0) return failed
+  const proxyBlocked = runs.filter(
+    ({ entry }) => entry.failure?.blocked === true && !entry.needsProxy
+  )
+  if (proxyBlocked.length === 0) return []
+  if (runs.some(({ entry }) => entry.error === undefined)) return []
+  // Nothing came through and at least one store was blocked WITH a proxy
+  // configured: name the proxy-blocked stores as the night's failure.
+  return proxyBlocked
 }
 
 /**
@@ -2831,13 +2801,24 @@ export function runPipeline(
       // fetch leg was broken/stuck while the run still had time. The summary
       // names both classes so the free-text report `error` (the strict schema
       // has no typed failure field) carries them.
-      const failed = runs.filter(({ entry }) => storeFailed(entry))
+      // Issue #537 / pipeline #75: `runsThatRedTheNight` is the run verdict —
+      // `storeFailed` alone is per store and treats a `blocked` outcome as
+      // expected, which is only sound while some other store came through.
+      // A night where every store was blocked published nothing and reds.
+      const failed = runsThatRedTheNight(runs)
       if (failed.length > 0) {
         const fetchTimedOut = failed.filter(({ entry }) => entry.failureClass === 'fetch timed out')
         const deadlineSkipped = failed.filter(({ entry }) => entry.failureClass === 'deadline')
+        // A blocked-only night has no `failureClass` (the class vocabulary is
+        // status.json's older one) — say plainly that nothing got through, so
+        // the free text explains the red without the reader parsing codes.
+        const allBlocked =
+          failed.every(({ entry }) => entry.failure?.blocked === true) &&
+          !runs.some(({ entry }) => entry.error === undefined)
         const classSummary = [
           fetchTimedOut.length > 0 ? `${fetchTimedOut.length} store fetch(es) timed out` : '',
           deadlineSkipped.length > 0 ? `${deadlineSkipped.length} skipped at the run deadline` : '',
+          allBlocked ? 'every store was blocked by a bot challenge — nothing published' : '',
         ]
           .filter(Boolean)
           .join('; ')

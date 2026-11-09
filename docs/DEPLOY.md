@@ -647,6 +647,15 @@ night is not a failure. The by-design needs-proxy skip keeps its behaviour too
 publish (exit 1): a deadline, a fetch timeout and a failed OCR/listing leg mean
 the run's own work was cut short or broken, which is the operator's signal.
 
+The green is scoped to "the others published". A night where **every** store
+was blocked published nothing at all, and it exits **1**: the per-store blocks
+are named in the run-level `error` ("every store was blocked by a bot challenge
+— nothing published") and in the report's typed `failures`. A green exit there
+would advance the monitor's last-success age on a night that produced no data,
+which is the one night the operator most needs the alarm. A run whose stores
+are all needs-proxy skips stays green — that is the documented Tier-3 posture
+until the proxies are configured.
+
 **The stale-lock breaker.** The pipeline now writes its owner beside the
 flock: `<stateDir>/run.lock.json` carries `{ pid, startedAt, startedAtMs,
 runDeadlineMs, leaseUntilMs, mode, host }` and is removed on a clean exit

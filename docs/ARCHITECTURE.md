@@ -226,7 +226,10 @@ page whose scrolling is slow loses the warm-up, never every crop.
   proxy configured the store is marked as needing one, and with a proxy
   configured the store is reported as blocked. Both stay green when the other
   stores published — the run report carries `failure.code: "blocked"` and
-  `blocked: true` per store (issue #537, pipeline #75).
+  `blocked: true` per store (issue #537, pipeline #75). A night where _every_
+  store was blocked published nothing and reds instead: the blocks are still
+  the typed fields, but the run is not reported as a success that produced no
+  data.
 - The VPS has no inbound ports. On-demand runs are pulled from RumaQ's command
   queue, and the nightly timer runs independently.
 

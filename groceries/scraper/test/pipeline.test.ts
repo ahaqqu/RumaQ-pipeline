@@ -1182,6 +1182,69 @@ describe('runPipeline', () => {
     }
   })
 
+  it('reds a night where EVERY store was blocked — nothing came through (pipeline #75)', async () => {
+    const stateDir = await tempStateDir('rumaq-pipeline')
+    const harness = await setupChallengedLotte()
+    const { reported, posted, publishFetch } = makeReportCapture()
+    // Both proxies are configured and BOTH tiers keep answering a challenge:
+    // Lotte's Incapsula interstitial (the harness's browser) and Superindo's
+    // F5 policy block (served as its listing body). This is the night
+    // pipeline #75's "blocked is not a failure" must NOT call green: no store
+    // came through, so nothing was published, and exiting 0 here would reset
+    // the monitor's last-success age on the worst run of the month.
+    const f5BlockPage =
+      '<html><head><title>Request Rejected</title></head><body>The requested URL was ' +
+      'rejected. Your support ID is: 1234567890</body></html>'
+    const previousSuperindoProxy = process.env.SUPERINDO_PROXY_URL
+    harness.setProxy('http://residential-proxy.example:8080')
+    process.env.SUPERINDO_PROXY_URL = 'http://residential-proxy.example:8080'
+    try {
+      const failure = await Effect.runPromiseExit(
+        runPipeline(
+          harness.options(stateDir, {
+            dryRun: false,
+            publishFetch,
+            ingestUrl: 'https://api.example.com/api/internal/ingest/prices',
+            ingestSecret: 's3cret',
+            fetch: makeFetchMock(f5BlockPage, f5BlockPage, fakeJpegBytes()),
+          })
+        )
+      )
+
+      // The night is red, and the free text says why in words.
+      expect(failure._tag).toBe('Failure')
+      const error = exitError(failure) as Error & { exitCode?: number }
+      expect(error.exitCode).toBe(1)
+      expect(error.message).toContain('every store was blocked')
+      expect(error.message).toContain('lotte-mart')
+      expect(error.message).toContain('superindo')
+      // Nothing reached the catalog.
+      expect(posted.flatMap((payload) => payload.items)).toHaveLength(0)
+      // The report is a FAILED night that still names both blocks — the typed
+      // fields, not the exit code, are where a monitor reads "what happened".
+      expect(reported).toHaveLength(1)
+      expect(reported[0]!.status).toBe('failed')
+      expect(reported[0]!.exitCode).toBe(1)
+      expect(reported[0]!.error).toContain('every store was blocked')
+      // Order follows the scope, so assert membership rather than position.
+      expect(reported[0]!.failures).toHaveLength(2)
+      expect(reported[0]!.failures).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ store: 'lotte-mart', code: 'blocked', blocked: true }),
+          expect.objectContaining({ store: 'superindo', code: 'blocked', blocked: true }),
+        ])
+      )
+      // A blocked run adds no synthetic run-level entry: the per-store mirror
+      // IS the failure (runLevelFailure returns null for `store_failed`).
+      expect((reported[0]!.failures ?? []).filter((entry) => entry.store === null)).toHaveLength(0)
+      expect(harness.browserClosed()).toBe(true)
+    } finally {
+      harness.restoreProxy()
+      if (previousSuperindoProxy === undefined) delete process.env.SUPERINDO_PROXY_URL
+      else process.env.SUPERINDO_PROXY_URL = previousSuperindoProxy
+    }
+  })
+
   it('maps a plain-tier challenge sniff to the needs-proxy skip too (issue #417)', async () => {
     // The Yogya regression's dispatcher surface: a plain store whose 200
     // body carries the TSP markers raises AntiBotChallenge — the run stays
