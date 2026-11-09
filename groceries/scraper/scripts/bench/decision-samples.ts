@@ -204,6 +204,11 @@ export interface DecisionSamples {
   probes: DecisionProbe[]
   /** SHA-256 of `version.json` when loaded; recorded in every run. */
   manifestHash: string
+  /**
+   * SHA-256 (hex) of the committed `gold.json` bytes; recorded in every run so
+   * a later re-seal cannot silently re-score an old measurement.
+   */
+  goldSha256: string
   names: DecisionNameSample[]
   gold: DecisionGoldFile
   /** Catalog entries in the order they appear in the committed source. */
@@ -710,6 +715,7 @@ export function loadDecisionSamples(root: string): DecisionSamples {
   }
   const manifest = parseVersionFile(versionJson, versionPath)
 
+  let goldSha256 = ''
   for (const [key, fileName] of [
     ['names', DECISION_NAMES_FILE],
     ['gold', DECISION_GOLD_FILE],
@@ -721,13 +727,14 @@ export function loadDecisionSamples(root: string): DecisionSamples {
     } catch (error) {
       throw new BenchError(`decision samples: cannot read ${filePath}: ${errorMessage(error)}`)
     }
-    const actual = `sha256:${sha256(text)}`
-    if (actual !== manifest.hashes[key]) {
+    const digest = sha256(text)
+    if (`sha256:${digest}` !== manifest.hashes[key]) {
       throw new BenchError(
-        `decision samples: ${filePath} does not match version.json (${manifest.hashes[key]} != ${actual}). ` +
+        `decision samples: ${filePath} does not match version.json (${manifest.hashes[key]} != sha256:${digest}). ` +
           'Regenerate the samples deliberately instead of editing them.'
       )
     }
+    if (key === 'gold') goldSha256 = digest
   }
 
   const sourcePath = path.resolve(root, manifest.draw.source)
@@ -847,6 +854,7 @@ export function loadDecisionSamples(root: string): DecisionSamples {
     strataCatalog: manifest.strataCatalog,
     probes: manifest.probes,
     manifestHash: sha256(versionRaw),
+    goldSha256,
     names,
     gold,
     entries,

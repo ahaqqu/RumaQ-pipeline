@@ -162,6 +162,10 @@ export function decisionRunFixture(options: DecisionRunFixtureOptions): Decision
     sampleNames: samples.names.length,
     goldItems: samples.gold.items.length,
   })
+  const goldAnswers = records.filter((record) => record.ok && record.sets.includes('gold'))
+  const goldCorrect = goldAnswers.filter(
+    (record) => gold.get(record.sourceEntryId) === record.choice
+  ).length
   return {
     schema: 1,
     task: 'decision',
@@ -169,6 +173,12 @@ export function decisionRunFixture(options: DecisionRunFixtureOptions): Decision
     modelSlug: decisionModelSlug(model),
     resolvedModel: totals.resolvedModels[0] ?? null,
     provider: 'fixture',
+    goldSha256: samples.goldSha256,
+    goldMeasured: {
+      items: samples.gold.items.length,
+      answered: goldAnswers.length,
+      correct: goldCorrect,
+    },
     samples: { version: samples.version, manifestHash: samples.manifestHash },
     taxonomy: { version: samples.taxonomy.version, hash: samples.taxonomy.hash },
     endpoint: 'https://openrouter.ai/api/alpha/decisions',

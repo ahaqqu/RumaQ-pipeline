@@ -24,6 +24,7 @@ import {
   generateDecisionSamples,
   loadDecisionSamples,
 } from './decision-samples.js'
+import { decisionTotals } from './decision.js'
 import { listDecisionRuns, writeDecisionRun } from './decision-store.js'
 import { stableJson } from './store.js'
 import { decisionRunFixture, makeDecisionRepo } from './decision-test-helpers.js'
@@ -198,6 +199,8 @@ describe('selection rule', () => {
       goldItems: 0,
       goldAnswered: 0,
       goldCorrect: 0,
+      goldSha256: null,
+      goldPinnedToCommitted: false,
       accuracyPct: null,
       accuracyInterval: null,
       goldMisses: [],
@@ -416,13 +419,24 @@ describe('report assembly and rendering', () => {
       const runs = listDecisionRuns(repo.root)
       const target = runs[0]!
       const filePath = decisionRunFile(repo.root, target.modelSlug)
-      const goldItems = target.sets.goldItems - 1
+      // Drop one gold-covering call and declare a one-item gold set, consistently:
+      // the parser's provenance block, totals and budget must all agree before the
+      // report can reject the run against the committed samples' two gold items.
+      const dropped = target.records.find((record) => record.sets.includes('gold'))!
+      const records = target.records.filter((record) => record !== dropped)
+      const sets = { ...target.sets, goldItems: 1 }
       writeFileSync(
         filePath,
         stableJson({
           ...target,
-          sets: { ...target.sets, goldItems },
-          totals: { ...target.totals, goldItems },
+          budget: { ...target.budget, calls: records.length },
+          sets,
+          totals: decisionTotals(records, {
+            sampleNames: sets.sampleNames,
+            goldItems: sets.goldItems,
+          }),
+          goldMeasured: { items: 1, answered: 1, correct: 1 },
+          records,
         })
       )
       expect(() => buildDecisionReport({ root: repo.root, baseline: null })).toThrow(
@@ -611,6 +625,85 @@ describe('report assembly and rendering', () => {
       expect(markdown).toContain('v1 (superseded)')
       expect(markdown).toContain('**1 measured at v2**')
       expect(markdown).toContain('**Selection uses the 1 v2 measurement(s) only.**')
+    } finally {
+      repo.cleanup()
+    }
+  })
+
+  it('refuses current-generation evidence filed in the superseded archive', () => {
+    const repo = makeDecisionRepo()
+    try {
+      const run = decisionRunFixture({ samples: repo.decision, model: 'a/current' })
+      const archiveFile = decisionSupersededFile(repo.root, repo.decision.version, run.modelSlug)
+      mkdirSync(path.dirname(archiveFile), { recursive: true })
+      writeFileSync(archiveFile, stableJson(run))
+      expect(() => buildDecisionReport({ root: repo.root, baseline: null })).toThrow(
+        /archived under superseded\/ but was produced at the committed samples v1/
+      )
+    } finally {
+      repo.cleanup()
+    }
+  })
+
+  it('prints an archived accuracy frozen at measurement time across a gold re-seal', () => {
+    const repo = makeDecisionRepo()
+    try {
+      const v1 = repo.decision
+      const oldRun = decisionRunFixture({ samples: v1, model: 'a/old' })
+      expect(oldRun.goldMeasured).toMatchObject({ items: 2, answered: 2, correct: 2 })
+      const archiveFile = decisionSupersededFile(repo.root, v1.version, oldRun.modelSlug)
+      mkdirSync(path.dirname(archiveFile), { recursive: true })
+      writeFileSync(archiveFile, stableJson(oldRun))
+      const v1GoldSha = v1.goldSha256
+
+      // Relabel the two gold items (same ids and count, different expected
+      // buckets), then re-seal as v2. Re-scoring the archived records against
+      // this gold would report 0/2; the frozen v1 measurement must survive.
+      const goldPath = path.join(repo.root, 'benchmarks/decisions/samples/gold.json')
+      const gold = JSON.parse(readFileSync(goldPath, 'utf8')) as {
+        items: Array<{ expected: string }>
+      }
+      const expected = ['beras', 'susu-uht']
+      gold.items.forEach((item, index) => {
+        item.expected = expected[index]!
+      })
+      writeFileSync(goldPath, stableJson(gold))
+      generateDecisionSamples({
+        root: repo.root,
+        version: 2,
+        seed: 'test-seed',
+        count: 3,
+        created: '2026-02-02T00:00:00.000Z',
+      })
+      const v2 = loadDecisionSamples(repo.root)
+      expect(v2.goldSha256).not.toBe(v1GoldSha)
+
+      const report = buildDecisionReport({ root: repo.root, baseline: null })
+      const arm = report.arms.find((candidate) => candidate.model === 'a/old')!
+      expect(arm.superseded).toBe(true)
+      expect(arm.goldPinnedToCommitted).toBe(false)
+      expect(arm.goldSha256).toBe(v1GoldSha)
+      // The frozen number, not a re-score: the current labels would give 0/2.
+      expect(arm.goldCorrect).toBe(2)
+      expect(arm.goldAnswered).toBe(2)
+      expect(arm.accuracyPct).toBe(100)
+      const markdown = renderDecisionReport(report)
+      expect(markdown).toContain('pinned gold `' + v1GoldSha + '` (different bytes')
+      expect(markdown).toContain('accuracy frozen at measurement time')
+    } finally {
+      repo.cleanup()
+    }
+  })
+
+  it('refuses a current run whose gold pin differs from the committed gold', () => {
+    const repo = makeDecisionRepo()
+    try {
+      const run = decisionRunFixture({ samples: repo.decision, model: 'a/pinned' })
+      run.goldSha256 = 'deadbeef'
+      writeDecisionRun(repo.root, run)
+      expect(() => buildDecisionReport({ root: repo.root, baseline: null })).toThrow(
+        /pinned gold deadbeef/
+      )
     } finally {
       repo.cleanup()
     }

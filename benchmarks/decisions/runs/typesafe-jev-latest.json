@@ -7,6 +7,12 @@
   },
   "endpoint": "https://openrouter.ai/api/alpha/decisions",
   "finishedAt": "2026-11-09T11:39:48.496Z",
+  "goldMeasured": {
+    "answered": 60,
+    "correct": 59,
+    "items": 60
+  },
+  "goldSha256": "fb6acadce995a75cc749510f9dda66d772c7c0c613c274ab2c70ee33006ccd66",
   "model": "~typesafe/jev-latest",
   "modelSlug": "typesafe-jev-latest",
   "provider": "TypeSafe",

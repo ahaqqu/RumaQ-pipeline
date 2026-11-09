@@ -58,6 +58,18 @@ export interface DecisionRunHeader {
   resolvedModel: string | null
   /** Same ordering rule for the serving provider; records keep the per-call value. */
   provider: string | null
+  /**
+   * SHA-256 (hex) of the committed `gold.json` the run was measured against,
+   * recorded at write time. `null` on legacy files written before the pin; the
+   * report refuses to print an archived or current row without it.
+   */
+  goldSha256: string | null
+  /**
+   * The gold outcome frozen at measurement time: planned items, answered items
+   * and correct answers under the gold file pinned above. A superseded row is
+   * printed from this block, never re-scored against a later gold file.
+   */
+  goldMeasured: { items: number; answered: number; correct: number } | null
   samples: { version: number; manifestHash: string }
   taxonomy: { version: string; hash: string }
   endpoint: string
@@ -140,6 +152,14 @@ const decisionRunSchema = object({
   modelSlug: pipe(string(), minLength(1)),
   resolvedModel: nullable(string()),
   provider: nullable(string()),
+  goldSha256: nullable(pipe(string(), minLength(1))),
+  goldMeasured: nullable(
+    object({
+      items: pipe(number(), integer(), minValue(0)),
+      answered: pipe(number(), integer(), minValue(0)),
+      correct: pipe(number(), integer(), minValue(0)),
+    })
+  ),
   samples: object({
     version: pipe(number(), integer(), minValue(1)),
     manifestHash: string(),
@@ -221,6 +241,36 @@ export function parseDecisionRunFile(raw: unknown, filePath: string): DecisionRu
       `${filePath} totals do not match its records; the report would quote numbers the evidence ` +
         'does not support. Restore the file from git rather than editing it.'
     )
+  }
+  // The gold provenance pin and the frozen measurement travel together. When
+  // present, the frozen counts must reconcile with the planned/answered gold
+  // records: a hand edit cannot quietly change a historical accuracy.
+  if ((run.goldSha256 === null) !== (run.goldMeasured === null)) {
+    throw new BenchError(
+      `${filePath} carries only half the gold provenance (goldSha256/goldMeasured); ` +
+        'both or neither must be present.'
+    )
+  }
+  if (run.goldMeasured !== null) {
+    const measured = run.goldMeasured
+    if (measured.items !== run.sets.goldItems) {
+      throw new BenchError(
+        `${filePath} froze ${measured.items} gold item(s) but planned ${run.sets.goldItems}; ` +
+          'the measurement block does not describe this run.'
+      )
+    }
+    if (measured.answered !== run.totals.goldAnswered) {
+      throw new BenchError(
+        `${filePath} froze ${measured.answered} answered gold item(s) but its records hold ` +
+          `${run.totals.goldAnswered}; the measurement block does not describe this run.`
+      )
+    }
+    if (measured.answered > measured.items || measured.correct > measured.answered) {
+      throw new BenchError(
+        `${filePath} frozen gold counts are impossible (correct ${measured.correct} of ` +
+          `answered ${measured.answered} of items ${measured.items}).`
+      )
+    }
   }
   return run
 }

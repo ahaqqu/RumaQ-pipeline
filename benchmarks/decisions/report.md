@@ -6,7 +6,7 @@ Generated offline from the committed samples (`benchmarks/decisions/samples/`) a
 - Taxonomy **v0.3** (`sha256:85eae6c65662fc2eec3d2b38670f0b97d377999f8c10ed1eb377243b6025650b`), one choice over the 48 sealed buckets.
 - Runs: **6** — **3 measured at v2** (1623 calls, **$0.0919**) + **3 superseded** (1632 calls, $0.0895 history). Spend is the provider's `usage.cost`.
 
-> **Superseded evidence.** 3 of 6 committed run(s) were produced at an earlier samples seal (`perplexity/pplx-decider-flash-v1.2` — samples v1, taxonomy v0.2; `perplexity/pplx-decider-v1.2` — samples v1, taxonomy v0.2; `~typesafe/jev-latest` — samples v1, taxonomy v0.2), while the committed samples are **v2** (taxonomy **v0.3**). Their numbers below are the committed measured numbers, reproduced unchanged: nothing is re-estimated, no arm is re-scored, and no old run file is touched. Rows marked superseded are history; only the v2 rows describe the committed sample.
+> **Superseded evidence.** 3 of 6 committed run(s) were produced at an earlier samples seal (`perplexity/pplx-decider-flash-v1.2` — samples v1, taxonomy v0.2; `perplexity/pplx-decider-v1.2` — samples v1, taxonomy v0.2; `~typesafe/jev-latest` — samples v1, taxonomy v0.2), while the committed samples are **v2** (taxonomy **v0.3**). Their rows are printed from the **measurement frozen in each run header** (`goldMeasured`, pinned to `goldSha256`); the v1 rows were backfilled from their own records against the v1 gold file when the pin was introduced, and the report never re-scores them against the committed gold — not even after a later re-seal changes the gold bytes. Rows marked superseded are history; only the v2 rows describe the committed sample.
 
 ## Probe evidence
 
@@ -45,7 +45,9 @@ The decisions endpoint accepts only decider endpoints; these were the probe atte
 | `perplexity/pplx-decider-v1.2` | `superseded/v1/perplexity-pplx-decider-v1-2.json` | v1 (superseded) | v0.2 (superseded) | 494/500 | — | `perplexity/pplx-decider-v1.2-20261016` | 544/544 | 100.0% | 100.0% (60/60; 95% CI 94.0–100.0%) | $0.0373 | 851 ms | 1398 ms |
 | `~typesafe/jev-latest` | `superseded/v1/typesafe-jev-latest.json` | v1 (superseded) | v0.2 (superseded) | 494/500 | — | `typesafe/jev-1.14-20261014` | 544/544 | 100.0% | 98.3% (59/60; 95% CI 91.1–99.7%) | $0.1085 | 445 ms | 519 ms |
 
-`Draw overlap` is how many of the run’s answered sample names are also in the committed v2 draw. A taxonomy edit can move names between the draw's strata, so a superseded run may cover a slightly different 500 names; coverage and agreement describe the draw it actually called, while gold accuracy is unaffected because the gold labels are the same ones.
+`Draw overlap` is how many of the run’s answered sample names are also in the committed v2 draw. A taxonomy edit can move names between the draw's strata, so a superseded run may cover a slightly different 500 names; coverage and agreement describe the draw it actually called.
+
+**Superseded provenance.** `superseded/v1/perplexity-pplx-decider-flash-v1-2.json` pinned gold `f8e2bba4d414624e0cce33f49a8f3820840c8644b3880585b370495309583eda` (different bytes from the committed gold); `superseded/v1/perplexity-pplx-decider-v1-2.json` pinned gold `f8e2bba4d414624e0cce33f49a8f3820840c8644b3880585b370495309583eda` (different bytes from the committed gold); `superseded/v1/typesafe-jev-latest.json` pinned gold `f8e2bba4d414624e0cce33f49a8f3820840c8644b3880585b370495309583eda` (different bytes from the committed gold). A superseded row prints the accuracy frozen at measurement time, never a re-score against a later gold file. The v1 → v2 re-seal changed `gold.json` bytes — the same 60 ids and `expected` labels, with one rationale re-quoted — so the v1 row keeps its v1 measurement while the committed gold has moved.
 
 **Provider routing:** `perplexity/pplx-decider-v1.2` (samples v2) was answered by Perplexity (473), Makora (68); `perplexity/pplx-decider-v1.2` (samples v1) was answered by Perplexity (501), Makora (43). Cost and latency are a blend of those routes; the run header can name only one provider, so the split is printed here.
 
@@ -53,7 +55,7 @@ Gold accuracy is `correct / answered gold items`, with a 95% Wilson binomial int
 
 ## Selection
 
-**Selection uses the 3 v2 measurement(s) only.** Superseded rows are history: their accuracy was measured against the same gold labels but a different prompt and draw, so they are printed beside the current arms and never ranked.
+**Selection uses the 3 v2 measurement(s) only.** Superseded rows are history: their accuracy is the value measured under their own gold pin and prompt, so they are printed beside the current arms and never ranked.
 
 **Recommendation: `perplexity/pplx-decider-flash-v1.2`.** perplexity/pplx-decider-flash-v1.2 is recommended: its gold accuracy (95% CI 91.1–99.7%) overlaps the best arm's interval (`perplexity/pplx-decider-v1.2`: 100.0%, 95% CI 94.0–100.0%), and it is the cheapest of those arms. Risk: the cheaper pick missed 1 gold item(s) the more accurate arm answered correctly (e.g. "Carrera Sampo Mobil 800 ml" → alat-mandi at 0.43; the hand label is otomotif — "Perawatan mobil & motor: car shampoo, ..."); if that edge matters operationally, the more accurate arm is the safer default.
 
@@ -441,8 +443,8 @@ Sorted by the lower of the two confidences, descending: the top rows are where b
 
 ## How to read this
 
-- **Accuracy is gold-set accuracy.** The 500-name draw measures agreement, not truth; the hand-labelled gold items are the only absolute anchor. Their rationales quote the taxonomy. The `excluded` entries are the names the v0.2 taxonomy text could not decide: v0.3 resolves four of them, but they stay unscored so this 60-item anchor is byte-for-byte the one every committed run was measured against.
+- **Accuracy is gold-set accuracy.** The 500-name draw measures agreement, not truth; the hand-labelled gold items are the only absolute anchor. Their rationales quote the taxonomy. The `excluded` entries are the names the v0.2 taxonomy text could not decide: v0.3 resolves four of them, but they stay unscored. The 60 ids and `expected` labels are unchanged since v1; the `gold.json` bytes moved at the v2 re-seal (one rationale re-quoted), so each run pins the gold file it was measured against and archived accuracy is printed frozen instead of re-scored.
 - **Cost is measured.** `usage.cost` from the provider, per answered call, × 1,000; a run that failed calls shows it in coverage, not in a lower price.
 - **One attempt per call.** A 429, a 5xx or a timeout is a failed row, never retried. Re-run that model later if the failure rate is material.
-- **Superseded runs are kept, not deleted.** An earlier samples generation lives under `superseded/v<n>/` as read-only history: the report reads it, prints its own draw overlap, and never uses it for selection or agreement. `runs/` stays the active append-only store at one samples generation.
-- **Adding a model is two commands:** `./scripts/bench.sh run --task decision --model <id>` then `./scripts/bench.sh report --task decision`. No old file is touched.
+- **Superseded runs are kept, not deleted.** An earlier samples generation lives under `superseded/v<n>/` as read-only history: the report reads it, prints its own draw overlap, and never uses it for selection or agreement (its sample manifest is committed at `superseded/v<n>/samples/version.json`). `runs/` stays the active append-only store at one samples generation.
+- **Adding a model is two commands:** `./scripts/bench.sh run --task decision --model <id>` then `./scripts/bench.sh report --task decision`. The flow never rewrites an existing run.

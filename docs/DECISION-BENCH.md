@@ -7,11 +7,15 @@ $0.0895), from the committed `usage.cost`; the 19 probe calls are recorded but
 not cost-captured, out of the owner's $0.95 OpenRouter credit.
 
 > **The current numbers are samples v2 / taxonomy v0.3** — 3 arms × 541 calls =
-> 1,623 calls, $0.0919, measured on 2026-11-09. The v1 / v0.2 measurement is kept
-> byte-for-byte under
+> 1,623 calls, $0.0919, measured on 2026-11-09. The v1 / v0.2 run files are kept
+> under
 > [`benchmarks/decisions/superseded/v1/`](../benchmarks/decisions/superseded/v1/)
-> and printed by the report as superseded history with its draw overlap
-> (494/500); it is never re-estimated, re-scored or ranked. See
+> with their records, totals and answers unchanged; an additive provenance block
+> (`goldSha256` + frozen `goldMeasured`) was backfilled from those records, and
+> the v1 sample manifest is committed beside them at
+> `superseded/v1/samples/version.json`. The report prints each v1 row from the
+> frozen measurement with its draw overlap (494/500) and never re-scores or
+> ranks it. See
 > [Sample v2](#sample-v2-the-taxonomy-bump-and-what-moved).
 > **Task:** the production categorization question, built from the sealed
 > taxonomy (`kategoriQuestion()` — same instructions, same 48 bucket texts).
@@ -136,8 +140,11 @@ exactly, which is why it stays scored. v0.3 resolves the car-air-freshener half
 of that family (it now belongs to `pewangi-ruangan`); the `sampo mobil` half is
 **not** resolved — no bucket excludes it — so that label stays an edge and the
 miss is still printed.
-The v2 gold labels are the v1 labels unchanged, which is why the v1 accuracy
-numbers above are still directly comparable.
+The 60 v2 gold ids and `expected` labels are the v1 labels unchanged; the
+`gold.json` **bytes** moved at the v2 re-seal (one rationale re-quoted), which is
+why each run pins the gold file it was measured against. That pin is also why the
+v1 accuracy numbers above are still directly comparable — they are printed from
+the frozen v1 measurement, not re-scored against the v2 bytes.
 
 ## Sample v2: the taxonomy bump, and what moved
 
@@ -181,13 +188,17 @@ What moved, and what did not:
   schema are identical; the plan is 541 calls instead of 544 because the new
   draw happens to overlap the gold set differently.
 
-The three v1 run files are **kept and never rewritten**. They are evidence of a
-real measurement: their numbers cannot be reproduced for v2 without spending
-again, but they can be _printed_ — so the report reads each run's own sample
-seal from its file header, marks the row `v1 (superseded)`, prints the draw
-overlap (`494/500`), and never ranks them against the v2 arms. Old numbers are
-never silently re-labelled as v2 numbers, and `report` still refuses a superseded
-run scored against a different gold set.
+The three v1 run files are **kept as evidence**. Their records, totals and
+answers are byte-identical to the v1 measurement; the only change is an additive
+provenance block backfilled from those records — `goldSha256` (the v1
+`gold.json`, `f8e2bba4…`) and `goldMeasured` (items/answered/correct frozen at
+measurement time). The report reads each run's own sample seal from its header,
+marks the row `v1 (superseded)`, prints the draw overlap (`494/500`), and never
+ranks it against the v2 arms. A later gold re-seal cannot silently rewrite the
+v1 number: the report prints the frozen value, and if the pinned gold bytes equal
+the committed ones it cross-checks the freeze against the records. The v1 sample
+manifest (`samples/version.json`, sha `5ad8ff4e…`) is committed inside the
+archive, so the generation is self-contained.
 
 **The three arms were re-run at v2** (one run each, 541 calls, **$0.0919**,
 0 failures). The v1 files were moved — not deleted — to
@@ -282,9 +293,11 @@ silently substituting a different model.
   client, response parser, run planner/executor. The payload is tested
   byte-identical to the production client.
 - `decision-samples.ts` — draw, gold validation, manifest sealing/loading,
-  probes; refuses edits that do not match the committed hashes.
+  probes; refuses edits that do not match the committed hashes and exposes the
+  gold file's sha256 for the per-run provenance pin.
 - `decision-store.ts` — run schema, totals reconciliation, append-only guard,
-  samples-version guard, slug collision, read-only superseded archive.
+  samples-version guard, slug collision, read-only superseded archive, and the
+  `goldSha256`/`goldMeasured` provenance block reconciliation.
 - `decision-report.ts` — gold accuracy + Wilson CI, cost/1,000, p50/p95,
   agreement matrices, calibration buckets/ECE, gold-miss list, selection rule.
 - `decision-report-render.ts` — the pure Markdown renderer (byte-stable); split

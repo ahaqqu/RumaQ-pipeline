@@ -282,6 +282,35 @@ describe('committed run store', () => {
     expect(runs.map((run) => run.model).sort()).toEqual(
       archived.map((entry) => entry.run.model).sort()
     )
+    // Every committed run pins the gold bytes it was measured against: v2 rows
+    // the committed gold, v1 rows the archived v1 gold (f8e2bba4…), and each
+    // freezes the outcome instead of leaving it to be re-scored later.
+    expect(new Set(runs.map((run) => run.goldSha256))).toEqual(new Set([samples.goldSha256]))
+    expect(new Set(archived.map((entry) => entry.run.goldSha256))).toEqual(
+      new Set(['f8e2bba4d414624e0cce33f49a8f3820840c8644b3880585b370495309583eda'])
+    )
+    for (const run of [...runs, ...archived.map((entry) => entry.run)]) {
+      expect(run.goldMeasured).toMatchObject({ items: 60, answered: 60 })
+    }
+    const correctByModel = new Map(
+      [...runs, ...archived.map((entry) => entry.run)].map((run) => [
+        `${run.model}#v${run.samples.version}`,
+        run.goldMeasured?.correct,
+      ])
+    )
+    expect(correctByModel.get('perplexity/pplx-decider-v1.2#v2')).toBe(60)
+    expect(correctByModel.get('perplexity/pplx-decider-flash-v1.2#v2')).toBe(59)
+    expect(correctByModel.get('~typesafe/jev-latest#v2')).toBe(59)
+    expect(correctByModel.get('perplexity/pplx-decider-v1.2#v1')).toBe(60)
+    expect(correctByModel.get('perplexity/pplx-decider-flash-v1.2#v1')).toBe(59)
+    expect(correctByModel.get('~typesafe/jev-latest#v1')).toBe(59)
+    // N1: the v1 sample manifest is committed inside the archive, so the
+    // generation's provenance is checkable without reaching into git history.
+    const archivedManifest = readFileSync(
+      path.join(REPO_ROOT, 'benchmarks/decisions/superseded/v1/samples/version.json')
+    )
+    const archivedManifestHash = createHash('sha256').update(archivedManifest).digest('hex')
+    for (const { run } of archived) expect(run.samples.manifestHash).toBe(archivedManifestHash)
   })
 
   it('refuses an archived run filed under the wrong generation or slug', () => {

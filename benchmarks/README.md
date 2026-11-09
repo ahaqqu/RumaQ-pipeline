@@ -53,8 +53,10 @@ why, and for the growth policy that keeps this honest.
 Run files keep the validator's **valid name + price pairs** per page so the
 report can compute name/price agreement offline when a baseline is added later,
 and (vision schema 2) the **raw reply text** of every page, so a parser or
-prompt change can be re-scored offline instead of re-spent. Run files never
-contain image bytes, embedding vectors or a key.
+prompt change can be re-scored offline instead of re-spent. Decision run headers
+also pin the **gold file sha256** they were measured against and freeze the
+`goldMeasured` counts, so a later gold re-seal cannot re-score an archived row.
+Run files never contain image bytes, embedding vectors or a key.
 
 ## Layout
 
@@ -78,8 +80,9 @@ benchmarks/
                                taxonomy-ambiguity exclusions (kept unscored)
   decisions/runs/<model-slug>.json  one committed decision arm (active store)
   decisions/superseded/v<n>/<model-slug>.json
-                               an earlier samples generation, kept byte-for-byte
-                               as read-only history the report prints superseded
+                               an earlier samples generation, kept as read-only
+                               history the report prints superseded; its sample
+                               manifest sits beside it at v<n>/samples/version.json
   decisions/report.md          generated offline; never hand-edited
   report.md                    generated offline; never hand-edited
 scripts/bench.sh               run | report | status | samples
@@ -111,12 +114,16 @@ shares 494 of the 500 names the v1 runs called; the 60 gold labels are unchanged
 but re-sealed to the new prompt hash, and the five `excluded` rows stay unscored
 so the anchor does not move.
 The three v1 run files are **kept, not deleted**: they live under
-`decisions/superseded/v1/`, byte-for-byte, and the report reads each run's own
-sample seal and prints its row marked `v1 (superseded)` with the draw overlap
-(494/500). The active store (`decisions/runs/`) holds the v2 measurement: 3 runs
-× 541 calls, **1,623 calls, $0.0919**, 0 failures; the report ranks selection and
-agreement on those v2 rows only. The archive is read-only history — `run` never
-writes there, and moving a generation in is a deliberate PR action. See
+`decisions/superseded/v1/` with their records, totals and answers unchanged, plus
+an additive `goldSha256`/`goldMeasured` provenance block backfilled from those
+records and the v1 sample manifest at `superseded/v1/samples/version.json`. The
+report reads each run's own sample seal and prints its row marked
+`v1 (superseded)` with the draw overlap (494/500), using the frozen v1 accuracy
+rather than re-scoring it against the v2 gold bytes. The active store
+(`decisions/runs/`) holds the v2 measurement: 3 runs × 541 calls, **1,623 calls,
+$0.0919**, 0 failures; the report ranks selection and agreement on those v2 rows
+only. The archive is read-only history — `run` never writes there, and moving a
+generation in is a deliberate PR action. See
 [DECISION-BENCH.md](../docs/DECISION-BENCH.md#sample-v2-the-taxonomy-bump-and-what-moved)
 for what moved and why.
 
@@ -137,8 +144,11 @@ quoting the bucket description it rests on. The names the v0.2 taxonomy text cou
 decide (car air freshener was claimed by both `pewangi-ruangan` and `otomotif`;
 baby soap/shampoo straddled `popok-perlengkapan-bayi` and `alat-mandi`; a hair
 lotion fits neither bucket text cleanly) are listed in `excluded` and are **not
-scored** — v0.3 resolves four of them, but they stay unscored so the committed
-60-item anchor is byte-for-byte the one the v1 runs were measured against. Two sealed
+scored** — v0.3 resolves four of them, but they stay unscored. The 60 ids and
+`expected` labels are unchanged since v1; the `gold.json` bytes moved at the v2
+re-seal (one rationale re-quoted), so every run pins the gold file it was
+measured against and archived accuracy is printed frozen instead of re-scored.
+Two sealed
 buckets (`alas-kaki`, `cocok-tanam`) have no unambiguous catalog entry in the
 frozen source and are therefore not represented rather than padded with a
 synthetic name. A new taxonomy version or a changed gold set is a new samples
@@ -630,7 +640,7 @@ already recorded.
 ## Tests and gates
 
 ```bash
-./scripts/test.sh bench          # 244 offline tests, fake clients only
+./scripts/test.sh bench          # 248 offline tests, fake clients only
 ./scripts/bench.sh status        # samples integrity + store inventory, no key
 ./scripts/style.sh --check       # formatting, lint, type-check
 ./scripts/github/ci.sh           # the full CI sequence, offline model-wise

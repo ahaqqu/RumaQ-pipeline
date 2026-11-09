@@ -125,9 +125,11 @@ export function renderDecisionReport(report: DecisionReport): string {
           )
           .join('; ') +
         `), while the committed samples are **v${report.samples.version}** (taxonomy ` +
-        `**${report.samples.taxonomyVersion}**). Their numbers below are the committed measured ` +
-        'numbers, reproduced unchanged: nothing is re-estimated, no arm is re-scored, and no old ' +
-        'run file is touched. ' +
+        `**${report.samples.taxonomyVersion}**). Their rows are printed from the ` +
+        '**measurement frozen in each run header** (`goldMeasured`, pinned to `goldSha256`); the ' +
+        'v1 rows were backfilled from their own records against the v1 gold file when the pin was ' +
+        'introduced, and the report never re-scores them against the committed gold — not even ' +
+        'after a later re-seal changes the gold bytes. ' +
         (allSuperseded
           ? `No run at v${report.samples.version} exists yet — the v${report.samples.version} re-run of ` +
             'these arms is a separate follow-up, so the selection below is the mechanical rule ' +
@@ -212,8 +214,24 @@ export function renderDecisionReport(report: DecisionReport): string {
       '`Draw overlap` is how many of the run’s answered sample names are also in the committed ' +
         `v${report.samples.version} draw. A taxonomy edit can move names between the draw's strata, ` +
         'so a superseded run may cover a slightly different 500 names; coverage and agreement ' +
-        'describe the draw it actually called, while gold accuracy is unaffected because the gold ' +
-        'labels are the same ones.'
+        'describe the draw it actually called.'
+    )
+    lines.push('')
+    lines.push(
+      '**Superseded provenance.** ' +
+        supersededArms
+          .map(
+            (arm) =>
+              `\`${arm.runFile}\` pinned gold \`${arm.goldSha256 ?? 'unpinned'}\` ` +
+              (arm.goldPinnedToCommitted
+                ? '(the committed gold bytes)'
+                : '(different bytes from the committed gold)')
+          )
+          .join('; ') +
+        '. A superseded row prints the accuracy frozen at measurement time, never a re-score ' +
+        'against a later gold file. The v1 → v2 re-seal changed `gold.json` bytes — the same 60 ' +
+        'ids and `expected` labels, with one rationale re-quoted — so the v1 row keeps its v1 ' +
+        'measurement while the committed gold has moved.'
     )
     lines.push('')
   }
@@ -264,8 +282,8 @@ export function renderDecisionReport(report: DecisionReport): string {
   } else if (supersededArms.length > 0) {
     lines.push(
       `**Selection uses the ${measuredArms.length} v${report.samples.version} measurement(s) only.** ` +
-        'Superseded rows are history: their accuracy was measured against the same gold labels but ' +
-        'a different prompt and draw, so they are printed beside the current arms and never ranked.'
+        'Superseded rows are history: their accuracy is the value measured under their own gold pin ' +
+        'and prompt, so they are printed beside the current arms and never ranked.'
     )
     lines.push('')
   }
@@ -459,8 +477,10 @@ export function renderDecisionReport(report: DecisionReport): string {
     '- **Accuracy is gold-set accuracy.** The 500-name draw measures agreement, not truth; the ' +
       'hand-labelled gold items are the only absolute anchor. Their rationales quote the ' +
       'taxonomy. The `excluded` entries are the names the v0.2 taxonomy text could not decide: ' +
-      'v0.3 resolves four of them, but they stay unscored so this 60-item anchor is byte-for-byte ' +
-      'the one every committed run was measured against.'
+      'v0.3 resolves four of them, but they stay unscored. The 60 ids and `expected` labels are ' +
+      'unchanged since v1; the `gold.json` bytes moved at the v2 re-seal (one rationale re-quoted), ' +
+      'so each run pins the gold file it was measured against and archived accuracy is printed ' +
+      'frozen instead of re-scored.'
   )
   lines.push(
     '- **Cost is measured.** `usage.cost` from the provider, per answered call, × 1,000; a run ' +
@@ -473,12 +493,13 @@ export function renderDecisionReport(report: DecisionReport): string {
   lines.push(
     '- **Superseded runs are kept, not deleted.** An earlier samples generation lives under ' +
       '`superseded/v<n>/` as read-only history: the report reads it, prints its own draw overlap, ' +
-      'and never uses it for selection or agreement. `runs/` stays the active append-only store ' +
-      'at one samples generation.'
+      'and never uses it for selection or agreement (its sample manifest is committed at ' +
+      '`superseded/v<n>/samples/version.json`). `runs/` stays the active append-only store at one ' +
+      'samples generation.'
   )
   lines.push(
     '- **Adding a model is two commands:** `./scripts/bench.sh run --task decision --model <id>` ' +
-      'then `./scripts/bench.sh report --task decision`. No old file is touched.'
+      'then `./scripts/bench.sh report --task decision`. The flow never rewrites an existing run.'
   )
   return `${lines.join('\n')}\n`
 }

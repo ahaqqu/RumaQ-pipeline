@@ -7,6 +7,12 @@
   },
   "endpoint": "https://openrouter.ai/api/alpha/decisions",
   "finishedAt": "2026-11-09T08:51:12.006Z",
+  "goldMeasured": {
+    "answered": 60,
+    "correct": 60,
+    "items": 60
+  },
+  "goldSha256": "f8e2bba4d414624e0cce33f49a8f3820840c8644b3880585b370495309583eda",
   "model": "perplexity/pplx-decider-v1.2",
   "modelSlug": "perplexity-pplx-decider-v1-2",
   "provider": "Makora",
