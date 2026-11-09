@@ -320,6 +320,7 @@ describe('verifier report rendering', () => {
     try {
       const probes: VerifierProbe[] = [
         {
+          type: 'question-shape',
           kind: 'decider-question',
           probedAt: '2026-01-01T00:00:00.000Z',
           model: 'perplexity/pplx-decider-v1.2',

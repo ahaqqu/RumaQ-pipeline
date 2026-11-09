@@ -15,7 +15,7 @@ import {
   verifierCommittedSpend,
   writeVerifierRun,
 } from './verifier-store.js'
-import type { VerifierRun } from './verifier.js'
+import { VERIFIER_PROMPT_HISTORY, type VerifierRun } from './verifier.js'
 import { makeVerifierRepo, verifierRunFixture } from './verifier-test-helpers.js'
 
 function storedRun(root: string, slug: string): VerifierRun {
@@ -78,6 +78,23 @@ describe('verifier run store', () => {
       const run = verifierRunFixture({ samples: repo.samples })
       run.prompt = { id: 'copied.prompt', hash: 'sha256:deadbeef' }
       expect(() => parseVerifierRunFile(run, 'run.json')).toThrow(/records prompt copied.prompt/)
+    } finally {
+      repo.cleanup()
+    }
+  })
+
+  it('accepts the pre-#80 prompt identity the committed shadow run records', () => {
+    const repo = makeVerifierRepo()
+    try {
+      const run = verifierRunFixture({ samples: repo.samples })
+      const v1 = VERIFIER_PROMPT_HISTORY.find(
+        (entry) => entry.arm === 'production-gemini' && entry.version === 1
+      )!
+      run.prompt = { id: v1.id, hash: v1.hash }
+      expect(() => parseVerifierRunFile(run, 'run.json')).not.toThrow()
+      // An unknown hash for the same id is still refused.
+      run.prompt = { id: v1.id, hash: 'sha256:deadbeef' }
+      expect(() => parseVerifierRunFile(run, 'run.json')).toThrow(/not a known/)
     } finally {
       repo.cleanup()
     }

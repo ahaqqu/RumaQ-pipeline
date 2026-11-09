@@ -8,12 +8,13 @@ import { describe, expect, it } from 'vite-plus/test'
 import { Effect } from 'effect'
 
 import {
+  AI_PRICE_INSTRUCTION,
   buildVerifyPrompt,
   verifyPairs,
   type VerifierMetrics,
   type VerifyPair,
 } from '../../src/ocr/verify.js'
-import type { ChatClient } from '../../src/util/openrouter.js'
+import type { ChatClient, ChatRequest } from '../../src/util/openrouter.js'
 import { fakeChatClient } from '../helpers.js'
 
 const PAIR: VerifyPair = {
@@ -37,6 +38,29 @@ function client(script: (string | Error)[]): { chat: ChatClient['chat']; calls: 
     chat: fake.chat,
     get calls() {
       return fake.calls.length
+    },
+  }
+}
+
+/**
+ * The measured failure mode as a fixture: NO when the two Rp amounts differ and
+ * the prompt does not carry the price instruction. It exists so a prompt that
+ * loses the instruction fails a test instead of waiting for a live probe.
+ */
+function anchoredClient(): { chat: ChatClient['chat']; calls: number; requests: ChatRequest[] } {
+  const fake = fakeChatClient((request) => {
+    const prices = [...request.text.matchAll(/Rp ([\d,]+)/g)].map((match) => match[1])
+    const differs = prices.length === 2 && prices[0] !== prices[1]
+    const instructed = request.text.includes(AI_PRICE_INSTRUCTION)
+    return differs && !instructed ? 'NO' : 'YES'
+  })
+  return {
+    chat: fake.chat,
+    get calls() {
+      return fake.calls.length
+    },
+    get requests() {
+      return fake.calls
     },
   }
 }
@@ -69,6 +93,66 @@ describe('buildVerifyPrompt', () => {
     expect(prompt).toContain('Product A (Lotte): "Indomie Goreng" — 85 g — Rp 3,500')
     expect(prompt).toContain('Product B (Superindo): "Indomie Goreng" — 85 g — Rp 3,200')
     expect(prompt).toContain('Reply with exactly one word: YES or NO')
+  })
+
+  it('tells the model that a price difference must not change the identity verdict', () => {
+    // Issue #80: measured with benchmarks/verifier/probes/2026-11-09-price-anchoring.
+    expect(AI_PRICE_INSTRUCTION).toBe(
+      'Note: a price difference between stores is expected and must not affect the identity verdict.'
+    )
+    expect(buildVerifyPrompt(PAIR)).toContain(AI_PRICE_INSTRUCTION)
+    // It sits between the rules and the reply, not inside the product lines.
+    expect(buildVerifyPrompt(PAIR).indexOf(AI_PRICE_INSTRUCTION)).toBeGreaterThan(
+      buildVerifyPrompt(PAIR).indexOf('Different pack sizes are DIFFERENT')
+    )
+  })
+})
+
+describe('price does not decide identity (issue #80)', () => {
+  // Same key, name, brand, unit and store; only the price differs — 36.2x.
+  const IDENTICAL: VerifyPair = {
+    storeA: 'Lotte',
+    nameA: 'Indomie Goreng',
+    unitA: '85 g',
+    priceA: 1380,
+    storeB: 'Lotte',
+    nameB: 'Indomie Goreng',
+    unitB: '85 g',
+    priceB: 50000,
+  }
+  const EQUAL: VerifyPair = { ...IDENTICAL, priceA: 50000 }
+
+  /** Prices are the ONLY prompt difference between the two pairs. */
+  const maskAmounts = (prompt: string): string => prompt.replace(/Rp [\d,]+/g, 'Rp <amount>')
+
+  it('sends prompts that differ only in the price amounts', () => {
+    const gapped = buildVerifyPrompt(IDENTICAL)
+    const equal = buildVerifyPrompt(EQUAL)
+    expect(gapped).not.toBe(equal)
+    expect(maskAmounts(gapped)).toBe(maskAmounts(equal))
+    expect(gapped).toContain('Rp 1,380')
+    expect(gapped).toContain('Rp 50,000')
+  })
+
+  it('does not let a price-anchored model split identical products', async () => {
+    // The fixture model reproduces the measured failure mode exactly: it answers
+    // NO when two different Rp amounts appear in the prompt, UNLESS the price
+    // instruction is present. That is the contract the shipped prompt must
+    // carry; the live probe is what says the real model obeys it.
+    const c = anchoredClient()
+    const outcome = await Effect.runPromise(verifyPairs([EQUAL, IDENTICAL], OPTS(c)))
+    expect(outcome.answers).toEqual(['YES', 'YES'])
+    expect(c.calls).toBe(2)
+    for (const call of c.requests) expect(call.text).toContain(AI_PRICE_INSTRUCTION)
+  })
+
+  it('would split them without the instruction (the regression this guards)', async () => {
+    const c = anchoredClient()
+    const v1Prompt = buildVerifyPrompt(IDENTICAL).replace(`\n${AI_PRICE_INSTRUCTION}\n`, '\n')
+    const result = await Effect.runPromise(
+      c.chat({ model: 'fixture', text: v1Prompt, temperature: 0, seed: 42 })
+    )
+    expect(result.text).toBe('NO')
   })
 })
 

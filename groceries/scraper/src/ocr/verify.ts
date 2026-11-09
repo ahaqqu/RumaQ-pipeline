@@ -1,8 +1,9 @@
 // AI verifier (gate 6) — port of haqita matcher.py AI_PROMPT_TEMPLATE +
 // _verify_one_pair/_gemini_verify. Ambiguous embedding matches are sent to the
 // verifier model through OpenRouter (the pipeline's single AI access point
-// since the owner's 2026-11-08 decision) for a binary YES/NO; the prompt text
-// is byte-identical to the pre-migration one. Per-pair failures degrade to null
+// since the owner's 2026-11-08 decision) for a binary YES/NO; the prompt is the
+// haqita text plus issue #80's one price-instruction line (prompt v2), so it is
+// no longer byte-identical to the pre-migration text. Per-pair failures degrade to null
 // (treated as "keep the match, flag for review" by the matcher, matching
 // haqita), and a daily-quota or out-of-credit (402) error stops the remaining
 // pairs — the run continues, because the OCR that produced these items is
@@ -35,8 +36,23 @@ import {
   QuotaExhausted,
 } from '../util/retry.js'
 
-// Ported verbatim from haqita matcher.py — the prompt is load-bearing for
-// verifier precision; change it deliberately, not casually.
+// Ported from haqita matcher.py — the prompt is load-bearing for verifier
+// precision; change it deliberately, not casually.
+//
+// Issue #80 (prompt v2) added ONE line: the price instruction. Evidence:
+// benchmarks/verifier/probes/2026-11-09-price-anchoring.json (generated note
+// beside it). On identical products with a price gap the pre-#80 prompt (v1)
+// answered NO on 4 of the 11 gapped controls (6 in the committed shadow run)
+// and both the instruction and the data change turned every one back to YES;
+// the instruction left the identity verdicts on all 28 identity pairs
+// unchanged, while stripping the price data flipped two of them. The committed
+// shadow run (#79) was measured against v1 and is recognised as a known prompt
+// version by the bench store.
+
+/** The one line #80 added to the identity question; the bench's probe uses it verbatim. */
+export const AI_PRICE_INSTRUCTION =
+  'Note: a price difference between stores is expected and must not affect the identity verdict.'
+
 export const AI_PROMPT_TEMPLATE = `You are comparing grocery products from two Indonesian supermarket brochures.
 Decide if these two listings refer to the SAME physical product.
 
@@ -48,6 +64,8 @@ Rules:
 - DIFFERENT: different brand, different variant, OR clearly different size (e.g. 85g vs 250g)
 - OCR spelling typos do NOT make products different
 - Different pack sizes are DIFFERENT even if per-unit price is similar
+
+${AI_PRICE_INSTRUCTION}
 
 Reply with exactly one word: YES or NO`
 
