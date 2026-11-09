@@ -26,20 +26,20 @@ Derived offline from the committed run files in `benchmarks/runs/**` — never h
 
 Rejects by reason:
 
-| Model | name_too_short | price_missing | price_invalid | banner_like | price_text_mismatch | other |
-| --- | --- | --- | --- | --- | --- | --- |
-| `bytedance-seed/seed-1.6-flash` | 0 | 10 | 0 | 9 | 3 | 0 |
-| `google/gemini-2.5-flash-lite` | 0 | 19 | 21 | 8 | 43 | 0 |
-| `google/gemini-2.5-flash` | 0 | 31 | 0 | 9 | 23 | 0 |
-| `google/gemini-3.1-flash-lite` | 0 | 2 | 0 | 2 | 0 | 0 |
-| `google/gemini-3.5-flash-lite` | 0 | 17 | 0 | 12 | 0 | 0 |
-| `google/gemini-3.6-flash` | 0 | 9 | 0 | 12 | 0 | 0 |
-| `google/gemini-3.8-flash` | 0 | 11 | 0 | 12 | 0 | 0 |
-| `google/gemini-3.8-flash` | 0 | 0 | 0 | 8 | 0 | 0 |
-| `google/gemini-3.8-flash` | 0 | 0 | 0 | 8 | 0 | 0 |
-| `openai/gpt-5-nano` | 0 | 0 | 0 | 2 | 0 | 0 |
-| `qwen/qwen3.7-flash` | 0 | 0 | 0 | 8 | 5 | 0 |
-| `z-ai/glm-5.3-flash` | 23 | 21 | 0 | 8 | 18 | 0 |
+| Model | Reasoning | name_too_short | price_missing | price_invalid | banner_like | price_text_mismatch | other |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `bytedance-seed/seed-1.6-flash` | default | 0 | 10 | 0 | 9 | 3 | 0 |
+| `google/gemini-2.5-flash-lite` | default | 0 | 19 | 21 | 8 | 43 | 0 |
+| `google/gemini-2.5-flash` | default | 0 | 31 | 0 | 9 | 23 | 0 |
+| `google/gemini-3.1-flash-lite` | default | 0 | 2 | 0 | 2 | 0 | 0 |
+| `google/gemini-3.5-flash-lite` | default | 0 | 17 | 0 | 12 | 0 | 0 |
+| `google/gemini-3.6-flash` | default | 0 | 9 | 0 | 12 | 0 | 0 |
+| `google/gemini-3.8-flash` | low | 0 | 11 | 0 | 12 | 0 | 0 |
+| `google/gemini-3.8-flash` | medium | 0 | 0 | 0 | 8 | 0 | 0 |
+| `google/gemini-3.8-flash` | default | 0 | 0 | 0 | 8 | 0 | 0 |
+| `openai/gpt-5-nano` | default | 0 | 0 | 0 | 2 | 0 | 0 |
+| `qwen/qwen3.7-flash` | default | 0 | 0 | 0 | 8 | 5 | 0 |
+| `z-ai/glm-5.3-flash` | default | 23 | 21 | 0 | 8 | 18 | 0 |
 
 ## Embedding
 

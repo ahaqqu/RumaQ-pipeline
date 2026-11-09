@@ -624,9 +624,10 @@ export function renderReport(report: BenchReport): string {
     lines.push('')
     lines.push(
       table(
-        ['Model', ...REJECT_COLUMNS],
+        ['Model', 'Reasoning', ...REJECT_COLUMNS],
         report.vision.map((model) => [
           `\`${model.model}\``,
+          model.reasoning,
           ...REJECT_COLUMNS.map((reason) => String(model.rejects[reason] ?? 0)),
         ])
       )

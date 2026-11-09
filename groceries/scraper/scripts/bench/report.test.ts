@@ -372,6 +372,9 @@ describe('buildReport', () => {
       // Both agreements are rendered, so neither budget hides the other.
       expect(markdown).toContain('| `alpha/vision-model` | off |')
       expect(markdown).toContain('| `alpha/vision-model` | low |')
+      // The reject histogram is attributable to a budget too: without the
+      // label its rows are anonymous (two budgets can share a histogram).
+      expect(markdown).toContain('| `alpha/vision-model` | low | 0 | 2 | 0 | 1 | 0 | 0 |')
     } finally {
       repo.cleanup()
     }
@@ -585,7 +588,7 @@ describe('renderReport', () => {
       writeRunFixture(repo.root, 'vision', visionFixture(MODEL_B))
       writeRunFixture(repo.root, 'embedding', embeddingFixture(EMB_A))
       const markdown = renderReport(buildReport({ root: repo.root, baselineIds: [MODEL_A, EMB_A] }))
-      expect(markdown).toContain('| Model | name_too_short | price_missing |')
+      expect(markdown).toContain('| Model | Reasoning | name_too_short | price_missing |')
       expect(markdown).toContain('`alpha/vision-model`')
       expect(markdown).toContain('$0.001500')
       expect(markdown).toContain('$1.000000')
