@@ -22,6 +22,14 @@ export class SelfCheckFailure extends Error {
   }
 }
 
+/**
+ * Which OpenRouter catalog listing a probe reads. They are NOT interchangeable:
+ * the default `/models` listing is the CHAT catalog and hides embedding-only
+ * models, while `output_modalities=embeddings` is the EMBEDDINGS catalog the
+ * `POST /embeddings` rows live in.
+ */
+export type CatalogListing = 'chat' | 'embeddings'
+
 export interface SelfCheckOptions {
   stateDir: string
   /** Publish mode demands the ingest credentials (the nightly job POSTs). */
@@ -29,11 +37,12 @@ export interface SelfCheckOptions {
   env?: NodeJS.ProcessEnv
   launcher?: ReturnType<typeof playwrightLauncher>
   /**
-   * Injectable model-catalog probe (issue #347): returns the model ids the
-   * OpenRouter catalog carries; the default fetches the public `/models`
-   * list. Tests never touch the network.
+   * Injectable model-catalog probe (issue #347): returns the model ids one
+   * OpenRouter catalog listing carries. The default fetches the public
+   * listings (`chat` = `/models`, `embeddings` =
+   * `/models?output_modalities=embeddings`). Tests never touch the network.
    */
-  listModels?: () => Promise<string[]>
+  listModels?: (listing: CatalogListing) => Promise<string[]>
   log?: (message: string) => void
 }
 
@@ -116,18 +125,33 @@ async function checkBrowser(options: SelfCheckOptions): Promise<CheckResult> {
 }
 
 /**
- * The default model-catalog probe body: GETs OpenRouter's public `/models`
- * list (`{data:[{id}]}`) — no generation call, so selfcheck stays cheap. The
- * catalog is one unpaginated array today (the paged Google ListModels endpoint this
- * replaced paged at ~50 entries, which is how a single-page read once hid
- * later chain rungs behind a false "not visible"). Returns the raw ids.
+ * The default model-catalog probe body: GETs one OpenRouter public listing
+ * (`{data:[{id}]}`) — no generation call, so selfcheck stays cheap.
+ *
+ * The listing is selected by the caller and is never a union of both:
+ *   - `chat` (default, `GET {base}/models`) — the chat-capable ids the vision
+ *     chain runs on;
+ *   - `embeddings` (`GET {base}/models?output_modalities=embeddings`) — the
+ *     ids that can answer `POST /embeddings`, where `EMBEDDING_MODEL` lands.
+ * The default listing is filtered by `output_modalities` and therefore does
+ * NOT carry embedding-only models: validating an embedding id against it is
+ * the false negative that rolled the OpenRouter deploy back.
+ *
+ * Each listing is one unpaginated array today (the paged Google ListModels
+ * endpoint this replaced paged at ~50 entries, which is how a single-page read
+ * once hid later chain rungs behind a false "not visible"). Returns the raw
+ * ids.
  */
 export async function listOpenRouterModelIds(
   doFetch: FetchLike,
-  baseUrl: string = resolveOpenRouterBaseUrl()
+  baseUrl: string = resolveOpenRouterBaseUrl(),
+  listing: CatalogListing = 'chat'
 ): Promise<string[]> {
-  const response = await doFetch(`${baseUrl}/models`)
-  if (!response.ok) throw new Error(`OpenRouter models HTTP ${response.status}`)
+  const endpoint = listing === 'embeddings' ? '/models?output_modalities=embeddings' : '/models'
+  const response = await doFetch(`${baseUrl}${endpoint}`)
+  if (!response.ok) {
+    throw new Error(`OpenRouter models HTTP ${response.status} (GET ${endpoint})`)
+  }
   const body = (await response.json()) as { data?: { id?: unknown }[] }
   const ids: string[] = []
   for (const model of body.data ?? []) {
@@ -138,17 +162,25 @@ export async function listOpenRouterModelIds(
 
 /**
  * The model-chain visibility probe (issue #347, re-based on OpenRouter): a
- * configured rung that the catalog does not carry is a typo or a retired id.
- * A missing rung is the DESIGNED case (it skips on 404), so only zero known
- * rungs or a probe transport failure fail the deploy
- * (cannot-prove-it-runs, browser-check precedent). The effective chain is
- * parsed from the injected env (never loadConfig(), which reads process.env
- * directly and would break env injection).
+ * configured rung that the CHAT catalog does not carry is a typo or a retired
+ * id. A missing rung is the DESIGNED case (it skips on 404), so only zero known
+ * rungs or a probe transport failure fail the deploy (cannot-prove-it-runs,
+ * browser-check precedent). The effective chain is parsed from the injected
+ * env (never loadConfig(), which reads process.env directly and would break
+ * env injection).
  *
- * The embedding id is probed in the SAME catalog read and is held to a
- * stricter rule: the embedding stage has no failover (`embedNames` fails
- * closed on a 404 so the run never matches on a wrong model), so an unknown
- * `EMBEDDING_MODEL` is a dead nightly job, not a skippable rung.
+ * Two listings are read, and each id is checked against the one that can
+ * actually serve it: the vision chain against the chat listing (`/models`),
+ * and `EMBEDDING_MODEL` against the embeddings-filtered listing
+ * (`/models?output_modalities=embeddings`). Checking both against the default
+ * listing is the false negative that failed the OpenRouter deploy: it hides
+ * every embedding-only model. The check is not weakened — an embedding id in
+ * neither listing still fails.
+ *
+ * The embedding id is held to a stricter rule than a chain rung: the embedding
+ * stage has no failover (`embedNames` fails closed on a 404 so the run never
+ * matches on a wrong model), so an unknown `EMBEDDING_MODEL` is a dead nightly
+ * job, not a skippable rung.
  */
 async function checkModelChain(options: SelfCheckOptions): Promise<CheckResult | null> {
   const name = 'openrouter-chain'
@@ -164,35 +196,47 @@ async function checkModelChain(options: SelfCheckOptions): Promise<CheckResult |
   // Mirrors loadConfig's read exactly: a blank/unset value means the default.
   const embeddingModel = env.EMBEDDING_MODEL?.trim() || DEFAULT_EMBEDDING_MODEL
 
-  let knownIds: string[]
+  const probe =
+    options.listModels ??
+    ((listing: CatalogListing) =>
+      listOpenRouterModelIds(fetch, resolveOpenRouterBaseUrl(), listing))
+
+  let chatIds: string[]
+  let embeddingIds: string[]
   try {
-    knownIds = await (options.listModels?.() ?? listOpenRouterModelIds(fetch))
+    // One read per listing, both required: a failure here is the deploy's
+    // cannot-prove-it-runs path, exactly as before.
+    ;[chatIds, embeddingIds] = await Promise.all([probe('chat'), probe('embeddings')])
   } catch (cause) {
     return { name, ok: false, detail: `OpenRouter models probe failed: ${String(cause)}` }
   }
-  const missing = chain.filter((id) => !knownIds.includes(id))
+  // The vision chain is a CHAT capability — only the chat listing counts.
+  const missing = chain.filter((id) => !chatIds.includes(id))
 
   if (missing.length === chain.length) {
     return {
       name,
       ok: false,
       detail:
-        `none of the ${chain.length} chain ids exist in the OpenRouter catalog — ` +
-        `the nightly OCR would be dead. Catalog sample: ` +
-        `${knownIds.slice(0, 8).join(', ') || 'none returned'} — ` +
+        `none of the ${chain.length} chain ids exist in the OpenRouter chat catalog ` +
+        `(GET /models) — the nightly OCR would be dead. Catalog sample: ` +
+        `${chatIds.slice(0, 8).join(', ') || 'none returned'} — ` +
         'override with OCR_MODEL_CHAIN',
     }
   }
   // No failover behind it: an id the catalog does not carry fails the whole
   // night closed at the first uncached name, so it fails the deploy here.
-  if (!knownIds.includes(embeddingModel)) {
+  // Embedding ids live in a different listing than chat ids, so this is the
+  // embeddings-filtered catalog — never the default one.
+  if (!embeddingIds.includes(embeddingModel)) {
     return {
       name,
       ok: false,
       detail:
-        `${embeddingModel} (EMBEDDING_MODEL) is not in the OpenRouter catalog — ` +
+        `${embeddingModel} (EMBEDDING_MODEL) is not in the OpenRouter embeddings catalog ` +
+        '(GET /models?output_modalities=embeddings) — ' +
         'the embedding stage has no failover, so the nightly would fail closed ' +
-        `before publish. Catalog sample: ${knownIds.slice(0, 8).join(', ') || 'none returned'} — ` +
+        `before publish. Catalog sample: ${embeddingIds.slice(0, 8).join(', ') || 'none returned'} — ` +
         'override with EMBEDDING_MODEL (an OpenRouter wire id, `<provider>/<model>`)',
     }
   }
@@ -202,7 +246,7 @@ async function checkModelChain(options: SelfCheckOptions): Promise<CheckResult |
       ok: true,
       detail:
         `OCR_MODEL pin: chain collapsed to 1 rung — failover disabled; ` +
-        `embedding ${embeddingModel} in the catalog`,
+        `embedding ${embeddingModel} in the embeddings catalog`,
     }
   }
   if (missing.length > 0) {
@@ -210,16 +254,16 @@ async function checkModelChain(options: SelfCheckOptions): Promise<CheckResult |
       name,
       ok: true,
       detail:
-        `not in the OpenRouter catalog: ${missing.join(', ')} — these rungs will skip on 404; ` +
-        `embedding ${embeddingModel} in the catalog`,
+        `not in the OpenRouter chat catalog: ${missing.join(', ')} — these rungs will skip on 404; ` +
+        `embedding ${embeddingModel} in the embeddings catalog`,
     }
   }
   return {
     name,
     ok: true,
     detail:
-      `all ${chain.length} chain ids in the OpenRouter catalog; ` +
-      `embedding ${embeddingModel} in the catalog`,
+      `all ${chain.length} chain ids in the OpenRouter chat catalog; ` +
+      `embedding ${embeddingModel} in the embeddings catalog`,
   }
 }
 
