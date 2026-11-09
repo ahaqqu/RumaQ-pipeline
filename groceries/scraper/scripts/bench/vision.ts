@@ -34,15 +34,8 @@ import {
   type VisionClient,
 } from '../../src/ocr/vision.js'
 import { BenchError, errorMessage, loadSamples, modelSlug, sanitizeError, sha256 } from './store.js'
-import { percentile } from './text.js'
-import type {
-  LatencyTotals,
-  UsageRecord,
-  UsageTotals,
-  VisionPageRun,
-  VisionPageSample,
-  VisionRun,
-} from './types.js'
+import { latencyTotals, usageTotals } from './text.js'
+import type { UsageRecord, VisionPageRun, VisionPageSample, VisionRun } from './types.js'
 
 /** One HTTP attempt per page: the ladder/chain stays out of the measurement. */
 export const VISION_ATTEMPTS_PER_PAGE = 1
@@ -79,26 +72,6 @@ function zeroUsage(): UsageRecord {
 
 function addRejects(into: RejectHistogram, from: RejectHistogram): void {
   for (const key of Object.keys(into) as (keyof RejectHistogram)[]) into[key] += from[key]
-}
-
-function usageTotals(records: readonly UsageRecord[]): UsageTotals {
-  const totals: UsageTotals = {
-    promptTokens: 0,
-    completionTokens: 0,
-    cost: 0,
-    costMissing: 0,
-  }
-  for (const usage of records) {
-    totals.promptTokens += usage.promptTokens
-    totals.completionTokens += usage.completionTokens
-    if (usage.cost === null) totals.costMissing += 1
-    else totals.cost += usage.cost
-  }
-  return totals
-}
-
-function latencyTotals(values: readonly number[]): LatencyTotals {
-  return { p50: percentile(values, 0.5), max: values.length === 0 ? null : Math.max(...values) }
 }
 
 /** Read + verify one page image; a missing/mismatched image fails before any call. */
@@ -148,6 +121,13 @@ export async function runVision(options: VisionRunOptions): Promise<VisionRun> {
   for (const page of samples.pages) {
     const image = images.get(page.id)!
     const started = clock()
+    const identity = {
+      id: page.id,
+      store: page.store,
+      period: page.period,
+      filename: page.filename,
+      sha256: page.sha256,
+    }
     let pageRun: VisionPageRun
     try {
       const result = await Effect.runPromise(
@@ -162,47 +142,58 @@ export async function runVision(options: VisionRunOptions): Promise<VisionRun> {
       const latencyMs = Math.max(0, Math.round(clock() - started))
       const usage: UsageRecord = { ...result.usage }
 
-      const rejects = emptyRejectHistogram()
-      const validItems: { name: string; price: number }[] = []
-      let parsedRows = 0
-      let invalidJson = false
-      try {
-        const rows = parseOcrJson(result.text)
-        parsedRows = rows.length
-        for (const row of rows) {
-          const [valid, reason] = validateProduct(row, page.id)
-          if (valid) validItems.push({ name: valid.name, price: valid.price })
-          else bumpReject(rejects, reason!)
+      if (result.text.trim().length === 0) {
+        // Same rule as the production path (`createOcr().ocrImage`): an empty
+        // reply is a FAILED CALL, not a parse defect. Production meters the
+        // usage BEFORE that check, so the call is paid for either way — keep
+        // the usage and fail the page, exactly as a production run would.
+        pageRun = {
+          ...identity,
+          ok: false,
+          error: 'OpenRouter OCR returned empty response',
+          parsedRows: 0,
+          validRows: 0,
+          validItems: [],
+          invalidJson: false,
+          rejects: emptyRejectHistogram(),
+          usage,
+          latencyMs,
         }
-      } catch {
-        // A paid reply whose text carries no JSON array: counted as invalid
-        // JSON, never as a reject (there are no rows to attribute).
-        invalidJson = true
-      }
+      } else {
+        const rejects = emptyRejectHistogram()
+        const validItems: { name: string; price: number }[] = []
+        let parsedRows = 0
+        let invalidJson = false
+        try {
+          const rows = parseOcrJson(result.text)
+          parsedRows = rows.length
+          for (const row of rows) {
+            const [valid, reason] = validateProduct(row, page.id)
+            if (valid) validItems.push({ name: valid.name, price: valid.price })
+            else bumpReject(rejects, reason!)
+          }
+        } catch {
+          // A paid reply whose text carries no JSON array: counted as invalid
+          // JSON, never as a reject (there are no rows to attribute).
+          invalidJson = true
+        }
 
-      pageRun = {
-        id: page.id,
-        store: page.store,
-        period: page.period,
-        filename: page.filename,
-        sha256: page.sha256,
-        ok: true,
-        error: null,
-        parsedRows,
-        validRows: validItems.length,
-        validItems,
-        invalidJson,
-        rejects,
-        usage,
-        latencyMs,
+        pageRun = {
+          ...identity,
+          ok: true,
+          error: null,
+          parsedRows,
+          validRows: validItems.length,
+          validItems,
+          invalidJson,
+          rejects,
+          usage,
+          latencyMs,
+        }
       }
     } catch (error) {
       pageRun = {
-        id: page.id,
-        store: page.store,
-        period: page.period,
-        filename: page.filename,
-        sha256: page.sha256,
+        ...identity,
         ok: false,
         error: sanitizeError(error),
         parsedRows: 0,

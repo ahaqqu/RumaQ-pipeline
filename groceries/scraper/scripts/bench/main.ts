@@ -180,6 +180,7 @@ async function runCommand(
   deps: CliDeps
 ): Promise<number> {
   const stdout = deps.stdout ?? ((line: string) => process.stdout.write(`${line}\n`))
+  const stderr = deps.stderr ?? ((line: string) => process.stderr.write(`${line}\n`))
   const samples = loadSamples(deps.root)
   // Build the guard BEFORE any model work; a refusal costs zero calls.
   const target = assertAppendable(deps.root, cmd.task, cmd.model, samples, cmd.force, {
@@ -188,6 +189,16 @@ async function runCommand(
   if (cmd.dryRun) {
     dryRun(deps.root, cmd.task, cmd.model, samples, target.filePath, target.overwritten, stdout)
     return 0
+  }
+  // The one destructive path in the store. It must SAY SO: an append-only store
+  // whose only overwrite is silent lets an operator replace committed evidence
+  // without noticing. stderr keeps stdout parseable.
+  if (target.overwritten) {
+    stderr(
+      `warning: overwriting ${relative(deps.root, target.filePath)} — a run at samples ` +
+        `v${target.previousSamplesVersion ?? '?'} is being replaced; the old bytes survive only ` +
+        'in git history.'
+    )
   }
 
   const plan = planCounts(cmd.task, samples)

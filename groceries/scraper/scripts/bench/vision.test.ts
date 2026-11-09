@@ -280,10 +280,50 @@ describe('runVision failure accounting', () => {
     }
   })
 
+  it('records an empty reply as a failed call, as production does', async () => {
+    const repo = makeRepo()
+    try {
+      const bodies: string[] = []
+      const fetch = async (_url: string, init?: RequestInit): Promise<Response> => {
+        bodies.push(String(init?.body))
+        // Page 1: a paid reply with no text at all. Page 2: a normal reply, so
+        // the run is not "every page failed".
+        const content = bodies.length === 1 ? '' : JSON.stringify([VALID_ROW])
+        return jsonResponse(chatBody(content, 0.0007))
+      }
+      const client = createOpenRouterClient({ apiKey: 'test-key', fetch, retries: 0 })
+      const run = await runVision({
+        root: repo.root,
+        model: MODEL,
+        pagesDir: repo.pagesDir,
+        client,
+        now: fixedNow,
+        clock: () => 0,
+      })
+      // Production (`createOcr().ocrImage`) raises OcrError for empty text, so
+      // this is a FAILED CALL — not a successful call with unparseable JSON.
+      expect(run.pages[0]!.ok).toBe(false)
+      expect(run.pages[0]!.error).toMatch(/empty response/)
+      expect(run.pages[0]!.invalidJson).toBe(false)
+      expect(run.totals.pagesOk).toBe(1)
+      expect(run.totals.invalidJson).toBe(0)
+      // The call was still billable: production meters usage before the check.
+      expect(run.pages[0]!.usage.cost).toBe(0.0007)
+      expect(run.totals.usage.cost).toBeCloseTo(0.0007 + 0.0007, 10)
+      expect(run.totals.usage.costMissing).toBe(0)
+    } finally {
+      repo.cleanup()
+    }
+  })
+
   it('refuses a stale local image before making any call', async () => {
     const repo = makeRepo()
     try {
-      const page = repo.samples.pages[0]!
+      // Tamper the SECOND page on purpose: every image is hashed before the
+      // first call, so a stale page must cost nothing even when a good page
+      // comes before it. (Tampering page 1 would also pass for a lazy loader
+      // that verifies each page just before sending it.)
+      const page = repo.samples.pages[1]!
       const filePath = path.join(repo.pagesDir, page.store, 'images', page.period, page.filename)
       writeFileSync(filePath, 'tampered image bytes')
 

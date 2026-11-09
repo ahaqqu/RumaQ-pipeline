@@ -150,6 +150,22 @@ describe('buildVisionPages', () => {
       rmSync(dir, { recursive: true, force: true })
     }
   })
+
+  it('refuses a plan that lists the same page twice instead of shrinking the set', () => {
+    const dir = tempDir('vision-dupes')
+    try {
+      const filePath = path.join(dir, 's', 'images', '20260101', 'a.png')
+      mkdirSync(path.dirname(filePath), { recursive: true })
+      writeFileSync(filePath, 'a.png')
+      const page = { store: 's', period: '20260101', filename: 'a.png' }
+      // Two entries, one distinct page: a dedupe would ship a 1-page sample set.
+      expect(() => buildVisionPages([page, { ...page }], dir)).toThrow(
+        /lists s\/20260101\/a.png twice/
+      )
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
 })
 
 describe('generateSamples', () => {

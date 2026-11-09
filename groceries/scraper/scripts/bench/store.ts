@@ -24,6 +24,22 @@ import {
 } from 'node:fs'
 import path from 'node:path'
 
+import {
+  array,
+  boolean,
+  integer,
+  literal,
+  minLength,
+  minValue,
+  nullable,
+  number,
+  object,
+  pipe,
+  safeParse,
+  string,
+  variant,
+} from 'valibot'
+
 import type {
   BenchRun,
   EmbeddingEntrySample,
@@ -394,6 +410,153 @@ export function loadSamples(root: string): Samples {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Run files — the committed evidence, parsed (never cast) at the boundary.
+// ---------------------------------------------------------------------------
+//
+// A run file is a committed artifact a human can edit, a merge can mangle or a
+// partial commit can truncate. It is therefore an INPUT, not a trusted TS value:
+// everything the store guard and the report dereference is validated here, so a
+// broken file fails as `bench: <file> is not a schema-1 run: samples — Invalid
+// key …` (exit 1) instead of a stack trace from `undefined`. Shape-only on
+// purpose: the schema names the fields consumers read, not every byte the
+// writer emits.
+
+const usageRecordSchema = object({
+  promptTokens: number(),
+  completionTokens: number(),
+  cost: nullable(number()),
+})
+
+const usageTotalsSchema = object({
+  promptTokens: number(),
+  completionTokens: number(),
+  cost: number(),
+  costMissing: number(),
+})
+
+const latencyTotalsSchema = object({
+  p50: nullable(number()),
+  max: nullable(number()),
+})
+
+const samplesRefSchema = object({
+  version: pipe(number(), integer(), minValue(1)),
+  manifestHash: string(),
+})
+
+// Explicit keys, not `record(string(), number())`: the histogram's contract is
+// `Record<RejectReason, number>`, and an index signature does not satisfy its
+// required keys. Adding a reject reason now fails the type-check here, which is
+// the reminder to extend the schema on purpose.
+const rejectsSchema = object({
+  name_too_short: number(),
+  price_missing: number(),
+  price_invalid: number(),
+  banner_like: number(),
+  price_text_mismatch: number(),
+  other: number(),
+})
+
+const visionPageRunSchema = object({
+  id: string(),
+  store: string(),
+  period: string(),
+  filename: string(),
+  sha256: string(),
+  ok: boolean(),
+  error: nullable(string()),
+  parsedRows: number(),
+  validRows: number(),
+  validItems: array(object({ name: string(), price: number() })),
+  invalidJson: boolean(),
+  rejects: rejectsSchema,
+  usage: usageRecordSchema,
+  latencyMs: number(),
+})
+
+const embeddingBatchRunSchema = object({
+  index: number(),
+  texts: number(),
+  usage: usageRecordSchema,
+  latencyMs: number(),
+})
+
+const embeddingItemRunSchema = object({
+  id: string(),
+  entryId: string(),
+  predictedEntryId: string(),
+  similarity: number(),
+  correct: boolean(),
+})
+
+const runHeaderSchema = {
+  model: pipe(string(), minLength(1)),
+  modelSlug: pipe(string(), minLength(1)),
+  samples: samplesRefSchema,
+  startedAt: string(),
+  finishedAt: string(),
+}
+
+const visionRunSchema = object({
+  schema: literal(1),
+  task: literal('vision'),
+  ...runHeaderSchema,
+  prompt: object({ id: string(), hash: string() }),
+  generation: object({ temperature: number(), seed: number() }),
+  pagesDir: string(),
+  pages: array(visionPageRunSchema),
+  totals: object({
+    pages: number(),
+    pagesOk: number(),
+    parsedRows: number(),
+    validRows: number(),
+    invalidJson: number(),
+    bannerRows: number(),
+    rejects: rejectsSchema,
+    usage: usageTotalsSchema,
+    latencyMs: latencyTotalsSchema,
+  }),
+})
+
+const embeddingRunSchema = object({
+  schema: literal(1),
+  task: literal('embedding'),
+  ...runHeaderSchema,
+  batchSize: number(),
+  batches: array(embeddingBatchRunSchema),
+  items: array(embeddingItemRunSchema),
+  totals: object({
+    batches: number(),
+    texts: number(),
+    entries: number(),
+    items: number(),
+    correct: number(),
+    hardItems: number(),
+    hardCorrect: number(),
+    recallAt1: number(),
+    hardRecallAt1: number(),
+    usage: usageTotalsSchema,
+    latencyMs: latencyTotalsSchema,
+  }),
+})
+
+const benchRunSchema = variant('task', [visionRunSchema, embeddingRunSchema])
+
+/** Parse one run file, naming the offending field when it does not validate. */
+export function parseRunFile(raw: unknown, filePath: string): BenchRun {
+  const parsed = safeParse(benchRunSchema, raw)
+  if (!parsed.success) {
+    const issue = parsed.issues[0]
+    const at = issue.path?.map((item) => String(item.key)).join('.') ?? ''
+    throw new BenchError(
+      `${filePath} is not a schema-1 benchmark run: ${at || '(root)'} — ` +
+        `${issue.message}. Fix or restore the file from git; the run store is append-only.`
+    )
+  }
+  return parsed.output
+}
+
 /** All committed runs for one task, in file-name order (= model-slug order). */
 export function listRuns(root: string, task: Task): BenchRun[] {
   const dir = runsDir(root, task)
@@ -408,10 +571,7 @@ export function listRuns(root: string, task: Task): BenchRun[] {
   const runs: BenchRun[] = []
   for (const name of names.filter((entry) => entry.endsWith('.json')).sort()) {
     const filePath = path.join(dir, name)
-    const run = readJson<BenchRun>(filePath)
-    if (!isRecord(run) || run.schema !== 1) {
-      throw new BenchError(`${filePath} is not a schema-1 benchmark run`)
-    }
+    const run = parseRunFile(readJson<unknown>(filePath), filePath)
     if (run.task !== task) {
       throw new BenchError(`${filePath} declares task "${String(run.task)}", expected "${task}"`)
     }
@@ -435,6 +595,11 @@ export interface AppendableTarget {
   filePath: string
   /** Whether the target already exists (only reachable with --force). */
   overwritten: boolean
+  /**
+   * Samples version of the run file this write would replace; null for a new
+   * file. The CLI prints it, so a `--force` redo is never silent.
+   */
+  previousSamplesVersion: number | null
 }
 
 /**
@@ -471,8 +636,10 @@ export function assertAppendable(
 
   const filePath = runFile(root, task, model)
   const overwritten = existsSync(filePath)
+  let previousSamplesVersion: number | null = null
   if (overwritten) {
-    const previous = readJson<BenchRun>(filePath)
+    const previous = parseRunFile(readJson<unknown>(filePath), filePath)
+    previousSamplesVersion = previous.samples.version
     if (previous.model !== model) {
       throw new BenchError(
         `model slug collision: "${model}" and "${previous.model}" both map to ${filePath}; ` +
@@ -486,7 +653,7 @@ export function assertAppendable(
       )
     }
   }
-  return { filePath, overwritten }
+  return { filePath, overwritten, previousSamplesVersion }
 }
 
 export function writeRun(root: string, run: BenchRun): string {

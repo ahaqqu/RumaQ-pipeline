@@ -17,15 +17,8 @@ import { Effect } from 'effect'
 import { cosineSimilarity, type EmbeddingClient } from '../../src/match/embedding.js'
 import type { EmbedResult } from '../../src/util/openrouter.js'
 import { BenchError, loadSamples, modelSlug, sanitizeError } from './store.js'
-import { percentile, round6 } from './text.js'
-import type {
-  EmbeddingBatchRun,
-  EmbeddingItemRun,
-  EmbeddingRun,
-  LatencyTotals,
-  UsageRecord,
-  UsageTotals,
-} from './types.js'
+import { latencyTotals, round6, usageTotals } from './text.js'
+import type { EmbeddingBatchRun, EmbeddingItemRun, EmbeddingRun } from './types.js'
 
 /** The API's per-request batch ceiling the pipeline already pins. */
 export const EMBEDDING_BATCH_SIZE = 100
@@ -38,26 +31,6 @@ export interface EmbeddingRunOptions {
   clock?: () => number
   /** Wall clock for the run header; injectable for deterministic tests. */
   now?: () => Date
-}
-
-function usageTotals(records: readonly UsageRecord[]): UsageTotals {
-  const totals: UsageTotals = {
-    promptTokens: 0,
-    completionTokens: 0,
-    cost: 0,
-    costMissing: 0,
-  }
-  for (const usage of records) {
-    totals.promptTokens += usage.promptTokens
-    totals.completionTokens += usage.completionTokens
-    if (usage.cost === null) totals.costMissing += 1
-    else totals.cost += usage.cost
-  }
-  return totals
-}
-
-function latencyTotals(values: readonly number[]): LatencyTotals {
-  return { p50: percentile(values, 0.5), max: values.length === 0 ? null : Math.max(...values) }
 }
 
 /** Distinct texts in first-seen order: items first, then canonical entries. */

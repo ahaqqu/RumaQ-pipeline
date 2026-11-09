@@ -238,7 +238,20 @@ export function buildVisionPages(
   pagesDir: string
 ): VisionPageSample[] {
   const unique = new Map<string, LabPlanPage>()
-  for (const page of pages) unique.set(`${page.store}/${page.period}/${page.filename}`, page)
+  for (const page of pages) {
+    const key = `${page.store}/${page.period}/${page.filename}`
+    // `loadLabPlan` already enforced VISION_PAGE_COUNT, but that count is on the
+    // RAW plan: collapsing a duplicate here would silently ship a 9-page sample
+    // set under a manifest that still claims 10. A repeated page is a plan bug,
+    // not something to dedupe quietly.
+    if (unique.has(key)) {
+      throw new BenchError(
+        `samples: the lab plan lists ${key} twice; the benchmark needs ` +
+          `${VISION_PAGE_COUNT} DISTINCT pages. Re-fetch the plan with the lab.`
+      )
+    }
+    unique.set(key, page)
+  }
   const sorted = [...unique.values()].sort(
     (left, right) =>
       compareCodepoint(left.store, right.store) ||

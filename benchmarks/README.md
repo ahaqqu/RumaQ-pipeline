@@ -52,7 +52,9 @@ collapsed to a dash: `google/gemini-3.8-flash` →
 ## Invariants
 
 1. **Append-only run store.** A run file is written once. `run` refuses to
-   overwrite an existing model file unless `--force`; `--force` is for a
+   overwrite an existing model file unless `--force`, and a forced re-run
+   **prints a warning on stderr** naming the file and the samples version it
+   replaces — the destructive path is never silent. `--force` is for a
    deliberate redo of the _same_ model at the _same_ samples version, and even
    then the previous bytes remain in git history.
 2. **One samples version per task store.** A new run is refused when the
@@ -219,9 +221,11 @@ workflow.
 **Vision table** — calls ok (billable replies / attempts), valid rows (passed
 the production validator), rejects by reason (the validator's own buckets, with
 `banner_like` surfaced separately as banner rows), invalid JSON (paid replies
-with no parseable array), cost/page, cost per 1,000 valid rows, p50 latency.
-Costs are the provider's `usage.cost`; unpriced calls are counted, never
-estimated.
+whose text carries no parseable array — an **empty** reply is a _failed call_,
+exactly as in production, never invalid JSON), cost/page, cost per 1,000 valid
+rows, p50 latency. Costs are the provider's `usage.cost`; unpriced calls are
+counted, never estimated. `cost/page` divides by **successful** pages, so a call
+that failed does not make a model look cheaper.
 
 **Embedding table** — calls ok, recall@1 (top-1 = the item's canonical entry),
 recall@1 on the 26-item hard slice, cost, cost per 1,000 items, p50 latency.
@@ -272,7 +276,7 @@ append-only store cannot have v1 mean two sample sets. After a v2:
 ## Tests and gates
 
 ```bash
-./scripts/test.sh bench          # 90 offline tests, fake clients only
+./scripts/test.sh bench          # 96 offline tests, fake clients only
 ./scripts/bench.sh status        # samples integrity + store inventory, no key
 ./scripts/style.sh --check       # formatting, lint, type-check
 ./scripts/github/ci.sh           # the full CI sequence, offline model-wise

@@ -11,7 +11,7 @@ import { describe, expect, it } from 'vite-plus/test'
 import type { EmbeddingClient } from '../../src/match/embedding.js'
 import type { ChatClient } from '../../src/util/openrouter.js'
 import { runCli, type CliDeps } from './main.js'
-import { runFile } from './store.js'
+import { runFile, writeJsonAtomic } from './store.js'
 import { bumpSamples, makeRepo, visionRunFixture, writeRunFixture } from './test-helpers.js'
 
 interface Io {
@@ -183,7 +183,7 @@ describe('live runs', () => {
     }
   })
 
-  it('--force re-runs a same-version model', async () => {
+  it('--force re-runs a same-version model AND says it is overwriting', async () => {
     const repo = makeRepo()
     try {
       writeRunFixture(repo.root, 'vision', visionRunFixture({ model: 'google/gemini-3.8-flash' }))
@@ -204,6 +204,32 @@ describe('live runs', () => {
       )
       expect(code).toBe(0)
       expect(calls.count).toBe(2)
+      // The only destructive path in the store must announce itself.
+      expect(output.err.join('\n')).toMatch(/warning: overwriting .*google-gemini-3-8-flash\.json/)
+      expect(output.err.join('\n')).toMatch(/samples v1 is being replaced/)
+    } finally {
+      repo.cleanup()
+    }
+  })
+
+  it('does not warn when the target is new', async () => {
+    const repo = makeRepo()
+    try {
+      const output = io()
+      const code = await runCli(
+        [
+          'run',
+          '--task',
+          'vision',
+          '--model',
+          'google/gemini-3.8-flash',
+          '--pages-dir',
+          repo.pagesDir,
+        ],
+        deps(repo.root, output, { chatClient: fakeChat({ count: 0 }) })
+      )
+      expect(code).toBe(0)
+      expect(output.err.join('\n')).not.toMatch(/warning/)
     } finally {
       repo.cleanup()
     }
@@ -296,6 +322,30 @@ describe('report and status', () => {
       const silent = io()
       expect(await runCli(['report', '--out', fileOut], deps(repo.root, silent))).toBe(0)
       expect(readFileSync(fileOut, 'utf8')).toContain('No vision runs committed yet.')
+    } finally {
+      repo.cleanup()
+    }
+  })
+
+  it('fails a corrupt run file with a clear message, not a TypeError', async () => {
+    const repo = makeRepo()
+    try {
+      // Valid JSON, schema 1, but structurally incomplete — a bad merge or a
+      // hand-edit. It must fail as a BenchError naming the field.
+      writeJsonAtomic(path.join(repo.root, 'benchmarks', 'runs', 'embedding', 'handmade.json'), {
+        schema: 1,
+        task: 'embedding',
+        model: 'handmade',
+        modelSlug: 'handmade',
+      })
+      const output = io()
+      expect(await runCli(['report', '--out', '-'], deps(repo.root, output))).toBe(1)
+      const err = output.err.join('\n')
+      expect(err).toMatch(/handmade\.json is not a schema-1 benchmark run/)
+      // The field is named; before this guard the same file crashed with
+      // `undefined is not an object (evaluating 'run.samples.version')`.
+      expect(err).toMatch(/samples — Invalid key/)
+      expect(err).toMatch(/append-only/)
     } finally {
       repo.cleanup()
     }

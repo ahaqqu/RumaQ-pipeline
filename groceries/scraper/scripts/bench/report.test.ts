@@ -169,6 +169,95 @@ describe('buildReport', () => {
     }
   })
 
+  it('treats a failed or unparseable page as a missing observation, not a disagreement', () => {
+    const repo = makeRepo()
+    try {
+      writeRunFixture(repo.root, 'vision', visionFixture(MODEL_A))
+      const modelB = visionFixture(MODEL_B, {
+        pages: [
+          // p01 agrees with A.
+          visionPage({
+            id: 'p01',
+            validItems: [
+              { name: 'Sabun Lifebuoy', price: 6500 },
+              { name: 'Sabun Wangi', price: 5000 },
+            ],
+          }),
+          // p02's call FAILED for B: no rows, no evidence either way.
+          visionPage({ id: 'p02', ok: false, error: 'HTTP 500', validItems: [] }),
+          // p03 came back as text with no JSON array.
+          visionPage({ id: 'p03', invalidJson: true, parsedRows: 0, validItems: [] }),
+        ],
+        totals: {
+          pages: 3,
+          pagesOk: 2,
+          parsedRows: 2,
+          validRows: 2,
+          invalidJson: 1,
+          bannerRows: 0,
+          rejects: emptyRejects(),
+          usage: { promptTokens: 300, completionTokens: 40, cost: 0.004, costMissing: 1 },
+          latencyMs: { p50: 100, max: 200 },
+        },
+      })
+      writeRunFixture(repo.root, 'vision', modelB)
+
+      const report = buildReport({ root: repo.root, baselineIds: [MODEL_A] })
+      const pair = report.visionAgreements[0]!
+      // Only p01 is comparable: the failure and the unparseable reply are
+      // missing observations, so they must not enter the denominator.
+      expect(pair.pagesCompared).toBe(1)
+      expect(pair.nameJaccard).toBe(1)
+      expect(pair.matchedNames).toBe(2)
+      expect(pair.priceAgreement).toBe(1)
+      // ...they are reported in the model table instead, where they belong.
+      expect(report.vision[1]!.callsOk).toBe(2)
+      expect(report.vision[1]!.invalidJson).toBe(1)
+      expect(report.vision[1]!.costMissing).toBe(1)
+    } finally {
+      repo.cleanup()
+    }
+  })
+
+  it('divides cost per page by SUCCESSFUL pages, not attempts', () => {
+    const repo = makeRepo()
+    try {
+      // 3 attempts, 2 billable: the failed call carries no cost and is only
+      // counted in costMissing. cost/page must use the 2 pages that produced a
+      // reply, so a flaky model does not look cheaper than it is.
+      writeRunFixture(
+        repo.root,
+        'vision',
+        visionFixture(MODEL_A, {
+          pages: [
+            visionPage({ id: 'p01', validItems: [{ name: 'Sabun', price: 1000 }] }),
+            visionPage({ id: 'p02', ok: false, error: 'HTTP 500', validItems: [] }),
+            visionPage({ id: 'p03', validItems: [{ name: 'Beras', price: 2000 }] }),
+          ],
+          totals: {
+            pages: 3,
+            pagesOk: 2,
+            parsedRows: 2,
+            validRows: 2,
+            invalidJson: 0,
+            bannerRows: 0,
+            rejects: emptyRejects(),
+            usage: { promptTokens: 300, completionTokens: 40, cost: 0.006, costMissing: 1 },
+            latencyMs: { p50: 100, max: 300 },
+          },
+        })
+      )
+      const model = buildReport({ root: repo.root }).vision[0]!
+      expect(model.calls).toBe(3)
+      expect(model.callsOk).toBe(2)
+      expect(model.costPerPage).toBeCloseTo(0.003, 12) // 0.006 / 2, not / 3
+      expect(model.costPerThousandRows).toBeCloseTo(3, 12)
+      expect(model.costMissing).toBe(1)
+    } finally {
+      repo.cleanup()
+    }
+  })
+
   it('derives embedding recall, hard recall, cost per 1,000 items and top-1 agreement', () => {
     const repo = makeRepo()
     try {
