@@ -10,6 +10,12 @@
 // disagreement on every run. No rule moved; three alternatives the taxonomy
 // now excludes from one bucket were re-homed on the bucket that owns them, and
 // stationery gained the catch-all answer the taxonomy gives it.
+//
+// Two edges the v0.2 texts already decided (and the gold set already labelled)
+// but the head contradicted are aligned the same way, no rule moved: baby wipes
+// answer popok-perlengkapan-bayi (the criteria exclude them from tissue-towel)
+// and `sampo/shampoo mobil` answers otomotif (the gold item Carrera Sampo Mobil
+// is labelled otomotif; the adult `sampo` alternative used to take it).
 
 import { BUCKETS } from './taxonomy.js'
 
@@ -53,8 +59,12 @@ export const RULES: ReadonlyArray<readonly [RegExp, string]> = [
     // v0.3: baby bath/shampoo/soap is baby care (the taxonomy's
     // popok-perlengkapan-bayi), not adult `sabun mandi|sampo` — so these
     // alternatives sit HERE, ahead of the alat-mandi rule, and a baby wash can
-    // never ride the adult-soap answer.
-    /popok|diaper|\bpants\b|telon|babypowder|baby powder|botol susu|pencuci botol|\bdot\b|pacifier|zwitsal|bedak bayi|minyak bayi|swaddle|sabun.*bayi|sampo.*bayi|shampoo.*bayi|baby (bath|wash|shampoo|sabun|sampo|hair ?&)/,
+    // never ride the adult-soap answer. Baby wipes are the same boundary: the
+    // criteria give `tisu bayi/baby wipes` to this bucket and exclude them from
+    // tissue-towel, so the wipes alternatives must land here too, above the
+    // `tisu` answer below (an adult wet tissue, `tisu basah` with no `bayi`,
+    // still falls through to tissue-towel).
+    /popok|diaper|\bpants\b|telon|babypowder|baby powder|botol susu|pencuci botol|\bdot\b|pacifier|zwitsal|bedak bayi|minyak bayi|swaddle|sabun.*bayi|sampo.*bayi|shampoo.*bayi|baby (bath|wash|shampoo|sabun|sampo|hair ?&)|tisu bayi|tisu basah bayi|baby ?wipes|wet wipes/,
     'popok-perlengkapan-bayi',
   ],
   [/minyak goreng|minyak sawit|minyak kelapa|minyak kanji|bimoli|filma|palma\b/, 'minyak-goreng'],
@@ -83,7 +93,12 @@ export const RULES: ReadonlyArray<readonly [RegExp, string]> = [
   // v0.3: car air fresheners are fresheners, not car care — the taxonomy puts
   // them in pewangi-ruangan and says so with a BUKAN clause here, so the head
   // must not claim `pengharum mobil` either. The pewangi rule below answers it.
-  [/car shampoo|tire gel/, 'otomotif'],
+  // The Indonesian spelling of "car shampoo" is the same boundary read the
+  // other way: `sampo mobil`/`shampoo mobil` is car care, and it has to be
+  // answered HERE — the adult `sampo` alternative of the alat-mandi rule sits
+  // below and would otherwise take every car shampoo (the gold item
+  // `Carrera Sampo Mobil 800 ml` is labelled otomotif).
+  [/car shampoo|tire gel|sampo mobil|shampoo mobil|sabun mobil/, 'otomotif'],
   [
     /roti tawar|roti manis|\broti\b|bolu|donut|kue basah|pastry|croissant|brownie|bakery|\bcake\b|risol|lemper|getuk|nagasari/,
     'roti-bakery-cake',

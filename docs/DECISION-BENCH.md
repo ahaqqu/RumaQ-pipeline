@@ -64,8 +64,8 @@ measurable, not anecdotal, 59/60.
   `typesafe/jev-1.14-20261014`.
 - **Each v1 run is 544 calls:** the 500-name draw plus the 60 gold items,
   deduplicated by catalog entry id (16 gold items are also in the v1 draw, so
-  500 + 60 − 16 = 544; the v2 draw overlaps the gold set by 17, so a v2 run is
-  543). Every record keeps choice, confidence, the full 48-way
+  500 + 60 − 16 = 544; the v2 draw overlaps the gold set by 19, so a v2 run is
+  541). Every record keeps choice, confidence, the full 48-way
   probability map, provider-resolved model id, latency, token/cost usage and
   the raw response body. Run headers keep the sample version + manifest hash,
   the taxonomy version/hash, endpoint, timeout, attempt count and planned/cap
@@ -162,27 +162,33 @@ What moved, and what did not:
   rows are now decidable (the bump is exactly what decides them), but they stay
   excluded so the committed 60-item anchor does not move under the runs already
   measured against it; promoting them is a v3 decision, not a silent edit.
-- **The draw moved by 4 of 500 names.** `names.json` is re-derived from the
+- **The draw moved by 6 of 500 names.** `names.json` is re-derived from the
   documented rule, and the rule's stratum is the sealed **rules head**, which
-  v0.3 also aligned (three alternatives re-homed, no rule moved or reordered).
-  Car fresheners moved `otomotif → pewangi-ruangan`, the baby washes moved
-  `alat-mandi → popok-perlengkapan-bayi`, and the two `Kertas Hvs` SKUs joined
-  `lainnya`, so the strata quotas shifted: the v2 draw shares **496 of 500**
-  names with v1, `lainnya` gains its first seat, and `otomotif` keeps one.
+  v0.3 also aligned: three alternatives re-homed with the taxonomy boundaries
+  (car fresheners `otomotif → pewangi-ruangan`, the baby washes
+  `alat-mandi → popok-perlengkapan-bayi`, `Kertas Hvs` joining `lainnya`), plus
+  the two edges the texts already decided but the head contradicted — car
+  shampoo now answers `otomotif` (the gold item `Carrera Sampo Mobil 800 ml`
+  was hand-labelled there and the head used to say `alat-mandi`) and baby wipes
+  now answer `popok-perlengkapan-bayi` (the criteria exclude them from
+  `tissue-towel`). No rule moved or reordered. The strata quotas shifted: the
+  v2 draw shares **494 of the 500 names the v1 runs called**, `lainnya` gains
+  its first seat, `otomotif` grows from one seat to three, and `popok`/`alat-mandi`
+  rebalance around the baby-wash and car-shampoo names.
 - **Nothing else moved.** Seed, count, catalog, source hash, gold items and the
-  schema are identical; the plan is 543 calls instead of 544 because the new
-  draw happens to overlap the gold set differently by one name.
+  schema are identical; the plan is 541 calls instead of 544 because the new
+  draw happens to overlap the gold set differently.
 
 The three v1 run files are **kept and never rewritten**. They are evidence of a
 real measurement: their numbers cannot be reproduced for v2 without spending
 again, but they can be _printed_ — so the report reads each run's own sample
 seal from its file header, marks the row `v1 (superseded)`, prints the draw
-overlap (`496/500`), and states above the table that the v1 arms have not been
+overlap (`494/500`), and states above the table that the v1 arms have not been
 re-run at v2. Old numbers are never silently re-labelled as v2 numbers, and
 `report` still refuses a superseded run scored against a different gold set.
 
 **Re-running the three arms at v2 is the follow-up** (owner-scheduled): archive
-the v1 files in the PR that measures v2, run each arm once (543 calls each,
+the v1 files in the PR that measures v2, run each arm once (541 calls each,
 ≈ $0.03), then re-render the report. Until then `report` renders the superseded
 evidence, and `run` refuses a real v2 write into a v1 store — a `--dry-run` plans
 it and prints the blocker.
@@ -240,7 +246,7 @@ produces the same bytes. `status` makes no request.
 Exactly one run plus one re-report:
 
 ```sh
-./scripts/bench.sh run --task decision --model <provider/model>   # 543 calls at v2
+./scripts/bench.sh run --task decision --model <provider/model>   # 541 calls at v2
 ./scripts/bench.sh report --task decision                          # offline
 ```
 

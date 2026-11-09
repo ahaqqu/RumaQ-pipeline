@@ -38,9 +38,9 @@ The decisions endpoint accepts only decider endpoints; these were the probe atte
 
 | Model | Run file | Samples | Taxonomy | Draw overlap | Baseline | Resolved id | Calls ok | Coverage | Gold accuracy | Cost / 1,000 | p50 | p95 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `perplexity/pplx-decider-v1.2` | `runs/perplexity-pplx-decider-v1-2.json` | v1 (superseded) | v0.2 (superseded) | 496/500 | yes | `perplexity/pplx-decider-v1.2-20261016` | 544/544 | 100.0% | 100.0% (60/60; 95% CI 94.0–100.0%) | $0.0373 | 851 ms | 1398 ms |
-| `perplexity/pplx-decider-flash-v1.2` | `runs/perplexity-pplx-decider-flash-v1-2.json` | v1 (superseded) | v0.2 (superseded) | 496/500 | — | `perplexity/pplx-decider-flash-v1.2-20261016` | 544/544 | 100.0% | 98.3% (59/60; 95% CI 91.1–99.7%) | $0.0187 | 512 ms | 595 ms |
-| `~typesafe/jev-latest` | `runs/typesafe-jev-latest.json` | v1 (superseded) | v0.2 (superseded) | 496/500 | — | `typesafe/jev-1.14-20261014` | 544/544 | 100.0% | 98.3% (59/60; 95% CI 91.1–99.7%) | $0.1085 | 445 ms | 519 ms |
+| `perplexity/pplx-decider-v1.2` | `runs/perplexity-pplx-decider-v1-2.json` | v1 (superseded) | v0.2 (superseded) | 494/500 | yes | `perplexity/pplx-decider-v1.2-20261016` | 544/544 | 100.0% | 100.0% (60/60; 95% CI 94.0–100.0%) | $0.0373 | 851 ms | 1398 ms |
+| `perplexity/pplx-decider-flash-v1.2` | `runs/perplexity-pplx-decider-flash-v1-2.json` | v1 (superseded) | v0.2 (superseded) | 494/500 | — | `perplexity/pplx-decider-flash-v1.2-20261016` | 544/544 | 100.0% | 98.3% (59/60; 95% CI 91.1–99.7%) | $0.0187 | 512 ms | 595 ms |
+| `~typesafe/jev-latest` | `runs/typesafe-jev-latest.json` | v1 (superseded) | v0.2 (superseded) | 494/500 | — | `typesafe/jev-1.14-20261014` | 544/544 | 100.0% | 98.3% (59/60; 95% CI 91.1–99.7%) | $0.1085 | 445 ms | 519 ms |
 
 `Draw overlap` is how many of the run’s answered sample names are also in the committed v2 draw. A taxonomy edit can move names between the draw's strata, so a superseded run may cover a slightly different 500 names; coverage and agreement describe the draw it actually called, while gold accuracy is unaffected because the gold labels are the same ones.
 

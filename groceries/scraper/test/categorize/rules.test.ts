@@ -85,6 +85,13 @@ describe('taxonomy v0.3 — the three boundary resolutions', () => {
     // What otomotif keeps is untouched — a car shampoo is still car care.
     expect(positiveClaim('otomotif')).toMatch(/car shampoo, tire gel/i)
     expect(classifyByRules('Car Shinny Car Shampoo 1L')).toBe('otomotif')
+    // …including the Indonesian spelling, which the adult `sampo` alternative
+    // would otherwise steal. The gold item `Carrera Sampo Mobil 800 ml` is
+    // hand-labelled otomotif, so the head must answer it the same way.
+    expect(classifyByRules('Carrera Sampo Mobil 800 ml')).toBe('otomotif')
+    expect(classifyByRules('KIT Wash & Glow Sampo Mobil Pouch 720 ml')).toBe('otomotif')
+    // Adult shampoo is not car care: `sampo` without `mobil` keeps its bucket.
+    expect(classifyByRules('Clear Sampo Anti Ketombe Menthol Segar 110 ml')).toBe('alat-mandi')
   })
 
   it('baby bath/shampoo belongs to popok-perlengkapan-bayi, not alat-mandi', () => {
@@ -103,6 +110,16 @@ describe('taxonomy v0.3 — the three boundary resolutions', () => {
     // is not baby care and stays in the adult bucket.
     expect(classifyByRules('Sabun Mandi Cair Lifebuoy')).toBe('alat-mandi')
     expect(classifyByRules('B&B Sabun Mandi & Sampo Anak Cuddle 240 + 60 ml')).toBe('alat-mandi')
+    // Baby wipes are the third leg of this boundary: the criteria give them to
+    // popok-perlengkapan-bayi and exclude them from tissue-towel, so the head
+    // may not answer `tisu` for them…
+    expect(classifyByRules('Kodomo Tisu Basah Bayi Aloe Vera 50 s x 2 pcs')).toBe(
+      'popok-perlengkapan-bayi'
+    )
+    expect(classifyByRules('Paseo Baby Wipes Jojoba 50s Banded')).toBe('popok-perlengkapan-bayi')
+    expect(classifyByRules('Baby Wipes 2x40/50 pck semua varian')).toBe('popok-perlengkapan-bayi')
+    // …while an adult wet tissue (no `bayi`) still is tissue-towel.
+    expect(classifyByRules('Tisu Basah Dettol 50s')).toBe('tissue-towel')
   })
 
   it('paper is stationery (lainnya), not tissue — the flash arm’s 0.83 miss', () => {
@@ -115,10 +132,18 @@ describe('taxonomy v0.3 — the three boundary resolutions', () => {
       'BUKAN kertas HVS/kertas printer/alat tulis (lainnya)'
     )
     expect(positiveClaim('lainnya')).toMatch(/kertas HVS\/kertas printer/i)
-    // Real tissue keeps its answer — the new rule is last and only answers
-    // names nothing else claims.
+    // Real tissue keeps its answer. The fixture must NOT lean on `paseo`: it
+    // has to be answered through the `handuk kertas` alternative itself, or a
+    // reordering of the stationery rule goes unnoticed.
     expect(classifyByRules('Tisu Wajah Paseo 250s')).toBe('tissue-towel')
-    expect(classifyByRules('Handuk Kertas Paseo 250s')).toBe('tissue-towel')
+    expect(classifyByRules('Handuk Kertas 250s')).toBe('tissue-towel')
+    // The stationery rule must stay LAST: a bundle name both rules match keeps
+    // the earlier bucket's answer. Moving the stationery rule above tissue
+    // flips this one name, which is exactly what the position buys.
+    expect(classifyByRules('Kertas Hvs A4 75gr + Tisu Wajah')).toBe('tissue-towel')
+    expect(RULES.findIndex(([, bucket]) => bucket === 'lainnya')).toBeGreaterThan(
+      RULES.findIndex(([, bucket]) => bucket === 'tissue-towel')
+    )
   })
 })
 

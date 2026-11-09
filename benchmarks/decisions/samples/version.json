@@ -16,7 +16,7 @@
   },
   "hashes": {
     "gold": "sha256:fb6acadce995a75cc749510f9dda66d772c7c0c613c274ab2c70ee33006ccd66",
-    "names": "sha256:715aee3e56395003fbe826c382268d13db925a0f72f5c524e7d405a6e44801b8"
+    "names": "sha256:8677fee81506c9f73e3b7145b09975e52514b4862517372bd379fd3a61290a81"
   },
   "probes": [
     {
@@ -175,7 +175,7 @@
   "strata": {
     "alas-kaki": 1,
     "alat-makan": 4,
-    "alat-mandi": 23,
+    "alat-mandi": 21,
     "ayam-unggas": 18,
     "beras": 11,
     "buah": 19,
@@ -197,7 +197,7 @@
     "mi-instan-pasta": 12,
     "minuman-lain": 8,
     "minyak-goreng": 7,
-    "otomotif": 1,
+    "otomotif": 3,
     "pakaian": 2,
     "pakaian-dalam": 1,
     "parfum-deodoran": 14,
@@ -207,7 +207,7 @@
     "perawatan-mulut": 2,
     "perlengkapan-rumah": 6,
     "pewangi-ruangan": 8,
-    "popok-perlengkapan-bayi": 19,
+    "popok-perlengkapan-bayi": 21,
     "roti-bakery-cake": 5,
     "sapi-beef": 6,
     "saus-kecap": 4,
@@ -219,13 +219,13 @@
     "teh-kopi": 5,
     "telur": 4,
     "tepung-bahan-kue": 1,
-    "tissue-towel": 5,
-    "unmatched": 135
+    "tissue-towel": 4,
+    "unmatched": 134
   },
   "strataCatalog": {
     "alas-kaki": 1,
     "alat-makan": 14,
-    "alat-mandi": 99,
+    "alat-mandi": 92,
     "ayam-unggas": 76,
     "beras": 46,
     "buah": 82,
@@ -247,7 +247,7 @@
     "mi-instan-pasta": 50,
     "minuman-lain": 33,
     "minyak-goreng": 29,
-    "otomotif": 1,
+    "otomotif": 8,
     "pakaian": 3,
     "pakaian-dalam": 1,
     "parfum-deodoran": 57,
@@ -257,7 +257,7 @@
     "perawatan-mulut": 3,
     "perlengkapan-rumah": 23,
     "pewangi-ruangan": 32,
-    "popok-perlengkapan-bayi": 82,
+    "popok-perlengkapan-bayi": 90,
     "roti-bakery-cake": 19,
     "sapi-beef": 24,
     "saus-kecap": 13,
@@ -269,8 +269,8 @@
     "teh-kopi": 17,
     "telur": 12,
     "tepung-bahan-kue": 1,
-    "tissue-towel": 16,
-    "unmatched": 600
+    "tissue-towel": 12,
+    "unmatched": 596
   },
   "task": "decision",
   "taxonomy": {

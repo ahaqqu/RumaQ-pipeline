@@ -100,10 +100,12 @@ never has to guess from the file name.
 
 The committed decision sample is **v2**: the same schema and the same 500-name
 draw rule as v1, re-sealed at taxonomy **v0.3** (which resolved the car
-freshener, baby bath/shampoo and paper boundaries). Re-sealing re-derives
-`names.json` from the documented rule, so the v2 draw shares 496 of its 500
-names with v1; the 60 gold labels are unchanged but re-sealed to the new prompt
-hash, and the five `excluded` rows stay unscored so the anchor does not move.
+freshener, baby bath/shampoo and paper boundaries, and aligned the sealed rules
+head with the car-shampoo and baby-wipes edges those texts already decided).
+Re-sealing re-derives `names.json` from the documented rule, so the v2 draw
+shares 494 of the 500 names the v1 runs called; the 60 gold labels are unchanged
+but re-sealed to the new prompt hash, and the five `excluded` rows stay unscored
+so the anchor does not move.
 The three committed v1 run files are kept: the report reads each run's own
 sample seal, prints its row marked `v1 (superseded)` with the draw overlap, and
 says above the table that the v2 arms have not been run yet. A new run is
