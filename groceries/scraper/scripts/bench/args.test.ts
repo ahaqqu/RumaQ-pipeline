@@ -17,6 +17,7 @@ describe('run command', () => {
         force: false,
         dryRun: false,
         pagesDir: null,
+        reasoning: null,
       }
     )
   })
@@ -38,6 +39,7 @@ describe('run command', () => {
       force: true,
       dryRun: true,
       pagesDir: '/tmp/pages',
+      reasoning: null,
     })
   })
 
@@ -50,6 +52,55 @@ describe('run command', () => {
     expect(() => parseCommand(['run', '--task', 'ocr', '--model', 'x/y'])).toThrow(
       /--task must be "vision" or "embedding"/
     )
+  })
+
+  it('maps --reasoning to the transport shape and defaults to unset', () => {
+    const parse = (reasoning: string) =>
+      parseCommand([
+        'run',
+        '--task',
+        'vision',
+        '--model',
+        'google/gemini-3.8-flash',
+        '--reasoning',
+        reasoning,
+      ])
+    const reasoning = (command: ReturnType<typeof parseCommand>) => {
+      if (command.kind !== 'run') throw new Error('expected a run command')
+      return command.reasoning
+    }
+    expect(reasoning(parse('off'))).toEqual({ max_tokens: 0 })
+    expect(reasoning(parse('low'))).toEqual({ effort: 'low' })
+    expect(reasoning(parse('medium'))).toEqual({ effort: 'medium' })
+    expect(reasoning(parse('high'))).toEqual({ effort: 'high' })
+    // `--flag=value` is the same flag.
+    expect(
+      reasoning(
+        parseCommand(['run', '--task=vision', '--model=google/gemini-3.8-flash', '--reasoning=off'])
+      )
+    ).toEqual({ max_tokens: 0 })
+  })
+
+  it('refuses a reasoning value the wire does not know', () => {
+    const run = (reasoning: string) =>
+      parseCommand(['run', '--task', 'vision', '--model', 'm', '--reasoning', reasoning])
+    expect(() => run('none')).toThrow(/--reasoning must be one of off, low, medium, high/)
+    expect(() => run('HIGH')).toThrow(/--reasoning must be one of off, low, medium, high/)
+    expect(() => run('')).toThrow(/--reasoning must be one of off, low, medium, high/)
+  })
+
+  it('refuses --reasoning on an embedding run (no such field on that endpoint)', () => {
+    expect(() =>
+      parseCommand([
+        'run',
+        '--task',
+        'embedding',
+        '--model',
+        'google/gemini-embedding-001',
+        '--reasoning',
+        'off',
+      ])
+    ).toThrow(/--reasoning applies only to --task vision/)
   })
 
   it('refuses a model id with whitespace', () => {

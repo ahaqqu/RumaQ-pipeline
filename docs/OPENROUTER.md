@@ -20,9 +20,17 @@ ids.
 
 Requests are the documented OpenAI-compatible shapes:
 
-- chat: `{ model, messages: [{ role: "user", content: [ {type:"text",text}, {type:"image_url",image_url:{url:"data:<mime>;base64,…"}} ] }], temperature, seed, max_tokens }`;
+- chat: `{ model, messages: [{ role: "user", content: [ {type:"text",text}, {type:"image_url",image_url:{url:"data:<mime>;base64,…"}} ] }], temperature, seed, max_tokens, reasoning }`;
   the reply is `choices[0].message.content` (JSON parsed by the existing
   validator — no response schema, same prompt text, `OCR_PROMPT_HASH` unchanged).
+  `reasoning` is optional and omitted entirely when unset: production sends no
+  reasoning budget, so its bodies are byte-identical to the pre-field ones. It is
+  OpenRouter's normalised control — `{ max_tokens: 0 }` disables thinking,
+  `{ effort: "low" | "medium" | "high" }` bounds it — validated once by
+  `chatReasoningSchema` (`src/util/openrouter.ts`), which the bench's
+  `--reasoning` flag and the run-file schema both reuse. `scripts/bench.sh run
+  --task vision --reasoning …` is the only caller that sets it today; it exists
+  to measure what thinking costs per page.
 - embeddings: `{ model, input: [string, …] }` in batches of 100; vectors are
   ordered by their `index`, which is what keeps cache keys aligned.
 

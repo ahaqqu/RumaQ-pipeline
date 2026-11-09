@@ -16,15 +16,31 @@
 // baseline rows matched at 98.9% price agreement on the same evidence.
 
 import { REJECT_REASONS, type RejectHistogram, type RejectReason } from '../../src/ocr/parse.js'
-import { BenchError, listRuns, loadSamples } from './store.js'
+import {
+  BenchError,
+  listRuns,
+  loadSamples,
+  modelSlug,
+  reasoningLabel,
+  reasoningOf,
+} from './store.js'
 import { normalizeAgreementName, percentile, stringSimilarity } from './text.js'
-import type { BenchRun, EmbeddingRun, Samples, SamplesCounts, VisionRun } from './types.js'
+import type {
+  BenchRun,
+  EmbeddingRun,
+  ReasoningLabel,
+  Samples,
+  SamplesCounts,
+  VisionRun,
+} from './types.js'
 
 const REJECT_COLUMNS: readonly (RejectReason | 'other')[] = [...REJECT_REASONS, 'other']
 
 export interface VisionModelSummary {
   model: string
   slug: string
+  /** The reasoning budget the run sent (`default` = the field was not sent). */
+  reasoning: ReasoningLabel
   calls: number
   callsOk: number
   parsedRows: number
@@ -74,6 +90,8 @@ export interface VisionRowPair {
 export interface VisionAgreement {
   baseline: string
   model: string
+  /** The candidate run's reasoning budget (`default` = field not sent). */
+  reasoning: ReasoningLabel
   /** Pages where both runs produced a parseable reply (compared set). */
   pagesCompared: number
   /** Baseline valid rows on the compared pages (the coverage denominator). */
@@ -208,6 +226,18 @@ export function embeddingCalibration(run: EmbeddingRun): EmbeddingCalibration | 
   }
 }
 
+/**
+ * The run a task's agreement table is measured against. One model can be
+ * committed at several reasoning budgets, so the model id alone no longer
+ * identifies the baseline: the run file (slug) and the budget it sent travel
+ * with it, and the report prints all three.
+ */
+export interface BaselineRun {
+  model: string
+  slug: string
+  reasoning: ReasoningLabel
+}
+
 export interface BenchReport {
   samplesVersion: number
   samplesCounts: SamplesCounts
@@ -218,7 +248,7 @@ export interface BenchReport {
   embedding: EmbeddingModelSummary[]
   /** Runs that carry the per-item calibration block, in file-name order. */
   embeddingCalibrations: EmbeddingCalibration[]
-  visionBaseline: string | null
+  visionBaseline: BaselineRun | null
   embeddingBaseline: string | null
   visionAgreements: VisionAgreement[]
   embeddingAgreements: EmbeddingAgreement[]
@@ -247,6 +277,7 @@ function visionSummary(run: VisionRun): VisionModelSummary {
   return {
     model: run.model,
     slug: run.modelSlug,
+    reasoning: reasoningLabel(run.reasoning),
     calls: totals.pages,
     callsOk: totals.pagesOk,
     parsedRows: totals.parsedRows,
@@ -366,6 +397,7 @@ export function visionAgreement(baseline: VisionRun, run: VisionRun): VisionAgre
   return {
     baseline: baseline.model,
     model: run.model,
+    reasoning: reasoningLabel(run.reasoning),
     pagesCompared,
     baselineRows,
     matchedRows,
@@ -396,20 +428,39 @@ export function embeddingAgreement(baseline: EmbeddingRun, run: EmbeddingRun): E
   }
 }
 
-function matchesId(run: BenchRun, id: string): boolean {
-  return run.model === id || run.modelSlug === id
-}
-
 /**
  * The baseline for one task: the first requested id that belongs to this task,
  * or that task's first run (file-name order) when the request covered only the
  * other task. The report always names the baseline it used.
+ *
+ * An id can name a run (`google-gemini-3-8-flash-reasoning-off`, one setting) or
+ * a model (`google/gemini-3.8-flash`, every setting). An exact run slug wins;
+ * a model id resolves to that model's DEFAULT run — the run with no reasoning
+ * field — even though a variant's file name sorts before it. Without that
+ * rule, adding an `off` run would silently move the report's baseline off the
+ * production configuration.
  */
 function chooseBaseline<T extends BenchRun>(runs: readonly T[], ids: readonly string[]): T | null {
   if (runs.length === 0) return null
   for (const id of ids) {
-    const match = runs.find((run) => matchesId(run, id))
-    if (match) return match
+    const exact = runs.find((run) => run.modelSlug === id)
+    if (exact) return exact
+    const byModel = runs.filter((run) => run.model === id)
+    if (byModel.length > 0) {
+      const canonical = byModel.find((run) => run.modelSlug === modelSlug(run.model))
+      // Several budgets committed, none of them the default: there is no honest
+      // pick. Falling through to a variant would move the baseline off the
+      // production configuration without saying so.
+      if (canonical === undefined && byModel.length > 1) {
+        throw new BenchError(
+          `--baseline "${id}" names ${byModel.length} runs (${byModel
+            .map((run) => run.modelSlug)
+            .join(', ')}) and none is the default-budget run; pass one of those run slugs ` +
+            'to pick the baseline explicitly.'
+        )
+      }
+      return canonical ?? byModel[0]!
+    }
   }
   return runs[0]!
 }
@@ -461,7 +512,14 @@ export function buildReport(options: ReportOptions): BenchReport {
     embeddingCalibrations: embeddingRuns
       .map(embeddingCalibration)
       .filter((calibration): calibration is EmbeddingCalibration => calibration !== null),
-    visionBaseline: visionBaseline?.model ?? null,
+    visionBaseline:
+      visionBaseline === null
+        ? null
+        : {
+            model: visionBaseline.model,
+            slug: visionBaseline.modelSlug,
+            reasoning: reasoningLabel(reasoningOf(visionBaseline)),
+          },
     embeddingBaseline: embeddingBaseline?.model ?? null,
     visionAgreements:
       visionBaseline === null
@@ -567,6 +625,7 @@ export function renderReport(report: BenchReport): string {
         [
           'Model',
           'Run file',
+          'Reasoning',
           'Calls ok',
           'Valid rows',
           'Rejects',
@@ -579,6 +638,7 @@ export function renderReport(report: BenchReport): string {
         report.vision.map((model) => [
           `\`${model.model}\``,
           `vision/${model.slug}.json`,
+          model.reasoning,
           `${model.callsOk}/${model.calls}`,
           String(model.validRows),
           String(rejectTotal(model.rejects)),
@@ -591,13 +651,21 @@ export function renderReport(report: BenchReport): string {
       )
     )
     lines.push('')
+    lines.push(
+      '`Reasoning` is the budget the run sent: `default` = the request carried no `reasoning` ' +
+        'field (the provider default), `off` = `{ max_tokens: 0 }`, `low`/`medium`/`high` = ' +
+        '`{ effort }`. The same model at two budgets is two run files and two rows. A budget the ' +
+        'provider refuses never appears here: it is a probe, not a run (`benchmarks/README.md`).'
+    )
+    lines.push('')
     lines.push('Rejects by reason:')
     lines.push('')
     lines.push(
       table(
-        ['Model', ...REJECT_COLUMNS],
+        ['Model', 'Reasoning', ...REJECT_COLUMNS],
         report.vision.map((model) => [
           `\`${model.model}\``,
+          model.reasoning,
           ...REJECT_COLUMNS.map((reason) => String(model.rejects[reason] ?? 0)),
         ])
       )
@@ -710,7 +778,11 @@ export function renderReport(report: BenchReport): string {
   if (report.visionBaseline === null) {
     lines.push('No vision runs committed yet.')
   } else {
-    lines.push(`Baseline: \`${report.visionBaseline}\`.`)
+    lines.push(
+      `Baseline: \`${report.visionBaseline.model}\` — run ` +
+        `\`vision/${report.visionBaseline.slug}.json\`, reasoning ` +
+        `\`${report.visionBaseline.reasoning}\`.`
+    )
     lines.push('')
     if (report.visionAgreements.length === 0) {
       lines.push('Only the baseline has run.')
@@ -726,14 +798,25 @@ export function renderReport(report: BenchReport): string {
           'whose validated price is equal — the denominator is matched pairs, never all rows. ' +
           '`Extra rows` are model rows with no baseline counterpart. A page a model failed or left ' +
           'unparseable is a missing observation, not a miss: it is excluded here and shown in the ' +
-          'model table above.'
+          'model table above. **`Baseline rows covered` is name agreement, not provenance**: a run ' +
+          'that drops the brand or the pack size from a product name scores as uncovered even when ' +
+          'it returns the same promotion at the same price, so read it as name fidelity next to the ' +
+          'price column, never as a count of missed promotions.'
       )
       lines.push('')
       lines.push(
         table(
-          ['Model', 'Pages compared', 'Baseline rows covered', 'Price agreement', 'Extra rows'],
+          [
+            'Model',
+            'Reasoning',
+            'Pages compared',
+            'Baseline rows covered',
+            'Price agreement',
+            'Extra rows',
+          ],
           report.visionAgreements.map((pair) => [
             `\`${pair.model}\``,
+            pair.reasoning,
             String(pair.pagesCompared),
             covered(pair.matchedRows, pair.baselineRows),
             agreement(pair.priceMatches, pair.matchedRows),

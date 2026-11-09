@@ -1,10 +1,12 @@
 # Model benchmark — vision + embedding (append-only)
 
-**Status: framework + frozen v1 samples + the 10 committed page images + the
-first 5 vision and 5 embedding runs committed.** Building the framework and
-committing the pages made no live model call; the runs were executed afterwards
-(by the owner, with the exported key) and are committed as the evidence. Every
-test in the suite uses a fake client/fetch, and `status` makes no request.
+**Status: framework + frozen v1 samples + the 10 committed page images + 12
+vision and 5 embedding runs committed.** Building the framework and committing
+the pages made no live model call; the runs were executed afterwards (by the
+owner, with the exported key) and are committed as the evidence. Every test in
+the suite uses a fake client/fetch, and `status` makes no request. Three of the
+vision runs are the production model at three reasoning budgets (`default`,
+`low`, `medium`) — the cost lever this benchmark exists to measure.
 
 The point of the design is **additive runs**: adding a model later costs exactly
 one run plus one re-report. Old models' run files are never rewritten, and the
@@ -24,6 +26,9 @@ why, and for the growth policy that keeps this honest.
   reply parser (`parseOcrJson`) and the validator (`validateProduct`). The bench
   makes **one HTTP attempt per page** through the production OpenRouter client
   with `retries: 0`, so a call is a call and its latency/cost are attributable.
+  `--reasoning off|low|medium|high` additionally bounds the model's thinking
+  budget (`{ max_tokens: 0 }` / `{ effort }` on the wire); without the flag the
+  request carries no `reasoning` field at all, exactly as every earlier run did.
 - **Embedding** — the 82 frozen catalog name variants and the 2,032 canonical
   names are embedded in **batches of 100** through the production
   `/embeddings` client, then each variant's **top-1** pick over the canonical
@@ -51,6 +56,7 @@ benchmarks/
   samples/embedding-items.json 82 real variants {id, text, entryId, hard}
   samples/embedding-entries.json 2,032 canonical products {id, name}
   runs/vision/<model-slug>.json   one committed file per model run
+  runs/vision/<model-slug>-reasoning-<setting>.json  one per reasoning budget
   runs/embedding/<model-slug>.json
   report.md                    generated offline; never hand-edited
 scripts/bench.sh               run | report | status | samples
@@ -63,10 +69,20 @@ collapsed to a dash: `google/gemini-3.8-flash` →
 `google-gemini-3-8-flash`. Two different ids with the same slug are refused
 (slug collision), never silently overwritten.
 
+A run's file identity is the model **plus its reasoning budget**: the same model
+with `--reasoning off` writes
+`google-gemini-3-8-flash-reasoning-off.json`, next to the default run's
+`google-gemini-3-8-flash.json`. That is what lets one model appear several
+times in the report without any run overwriting another, and the run file
+records the budget it sent (`reasoning`, absent for the default) so the report
+never has to guess from the file name.
+
 ## Invariants
 
 1. **Append-only run store.** A run file is written once. `run` refuses to
-   overwrite an existing model file unless `--force`, and a forced re-run
+   overwrite an existing file for the same model AND reasoning setting unless
+   `--force` (another reasoning setting is a different file, not an overwrite),
+   and a forced re-run
    **prints a warning on stderr** naming the file and the samples version it
    replaces — the destructive path is never silent. `--force` is for a
    deliberate redo of the _same_ model at the _same_ samples version, and even
@@ -256,6 +272,70 @@ for model in \
 done
 ```
 
+### The reasoning budget — the same model, less thinking
+
+Cost on a vision page is dominated by **completion tokens**, and most of those
+are the provider's reasoning tokens, not the JSON answer. The lever is the
+request's `reasoning` field, which OpenRouter normalises across providers:
+
+| `--reasoning` | Wire body              | Meaning                           |
+| ------------- | ---------------------- | --------------------------------- |
+| _(omitted)_   | no `reasoning` key     | the provider's own default budget |
+| `off`         | `{ max_tokens: 0 }`    | do not reason                     |
+| `low`         | `{ effort: "low" }`    | a bounded thinking budget         |
+| `medium`      | `{ effort: "medium" }` | …                                 |
+| `high`        | `{ effort: "high" }`   | …                                 |
+
+```bash
+# 20 calls: the production model with reasoning disabled, then bounded low.
+./scripts/bench.sh run --task vision --model google/gemini-3.8-flash --reasoning off
+./scripts/bench.sh run --task vision --model google/gemini-3.8-flash --reasoning low
+```
+
+Each setting is its OWN run file (see [Layout](#layout)); the report lists every
+setting as a row and compares each against the default run. Nothing about the
+prompt, the parser or the validator changes, so the rows are directly
+comparable: a cheaper budget that mangles the output is visible as coverage
+dropping, not hidden behind a cheaper price.
+
+**What the measured budgets actually do** — the three committed 3.8-flash runs:
+
+- **`low`** — $0.007710/page (**−62.1%**) and the same 140 valid rows, but the
+  product **names** lose the brand and the pack size: `PRISTINE Water 400 ml` →
+  `Water`, `NUTELLA Spread 680 gr` → `Spread`, `ROMA Malkist abon, cracker 126
+  gr` → `Malkist abon, cracker`. All 30 of the default's rows that the report's
+  0.85 name pairing drops have a `low` row on the same page **with the same
+  price** whose words are a subset of the default's. So `78.6% covered` is name
+  fidelity, not 30 missed promotions — and brand + pack size is exactly what the
+  product matcher keys on, which is what makes the saving not free. The same 10
+  pages also carry 11 `price_missing` rejects against the default's 0.
+- **`medium`** — $0.020611/page (**+1.3%**) and the same rows at the same prices
+  (the price set is identical on all 10 pages; the names differ only in
+  spacing). That +1.3% hides per-page completion-token swings from −33% to
+  +86%, so it is request-to-request noise, not a price difference: on this model
+  the default budget already behaves like `medium`, so `medium` changes nothing
+  and cannot save anything.
+- **`off`** — no run file exists: the provider refuses it (below).
+
+Read together: the only budget that changes the answer is `low`, it buys its
+62% with the product names, and the report's coverage column is what shows it.
+
+`off` is **refused by the provider for this model**, and it is recorded here as
+a **probe, not a run**. The evidence is a **2-call probe on 2026-11-09** against
+`google/gemini-3.8-flash` — **no page calls**, so no run file, no row in the
+report. Both calls sent a body identical to a page request except for the
+budget:
+
+- `reasoning: { effort: "low" }` → **200**: the field shape is accepted;
+- `reasoning: { max_tokens: 0 }` →
+  `HTTP 400 {"error":{"message":"Reasoning is mandatory for this endpoint and cannot be disabled.","code":400}}`.
+
+It is the _disable_ that this endpoint forbids, not the field. No run file can
+exist for it — every page would 400 and `run` writes nothing when every page
+fails — so the lever here is the effort level, not on/off. The flag still maps
+`off` to `{ max_tokens: 0 }`: a future model that allows it needs no code change.
+Do not read the missing `off` row as "reasoning off is as expensive as default".
+
 ### Embedding — 5 models × 22 batches = 110 calls
 
 2,104 distinct texts (82 items + 2,032 entries, deduplicated) at batch size 100.
@@ -316,14 +396,18 @@ workflow.
 
 ## How to read the report
 
-**Vision table** — calls ok (billable replies / attempts), valid rows (passed
+**Vision table** — the run file, the `Reasoning` budget it sent (`default` = no
+`reasoning` field), calls ok (billable replies / attempts), valid rows (passed
 the production validator), rejects by reason (the validator's own buckets, with
 `banner_like` surfaced separately as banner rows), invalid JSON (paid replies
 whose text carries no parseable array — an **empty** reply is a _failed call_,
 exactly as in production, never invalid JSON), cost/page, cost per 1,000 valid
 rows, p50 latency. Costs are the provider's `usage.cost`; unpriced calls are
 counted, never estimated. `cost/page` divides by **successful** pages, so a call
-that failed does not make a model look cheaper.
+that failed does not make a model look cheaper. The same model at two budgets is
+two rows; when `--baseline` names a model id (not a run slug) it selects that
+model's **default** run, never a variant whose file name happens to sort
+first.
 
 **Embedding table** — calls ok, recall@1 (top-1 = the item's canonical entry),
 recall@1 on the 26-item hard slice, cost, cost per 1,000 items, p50 latency.
@@ -473,7 +557,7 @@ already recorded.
 ## Tests and gates
 
 ```bash
-./scripts/test.sh bench          # 138 offline tests, fake clients only
+./scripts/test.sh bench          # 154 offline tests, fake clients only
 ./scripts/bench.sh status        # samples integrity + store inventory, no key
 ./scripts/style.sh --check       # formatting, lint, type-check
 ./scripts/github/ci.sh           # the full CI sequence, offline model-wise

@@ -6,6 +6,7 @@
 import { describe, expect, it } from 'vite-plus/test'
 
 import { buildReport, embeddingCalibration, renderReport, THRESHOLD_SWEEP } from './report.js'
+import { runSlug } from './store.js'
 import {
   bumpSamples,
   embeddingRunFixture,
@@ -23,7 +24,7 @@ const EMB_A = 'alpha/embedding-model'
 const EMB_B = 'beta/embedding-model'
 
 function visionFixture(model: string, overrides: Partial<VisionRun> = {}): VisionRun {
-  return {
+  const run: VisionRun = {
     ...visionRunFixture({
       model,
       pages: [
@@ -59,6 +60,10 @@ function visionFixture(model: string, overrides: Partial<VisionRun> = {}): Visio
     }),
     ...overrides,
   }
+  // The file identity is derived, never hand-set: a reasoning override must
+  // move the slug too, exactly as the writer does.
+  const identity: VisionRun = { ...run, modelSlug: runSlug(run.model, run.reasoning) }
+  return identity
 }
 
 function embeddingFixture(model: string) {
@@ -136,7 +141,7 @@ describe('buildReport', () => {
       writeRunFixture(repo.root, 'vision', modelB)
 
       const report = buildReport({ root: repo.root, baselineIds: [MODEL_A] })
-      expect(report.visionBaseline).toBe(MODEL_A)
+      expect(report.visionBaseline?.model).toBe(MODEL_A)
       const pair = report.visionAgreements[0]!
       expect(pair.model).toBe(MODEL_B)
       expect(pair.pagesCompared).toBe(2)
@@ -312,7 +317,7 @@ describe('buildReport', () => {
       writeRunFixture(repo.root, 'vision', visionFixture(MODEL_B))
       writeRunFixture(repo.root, 'vision', visionFixture(MODEL_A))
       const report = buildReport({ root: repo.root })
-      expect(report.visionBaseline).toBe(MODEL_A)
+      expect(report.visionBaseline?.model).toBe(MODEL_A)
       expect(report.visionAgreements.map((pair) => pair.model)).toEqual([MODEL_B])
     } finally {
       repo.cleanup()
@@ -330,8 +335,97 @@ describe('buildReport', () => {
         root: repo.root,
         baselineIds: [MODEL_B, EMB_B],
       })
-      expect(report.visionBaseline).toBe(MODEL_B)
+      expect(report.visionBaseline?.model).toBe(MODEL_B)
       expect(report.embeddingBaseline).toBe(EMB_B)
+    } finally {
+      repo.cleanup()
+    }
+  })
+
+  it('lists the same model at different reasoning settings as separate rows', () => {
+    const repo = makeRepo()
+    try {
+      writeRunFixture(repo.root, 'vision', visionFixture(MODEL_A))
+      writeRunFixture(repo.root, 'vision', visionFixture(MODEL_A, { reasoning: { max_tokens: 0 } }))
+      writeRunFixture(repo.root, 'vision', visionFixture(MODEL_A, { reasoning: { effort: 'low' } }))
+      const report = buildReport({ root: repo.root, baselineIds: [MODEL_A] })
+      expect(report.visionCount).toBe(3)
+      expect(report.vision.map((row) => row.reasoning)).toEqual(['low', 'off', 'default'])
+      expect(report.vision.map((row) => row.slug)).toEqual([
+        'alpha-vision-model-reasoning-low',
+        'alpha-vision-model-reasoning-off',
+        'alpha-vision-model',
+      ])
+      // The model id names the DEFAULT run even though the variant file sorts
+      // first: `off`/`low` are the variants, the default is the reference.
+      expect(report.visionBaseline).toEqual({
+        model: MODEL_A,
+        slug: 'alpha-vision-model',
+        reasoning: 'default',
+      })
+      expect(report.visionAgreements.map((pair) => pair.reasoning)).toEqual(['low', 'off'])
+
+      const markdown = renderReport(report)
+      expect(markdown).toContain('| Model | Run file | Reasoning |')
+      expect(markdown).toContain(
+        '| `alpha/vision-model` | vision/alpha-vision-model.json | default |'
+      )
+      expect(markdown).toContain(
+        '| `alpha/vision-model` | vision/alpha-vision-model-reasoning-off.json | off |'
+      )
+      // Both agreements are rendered, so neither budget hides the other.
+      expect(markdown).toContain('| `alpha/vision-model` | off |')
+      expect(markdown).toContain('| `alpha/vision-model` | low |')
+      // The reject histogram is attributable to a budget too: without the
+      // label its rows are anonymous (two budgets can share a histogram).
+      expect(markdown).toContain('| `alpha/vision-model` | low | 0 | 2 | 0 | 1 | 0 | 0 |')
+      // Three rows share one model id, so naming the model is not enough: the
+      // header names the run file and the budget it sent.
+      expect(markdown).toContain(
+        'Baseline: `alpha/vision-model` — run `vision/alpha-vision-model.json`, ' +
+          'reasoning `default`.'
+      )
+    } finally {
+      repo.cleanup()
+    }
+  })
+
+  it('refuses a model id naming several runs when none is the default', () => {
+    const repo = makeRepo()
+    try {
+      writeRunFixture(repo.root, 'vision', visionFixture(MODEL_A, { reasoning: { effort: 'low' } }))
+      writeRunFixture(
+        repo.root,
+        'vision',
+        visionFixture(MODEL_A, { reasoning: { effort: 'medium' } })
+      )
+      // Picking a variant here would silently move the baseline off the
+      // production configuration; the fix is to say which run is wanted.
+      expect(() => buildReport({ root: repo.root, baselineIds: [MODEL_A] })).toThrow(
+        /none is the default-budget run/
+      )
+      // Naming one run slug is always allowed, variants included.
+      expect(
+        buildReport({ root: repo.root, baselineIds: ['alpha-vision-model-reasoning-low'] })
+          .visionBaseline?.reasoning
+      ).toBe('low')
+    } finally {
+      repo.cleanup()
+    }
+  })
+
+  it('selects one reasoning variant as the baseline by its run slug', () => {
+    const repo = makeRepo()
+    try {
+      writeRunFixture(repo.root, 'vision', visionFixture(MODEL_A))
+      writeRunFixture(repo.root, 'vision', visionFixture(MODEL_A, { reasoning: { max_tokens: 0 } }))
+      const report = buildReport({
+        root: repo.root,
+        baselineIds: ['alpha-vision-model-reasoning-off'],
+      })
+      expect(report.visionBaseline?.reasoning).toBe('off')
+      // The default run is now a candidate, not the baseline.
+      expect(report.visionAgreements.map((pair) => pair.reasoning)).toEqual(['default'])
     } finally {
       repo.cleanup()
     }
@@ -528,7 +622,7 @@ describe('renderReport', () => {
       writeRunFixture(repo.root, 'vision', visionFixture(MODEL_B))
       writeRunFixture(repo.root, 'embedding', embeddingFixture(EMB_A))
       const markdown = renderReport(buildReport({ root: repo.root, baselineIds: [MODEL_A, EMB_A] }))
-      expect(markdown).toContain('| Model | name_too_short | price_missing |')
+      expect(markdown).toContain('| Model | Reasoning | name_too_short | price_missing |')
       expect(markdown).toContain('`alpha/vision-model`')
       expect(markdown).toContain('$0.001500')
       expect(markdown).toContain('$1.000000')

@@ -20,7 +20,7 @@ import {
   type ChatClient,
   type EmbeddingsClient,
 } from '../../src/util/openrouter.js'
-import { parseCommand, USAGE } from './args.js'
+import { parseCommand, USAGE, type RunCommand } from './args.js'
 import { EMBEDDING_BATCH_SIZE, planTexts, plannedBatchCount, runEmbedding } from './embedding.js'
 import { buildReport, renderReport } from './report.js'
 import { generateSamples } from './samples.js'
@@ -29,10 +29,13 @@ import {
   BenchError,
   listRuns,
   loadSamples,
+  reasoningLabel,
+  reasoningOf,
   reportFile,
   UsageError,
   writeRun,
   writeTextAtomic,
+  type AppendableTarget,
 } from './store.js'
 import type { EmbeddingRun, Samples, Task, VisionRun } from './types.js'
 import { runVision, verifyVisionPages, VISION_ATTEMPTS_PER_PAGE } from './vision.js'
@@ -109,7 +112,12 @@ function printStatus(root: string, stdout: (line: string) => void): void {
   const runFiles: string[] = []
   for (const task of ['vision', 'embedding'] as const) {
     const runs = listRuns(root, task)
-    const models = runs.map((run) => run.model)
+    // The run identity, not just the model: the same model at two reasoning
+    // settings is two runs, and the inventory must not read as a duplicate.
+    const models = runs.map((run) => {
+      const label = reasoningLabel(reasoningOf(run))
+      return label === 'default' ? run.model : `${run.model} [reasoning ${label}]`
+    })
     stdout(
       `  ${task.padEnd(9)} ${runs.length} run(s)${models.length ? `: ${models.join(', ')}` : ''}`
     )
@@ -135,27 +143,25 @@ function printStatus(root: string, stdout: (line: string) => void): void {
 
 function dryRun(
   root: string,
-  task: Task,
-  model: string,
+  cmd: RunCommand,
   samples: Samples,
-  target: string,
-  overwritten: boolean,
-  pagesDir: string | null,
+  target: AppendableTarget,
   stdout: (line: string) => void
 ): void {
-  const plan = planCounts(task, samples)
-  stdout(`plan: ${task} · ${model}`)
+  const plan = planCounts(cmd.task, samples)
+  stdout(`plan: ${cmd.task} · ${cmd.model}`)
   stdout(`samples: v${samples.version}`)
-  if (task === 'vision') {
-    const pages = verifyVisionPages(root, pagesDir, samples.pages)
+  if (cmd.task === 'vision') {
+    const pages = verifyVisionPages(root, cmd.pagesDir, samples.pages)
     stdout(
       `pages: ${pages.pages}/${samples.counts.visionPages} verified · ${mib(pages.bytes)} · ` +
         `${pages.source}/`
     )
   }
+  stdout(`reasoning: ${reasoningLabel(cmd.reasoning ?? undefined)}`)
   stdout(
-    `output: ${relative(root, target)} ` +
-      `(${overwritten ? 'exists; --force would overwrite it' : 'new'})`
+    `output: ${relative(root, target.filePath)} ` +
+      `(${target.overwritten ? 'exists; --force would overwrite it' : 'new'})`
   )
   stdout(plan.detail)
   stdout(`calls: ${plan.calls} (no retries)`)
@@ -194,28 +200,18 @@ function embeddingSummary(run: EmbeddingRun): string[] {
   ]
 }
 
-async function runCommand(
-  cmd: Extract<ReturnType<typeof parseCommand>, { kind: 'run' }>,
-  deps: CliDeps
-): Promise<number> {
+async function runCommand(cmd: RunCommand, deps: CliDeps): Promise<number> {
   const stdout = deps.stdout ?? ((line: string) => process.stdout.write(`${line}\n`))
   const stderr = deps.stderr ?? ((line: string) => process.stderr.write(`${line}\n`))
   const samples = loadSamples(deps.root)
+  const reasoning = cmd.reasoning ?? undefined
   // Build the guard BEFORE any model work; a refusal costs zero calls.
   const target = assertAppendable(deps.root, cmd.task, cmd.model, samples, cmd.force, {
     dryRun: cmd.dryRun,
+    ...(reasoning === undefined ? {} : { reasoning }),
   })
   if (cmd.dryRun) {
-    dryRun(
-      deps.root,
-      cmd.task,
-      cmd.model,
-      samples,
-      target.filePath,
-      target.overwritten,
-      cmd.task === 'vision' ? cmd.pagesDir : null,
-      stdout
-    )
+    dryRun(deps.root, cmd, samples, target, stdout)
     return 0
   }
   // The one destructive path in the store. It must SAY SO: an append-only store
@@ -238,7 +234,10 @@ async function runCommand(
         'Export the key in the caller environment (never via .env) or use --dry-run.'
     )
   }
-  stdout(`run: ${cmd.task} · ${cmd.model} · samples v${samples.version} · ${plan.calls} call(s)`)
+  stdout(
+    `run: ${cmd.task} · ${cmd.model} · reasoning ${reasoningLabel(reasoning)} · ` +
+      `samples v${samples.version} · ${plan.calls} call(s)`
+  )
   stdout(`spend: ${plan.calls} bounded call(s), no retries; ${plan.detail}`)
 
   let written: string
@@ -248,6 +247,7 @@ async function runCommand(
       model: cmd.model,
       pagesDir: cmd.pagesDir,
       client: deps.chatClient ?? defaultChatClient(),
+      ...(reasoning === undefined ? {} : { reasoning }),
       ...(deps.now ? { now: deps.now } : {}),
       ...(deps.clock ? { clock: deps.clock } : {}),
     })

@@ -37,11 +37,12 @@ import {
   OCR_PROMPT_ID,
   type VisionClient,
 } from '../../src/ocr/vision.js'
+import type { ChatReasoning } from '../../src/util/openrouter.js'
 import {
   BenchError,
   errorMessage,
   loadSamples,
-  modelSlug,
+  runSlug,
   sanitizeError,
   sha256,
   VISION_PAGES_DIR,
@@ -71,6 +72,12 @@ export interface VisionRunOptions {
    */
   pagesDir: string | null
   client: VisionClient
+  /**
+   * Reasoning budget sent with every page call. Unset = the field is absent
+   * from the body (the provider's default budget), which is what every run
+   * committed before `--reasoning` did.
+   */
+  reasoning?: ChatReasoning
   /** Monotonic-ish millisecond clock; injectable so tests are not timing-bound. */
   clock?: () => number
   /** Wall clock for the run header; injectable for deterministic tests. */
@@ -214,6 +221,7 @@ export async function runVision(options: VisionRunOptions): Promise<VisionRun> {
           image: { mimeType: image.mimeType, base64: Buffer.from(image.bytes).toString('base64') },
           temperature: generation.temperature,
           seed: generation.seed,
+          ...(options.reasoning === undefined ? {} : { reasoning: options.reasoning }),
         })
       )
       const latencyMs = Math.max(0, Math.round(clock() - started))
@@ -323,10 +331,14 @@ export async function runVision(options: VisionRunOptions): Promise<VisionRun> {
     schema: 2,
     task: 'vision',
     model: options.model,
-    modelSlug: modelSlug(options.model),
+    // The run identity: model + reasoning setting (a budget variant is its own file).
+    modelSlug: runSlug(options.model, options.reasoning),
     samples: { version: samples.version, manifestHash: samples.manifestHash },
     prompt: { id: OCR_PROMPT_ID, hash: OCR_PROMPT_HASH },
     generation,
+    // Only recorded when sent: a default run file stays byte-identical to the
+    // runs committed before `--reasoning` existed.
+    ...(options.reasoning === undefined ? {} : { reasoning: options.reasoning }),
     pagesDir: options.pagesDir ?? VISION_PAGES_DIR,
     startedAt,
     finishedAt: (options.now?.() ?? new Date()).toISOString(),

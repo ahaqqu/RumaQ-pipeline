@@ -12,6 +12,7 @@ import type { EmbeddingClient } from '../../src/match/embedding.js'
 import type { ChatClient } from '../../src/util/openrouter.js'
 import { runCli, type CliDeps } from './main.js'
 import { runFile, writeJsonAtomic } from './store.js'
+import type { VisionRun } from './types.js'
 import { bumpSamples, makeRepo, visionRunFixture, writeRunFixture } from './test-helpers.js'
 
 interface Io {
@@ -181,6 +182,103 @@ describe('live runs', () => {
       ) as { schema: number; pages: { rawReply?: string }[] }
       expect(written.schema).toBe(2)
       expect(written.pages.map((page) => page.rawReply)).toEqual(['[]', '[]'])
+    } finally {
+      repo.cleanup()
+    }
+  })
+
+  it('writes ONE file per model AND reasoning setting, none overwriting the other', async () => {
+    const repo = makeRepo()
+    try {
+      const output = io()
+      const calls = { count: 0 }
+      const base = ['run', '--task', 'vision', '--model', 'google/gemini-3.8-flash']
+      const runDeps = deps(repo.root, output, { chatClient: fakeChat(calls) })
+      expect(
+        await runCli([...base, '--pages-dir', repo.pagesDir, '--reasoning', 'off'], runDeps)
+      ).toBe(0)
+      expect(
+        await runCli([...base, '--pages-dir', repo.pagesDir, '--reasoning', 'low'], runDeps)
+      ).toBe(0)
+      expect(await runCli([...base, '--pages-dir', repo.pagesDir], runDeps)).toBe(0)
+      expect(calls.count).toBe(6)
+
+      const off = runFile(repo.root, 'vision', 'google/gemini-3.8-flash', { max_tokens: 0 })
+      const low = runFile(repo.root, 'vision', 'google/gemini-3.8-flash', { effort: 'low' })
+      const plain = runFile(repo.root, 'vision', 'google/gemini-3.8-flash')
+      expect([off, low, plain].every((file) => existsSync(file))).toBe(true)
+      expect(path.basename(off)).toBe('google-gemini-3-8-flash-reasoning-off.json')
+      expect(path.basename(low)).toBe('google-gemini-3-8-flash-reasoning-low.json')
+      expect(path.basename(plain)).toBe('google-gemini-3-8-flash.json')
+
+      // The run file records the budget it sent; the default run records none.
+      const recorded = (file: string) => JSON.parse(readFileSync(file, 'utf8')) as VisionRun
+      expect(recorded(off).reasoning).toEqual({ max_tokens: 0 })
+      expect(recorded(low).reasoning).toEqual({ effort: 'low' })
+      expect(recorded(plain).reasoning).toBeUndefined()
+
+      const text = output.out.join('\n')
+      expect(text).toContain('reasoning off')
+      expect(text).toContain('reasoning low')
+      expect(text).toContain('reasoning default')
+    } finally {
+      repo.cleanup()
+    }
+  })
+
+  it('refuses a second run of the same model AND setting without --force', async () => {
+    const repo = makeRepo()
+    try {
+      const output = io()
+      const calls = { count: 0 }
+      const args = [
+        'run',
+        '--task',
+        'vision',
+        '--model',
+        'google/gemini-3.8-flash',
+        '--pages-dir',
+        repo.pagesDir,
+        '--reasoning',
+        'off',
+      ]
+      const runDeps = deps(repo.root, output, { chatClient: fakeChat(calls) })
+      expect(await runCli(args, runDeps)).toBe(0)
+      const refused = io()
+      expect(await runCli(args, deps(repo.root, refused, { chatClient: fakeChat(calls) }))).toBe(1)
+      expect(calls.count).toBe(2)
+      expect(refused.err.join('\n')).toMatch(/reasoning "off" already ran/)
+    } finally {
+      repo.cleanup()
+    }
+  })
+
+  it('prints the reasoning setting in a dry run without spending', async () => {
+    const repo = makeRepo()
+    try {
+      const output = io()
+      const code = await runCli(
+        [
+          'run',
+          '--task',
+          'vision',
+          '--model',
+          'google/gemini-3.8-flash',
+          '--reasoning',
+          'off',
+          '--dry-run',
+          '--pages-dir',
+          repo.pagesDir,
+        ],
+        deps(repo.root, output, {
+          hasKey: () => {
+            throw new Error('dry-run must not read the key')
+          },
+        })
+      )
+      expect(code).toBe(0)
+      expect(output.out.join('\n')).toContain('reasoning: off')
+      expect(output.out.join('\n')).toContain('reasoning-off.json (new)')
     } finally {
       repo.cleanup()
     }

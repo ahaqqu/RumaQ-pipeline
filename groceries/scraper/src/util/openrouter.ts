@@ -39,6 +39,7 @@
 // gets.
 
 import { Data, Effect } from 'effect'
+import { literal, picklist, safeParse, strictObject, union, type InferOutput } from 'valibot'
 
 import type { FetchLike } from '../fetch/strategy.js'
 import { errorStatus, isPermanentClientStatus, withRetries } from './retry.js'
@@ -84,6 +85,36 @@ export interface ChatImage {
   base64: string
 }
 
+/**
+ * The reasoning budget on the chat wire, in OpenRouter's normalised shape
+ * (OpenRouter translates `reasoning` into each provider's own thinking
+ * control, so one field covers Gemini's thinking budget and every fallback
+ * rung's equivalent):
+ *
+ *   - `{ max_tokens: 0 }` — do not reason at all;
+ *   - `{ effort: 'low' | 'medium' | 'high' }` — bound the thinking budget.
+ *
+ * Validated by the schema below rather than by hand, because this is a wire
+ * shape: the CLI token, the run-file field and the request body must be the
+ * same vocabulary, and an effort the provider does not know must fail here
+ * (exit 2, zero calls) instead of as a paid 400.
+ */
+export const chatReasoningSchema = union([
+  strictObject({ max_tokens: literal(0) }),
+  strictObject({ effort: picklist(['low', 'medium', 'high']) }),
+])
+
+export type ChatReasoning = InferOutput<typeof chatReasoningSchema>
+
+/**
+ * Validate an untrusted reasoning value (a CLI token, a run-file field).
+ * Returns null for anything that is not one of the two documented shapes.
+ */
+export function parseChatReasoning(value: unknown): ChatReasoning | null {
+  const parsed = safeParse(chatReasoningSchema, value)
+  return parsed.success ? parsed.output : null
+}
+
 export interface ChatRequest {
   /** OpenRouter model id, e.g. 'google/gemini-3.8-flash'. */
   model: string
@@ -91,11 +122,17 @@ export interface ChatRequest {
   text: string
   /** The brochure page, attached after the text (the OCR path). */
   image?: ChatImage
-  /** Determinism: the production config pins both (util/ocr generation.ts). */
+  /** Determinism: the production config pins both (util/ocr generation.ts; here the caller). */
   temperature?: number
   seed?: number
   /** Per-request cap on generated tokens; unset means the provider default. */
   maxTokens?: number
+  /**
+   * Reasoning budget. Unset means the provider default AND no `reasoning` key
+   * in the body at all — the body stays byte-identical for every caller that
+   * does not opt in (the bench pins those hashes).
+   */
+  reasoning?: ChatReasoning
 }
 
 export interface ChatResult {
@@ -360,6 +397,9 @@ function bodyOf(request: ChatRequest | EmbedRequest, context: 'chat' | 'embeddin
       ...(chat.temperature === undefined ? {} : { temperature: chat.temperature }),
       ...(chat.seed === undefined ? {} : { seed: chat.seed }),
       ...(chat.maxTokens === undefined ? {} : { max_tokens: chat.maxTokens }),
+      // Last key and fully omitted when unset: a caller that does not ask for
+      // a reasoning budget sends the same bytes it always did.
+      ...(chat.reasoning === undefined ? {} : { reasoning: chat.reasoning }),
     })
   }
   const embed = request as EmbedRequest

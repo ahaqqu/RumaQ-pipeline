@@ -9,6 +9,8 @@ import path from 'node:path'
 
 import {
   loadSamples,
+  modelSlug,
+  runSlug,
   sha256,
   stableJson,
   visionPagePath,
@@ -30,6 +32,7 @@ import type {
   VisionTotals,
 } from './types.js'
 import { emptyRejectHistogram, REJECT_REASONS, type RejectHistogram } from '../../src/ocr/parse.js'
+import type { ChatReasoning } from '../../src/util/openrouter.js'
 
 export interface PageFixture {
   id?: string
@@ -225,6 +228,8 @@ export function visionPage(overrides: Partial<VisionPageRun> & { id: string }): 
 
 export interface VisionRunInput {
   model: string
+  /** Reasoning budget the fixture run records (unset = the default run). */
+  reasoning?: ChatReasoning
   version?: number
   /** Defaults to 1: the pre-capture shape the committed runs use. */
   schema?: 1 | 2
@@ -245,10 +250,11 @@ export function visionRunFixture(input: VisionRunInput): VisionRun {
     schema: input.schema ?? 1,
     task: 'vision',
     model: input.model,
-    modelSlug: slugOf(input.model),
+    modelSlug: runSlug(input.model, input.reasoning),
     samples: { version: input.version ?? 1, manifestHash: 'manifest' },
     prompt: { id: 'ocr-brochure-v1', hash: 'sha256:test' },
     generation: { temperature: 0, seed: 42 },
+    ...(input.reasoning === undefined ? {} : { reasoning: input.reasoning }),
     pagesDir: '/tmp/ocr-pages',
     startedAt: input.startedAt ?? '2026-01-01T00:00:00.000Z',
     finishedAt: '2026-01-01T00:01:00.000Z',
@@ -310,7 +316,7 @@ export function embeddingRunFixture(input: EmbeddingRunInput): EmbeddingRun {
     schema: 1,
     task: 'embedding',
     model: input.model,
-    modelSlug: slugOf(input.model),
+    modelSlug: modelSlug(input.model),
     samples: { version: input.version ?? 1, manifestHash: 'manifest' },
     batchSize: 100,
     startedAt: '2026-01-01T00:00:00.000Z',
@@ -339,12 +345,4 @@ export function writeRunFixture(root: string, task: Task, run: VisionRun | Embed
   const filePath = path.join(root, 'benchmarks', 'runs', task, `${run.modelSlug}.json`)
   writeJsonAtomic(filePath, run)
   return filePath
-}
-
-function slugOf(model: string): string {
-  return model
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
 }
