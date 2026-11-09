@@ -8,6 +8,7 @@ import { describe, expect, it } from 'vite-plus/test'
 import { tempStateDir } from '../support/temp-dir.js'
 import { runBackfill } from '../../src/categorize/backfill.js'
 import type { DecisionClient } from '../../src/categorize/decision.js'
+import { NO_USAGE } from '../../src/util/openrouter.js'
 import { Effect } from 'effect'
 
 const BASE = 'https://api.example.com'
@@ -17,7 +18,7 @@ function decisionAllConfident() {
   const client: DecisionClient = {
     classify(name) {
       calls.push(name)
-      return Effect.succeed({ choice: 'beras', confidence: 1 })
+      return Effect.succeed({ choice: 'beras', confidence: 1, usage: NO_USAGE })
     },
   }
   return { client, calls }

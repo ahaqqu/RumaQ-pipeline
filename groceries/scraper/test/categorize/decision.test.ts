@@ -13,6 +13,7 @@ import {
   createDecisionClient,
   DECISION_MODEL,
   DECISION_URL,
+  DecisionError,
   type FetchLike,
 } from '../../src/categorize/decision.js'
 import { BUCKETS, CRITERIA } from '../../src/categorize/taxonomy.js'
@@ -68,7 +69,14 @@ describe('createDecisionClient (OpenRouter decisions wire)', () => {
       sleep: noSleep,
     })
     const answer = await run('Kopi Kapal Api Special Mix', client)
-    expect(answer).toEqual({ choice: 'teh-kopi', confidence: 0.97 })
+    // Issue #537: the answer carries the billable usage too — the decisions
+    // wire names the token counts input_tokens/output_tokens (not the chat
+    // wire's prompt_tokens/completion_tokens), which this normalises.
+    expect(answer).toEqual({
+      choice: 'teh-kopi',
+      confidence: 0.97,
+      usage: { promptTokens: 348, completionTokens: 40, cost: 0.000014616 },
+    })
 
     expect(requests).toHaveLength(1)
     expect(requests[0]!.url).toBe(DECISION_URL)
@@ -171,7 +179,7 @@ describe('createDecisionClient (OpenRouter decisions wire)', () => {
       sleep: noSleep,
     })
     const answer = await run('Susu UHT Ultra 1L', client)
-    expect(answer).toEqual({ choice: 'susu-uht', confidence: 0.93 })
+    expect(answer).toMatchObject({ choice: 'susu-uht', confidence: 0.93 })
     expect(seen).toBe(2)
   })
 
@@ -282,6 +290,63 @@ describe('createDecisionClient (OpenRouter decisions wire)', () => {
     })
     const result = await Effect.runPromiseExit(client.classify('Beras Ramos'))
     expect(Exit.isFailure(result)).toBe(true)
+  })
+
+  // Issue #537: the run's cost accounting depends on this client reporting the
+  // provider's `usage` block for EVERY billable reply — including a reply the
+  // classifier cannot use, which is exactly the spend a run must not lose.
+  it('reports the billable usage even when the answer is unusable', async () => {
+    const client = createDecisionClient({
+      apiKey: 'k',
+      fetch: (async () =>
+        new Response(
+          // A billed reply whose answer carries no choice: the call cost money,
+          // the answer is useless — the usage must survive on the failure.
+          JSON.stringify({
+            usage: { input_tokens: 512, output_tokens: 9, cost: 0.00002 },
+            answers: { kategori: { confidence: 0.4 } },
+          }),
+          { status: 200 }
+        )) as FetchLike,
+      sleep: noSleep,
+    })
+    // `Effect.flip` reads the typed error straight off the failure channel —
+    // the point is the object the categorizer receives, usage included.
+    const error = await Effect.runPromise(Effect.flip(client.classify('Beras Ramos 5kg')))
+    expect(error).toBeInstanceOf(DecisionError)
+    expect(error.usage).toEqual({ promptTokens: 512, completionTokens: 9, cost: 0.00002 })
+  })
+
+  it('counts a billable reply with no usage block as a call with an unreported cost', async () => {
+    const client = createDecisionClient({
+      apiKey: 'k',
+      fetch: (async () =>
+        new Response(okBody('beras', 0.9).replace(/,"usage":\{[^}]*\}/, ''), {
+          status: 200,
+        })) as FetchLike,
+      sleep: noSleep,
+    })
+    // The body no longer carries `usage`: the reply is still billable (the
+    // stage counts a call), and `cost: null` is what makes the aggregate's
+    // costMissing counter honest rather than a fabricated 0.
+    const answer = await run('Beras Ramos', client)
+    expect(answer.usage).toEqual({ promptTokens: 0, completionTokens: 0, cost: null })
+  })
+
+  it('reports no usage for a failure that never reached a billable reply', async () => {
+    let calls = 0
+    const client = createDecisionClient({
+      apiKey: 'k',
+      fetch: async () => {
+        calls++
+        return new Response('{"error":"rate limited"}', { status: 429 })
+      },
+      sleep: noSleep,
+    })
+    const error = await Effect.runPromise(Effect.flip(client.classify('Susu UHT')))
+    expect(error).toBeInstanceOf(DecisionError)
+    expect(error.usage).toBeUndefined()
+    expect(calls).toBe(2) // first attempt + the one sealed retry
   })
 
   it('an unknown-bucket choice still resolves (the taxonomy gate is the caller\u2019s)', async () => {

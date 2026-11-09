@@ -20,17 +20,29 @@ import {
   type ClassifyItem,
 } from '../../src/categorize/classify.js'
 import { createDecisionClient, type DecisionClient } from '../../src/categorize/decision.js'
+import type { OpenRouterUsage } from '../../src/util/openrouter.js'
 
-function decisionStub(answers: Record<string, { choice: string; confidence: number } | 'FAIL'>) {
+/** Per-name usage a stub replies with, so a test can watch cost accounting. */
+const STUB_USAGE: OpenRouterUsage = { promptTokens: 348, completionTokens: 40, cost: 0.000014616 }
+
+function decisionStub(
+  answers: Record<string, { choice: string; confidence: number } | 'FAIL'>,
+  /**
+   * Issue #537: the usage a stub replies with (success AND the failure it
+   * raises), so a test can prove the classifier reports the spend of a call
+   * whose answer it could not use.
+   */
+  usage: OpenRouterUsage = STUB_USAGE
+) {
   const calls: string[] = []
   const client: DecisionClient = {
     classify(name) {
       calls.push(name)
       const answer = answers[name]
       if (answer === 'FAIL' || answer === undefined) {
-        return Effect.fail({ _tag: 'DecisionError', message: 'stub failure' } as never)
+        return Effect.fail({ _tag: 'DecisionError', message: 'stub failure', usage } as never)
       }
-      return Effect.succeed({ choice: answer.choice, confidence: answer.confidence })
+      return Effect.succeed({ choice: answer.choice, confidence: answer.confidence, usage })
     },
   }
   return { client, calls }
@@ -60,8 +72,8 @@ function latencyStub(
         if (answer === undefined) {
           return yield* Effect.fail({ _tag: 'DecisionError', message: 'stub failure' } as never)
         }
-        return answer
-      }) as Effect.Effect<{ choice: string; confidence: number }, never>
+        return { ...answer, usage: STUB_USAGE }
+      }) as Effect.Effect<{ choice: string; confidence: number; usage: OpenRouterUsage }, never>
     },
   }
   return {
@@ -126,6 +138,76 @@ describe('classifyItems (#373)', () => {
     expect(run2.byName.get('Beras Ramos 5kg')).toMatchObject({ category: 'beras', source: 'cache' })
     expect(second.calls).toEqual([])
     expect(run2.stats).toMatchObject({ classified: 1, cacheHits: 1 })
+  })
+
+  // Issue #537: the classifier is the stage whose spend used to be metered
+  // nowhere. Every billable reply is reported through `onUsage` — a usable
+  // answer, an out-of-domain answer, and a call that FAILED after billing —
+  // while a cache hit (no call) reports nothing.
+  it('reports the spend of every billable decision call through onUsage (issue #537)', async () => {
+    const dir = await tempStateDir('rumaq-classify')
+    const cacheFile = path.join(dir, 'category-cache.json')
+    const stub = decisionStub({
+      'Beras Ramos 5kg': { choice: 'beras', confidence: 1 },
+      'Barang Aneh XYZ': { choice: 'lainnya', confidence: 0.4 },
+    })
+    const reported: OpenRouterUsage[] = []
+    await Effect.runPromise(
+      classifyItems([item('Beras Ramos 5kg'), item('Barang Aneh XYZ')], {
+        decision: stub.client,
+        cache: emptyCache('v0.2'),
+        cacheFile,
+        onUsage: (usage) => reported.push(usage),
+      })
+    )
+    expect(stub.calls).toHaveLength(2)
+    expect(reported).toEqual([STUB_USAGE, STUB_USAGE])
+  })
+
+  it('reports the spend of a decision call that failed after billing (issue #537)', async () => {
+    const dir = await tempStateDir('rumaq-classify')
+    const cacheFile = path.join(dir, 'category-cache.json')
+    // The stub raises DecisionError with usage attached: the provider charged
+    // for a reply the classifier could not use. The run must still record it.
+    const stub = decisionStub({ 'Gula Pasir': 'FAIL' })
+    const reported: OpenRouterUsage[] = []
+    const outcome = await Effect.runPromise(
+      classifyItems([item('Gula Pasir')], {
+        decision: stub.client,
+        cache: emptyCache('v0.2'),
+        cacheFile,
+        onUsage: (usage) => reported.push(usage),
+      })
+    )
+    expect(reported).toEqual([STUB_USAGE])
+    // The spend never changes the outcome: rules still answer.
+    expect(outcome.byName.get('Gula Pasir')).toMatchObject({ source: 'rules' })
+  })
+
+  it('reports nothing for a cache hit — no call, no spend (issue #537)', async () => {
+    const dir = await tempStateDir('rumaq-classify')
+    const cacheFile = path.join(dir, 'category-cache.json')
+    const first = decisionStub({ 'Beras Ramos 5kg': { choice: 'beras', confidence: 1 } })
+    await Effect.runPromise(
+      classifyItems([item('Beras Ramos 5kg')], {
+        decision: first.client,
+        cache: emptyCache('v0.2'),
+        cacheFile,
+      })
+    )
+    const loaded = await Effect.runPromise(loadCategoryCache(cacheFile, 'v0.2'))
+    const second = decisionStub({})
+    const reported: OpenRouterUsage[] = []
+    await Effect.runPromise(
+      classifyItems([item('Beras Ramos 5kg')], {
+        decision: second.client,
+        cache: loaded,
+        cacheFile,
+        onUsage: (usage) => reported.push(usage),
+      })
+    )
+    expect(second.calls).toEqual([])
+    expect(reported).toEqual([])
   })
 
   it('a rules-sourced cache entry upgrades to the decision model when it is reachable', async () => {

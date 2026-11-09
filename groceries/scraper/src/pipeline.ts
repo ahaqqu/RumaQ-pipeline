@@ -44,7 +44,7 @@ import {
 import type { BrowserLauncher } from './fetch/browser.js'
 import { AntiBotChallenge, BrowserTierRequired, type FetchError } from './fetch/errors.js'
 import { createStoreFetcher, type FetchLike, type StoreFetcher } from './fetch/strategy.js'
-import { createOcr, type Ocr, type OcrError, VisionModelError } from './ocr/vision.js'
+import { createOcr, type Ocr, OcrError, VisionModelError } from './ocr/vision.js'
 import {
   createAuditPlan,
   createShadowOcr,
@@ -103,10 +103,15 @@ import {
 } from './publish/brochures.js'
 import {
   REJECTED_ITEM_LIMITS,
+  RUN_FAILURE_LIMITS,
+  RUN_FAILURES_LIMIT,
   type IngestReceiptProduct,
   type RejectedItem,
   type RunAudit,
+  type RunFailure,
+  type RunFailureCode,
   type RunReport,
+  type RunReportStore,
   type RunTaxonomy,
 } from '@rumaq/contract'
 import {
@@ -146,10 +151,10 @@ export class PipelineFailure extends Data.TaggedError('PipelineFailure')<{
   message: string
   exitCode: number
   /**
-   * Stable machine-readable reason for status.json and the run report's
-   * free-text `error` (the strict report schema has no failure object, so
-   * `exitCode` + `status` + `stage` + an `error` prefixed with this code are
-   * the schema's equivalent). Unset for generic failures.
+   * Stable machine-readable reason for status.json and — since issue #537 —
+   * the run report's typed `failures` entry (`runLevelFailure` maps it to the
+   * contract's closed code enum). The report's free-text `error` still opens
+   * with it. Unset for generic failures.
    */
   code?: PipelineFailureCode
 }> {}
@@ -168,6 +173,15 @@ export type PipelineFailureCode =
   | 'embedding_unavailable'
   | 'embedding_cache_too_large'
   | 'missing_credential'
+  /**
+   * Issue #537: one or more stores failed and the run is red because of them.
+   * A run-level marker only — the stores themselves are named by the report's
+   * per-store/`failures` typed objects, so the run-level summary adds no
+   * synthetic entry for it (runLevelFailure returns null).
+   */
+  | 'store_failed'
+  /** Issue #537: the run died in the publish stage; nothing was published. */
+  | 'publish_failed'
 
 /**
  * Issue #58: the one nightly failure that must NOT take the usual soft exit 0.
@@ -197,12 +211,88 @@ export type PipelineStage = 'scrape' | 'match' | 'publish' | 'done'
  *   bound on OCR). Fetching stopped; matching/publishing ran on what was
  *   already staged.
  *
- * status.json only: the strict run-report store schema has no failure-class
- * field, so the report carries the class as the prefix of `error` (and the
- * run-level error string); a typed field is a RumaQ-first contract follow-up
- * (documented in docs/DEPLOY.md).
+ * `failureClass` is status.json's own vocabulary (it predates the contract
+ * field and stays: the monitoring block and the journal lines read it). Since
+ * issue #537 the run report carries the same outcome as the typed
+ * `failure: { store, code, message, blocked? }` object — `fetch timed out`
+ * maps to `fetch_timed_out`, `deadline` to `deadline`.
  */
 export type StoreFailureClass = 'fetch timed out' | 'deadline'
+
+/**
+ * Issue #537: the store's typed failure as the run report carries it — derived
+ * from the contract schema (`RunReportStore['failure']`) rather than mirrored
+ * by hand, so the producer cannot drift from the contract it validates
+ * against. The free-text `error` above stays for humans and journald.
+ */
+export type StoreFailure = NonNullable<RunReportStore['failure']>
+
+/**
+ * Issue #537: build one store's typed failure, truncating the human message to
+ * the contract's cap. The message is a nested error string of unbounded
+ * length; an over-cap copy would 400 the WHOLE report at the strict ingest and
+ * the monitor would then see nothing at all. status.json keeps `error`
+ * untruncated — only the report copy is bounded.
+ */
+function storeFailure(
+  store: string,
+  code: RunFailureCode,
+  message: string,
+  options: { blocked?: boolean } = {}
+): StoreFailure {
+  const max = RUN_FAILURE_LIMITS.message
+  return {
+    store,
+    code,
+    message: message.length > max ? `${message.slice(0, max - 1)}…` : message,
+    ...(options.blocked ? { blocked: true } : {}),
+  }
+}
+
+/**
+ * Issue #537: the typed code for a store's scrape error. A bot challenge is
+ * `blocked` regardless of the proxy configuration — it is an external outcome
+ * (the store refuses this egress), not a pipeline bug, and the run must not
+ * fail on it (pipeline #75). The vision ladder's failures are `ocr_failed`;
+ * everything else is `other` until it earns its own class. The two budget
+ * classes never reach here: the store loop's race decides them.
+ */
+function scrapeFailureCode(error: unknown): RunFailureCode {
+  if (error instanceof BrowserTierRequired || error instanceof AntiBotChallenge) return 'blocked'
+  if (error instanceof OcrError || error instanceof VisionModelError) return 'ocr_failed'
+  return 'other'
+}
+
+/**
+ * Issue #537: the run-level report failure a `PipelineFailure` produces, or
+ * null when the run-level summary should carry none. `store_failed` is null on
+ * purpose: that failure IS the per-store mirror (the report's `failures` array
+ * already lists each store), so a synthetic run-level entry would only repeat
+ * them. The store-less codes (`embedding_unavailable`, `publish_failed`) are
+ * the ones no single store owns.
+ */
+function runLevelFailure(
+  failure: { code?: PipelineFailureCode; message: string } | undefined,
+  stage: PipelineStage
+): RunFailure | null {
+  if (!failure) return null
+  if (failure.code === 'store_failed') return null
+  const code: RunFailureCode =
+    failure.code === 'embedding_unavailable' || failure.code === 'embedding_quota'
+      ? 'embedding_unavailable'
+      : failure.code === 'publish_failed'
+        ? 'publish_failed'
+        : stage === 'publish'
+          ? 'publish_failed'
+          : 'other'
+  const max = RUN_FAILURE_LIMITS.message
+  return {
+    store: null,
+    code,
+    message:
+      failure.message.length > max ? `${failure.message.slice(0, max - 1)}…` : failure.message,
+  }
+}
 
 /**
  * Issue #54: the run's wall-clock budgets and what they did. Always present on
@@ -249,11 +339,12 @@ export interface PipelineStatus {
   runStartedAt: string
   stage: PipelineStage
   /**
-   * Machine-readable failure recorded on the error path (status.json only —
-   * the strict run-report schema has no such block). `code` is the same
+   * Machine-readable failure recorded on the error path. `code` is the same
    * reason the report's free-text `error` opens with (`embedding_quota` /
-   * `embedding_unavailable`), so an operator can answer "why did the night
-   * fail" from either surface.
+   * `embedding_unavailable` / …), so an operator can answer "why did the night
+   * fail" from either surface; since issue #537 it also selects the report's
+   * run-level typed `failures.code` (runLevelFailure). status.json keeps the
+   * full block on every exit.
    */
   failure?: { code?: PipelineFailureCode; message: string }
   match?: MatchStats
@@ -398,9 +489,19 @@ export interface PipelineStatus {
        * (`fetch timed out`) or skipped because the run deadline was reached
        * (`deadline`). Absent for a legacy scrape error, which keeps the
        * pre-#54 `error`-only shape. status.json only; the report strips it
-       * and carries the class as the `error` prefix.
+       * and carries the same class as the typed `failure.code`.
        */
       failureClass?: StoreFailureClass
+      /**
+       * Issue #537: the store's TYPED outcome — the contract's per-store
+       * `failure` object (`{ store, code, message, blocked? }`), the
+       * machine-readable counterpart of `error`. Set on every outcome the run
+       * already distinguishes: the two budget classes, a bot-challenge block,
+       * an OCR failure, and any other scrape error. Rides status.json AND the
+       * run report (the contract carries it additively); a blocked store is a
+       * reported outcome, not a run failure (pipeline #75).
+       */
+      failure?: StoreFailure
       /**
        * By-design skip (§2): a Tier-2 store the browser tier cannot reach
        * while its per-store proxy env var is unset. Expected, so the run
@@ -1815,9 +1916,16 @@ function toPipelineFailure(error: unknown): PipelineFailure {
  * A needs-proxy skip is expected, not a failure: it neither reddens the run
  * nor holds its outbox back — the store fetched nothing this run, and its
  * pre-run pending items were already replayed into this run's payload.
+ *
+ * Issue #537 / pipeline #75: a `blocked` outcome is the same kind of
+ * expected external state even when the Tier-3 proxy IS configured — the
+ * store served a bot challenge this egress could not clear, which says
+ * nothing about the other stores' data. It is reported per store (typed
+ * `failure`, `blocked: true`) and must not fail a night where the others
+ * published. Every other failure keeps the fail-the-run behaviour.
  */
 function storeFailed(entry: PipelineStatus['stores'][string]): boolean {
-  return entry.error !== undefined && !entry.needsProxy
+  return entry.error !== undefined && !entry.needsProxy && entry.failure?.code !== 'blocked'
 }
 
 /**
@@ -2109,6 +2217,9 @@ export function runPipeline(
             `deadline: the run fetch deadline (${deadlines.runDeadlineMs}ms) was reached ` +
             `before ${slug} started — store skipped; matching/publishing continued on the ` +
             'already-staged data (issue #54)'
+          // Issue #537: the typed form of the same outcome (the report carries
+          // it; the free-text error above stays for humans).
+          entry.failure = storeFailure(slug, 'deadline', entry.error)
           deadlineStatus.skippedStores.push(slug)
           log(
             `[deadline] run fetch deadline reached — skipping ${slug} ` +
@@ -2208,25 +2319,45 @@ export function runPipeline(
                 // state — not a nightly failure: mark it and keep the run
                 // green until credentials are configured; the monitor shows
                 // the gap on the store row.
-                if (
-                  (error instanceof BrowserTierRequired || error instanceof AntiBotChallenge) &&
-                  !storeProxyUrl(plugin.config)
-                ) {
+                //
+                // Issue #537 / pipeline #75: a challenge is `blocked` in BOTH
+                // proxy configurations — the store refuses this egress, which
+                // is an external outcome, not a pipeline bug. With the proxy
+                // env var unset it is the by-design Tier-3 skip (green, marker
+                // for the monitor); with the proxy configured it is a
+                // reported per-store block (still green, because the other
+                // stores' publish was already fine). Either way the typed
+                // `failure` is what the report carries.
+                const code = scrapeFailureCode(error)
+                if (code === 'blocked') {
                   const envVar = plugin.config.proxyEnv ?? 'a per-store proxy env var'
-                  entry.needsProxy = true
-                  entry.error =
-                    `Tier-3 proxy required but ${envVar} is not configured — ` +
-                    'skipped by design (docs/plan/haqita-integration.md §2)'
-                  log(
-                    `[pipeline] store ${slug} needs a Tier-3 proxy ` +
-                      `(${envVar} unset) — skipping by design, run stays green`
-                  )
+                  if (!storeProxyUrl(plugin.config)) {
+                    entry.needsProxy = true
+                    entry.error =
+                      `Tier-3 proxy required but ${envVar} is not configured — ` +
+                      'skipped by design (docs/plan/haqita-integration.md §2)'
+                    log(
+                      `[pipeline] store ${slug} needs a Tier-3 proxy ` +
+                        `(${envVar} unset) — skipping by design, run stays green`
+                    )
+                  } else {
+                    entry.error =
+                      `blocked: the store served a bot challenge the ${envVar} proxy ` +
+                      `could not clear — reported per-store, run stays green (pipeline #75): ` +
+                      String(error)
+                    log(
+                      `[pipeline] store ${slug} is blocked by a bot challenge — ` +
+                        'reported per-store, run stays green (pipeline #75)'
+                    )
+                  }
+                  entry.failure = storeFailure(slug, 'blocked', entry.error, { blocked: true })
                   return [] as ImageProducts[]
                 }
                 log(
                   `[pipeline] store ${slug} failed — continuing with the remaining stores: ${String(error)}`
                 )
                 entry.error = String(error)
+                entry.failure = storeFailure(slug, code, entry.error)
                 return [] as ImageProducts[]
               })
           ),
@@ -2305,6 +2436,7 @@ export function runPipeline(
             `deadline: the run fetch deadline (${deadlines.runDeadlineMs}ms) was reached during ` +
             `${slug} — the store was interrupted and skipped; matching/publishing continued on ` +
             'the already-staged data (issue #54)'
+          entry.failure = storeFailure(slug, 'deadline', entry.error)
           log(
             `[deadline] ${slug} hit the run deadline after ${deadlines.runDeadlineMs}ms — ` +
               'aborting the store and continuing to match/publish on staged data ' +
@@ -2322,6 +2454,7 @@ export function runPipeline(
           `fetch timed out: the store fetch budget (${deadlines.storeFetchTimeoutMs}ms) was ` +
           `exceeded for ${slug}'s fetch leg — the store was aborted and skipped; OCR is ` +
           'outside this budget (issue #64). The run continued with the remaining stores.'
+        entry.failure = storeFailure(slug, 'fetch_timed_out', entry.error)
         log(
           `[deadline] ${slug} fetch timed out after ${deadlines.storeFetchTimeoutMs}ms — ` +
             'aborting the store and continuing (the budget covers the fetch leg, not OCR)'
@@ -2539,6 +2672,10 @@ export function runPipeline(
           cache,
           cacheFile: catCacheFile,
           log,
+          // Issue #537: the classifier's spend lands in the same per-stage
+          // accumulator as every other AI stage — one call per distinct name,
+          // counted even when the answer was unusable (the call still billed).
+          onUsage: (usage) => recordUsage('decision', usage),
         })
         const itemsByStore = new Map<string, ClassifyItem[]>()
         for (const item of classifyInput) {
@@ -2599,9 +2736,13 @@ export function runPipeline(
       // Producer-side contract check: a schema violation is a pipeline bug and
       // exits 1 before the payload leaves the VPS (belt-and-braces for the
       // per-item date checks in buildPayload).
+      // Issue #537: a payload the shared v2 contract refuses is a
+      // publish-stage failure — nothing was published, and the report's
+      // run-level `failures` names it `publish_failed` rather than `other`.
       yield* Effect.try({
         try: () => assertPayloadValid(payload),
-        catch: (cause) => new PipelineFailure({ message: String(cause), exitCode: 1 }),
+        catch: (cause) =>
+          new PipelineFailure({ code: 'publish_failed', message: String(cause), exitCode: 1 }),
       })
       const result = yield* publishPayload(payload, {
         stateDir: options.stateDir,
@@ -2709,6 +2850,10 @@ export function runPipeline(
           `Store failure(s)${classSummary ? ` (${classSummary})` : ''}: ` +
           failed.map(({ plugin, entry }) => `${plugin.config.slug}: ${entry.error}`).join('; ')
         return yield* new PipelineFailure({
+          // Issue #537: the run-level marker for "the red is the stores" —
+          // the report's typed failures name each one, so runLevelFailure
+          // adds no synthetic entry on top of the mirror.
+          code: 'store_failed',
           message: message.length > 2000 ? `${message.slice(0, 1999)}…` : message,
           exitCode: 1,
         })
@@ -2757,9 +2902,9 @@ export function runPipeline(
     })
     // Owner decision 2026-11-08: the cost question must be answerable from
     // one run. status.json carries the numbers per stage; this line puts the
-    // same numbers in the journal. The strict run-report contract has no
-    // usage block yet (a RumaQ-first contract change), so the POSTed report
-    // cannot carry them today — see docs/OPENROUTER.md.
+    // same numbers in the journal. Issue #537: the numbers also ride the
+    // report's typed `ai.usage` block below (all four stages, `decision`
+    // included) — see docs/OPENROUTER.md.
     if (aiUsageCalls(status.ai.usage) > 0) log(`[usage] ${formatAiUsage(status.ai.usage)}`)
     if (options.dryRun) return Effect.void
     const match = status.match
@@ -2825,6 +2970,18 @@ export function runPipeline(
         }
       )
     ) as RunReport['perStore']
+    // Issue #537: the run-level typed failure summary — every per-store
+    // failure mirrored here, plus the store-less entry a run-level abort owns
+    // (`embedding_unavailable` / `publish_failed`). A `store_failed` run adds
+    // no synthetic entry: the per-store objects ARE that failure. The slice is
+    // the contract's own cap (RUN_FAILURES_LIMIT); the 9-store universe plus
+    // one run-level entry cannot reach it today, so this is a checked boundary
+    // rather than a lossy one.
+    const runFailure = exitCode === 0 ? null : runLevelFailure(status.failure, status.stage)
+    const failures: RunFailure[] = [
+      ...Object.values(perStore).flatMap((entry) => (entry.failure ? [entry.failure] : [])),
+      ...(runFailure ? [runFailure] : []),
+    ].slice(0, RUN_FAILURES_LIMIT)
     const report: RunReport = {
       schemaVersion: 1,
       runStartedAt: status.runStartedAt,
@@ -2879,6 +3036,17 @@ export function runPipeline(
       // as null/zero — and the report still validates.
       ...receiptReportFields(status.publish),
       timing: status.timing,
+      // Issue #537: what this run's AI cost, per stage — the same accumulator
+      // status.json serializes (all four stages, `decision` included). A
+      // report with no AI call still carries the four zeroed stages: presence
+      // is the "metering ran" signal, not the numbers.
+      ai: { usage: status.ai.usage },
+      // Issue #537: the run-level failure summary. Every per-store typed
+      // failure is mirrored here (so "which stores failed, and how" is one
+      // array walk) plus the store-less entry a run-level abort owns. A clean
+      // run sends NO `failures` key, so its report stays byte-identical to the
+      // pre-#537 shape (additive, like every block above).
+      ...(failures.length > 0 ? { failures } : {}),
       error: error ?? null,
     }
     return postRunReport(report, {

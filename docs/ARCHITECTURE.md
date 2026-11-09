@@ -54,9 +54,11 @@ matching. Host configuration is operator-managed in
 - **Observable runs.** Every run leaves a durable outcome and a per-store
   report; failures are visible without reading logs first. A failed run records
   its stage and a stable reason (`missing_credential`, `embedding_quota`,
-  `embedding_unavailable`, or the generic message) in status.json; the run
-  report carries the reason as its `error` text next to the exit code and
-  stage. A blank OpenRouter credential fails before any fetch:
+  `embedding_unavailable`, `store_failed`, `publish_failed`, or the generic
+  message) in status.json; the run report carries a typed failure next to the
+  exit code and stage (`failure.code` per store, `failures` at run level) and
+  keeps the reason in its `error` text for humans. A blank OpenRouter
+  credential fails before any fetch:
   `missing_credential` with `ai.credentials.ok: false` and no store state,
   which keeps a missing credential distinguishable from a model outage (a
   present-but-rejected key still fails later; only the deploy self-check
@@ -71,8 +73,9 @@ matching. Host configuration is operator-managed in
   status.json also carries the effective AI config (`ai`) and a per-store
   `monitoring` block — pages, the full reject histogram, quality counters,
   audit health and the failure class — so the extraction-quality questions are
-  answerable from one file. Both are pipeline-private: the run-report contract
-  is unchanged (the classes ride the report's free-text `error`).
+  answerable from one file. The configuration half stays pipeline-private; the
+  metering (`ai.usage`, all four stages including the taxonomy classifier) and
+  the typed per-store failures ride the run report as well (issue #537).
 
 ## Components
 
@@ -219,9 +222,11 @@ page whose scrolling is slow loses the warm-up, never every crop.
   repository.
 - Challenges are classified before parsing, so a block page is reported as an
   access problem rather than mistaken for a structural change.
-- When a store needs a proxy and none is configured, the store is marked as
-  needing a proxy and the run stays green. With a proxy configured, a
-  persisting challenge is a real store failure.
+- A persisting challenge is a `blocked` outcome in either proxy state: with no
+  proxy configured the store is marked as needing one, and with a proxy
+  configured the store is reported as blocked. Both stay green when the other
+  stores published — the run report carries `failure.code: "blocked"` and
+  `blocked: true` per store (issue #537, pipeline #75).
 - The VPS has no inbound ports. On-demand runs are pulled from RumaQ's command
   queue, and the nightly timer runs independently.
 

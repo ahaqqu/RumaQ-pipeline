@@ -1,7 +1,8 @@
 // Status-only run monitoring block (docs/AI-PROMPT-REVIEW.md §5.3/§5.4 —
-// issue #373 review items 1 and 4). `status.json` is pipeline-private, so this
-// block is additive and needs NO RumaQ contract change; it is the shape the
-// later run-report contract extension should adopt (spec in the PR body).
+// issue #373 review items 1 and 4). Most of this block is `status.json`-only
+// and pipeline-private; the two halves the backend needed — the per-stage AI
+// metering and the per-store failure — now also ride the run report as typed
+// fields (issue #537, contract v0.3.0).
 //
 // It answers, from one file, the questions the #367/#42 evidence had to
 // reconstruct from catalog.json + rejected-items.log + journald:
@@ -118,13 +119,19 @@ export interface AiClassifierConfig {
 
 /**
  * One AI stage's metered spend for this run (owner decision 2026-11-08). The
- * numbers are the provider's own: `tokensIn`/`tokensOut` from `usage.*_tokens`
- * and `cost` from `usage.cost` (USD), summed over every BILLABLE reply —
- * retries that never got a 2xx cost nothing and are counted only in the
- * stage's own telemetry (verifier `calls`), never here. `costMissing` counts
- * replies whose response carried no `cost`, so a reported total is never
- * silently incomplete. The counters live on the run's status object, so a
- * failure later in the run keeps every count already recorded.
+ * numbers are the provider's own: `tokensIn`/`tokensOut` from the reply's usage
+ * block (the chat/embeddings wire's `prompt_tokens`/`completion_tokens`, the
+ * decisions wire's `input_tokens`/`output_tokens` — the stage's own client
+ * normalises the names away) and `cost` from `usage.cost` (USD), summed over
+ * every BILLABLE reply — retries that never got a 2xx cost nothing and are
+ * counted only in the stage's own telemetry (verifier `calls`), never here.
+ * `costMissing` counts replies whose response carried no `cost`, so a reported
+ * total is never silently incomplete. The counters live on the run's status
+ * object, so a failure later in the run keeps every count already recorded.
+ *
+ * Issue #537: the same per-stage entries ride the run report's `ai.usage`
+ * block, so the run's cost is typed data on the backend, not just a private
+ * file on the box.
  */
 export interface AiStageUsage {
   /** Billable replies (a successful call, whatever its content). */
@@ -141,6 +148,12 @@ export interface AiUsage {
   ocr: AiStageUsage
   verifier: AiStageUsage
   embedding: AiStageUsage
+  /**
+   * Issue #537: the taxonomy classifier (one decisions call per distinct
+   * product name per taxonomy version). Unmetered until now — a nightly made
+   * ~1,412 calls (~$0.06) that no surface recorded.
+   */
+  decision: AiStageUsage
 }
 
 export type AiUsageStage = keyof AiUsage
@@ -153,7 +166,7 @@ export function emptyAiUsage(): AiUsage {
     cost: 0,
     costMissing: 0,
   })
-  return { ocr: zero(), verifier: zero(), embedding: zero() }
+  return { ocr: zero(), verifier: zero(), embedding: zero(), decision: zero() }
 }
 
 /**
@@ -177,7 +190,7 @@ export type AiUsageRecorder = (stage: AiUsageStage, usage: OpenRouterUsage) => v
 
 /** Billable AI replies this run made — the journal line's "was there any" gate. */
 export function aiUsageCalls(usage: AiUsage): number {
-  return usage.ocr.calls + usage.verifier.calls + usage.embedding.calls
+  return usage.ocr.calls + usage.verifier.calls + usage.embedding.calls + usage.decision.calls
 }
 
 /** One human line for the journal: the run's AI spend per stage. */
@@ -189,6 +202,7 @@ export function formatAiUsage(usage: AiUsage): string {
     stage('ocr', usage.ocr),
     stage('verifier', usage.verifier),
     stage('embedding', usage.embedding),
+    stage('decision', usage.decision),
   ].join('; ')
 }
 

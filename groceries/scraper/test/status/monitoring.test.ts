@@ -399,14 +399,34 @@ describe('AI usage accounting (owner decision 2026-11-08)', () => {
     cost,
   })
 
-  it('starts every stage at zero', () => {
+  it('starts every stage at zero — decision included (issue #537)', () => {
     expect(emptyAiUsage()).toEqual({
       ocr: { calls: 0, tokensIn: 0, tokensOut: 0, cost: 0, costMissing: 0 },
       verifier: { calls: 0, tokensIn: 0, tokensOut: 0, cost: 0, costMissing: 0 },
       embedding: { calls: 0, tokensIn: 0, tokensOut: 0, cost: 0, costMissing: 0 },
+      decision: { calls: 0, tokensIn: 0, tokensOut: 0, cost: 0, costMissing: 0 },
     })
     expect(aiUsageCalls(emptyAiUsage())).toBe(0)
     expect(formatAiUsage(emptyAiUsage())).toContain('ocr 0 call(s), 0 in / 0 out, $0.000000')
+  })
+
+  it('meters the decision stage like every other stage (issue #537)', () => {
+    const ai = emptyAiUsage()
+    // A ~1,412-call classifier night: the spend that used to be invisible.
+    for (let i = 0; i < 3; i++) addAiUsage(ai.decision, usage(348, 40, 0.000014616))
+    addAiUsage(ai.decision, usage(348, 40, null))
+    expect(ai.decision).toEqual({
+      calls: 4,
+      tokensIn: 1392,
+      tokensOut: 160,
+      // addAiUsage rounds 6 dp on EVERY fold (0.000015 → 0.00003 → 0.000045):
+      // a sub-cent night stays visible, the cents stay exact.
+      cost: 0.000045,
+      costMissing: 1,
+    })
+    expect(aiUsageCalls(ai)).toBe(4)
+    expect(formatAiUsage(ai)).toContain('decision 4 call(s), 1392 in / 160 out,')
+    expect(formatAiUsage(ai)).toContain('(+1 unreported)')
   })
 
   it('folds calls, tokens and cost per stage; a null cost is counted, not hidden', () => {
@@ -443,6 +463,7 @@ describe('AI usage accounting (owner decision 2026-11-08)', () => {
     expect(line).toMatch(/^ocr 2 call\(s\), 20 in \/ 4 out, \$0\.001000 \(\+1 unreported\)/)
     expect(line).toContain('verifier 0 call(s)')
     expect(line).toContain('embedding 0 call(s)')
+    expect(line).toContain('decision 0 call(s)')
   })
 
   it('exposes the accumulator on the ai config block, so status.json carries it', () => {

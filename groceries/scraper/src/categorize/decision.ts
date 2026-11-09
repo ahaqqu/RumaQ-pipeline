@@ -17,15 +17,17 @@
 // The wire differs from the retired direct-typesafe contract in two ways:
 // `state` is an ARRAY of strings, and `criteria` is a RECORD keyed by the
 // allowed choice (the taxonomy's slug → sealed text) instead of the old
-// `- slug: text` string. The response is a superset: `usage`, `model`,
-// `provider` and `id` are ignored; `answers.kategori.choice/confidence` are
-// read. An alias model id (`~typesafe/jev-latest`, the alternative) resolves
-// server-side — the response's `model` names the concrete build.
+// `- slug: text` string. The response is a superset: `model`, `provider` and
+// `id` are ignored; `answers.kategori.choice/confidence` are read, and the
+// `usage` block is read for the run's cost accounting (issue #537). An alias
+// model id (`~typesafe/jev-latest`, the alternative) resolves server-side —
+// the response's `model` names the concrete build.
 
 import { Data, Effect } from 'effect'
 
 import { kategoriQuestion } from './taxonomy.js'
 import { isPermanentClientStatus, withRetries } from '../util/retry.js'
+import { NO_USAGE, type OpenRouterUsage } from '../util/openrouter.js'
 
 export const DECISION_URL = 'https://openrouter.ai/api/alpha/decisions'
 
@@ -57,8 +59,19 @@ export const DEFAULT_DECISION_TIMEOUT_MS = 10_000
 
 export type FetchLike = (url: string, init?: RequestInit) => Promise<Response>
 
-/** Anything the decision round trip can fail with, typed for the categorizer. */
-export class DecisionError extends Data.TaggedError('DecisionError')<{ message: string }> {}
+/**
+ * Anything the decision round trip can fail with, typed for the categorizer.
+ *
+ * Issue #537: `usage` rides the FAILURE channel too. A 2xx the provider billed
+ * for can still fail here (the body's answer is unparseable, so the
+ * categorizer degrades to rules) — the money was still spent, so the run's
+ * `ai.usage.decision` must record it. Absent when nothing billable happened
+ * (a missing key, a 429/5xx attempt that never got a 2xx, a transport error).
+ */
+export class DecisionError extends Data.TaggedError('DecisionError')<{
+  message: string
+  usage?: OpenRouterUsage
+}> {}
 
 /** Structural client — tests inject a stub; prod resolves OPEN_ROUTER_KEY. */
 export interface DecisionClient {
@@ -68,6 +81,12 @@ export interface DecisionClient {
 export interface DecisionAnswer {
   choice: string
   confidence: number
+  /**
+   * Issue #537: the provider's usage for this billable reply — what
+   * `ai.usage.decision` adds up. Zeros with `cost: null` when the response
+   * carried no usage block (NO_USAGE), exactly like the chat wire's path.
+   */
+  usage: OpenRouterUsage
 }
 
 interface DecisionsResponse {
@@ -96,7 +115,7 @@ export interface DecisionOptions {
   log?: (message: string) => void
 }
 
-function parseAnswer(body: unknown): DecisionAnswer {
+function parseAnswer(body: unknown): Omit<DecisionAnswer, 'usage'> {
   const answers = (body as DecisionsResponse | null)?.answers?.kategori
   const choice = typeof answers?.choice === 'string' ? answers.choice : undefined
   const confidence = typeof answers?.confidence === 'number' ? answers.confidence : undefined
@@ -106,6 +125,34 @@ function parseAnswer(body: unknown): DecisionAnswer {
     )
   }
   return { choice, confidence }
+}
+
+function finiteOrZero(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) ? value : 0
+}
+
+/**
+ * The `usage` block of a decisions reply, normalised to the pipeline's
+ * OpenRouterUsage (issue #537). This wire names the token counts differently
+ * from the chat-completions wire the other stages ride (`input_tokens` /
+ * `output_tokens` here, `prompt_tokens` / `completion_tokens` there — the
+ * benchmark's captured envelopes, scripts/decision-bench/payload.ts), so the
+ * mapping lives next to the wire it belongs to rather than in a shared parser
+ * that would read zeros off the wrong keys.
+ *
+ * `cost` stays null when the response carried no cost (never fabricate 0: a
+ * missing cost is exactly what the stage aggregate's `costMissing` counter
+ * exists to surface), and a missing usage block is NO_USAGE — a billable reply
+ * with nothing reported still counts as a call with an unreported cost.
+ */
+export function parseDecisionUsage(body: unknown): OpenRouterUsage {
+  const usage = (body as { usage?: { cost?: unknown } & Record<string, unknown> } | null)?.usage
+  if (typeof usage !== 'object' || usage === null) return NO_USAGE
+  return {
+    promptTokens: finiteOrZero(usage.input_tokens),
+    completionTokens: finiteOrZero(usage.output_tokens),
+    cost: typeof usage.cost === 'number' && Number.isFinite(usage.cost) ? usage.cost : null,
+  }
 }
 
 /**
@@ -180,15 +227,21 @@ export function createDecisionClient(options: DecisionOptions = {}): DecisionCli
                     message: `decision response parse failed: ${cause instanceof Error ? cause.message : String(cause)}`,
                   }),
               }).pipe(
-                Effect.flatMap((parsed) =>
-                  Effect.try({
+                Effect.flatMap((parsed) => {
+                  // Issue #537: read the usage FIRST, on the billable 2xx —
+                  // an answer this run cannot use (an unparseable body) was
+                  // still paid for, so it rides the failure channel's
+                  // `usage` rather than vanishing with the error.
+                  const usage = parseDecisionUsage(parsed)
+                  return Effect.try({
                     try: () => parseAnswer(parsed),
                     catch: (cause: unknown) =>
                       new DecisionError({
                         message: cause instanceof Error ? cause.message : String(cause),
+                        usage,
                       }),
-                  })
-                )
+                  }).pipe(Effect.map((answer): DecisionAnswer => ({ ...answer, usage })))
+                })
               )
             })
           ),
