@@ -10,8 +10,11 @@ import {
   clampScrapeExitCode,
   commandFinishUrl,
   createCommandReporter,
+  createSignalReport,
   deriveScrapeBase,
   FINISH_ERROR_MAX,
+  installCrashReport,
+  type CommandReporter,
 } from '../src/command-report.js'
 
 const INGEST = 'https://rumaq.ahaqqu.com/api/internal/ingest/prices'
@@ -149,5 +152,151 @@ describe('createCommandReporter', () => {
     })!
     expect(await reporter.finish({ status: 'failed', exitCode: 1, error: 'boom' })).toBe(false)
     expect(api.posts).toHaveLength(1)
+  })
+})
+
+describe('createSignalReport (issue #56: a SIGTERM closes the row)', () => {
+  /** A reporter whose post outcome the test controls. */
+  function fakeReporter(result: boolean) {
+    const signals: string[] = []
+    const reporter: CommandReporter = {
+      commandId: COMMAND_ID,
+      finish: async () => result,
+      finishForSignal: async (signal) => {
+        signals.push(signal)
+        return result
+      },
+    }
+    return { reporter, signals }
+  }
+
+  it('is undefined without a reporter (the nightly keeps exiting at once)', () => {
+    expect(createSignalReport(null)).toBeUndefined()
+  })
+
+  it('reports, then exits 143 on SIGTERM and 130 on SIGINT', async () => {
+    for (const [signal, code] of [
+      ['SIGTERM', 143],
+      ['SIGINT', 130],
+    ] as const) {
+      const { reporter, signals } = fakeReporter(true)
+      const codes: number[] = []
+      const handler = createSignalReport(reporter, (value) => codes.push(value))!
+      handler(signal)
+      // The report is awaited before the exit: a process that dies first
+      // leaves exactly the `running` row this path exists to avoid.
+      expect(codes).toEqual([])
+      await Promise.resolve()
+      await Promise.resolve()
+      expect(signals).toEqual([signal])
+      expect(codes).toEqual([code])
+    }
+  })
+
+  it('still exits when the Worker refuses the report (a stopping run must stop)', async () => {
+    const { reporter } = fakeReporter(false)
+    const codes: number[] = []
+    createSignalReport(reporter, (value) => codes.push(value))!('SIGTERM')
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(codes).toEqual([143])
+  })
+
+  it('still exits when the report rejects, instead of hanging on a SIGTERM', async () => {
+    const reporter: CommandReporter = {
+      commandId: COMMAND_ID,
+      finish: async () => true,
+      finishForSignal: async () => {
+        throw new Error('boom')
+      },
+    }
+    const codes: number[] = []
+    createSignalReport(reporter, (value) => codes.push(value))!('SIGTERM')
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(codes).toEqual([143])
+  })
+})
+
+describe('installCrashReport (issue #56: a crashed run still closes its row)', () => {
+  type Handler = (cause: unknown) => void
+
+  /**
+   * Install with an injected exit, hand back the handlers it registered (and
+   * detach them again — the tests call them by hand, and leaving them on the
+   * process would make a later real crash call a dead reporter).
+   */
+  function install(reporter: CommandReporter | null, exitCodes: number[]) {
+    const before = {
+      crash: new Set(process.listeners('uncaughtException')),
+      rejection: new Set(process.listeners('unhandledRejection')),
+    }
+    const lines: string[] = []
+    installCrashReport(reporter, {
+      exit: (code) => exitCodes.push(code),
+      writeStderr: (message) => lines.push(message),
+    })
+    const take = (
+      event: 'uncaughtException' | 'unhandledRejection',
+      seen: Set<Function>
+    ): Handler[] => {
+      const added = process
+        .listeners(event)
+        .filter((listener) => !seen.has(listener)) as unknown as Handler[]
+      for (const listener of added) process.removeListener(event, listener)
+      return added
+    }
+    return {
+      crash: take('uncaughtException', before.crash),
+      rejection: take('unhandledRejection', before.rejection),
+      lines,
+    }
+  }
+
+  function reporterRecording(into: Record<string, unknown>[]): CommandReporter {
+    return {
+      commandId: COMMAND_ID,
+      finish: async (outcome) => {
+        into.push(outcome as unknown as Record<string, unknown>)
+        return true
+      },
+      finishForSignal: async () => true,
+    }
+  }
+
+  it('installs nothing without a reporter (the nightly and a direct CLI run)', () => {
+    const exitCodes: number[] = []
+    const before = {
+      crash: process.listeners('uncaughtException').length,
+      rejection: process.listeners('unhandledRejection').length,
+    }
+    installCrashReport(null, { exit: (code) => exitCodes.push(code) })
+    expect(process.listeners('uncaughtException')).toHaveLength(before.crash)
+    expect(process.listeners('unhandledRejection')).toHaveLength(before.rejection)
+  })
+
+  it('reports an uncaught exception as failed/1, keeps the reason on stderr, exits 1', async () => {
+    const reported: Record<string, unknown>[] = []
+    const exitCodes: number[] = []
+    const { crash, rejection, lines } = install(reporterRecording(reported), exitCodes)
+    expect(crash).toHaveLength(1)
+    expect(rejection).toHaveLength(1)
+    crash[0]!(new Error('kaboom'))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(reported).toHaveLength(1)
+    expect(reported[0]).toMatchObject({ status: 'failed', exitCode: 1 })
+    expect(String(reported[0]!.error)).toContain('kaboom')
+    // A report never costs the operator the reason.
+    expect(lines.join('\n')).toContain('kaboom')
+    expect(exitCodes).toEqual([1])
+  })
+
+  it('reports a stray rejected promise the same way', async () => {
+    const reported: Record<string, unknown>[] = []
+    const exitCodes: number[] = []
+    const { rejection } = install(reporterRecording(reported), exitCodes)
+    rejection[0]!(new Error('nobody awaited me'))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(reported).toHaveLength(1)
+    expect(String(reported[0]!.error)).toContain('nobody awaited me')
+    expect(exitCodes).toEqual([1])
   })
 })

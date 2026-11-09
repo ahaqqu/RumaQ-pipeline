@@ -68,7 +68,7 @@ import path from 'node:path'
 
 import { SCRAPE_STORE_SLUGS } from '@rumaq/contract'
 
-import { COMMAND_ID_PATTERN, deriveScrapeBase } from './command-report.js'
+import { clampScrapeExitCode, COMMAND_ID_PATTERN, deriveScrapeBase } from './command-report.js'
 import { POST_DEADLINE_HEADROOM_MS, resolveDeadlines } from './deadlines.js'
 import { breakStaleRunLock, type StaleLockOptions, type StaleLockResult } from './run-lock.js'
 import { createLog, type LogFn } from './util/log.js'
@@ -376,13 +376,6 @@ export function lineToEvent(
   }
 }
 
-/** Pipeline exit codes only (0 ok / 1 failure / 2 quota) — anything else is 1. */
-function clampExitCode(code: number | null): 0 | 1 | 2 {
-  if (code === 0) return 0
-  if (code === 2) return 2
-  return 1
-}
-
 type EventBuffer = {
   pending: AgentEvent[]
   bytes: number
@@ -497,7 +490,6 @@ export async function runCommand(
   // loses the live log, and its own finish report still lands.
   const logPath = runLogPath(config.stateDir, command.id)
   const logDirReady = await ensureRunLogDir(logPath)
-  void pruneRunLogs(path.join(config.stateDir, 'runs'))
 
   // flock wraps the CHILD, not the agent: the lock is held exactly as long
   // as the scrape runs and released when it exits. The nightly unit holds
@@ -521,6 +513,9 @@ export async function runCommand(
       (logDirReady ? ` (log ${logPath})` : ' (no writable run-log dir)')
   )
   const child = deps.spawn(cmd, { env: { ...process.env }, logPath })
+  // Prune AFTER the spawn: the log this run just created must count toward the
+  // keep, otherwise the directory settles one file above RUN_LOG_KEEP.
+  void pruneRunLogs(path.dirname(logPath))
 
   const buffer: EventBuffer = { pending: [], bytes: 0, truncated: false }
   let nextSeq = 0
@@ -611,8 +606,10 @@ export async function runCommand(
     : (lastErrorLine ?? (exitCode === 0 ? null : `scrape exited with code ${exitCode ?? 'signal'}`))
   // The kill is authoritative: a timed-out run never reports the success-like
   // exit 0 (a child that exited 0 right at the deadline still failed as a
-  // command) — "failed / exit code 0" would read as a contradiction.
-  const clampedExit = clampExitCode(exitCode)
+  // command) — "failed / exit code 0" would read as a contradiction. The clamp
+  // rule is shared with the run's own report (issue #56) so the two producers
+  // cannot disagree about what a failure is.
+  const clampedExit = clampScrapeExitCode(exitCode)
   const reportedExit = timedOut && clampedExit === 0 ? 1 : clampedExit
 
   log(`[agent] command ${command.id}: finished ${status} (exit ${exitCode})`)

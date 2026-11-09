@@ -81,8 +81,13 @@ export function clampScrapeError(error: string | null | undefined): string | nul
 
 export type CommandReporter = {
   commandId: string
-  /** Post one terminal outcome. Resolves false when nothing landed; never throws. */
-  finish: (outcome: ScrapeCommandFinish) => Promise<boolean>
+  /**
+   * Post one terminal outcome. Resolves false when nothing landed; never
+   * throws. `attempts` overrides the default: a run that is already going
+   * down (a crash, a signal) must not hold the box for a Worker that is not
+   * answering.
+   */
+  finish: (outcome: ScrapeCommandFinish, attempts?: number) => Promise<boolean>
   /**
    * SIGTERM/SIGINT before the run finished — a deploy's cgroup kill, the
    * agent's hard timeout, an operator `systemctl stop`. The row is terminal
@@ -141,7 +146,7 @@ export function createCommandReporter(options: CommandReporterOptions): CommandR
     })
   return {
     commandId,
-    finish: (outcome) => post(outcome, options.attempts ?? 3),
+    finish: (outcome, attempts) => post(outcome, attempts ?? options.attempts ?? 3),
     // One attempt: a stopping run must not hold the box (or the deploy) for a
     // Worker that is not answering.
     finishForSignal: (signal) =>
@@ -154,4 +159,75 @@ export function createCommandReporter(options: CommandReporterOptions): CommandR
         1
       ),
   }
+}
+
+/** Conventional exit codes for a run stopped by a signal (128 + signal). */
+export const SIGNAL_EXIT_CODE = { SIGTERM: 143, SIGINT: 130 } as const
+
+/**
+ * The queue-driven run's signal path (issue #56): report the terminal state,
+ * then exit. `undefined` when there is no reporter — the nightly and a direct
+ * CLI run keep the lock module's own exit-at-once behaviour.
+ *
+ * This lives here, not inline in main.ts, because it is the half of the fix
+ * that ships BEFORE the `KillMode=process` host follow-up: without it a
+ * `systemctl restart` still kills the run, and the row is stuck `running`
+ * until the Worker's 2 h stale sweep. It is worth a test of its own.
+ */
+export function createSignalReport(
+  reporter: CommandReporter | null,
+  exit: (code: number) => void = (code) => process.exit(code)
+): ((signal: 'SIGTERM' | 'SIGINT') => void) | undefined {
+  if (reporter === null) return undefined
+  return (signal) => {
+    // The process must not die before the POST lands: that would leave the
+    // command `running`, which is exactly what this run reports to avoid. It
+    // must also not hang if the report somehow rejects — a stopping run has to
+    // stop, and the Worker's stale sweep is the last resort.
+    const leave = (): void => exit(SIGNAL_EXIT_CODE[signal])
+    void reporter.finishForSignal(signal).then(leave, leave)
+  }
+}
+
+/** A run that crashed exits like the runtime's own crash (exit 1). */
+export const CRASH_EXIT_CODE = 1
+
+/**
+ * The last terminal-state path (issue #56): the run crashed instead of
+ * reaching `main`'s success/failure branch.
+ *
+ * Bun terminates on an uncaught exception AND on an unhandled rejection with
+ * exit 1, so installing these handlers changes nothing about the outcome — it
+ * only adds the report before the process goes. Without them a crashed run
+ * that outlived its agent leaves the row `running` until the Worker's 2 h
+ * stale sweep: the exact stuck command #56 exists to remove, reached by a
+ * different door (an OOM-adjacent crash, a throw from a timer callback, a
+ * stray rejected promise).
+ *
+ * The stack/error still goes to stderr first — a report must never cost the
+ * operator the reason.
+ */
+export function installCrashReport(
+  reporter: CommandReporter | null,
+  hooks: { exit?: (code: number) => void; writeStderr?: (message: string) => void } = {}
+): void {
+  if (reporter === null) return
+  const exit = hooks.exit ?? ((code: number) => process.exit(code))
+  const writeStderr = hooks.writeStderr ?? ((message: string) => process.stderr.write(message))
+  const report = (label: string, cause: unknown): void => {
+    writeStderr(`[scraper] ${label}: ${String(cause)}\n`)
+    const leave = (): void => exit(CRASH_EXIT_CODE)
+    void reporter
+      .finish(
+        {
+          status: 'failed',
+          exitCode: CRASH_EXIT_CODE,
+          error: clampScrapeError(`scrape crashed (${label}): ${String(cause)}`),
+        },
+        1
+      )
+      .then(leave, leave)
+  }
+  process.once('uncaughtException', (cause) => report('uncaught exception', cause))
+  process.once('unhandledRejection', (cause) => report('unhandled rejection', cause))
 }

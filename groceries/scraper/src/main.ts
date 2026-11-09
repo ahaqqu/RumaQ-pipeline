@@ -43,6 +43,8 @@ import {
   clampScrapeError,
   clampScrapeExitCode,
   createCommandReporter,
+  createSignalReport,
+  installCrashReport,
   type ScrapeCommandFinish,
 } from './command-report.js'
 import { resolveDeadlines } from './deadlines.js'
@@ -88,6 +90,9 @@ if (args.selfCheck) {
   // and for a direct CLI run — nothing to report to, and the behaviour must
   // stay exactly as it was.
   const reporter = createCommandReporter({ commandId: args.commandId })
+  // A crash is the third way a run ends (the other two are the Effect's own
+  // success/failure branches): report it, or the row is `running` for 2 h.
+  installCrashReport(reporter)
   const report = (outcome: ScrapeCommandFinish): Promise<void> =>
     reporter === null ? Promise.resolve() : reporter.finish(outcome).then(() => undefined)
   const lockHandle = await holdRunLockMetadata({
@@ -100,14 +105,7 @@ if (args.selfCheck) {
     // a terminal `scrape_commands` row instead of a `running` one for the
     // Worker's 2 h stale sweep. Bounded (one attempt) so a stopping run never
     // holds the box for a Worker that is not answering.
-    onSignal:
-      reporter === null
-        ? undefined
-        : (signal) => {
-            void reporter.finishForSignal(signal).then(() => {
-              process.exit(signal === 'SIGINT' ? 130 : 143)
-            })
-          },
+    onSignal: createSignalReport(reporter),
   })
   const program = runPipeline({
     stateDir: args.stateDir,
