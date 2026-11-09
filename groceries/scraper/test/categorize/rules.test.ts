@@ -10,14 +10,26 @@ import { BUCKETS, CRITERIA, TAXO_VERSION, kategoriQuestion } from '../../src/cat
 import { classifyByRules, rulesBucketsKnown, RULES } from '../../src/categorize/rules.js'
 
 // sha-256 of the canonical JSON of the 48-bucket criteria dict, in the sealed
-// declaration order. Computed from the sealed #373 block when this module was
-// written (the criteria diffed VERBATIM against the issue text, entry by
-// entry); a single character of drift changes the hash and fails this test.
-const SEALED_CRITERIA_SHA256 = 'd6faa3045e924c17377b5f476461a7fa6b0b53877c80c9af37eafb9c675797aa'
+// declaration order. Computed from the sealed #373 block at v0.2 (the criteria
+// diffed VERBATIM against the issue text, entry by entry); re-sealed at v0.3
+// for the three boundary resolutions (car freshener, baby bath/shampoo, paper)
+// — the bucket set, order and slugs are untouched, so this stays a drift pin,
+// not a snapshot of a reworded taxonomy. A single character of drift fails it.
+const SEALED_CRITERIA_SHA256 = '3bc8be14756230f33324ccb53671105f4276f81c541b1d61d02081dd6562574b'
 
-describe('taxonomy v0.2 — the sealed 48 buckets (#373)', () => {
+/**
+ * The POSITIVE half of one bucket's criteria: everything before its first
+ * `; BUKAN …` clause. The boundary tests use it to prove the reciprocal bucket
+ * no longer *claims* a contested name — naming it inside a BUKAN clause is the
+ * exclusion, not a claim.
+ */
+function positiveClaim(slug: string): string {
+  return (CRITERIA[slug] ?? '').split('; BUKAN ')[0]!
+}
+
+describe('taxonomy v0.3 — the sealed 48 buckets (#373)', () => {
   it('stays on the sealed version and bucket count', () => {
-    expect(TAXO_VERSION).toBe('v0.2')
+    expect(TAXO_VERSION).toBe('v0.3')
     expect(BUCKETS).toHaveLength(48)
     expect(new Set(BUCKETS).size).toBe(48)
   })
@@ -32,8 +44,11 @@ describe('taxonomy v0.2 — the sealed 48 buckets (#373)', () => {
       expect(slug).toMatch(/^[a-z-]+$/)
       expect(text.length).toBeGreaterThan(10)
     }
-    // The catch-all is exactly the sealed one-liner.
-    expect(CRITERIA.lainnya).toBe('Tidak cocok dengan kategori mana pun di atas')
+    // v0.3: the catch-all still opens with the sealed one-liner and now says
+    // positively that paper/stationery lands here.
+    expect(CRITERIA.lainnya).toContain('Tidak cocok dengan kategori mana pun di atas')
+    expect(positiveClaim('lainnya')).toMatch(/kertas HVS/i)
+    expect(positiveClaim('lainnya')).toMatch(/alat tulis\/stationery/i)
   })
 
   it('the decision question carries the sealed criteria as a choice-keyed record', () => {
@@ -51,10 +66,91 @@ describe('taxonomy v0.2 — the sealed 48 buckets (#373)', () => {
   })
 })
 
-describe('fallback rules head v0.2 — sealed behavior', () => {
+// v0.3 resolutions: three names the v0.2 text let two buckets claim. Each test
+// pins BOTH halves of the resolution — the intended bucket answers the name
+// (through the sealed head, which is the fallback and the disagreement guard),
+// and the reciprocal bucket's criteria carries no positive claim on it any
+// more, only the explicit `BUKAN … (slug)` exclusion. A regression in either
+// half would re-open the ambiguity the bump closed.
+describe('taxonomy v0.3 — the three boundary resolutions', () => {
+  it('car air freshener belongs to pewangi-ruangan, not otomotif', () => {
+    // The exemplar the taxonomy names, and the catalogue spelling that used to
+    // ride the otomotif `pengharum mobil` alternative.
+    expect(classifyByRules('Little Trees Black Ice')).toBe('pewangi-ruangan')
+    expect(classifyByRules('Airpro Pengharum Mobil Divine Flare 10 ml')).toBe('pewangi-ruangan')
+    // Reciprocals: the text and the head both stopped claiming it.
+    expect(positiveClaim('pewangi-ruangan')).toMatch(/pengharum ruangan & mobil/i)
+    expect(positiveClaim('otomotif')).not.toMatch(/pengharum/i)
+    expect(CRITERIA.otomotif).toContain('BUKAN pengharum mobil (pewangi-ruangan)')
+    // What otomotif keeps is untouched — a car shampoo is still car care.
+    expect(positiveClaim('otomotif')).toMatch(/car shampoo, tire gel/i)
+    expect(classifyByRules('Car Shinny Car Shampoo 1L')).toBe('otomotif')
+    // …including the Indonesian spelling, which the adult `sampo` alternative
+    // would otherwise steal. The gold item `Carrera Sampo Mobil 800 ml` is
+    // hand-labelled otomotif, so the head must answer it the same way.
+    expect(classifyByRules('Carrera Sampo Mobil 800 ml')).toBe('otomotif')
+    expect(classifyByRules('KIT Wash & Glow Sampo Mobil Pouch 720 ml')).toBe('otomotif')
+    // Adult shampoo is not car care: `sampo` without `mobil` keeps its bucket.
+    expect(classifyByRules('Clear Sampo Anti Ketombe Menthol Segar 110 ml')).toBe('alat-mandi')
+  })
+
+  it('baby bath/shampoo belongs to popok-perlengkapan-bayi, not alat-mandi', () => {
+    expect(classifyByRules('ZWITSAL Baby Bath 200ml')).toBe('popok-perlengkapan-bayi')
+    expect(classifyByRules('Cussons Baby Deep Moisture Sabun Mandi & Sampo Bayi 600 ml')).toBe(
+      'popok-perlengkapan-bayi'
+    )
+    // Reciprocals: no baby claim in the adult-bath bucket, and the exclusion
+    // names the owner.
+    expect(positiveClaim('popok-perlengkapan-bayi')).toMatch(/baby bath/i)
+    expect(positiveClaim('alat-mandi')).not.toMatch(/bayi/i)
+    expect(CRITERIA['alat-mandi']).toContain(
+      'BUKAN sabun mandi/sampo bayi (popok-perlengkapan-bayi)'
+    )
+    // Adult soap and shampoo keep their answer; a kids' wash (anak, not bayi)
+    // is not baby care and stays in the adult bucket.
+    expect(classifyByRules('Sabun Mandi Cair Lifebuoy')).toBe('alat-mandi')
+    expect(classifyByRules('B&B Sabun Mandi & Sampo Anak Cuddle 240 + 60 ml')).toBe('alat-mandi')
+    // Baby wipes are the third leg of this boundary: the criteria give them to
+    // popok-perlengkapan-bayi and exclude them from tissue-towel, so the head
+    // may not answer `tisu` for them…
+    expect(classifyByRules('Kodomo Tisu Basah Bayi Aloe Vera 50 s x 2 pcs')).toBe(
+      'popok-perlengkapan-bayi'
+    )
+    expect(classifyByRules('Paseo Baby Wipes Jojoba 50s Banded')).toBe('popok-perlengkapan-bayi')
+    expect(classifyByRules('Baby Wipes 2x40/50 pck semua varian')).toBe('popok-perlengkapan-bayi')
+    // …while an adult wet tissue (no `bayi`) still is tissue-towel.
+    expect(classifyByRules('Tisu Basah Dettol 50s')).toBe('tissue-towel')
+  })
+
+  it('paper is stationery (lainnya), not tissue — the flash arm’s 0.83 miss', () => {
+    expect(classifyByRules('Kertas Hvs A4 75gr')).toBe('lainnya')
+    expect(classifyByRules('Kertas Hvs F4 75gr')).toBe('lainnya')
+    // Reciprocals: tissue no longer claims paper, and the catch-all claims it
+    // positively instead of being a shrug.
+    expect(positiveClaim('tissue-towel')).not.toMatch(/hvs|printer/i)
+    expect(CRITERIA['tissue-towel']).toContain(
+      'BUKAN kertas HVS/kertas printer/alat tulis (lainnya)'
+    )
+    expect(positiveClaim('lainnya')).toMatch(/kertas HVS\/kertas printer/i)
+    // Real tissue keeps its answer. The fixture must NOT lean on `paseo`: it
+    // has to be answered through the `handuk kertas` alternative itself, or a
+    // reordering of the stationery rule goes unnoticed.
+    expect(classifyByRules('Tisu Wajah Paseo 250s')).toBe('tissue-towel')
+    expect(classifyByRules('Handuk Kertas 250s')).toBe('tissue-towel')
+    // The stationery rule must stay LAST: a bundle name both rules match keeps
+    // the earlier bucket's answer. Moving the stationery rule above tissue
+    // flips this one name, which is exactly what the position buys.
+    expect(classifyByRules('Kertas Hvs A4 75gr + Tisu Wajah')).toBe('tissue-towel')
+    expect(RULES.findIndex(([, bucket]) => bucket === 'lainnya')).toBeGreaterThan(
+      RULES.findIndex(([, bucket]) => bucket === 'tissue-towel')
+    )
+  })
+})
+
+describe('fallback rules head v0.3 — sealed behavior', () => {
   it('every rule targets a sealed bucket', () => {
     expect(rulesBucketsKnown()).toBe(true)
-    expect(RULES).toHaveLength(49)
+    expect(RULES).toHaveLength(50)
   })
 
   it('first hit wins — the sealed week-0 orderings hold', () => {

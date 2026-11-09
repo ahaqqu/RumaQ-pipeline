@@ -41,7 +41,12 @@ import {
   loadProbeFile,
   type DecisionSamples,
 } from './decision-samples.js'
-import { assertDecisionAppendable, listDecisionRuns, writeDecisionRun } from './decision-store.js'
+import {
+  assertDecisionAppendable,
+  listDecisionRuns,
+  writeDecisionRun,
+  type DecisionAppendableTarget,
+} from './decision-store.js'
 import { buildDecisionReport } from './decision-report.js'
 import { renderDecisionReport } from './decision-report-render.js'
 import { EMBEDDING_BATCH_SIZE, planTexts, plannedBatchCount, runEmbedding } from './embedding.js'
@@ -206,6 +211,19 @@ function printDecisionStatus(root: string, stdout: (line: string) => void): void
   stdout(
     `  decision ${String(runs.length).padStart(2)} run(s)${models.length ? `: ${models.join(', ')}` : ''}`
   )
+  const superseded = runs.filter(
+    (run) =>
+      run.samples.version !== samples.version || run.samples.manifestHash !== samples.manifestHash
+  ).length
+  if (superseded > 0) {
+    // History, not the current sample: the report prints these rows marked, and
+    // a new run is refused until they are archived and every arm re-run.
+    stdout(
+      `             ${superseded} superseded (samples v${runs[0]?.samples.version} / taxonomy ` +
+        `${runs[0]?.taxonomy.version}; the committed samples are v${samples.version} / ` +
+        `${samples.taxonomy.version})`
+    )
+  }
   const report = decisionReportFile(root)
   if (!existsSync(report)) {
     stdout(
@@ -230,7 +248,7 @@ function dryRunDecision(
   root: string,
   cmd: RunCommand,
   samples: DecisionSamples,
-  target: { filePath: string; overwritten: boolean },
+  target: DecisionAppendableTarget,
   stdout: (line: string) => void
 ): void {
   const tasks = planDecisionTasks(samples.names, samples.gold.items)
@@ -239,6 +257,13 @@ function dryRunDecision(
   stdout(
     `samples: v${samples.version} · seed ${samples.draw.seed} · taxonomy ${samples.taxonomy.version}`
   )
+  if (target.supersededStoreVersion !== null) {
+    stdout(
+      `store: committed runs are samples v${target.supersededStoreVersion}, superseded by ` +
+        `v${samples.version} — a write is refused until they are archived ` +
+        '(git rm benchmarks/decisions/runs/*.json) and every arm is re-run at the current version'
+    )
+  }
   stdout(
     `names: ${samples.names.length} sampled + ${samples.gold.items.length} gold = ` +
       `${tasks.length} distinct calls (${goldOnly} gold-only)`

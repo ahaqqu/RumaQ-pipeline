@@ -84,7 +84,7 @@ export function renderDecisionReport(report: DecisionReport): string {
   lines.push(
     `- Samples **v${report.samples.version}** — **${report.samples.names}** drawn names ` +
       `(seed \`${report.samples.seed}\`) + **${report.samples.goldItems}** hand-labelled gold ` +
-      `items (${report.samples.goldExcluded} excluded for taxonomy ambiguity).`
+      `items (${report.samples.goldExcluded} excluded: v0.2 taxonomy ambiguity, kept unscored).`
   )
   lines.push(
     `- Taxonomy **${report.samples.taxonomyVersion}** (\`${report.samples.taxonomyHash}\`), one ` +
@@ -95,6 +95,32 @@ export function renderDecisionReport(report: DecisionReport): string {
       `**${formatUsd(report.totalCostUsd)}** (\`usage.cost\`).`
   )
   lines.push('')
+
+  const supersededArms = report.arms.filter((arm) => arm.superseded)
+  if (supersededArms.length > 0) {
+    const allSuperseded = supersededArms.length === report.arms.length
+    lines.push(
+      `> **Superseded evidence.** ${allSuperseded ? 'All' : `${supersededArms.length} of`} ` +
+        `${report.runs} committed run(s) were produced at an earlier samples seal (` +
+        supersededArms
+          .map(
+            (arm) =>
+              `\`${arm.model}\` — samples v${arm.samplesVersion}, taxonomy ${arm.taxonomyVersion}`
+          )
+          .join('; ') +
+        `), while the committed samples are **v${report.samples.version}** (taxonomy ` +
+        `**${report.samples.taxonomyVersion}**). Their numbers below are the committed measured ` +
+        'numbers, reproduced unchanged: nothing is re-estimated, no arm is re-scored, and no old ' +
+        'run file is touched. ' +
+        (allSuperseded
+          ? `No run at v${report.samples.version} exists yet — the v${report.samples.version} re-run of ` +
+            'these arms is a separate follow-up, so the selection below is the mechanical rule ' +
+            'applied to the old evidence: history, not a current result.'
+          : `Rows marked superseded are history; only the v${report.samples.version} rows describe ` +
+            'the committed sample.')
+    )
+    lines.push('')
+  }
 
   lines.push('## Probe evidence')
   lines.push('')
@@ -133,6 +159,9 @@ export function renderDecisionReport(report: DecisionReport): string {
       [
         'Model',
         'Run file',
+        'Samples',
+        'Taxonomy',
+        'Draw overlap',
         'Baseline',
         'Resolved id',
         'Calls ok',
@@ -145,6 +174,9 @@ export function renderDecisionReport(report: DecisionReport): string {
       report.arms.map((arm) => [
         `\`${arm.model}\``,
         `\`${arm.runFile}\``,
+        arm.superseded ? `v${arm.samplesVersion} (superseded)` : `v${arm.samplesVersion}`,
+        arm.superseded ? `${arm.taxonomyVersion} (superseded)` : arm.taxonomyVersion,
+        `${arm.sampleOverlap}/${arm.sampleNames}`,
         arm.baseline ? 'yes' : '—',
         arm.resolvedModels.length > 0
           ? arm.resolvedModels.map((id) => `\`${id}\``).join(', ')
@@ -159,6 +191,16 @@ export function renderDecisionReport(report: DecisionReport): string {
     )
   )
   lines.push('')
+  if (supersededArms.length > 0) {
+    lines.push(
+      '`Draw overlap` is how many of the run’s answered sample names are also in the committed ' +
+        `v${report.samples.version} draw. A taxonomy edit can move names between the draw's strata, ` +
+        'so a superseded run may cover a slightly different 500 names; coverage and agreement ' +
+        'describe the draw it actually called, while gold accuracy is unaffected because the gold ' +
+        'labels are the same ones.'
+    )
+    lines.push('')
+  }
   const unpriced = report.arms.reduce((sum, arm) => sum + arm.costMissing, 0)
   if (unpriced > 0) {
     lines.push(
@@ -195,6 +237,15 @@ export function renderDecisionReport(report: DecisionReport): string {
 
   lines.push('## Selection')
   lines.push('')
+  if (report.arms.length > 0 && supersededArms.length === report.arms.length) {
+    lines.push(
+      '**This recommendation rests on superseded evidence.** Every committed run predates the ' +
+        `committed samples (v${report.samples.version} / taxonomy ${report.samples.taxonomyVersion}); ` +
+        'the rule below is applied to the committed numbers exactly as it was before, but re-run ' +
+        `the arms at v${report.samples.version} before treating the pick as current.`
+    )
+    lines.push('')
+  }
   const selection = report.selection
   if (selection.recommended === null) {
     lines.push(selection.reason)
@@ -384,8 +435,9 @@ export function renderDecisionReport(report: DecisionReport): string {
   lines.push(
     '- **Accuracy is gold-set accuracy.** The 500-name draw measures agreement, not truth; the ' +
       'hand-labelled gold items are the only absolute anchor. Their rationales quote the ' +
-      'taxonomy, and the `excluded` entries are the names the taxonomy itself cannot decide ' +
-      '(they are never scored).'
+      'taxonomy. The `excluded` entries are the names the v0.2 taxonomy text could not decide: ' +
+      'v0.3 resolves four of them, but they stay unscored so this 60-item anchor is byte-for-byte ' +
+      'the one every committed run was measured against.'
   )
   lines.push(
     '- **Cost is measured.** `usage.cost` from the provider, per answered call, × 1,000; a run ' +

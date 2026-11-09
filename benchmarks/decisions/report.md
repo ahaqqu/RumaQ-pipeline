@@ -2,9 +2,11 @@
 
 Generated offline from the committed samples (`benchmarks/decisions/samples/`) and run files (`benchmarks/decisions/runs/`) — never hand-edited. The request is the production categorization prompt (`kategoriQuestion()`), one HTTP attempt per name, no retries.
 
-- Samples **v1** — **500** drawn names (seed `rumaq-decision-v1-20261109`) + **60** hand-labelled gold items (5 excluded for taxonomy ambiguity).
-- Taxonomy **v0.2** (`sha256:a7b9e06dfb39d14525b81b0b10666f7b969b007a1a8e53faadd57badbcf857d6`), one choice over the 48 sealed buckets.
+- Samples **v2** — **500** drawn names (seed `rumaq-decision-v1-20261109`) + **60** hand-labelled gold items (5 excluded: v0.2 taxonomy ambiguity, kept unscored).
+- Taxonomy **v0.3** (`sha256:85eae6c65662fc2eec3d2b38670f0b97d377999f8c10ed1eb377243b6025650b`), one choice over the 48 sealed buckets.
 - Runs: **3**, calls: **1632**, measured spend: **$0.0895** (`usage.cost`).
+
+> **Superseded evidence.** All 3 committed run(s) were produced at an earlier samples seal (`perplexity/pplx-decider-v1.2` — samples v1, taxonomy v0.2; `perplexity/pplx-decider-flash-v1.2` — samples v1, taxonomy v0.2; `~typesafe/jev-latest` — samples v1, taxonomy v0.2), while the committed samples are **v2** (taxonomy **v0.3**). Their numbers below are the committed measured numbers, reproduced unchanged: nothing is re-estimated, no arm is re-scored, and no old run file is touched. No run at v2 exists yet — the v2 re-run of these arms is a separate follow-up, so the selection below is the mechanical rule applied to the old evidence: history, not a current result.
 
 ## Probe evidence
 
@@ -34,11 +36,13 @@ The decisions endpoint accepts only decider endpoints; these were the probe atte
 
 ## Arms
 
-| Model | Run file | Baseline | Resolved id | Calls ok | Coverage | Gold accuracy | Cost / 1,000 | p50 | p95 |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `perplexity/pplx-decider-v1.2` | `runs/perplexity-pplx-decider-v1-2.json` | yes | `perplexity/pplx-decider-v1.2-20261016` | 544/544 | 100.0% | 100.0% (60/60; 95% CI 94.0–100.0%) | $0.0373 | 851 ms | 1398 ms |
-| `perplexity/pplx-decider-flash-v1.2` | `runs/perplexity-pplx-decider-flash-v1-2.json` | — | `perplexity/pplx-decider-flash-v1.2-20261016` | 544/544 | 100.0% | 98.3% (59/60; 95% CI 91.1–99.7%) | $0.0187 | 512 ms | 595 ms |
-| `~typesafe/jev-latest` | `runs/typesafe-jev-latest.json` | — | `typesafe/jev-1.14-20261014` | 544/544 | 100.0% | 98.3% (59/60; 95% CI 91.1–99.7%) | $0.1085 | 445 ms | 519 ms |
+| Model | Run file | Samples | Taxonomy | Draw overlap | Baseline | Resolved id | Calls ok | Coverage | Gold accuracy | Cost / 1,000 | p50 | p95 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `perplexity/pplx-decider-v1.2` | `runs/perplexity-pplx-decider-v1-2.json` | v1 (superseded) | v0.2 (superseded) | 494/500 | yes | `perplexity/pplx-decider-v1.2-20261016` | 544/544 | 100.0% | 100.0% (60/60; 95% CI 94.0–100.0%) | $0.0373 | 851 ms | 1398 ms |
+| `perplexity/pplx-decider-flash-v1.2` | `runs/perplexity-pplx-decider-flash-v1-2.json` | v1 (superseded) | v0.2 (superseded) | 494/500 | — | `perplexity/pplx-decider-flash-v1.2-20261016` | 544/544 | 100.0% | 98.3% (59/60; 95% CI 91.1–99.7%) | $0.0187 | 512 ms | 595 ms |
+| `~typesafe/jev-latest` | `runs/typesafe-jev-latest.json` | v1 (superseded) | v0.2 (superseded) | 494/500 | — | `typesafe/jev-1.14-20261014` | 544/544 | 100.0% | 98.3% (59/60; 95% CI 91.1–99.7%) | $0.1085 | 445 ms | 519 ms |
+
+`Draw overlap` is how many of the run’s answered sample names are also in the committed v2 draw. A taxonomy edit can move names between the draw's strata, so a superseded run may cover a slightly different 500 names; coverage and agreement describe the draw it actually called, while gold accuracy is unaffected because the gold labels are the same ones.
 
 **Provider routing:** `perplexity/pplx-decider-v1.2` was answered by Perplexity (501), Makora (43). Cost and latency are a blend of those routes; the run header can name only one provider, so the split is printed here.
 
@@ -46,7 +50,9 @@ Gold accuracy is `correct / answered gold items`, with a 95% Wilson binomial int
 
 ## Selection
 
-**Recommendation: `perplexity/pplx-decider-flash-v1.2`.** perplexity/pplx-decider-flash-v1.2 is recommended: its gold accuracy (95% CI 91.1–99.7%) overlaps the best arm's interval (`perplexity/pplx-decider-v1.2`: 100.0%, 95% CI 94.0–100.0%), and it is the cheapest of those arms. Risk: the cheaper pick missed 1 gold item(s) the more accurate arm answered correctly (e.g. "Kertas Hvs A4 75gr" → tissue-towel at 0.83; the hand label is lainnya — no bucket lists paper/stationery ("Tidak cocok dengan kategori mana pun di atas")); if that edge matters operationally, the more accurate arm is the safer default.
+**This recommendation rests on superseded evidence.** Every committed run predates the committed samples (v2 / taxonomy v0.3); the rule below is applied to the committed numbers exactly as it was before, but re-run the arms at v2 before treating the pick as current.
+
+**Recommendation: `perplexity/pplx-decider-flash-v1.2`.** perplexity/pplx-decider-flash-v1.2 is recommended: its gold accuracy (95% CI 91.1–99.7%) overlaps the best arm's interval (`perplexity/pplx-decider-v1.2`: 100.0%, 95% CI 94.0–100.0%), and it is the cheapest of those arms. Risk: the cheaper pick missed 1 gold item(s) the more accurate arm answered correctly (e.g. "Kertas Hvs A4 75gr" → tissue-towel at 0.83; the hand label is lainnya — v0.3 lists paper/stationery positively ("Tidak cocok dengan kategori mana pun di atas; kertas HVS/kertas printer dan alat tulis/stationery … masuk di sini"), and tissue-towel excludes it ("BUKAN kertas HVS/kertas printer/alat tulis (lainnya)")); if that edge matters operationally, the more accurate arm is the safer default.
 
 Cheapest measured arm: `perplexity/pplx-decider-flash-v1.2` at $0.0187 per 1,000 decisions; best measured gold accuracy: `perplexity/pplx-decider-v1.2`.
 
@@ -82,7 +88,7 @@ The absolute anchor is only useful if its misses are visible. These are the hand
 
 | Name | Expected | Answered | Confidence | Taxonomy rationale |
 | --- | --- | --- | --- | --- |
-| Kertas Hvs A4 75gr | lainnya | tissue-towel | 0.830 | lainnya: no bucket lists paper/stationery ("Tidak cocok dengan kategori mana pun di atas") |
+| Kertas Hvs A4 75gr | lainnya | tissue-towel | 0.830 | lainnya: v0.3 lists paper/stationery positively ("Tidak cocok dengan kategori mana pun di atas; kertas HVS/kertas printer dan alat tulis/stationery … masuk di sini"), and tissue-towel excludes it ("BUKAN kertas HVS/kertas printer/alat tulis (lainnya)") |
 
 ### jev-latest — 1 miss(es)
 
@@ -437,7 +443,7 @@ Sorted by the lower of the two confidences, descending: the top rows are where b
 
 ## How to read this
 
-- **Accuracy is gold-set accuracy.** The 500-name draw measures agreement, not truth; the hand-labelled gold items are the only absolute anchor. Their rationales quote the taxonomy, and the `excluded` entries are the names the taxonomy itself cannot decide (they are never scored).
+- **Accuracy is gold-set accuracy.** The 500-name draw measures agreement, not truth; the hand-labelled gold items are the only absolute anchor. Their rationales quote the taxonomy. The `excluded` entries are the names the v0.2 taxonomy text could not decide: v0.3 resolves four of them, but they stay unscored so this 60-item anchor is byte-for-byte the one every committed run was measured against.
 - **Cost is measured.** `usage.cost` from the provider, per answered call, × 1,000; a run that failed calls shows it in coverage, not in a lower price.
 - **One attempt per call.** A 429, a 5xx or a timeout is a failed row, never retried. Re-run that model later if the failure rate is material.
 - **Adding a model is two commands:** `./scripts/bench.sh run --task decision --model <id>` then `./scripts/bench.sh report --task decision`. No old file is touched.

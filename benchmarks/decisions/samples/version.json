@@ -4,7 +4,7 @@
     "goldItems": 60,
     "names": 500
   },
-  "created": "2026-11-09T08:46:45.428Z",
+  "created": "2026-11-09T10:50:32.519Z",
   "draw": {
     "allocation": "one name per non-empty stratum, the remainder proportional to stratum size by largest remainder (ties: larger stratum, then codepoint order)",
     "count": 500,
@@ -15,8 +15,8 @@
     "strata": "classifyByRules(name) from the sealed rules head (src/categorize/rules.ts); null becomes \"unmatched\""
   },
   "hashes": {
-    "gold": "sha256:f8e2bba4d414624e0cce33f49a8f3820840c8644b3880585b370495309583eda",
-    "names": "sha256:bbfc2b26f9d3cd666b0d81d91d7e21da966ba1372a3d641729ba382e7d75edf9"
+    "gold": "sha256:fb6acadce995a75cc749510f9dda66d772c7c0c613c274ab2c70ee33006ccd66",
+    "names": "sha256:8677fee81506c9f73e3b7145b09975e52514b4862517372bd379fd3a61290a81"
   },
   "probes": [
     {
@@ -175,7 +175,7 @@
   "strata": {
     "alas-kaki": 1,
     "alat-makan": 4,
-    "alat-mandi": 30,
+    "alat-mandi": 21,
     "ayam-unggas": 18,
     "beras": 11,
     "buah": 19,
@@ -188,6 +188,7 @@
     "kacang-bijian": 8,
     "keju-yogurt": 9,
     "kosmetik": 11,
+    "lainnya": 1,
     "mainan": 4,
     "makanan-bayi": 6,
     "makanan-beku": 10,
@@ -195,8 +196,8 @@
     "makanan-siap-saji": 2,
     "mi-instan-pasta": 12,
     "minuman-lain": 8,
-    "minyak-goreng": 8,
-    "otomotif": 5,
+    "minyak-goreng": 7,
+    "otomotif": 3,
     "pakaian": 2,
     "pakaian-dalam": 1,
     "parfum-deodoran": 14,
@@ -205,8 +206,8 @@
     "pembersih-rumah": 6,
     "perawatan-mulut": 2,
     "perlengkapan-rumah": 6,
-    "pewangi-ruangan": 4,
-    "popok-perlengkapan-bayi": 11,
+    "pewangi-ruangan": 8,
+    "popok-perlengkapan-bayi": 21,
     "roti-bakery-cake": 5,
     "sapi-beef": 6,
     "saus-kecap": 4,
@@ -218,13 +219,13 @@
     "teh-kopi": 5,
     "telur": 4,
     "tepung-bahan-kue": 1,
-    "tissue-towel": 5,
-    "unmatched": 136
+    "tissue-towel": 4,
+    "unmatched": 134
   },
   "strataCatalog": {
     "alas-kaki": 1,
     "alat-makan": 14,
-    "alat-mandi": 131,
+    "alat-mandi": 92,
     "ayam-unggas": 76,
     "beras": 46,
     "buah": 82,
@@ -237,6 +238,7 @@
     "kacang-bijian": 32,
     "keju-yogurt": 34,
     "kosmetik": 43,
+    "lainnya": 2,
     "mainan": 15,
     "makanan-bayi": 23,
     "makanan-beku": 42,
@@ -245,7 +247,7 @@
     "mi-instan-pasta": 50,
     "minuman-lain": 33,
     "minyak-goreng": 29,
-    "otomotif": 18,
+    "otomotif": 8,
     "pakaian": 3,
     "pakaian-dalam": 1,
     "parfum-deodoran": 57,
@@ -254,8 +256,8 @@
     "pembersih-rumah": 21,
     "perawatan-mulut": 3,
     "perlengkapan-rumah": 23,
-    "pewangi-ruangan": 15,
-    "popok-perlengkapan-bayi": 45,
+    "pewangi-ruangan": 32,
+    "popok-perlengkapan-bayi": 90,
     "roti-bakery-cake": 19,
     "sapi-beef": 24,
     "saus-kecap": 13,
@@ -267,13 +269,13 @@
     "teh-kopi": 17,
     "telur": 12,
     "tepung-bahan-kue": 1,
-    "tissue-towel": 16,
-    "unmatched": 607
+    "tissue-towel": 12,
+    "unmatched": 596
   },
   "task": "decision",
   "taxonomy": {
-    "hash": "sha256:a7b9e06dfb39d14525b81b0b10666f7b969b007a1a8e53faadd57badbcf857d6",
-    "version": "v0.2"
+    "hash": "sha256:85eae6c65662fc2eec3d2b38670f0b97d377999f8c10ed1eb377243b6025650b",
+    "version": "v0.3"
   },
-  "version": 1
+  "version": 2
 }

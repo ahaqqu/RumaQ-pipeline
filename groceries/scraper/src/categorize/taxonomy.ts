@@ -1,13 +1,22 @@
-// Taxonomy v0.2 — the FROZEN, owner-approved 48-bucket production taxonomy
-// (issue #373, sealed 2026-11-01). The criteria text below is the canonical
-// text sent AS-IS as the decision wire's `questions.kategori.criteria` record
-// (slug → description; OpenRouter keys the criteria BY the allowed choice) —
-// no creative edits, no rewording, no bucket renames. Any change here is a
-// taxonomy version bump (v0.3+) with a replay-backfill, never an in-place
-// edit; the verbatim-suite pins this text by hash so drift fails CI.
+// Taxonomy v0.3 — the FROZEN, owner-approved 48-bucket production taxonomy
+// (issue #373, sealed 2026-11-01 at v0.2). The criteria text below is the
+// canonical text sent AS-IS as the decision wire's `questions.kategori.criteria`
+// record (slug → description; OpenRouter keys the criteria BY the allowed
+// choice) — no creative edits, no rewording, no bucket renames. Any change
+// here is a taxonomy version bump (v0.4+) with a replay-backfill, never an
+// in-place edit; the verbatim-suite pins this text by hash so drift fails CI.
+//
+// v0.3 (2026-11-09) resolves the three boundary conflicts the v0.2 text
+// carried, without renaming, renumbering or reordering a single bucket: a car
+// air freshener is a freshener (pewangi-ruangan), baby bath/shampoo is baby
+// care (popok-perlengkapan-bayi), and paper is stationery, not tissue
+// (lainnya). Each loser now carries an explicit `BUKAN` clause naming the
+// winner. The bump invalidates category-cache.json wholesale by design: a
+// v0.2 answer was decided against different criteria text and must never
+// masquerade as a v0.3 one.
 
 /** The sealed taxonomy version — stamped on observations and the run report. */
-export const TAXO_VERSION = 'v0.2'
+export const TAXO_VERSION = 'v0.3'
 
 /**
  * Bucket slug → canonical criteria. VERBATIM from #373 (the sealed block);
@@ -56,7 +65,7 @@ export const CRITERIA: Readonly<Record<string, string>> = {
   'minuman-lain': 'Jus, isotonic, soda, sirup, minuman energi, air mineral',
   kosmetik: 'Serum, sunscreen, moisturizer, bedak, skincare (SKINTIFIC, AZARINE, CETAPHIL)',
   'alat-mandi':
-    'Sabun mandi, sampo, conditioner, lotion badan, handuk mandi/handuk; BUKAN pewangi ruangan/mobil (pewangi-ruangan), BUKAN parfum badan (parfum-deodoran), BUKAN skincare (kosmetik)',
+    'Sabun mandi, sampo, conditioner, lotion badan, handuk mandi/handuk; BUKAN sabun mandi/sampo bayi (popok-perlengkapan-bayi), BUKAN pewangi ruangan/mobil (pewangi-ruangan), BUKAN parfum badan (parfum-deodoran), BUKAN skincare (kosmetik)',
   'parfum-deodoran':
     'Parfum badan/manusia: parfum, eau de parfum, deodoran, body mist, cologne (BRAVEN, EVANGELINE, NIVEA, DOVE); BUKAN pewangi ruangan/mobil (pewangi-ruangan), BUKAN pewangi pakaian (cuci-baju)',
   'pewangi-ruangan':
@@ -64,7 +73,7 @@ export const CRITERIA: Readonly<Record<string, string>> = {
   'perawatan-mulut': 'Pasta gigi, sikat gigi, mouthwash',
   pembalut: 'Pembalut & pantiliner (KOTEX, SOFTEX, CHARM)',
   'tissue-towel':
-    'Tissue, kitchen towel, tisu basah, handuk kertas; BUKAN baby wipes/tisu bayi (popok-perlengkapan-bayi), BUKAN handuk mandi (alat-mandi)',
+    'Tissue, kitchen towel, tisu basah, handuk kertas; BUKAN kertas HVS/kertas printer/alat tulis (lainnya), BUKAN baby wipes/tisu bayi (popok-perlengkapan-bayi), BUKAN handuk mandi (alat-mandi)',
   'cuci-baju': 'Deterjen, pelembut, pewangi pakaian, pemutih (RINSO, MOLTO, DOWNY)',
   'cuci-piring':
     'Sabun cuci piring, sponge/sabut spons (SUNLIGHT, MAMA LEMON, 3M); BUKAN snack sponge (OISHI), BUKAN sikat lantai (perlengkapan-rumah)',
@@ -77,12 +86,14 @@ export const CRITERIA: Readonly<Record<string, string>> = {
   'pakaian-dalam': 'Pakaian dalam, celana dalam, celana menstruasi',
   'alas-kaki': 'Sandal, sepatu, slipper',
   mainan: 'Mainan anak (diecast, puzzle)',
-  otomotif: 'Perawatan mobil & motor: car shampoo, tire gel, pengharum mobil',
+  otomotif:
+    'Perawatan mobil & motor: car shampoo, tire gel; BUKAN pengharum mobil (pewangi-ruangan)',
   'cocok-tanam':
     'Kebutuhan cocok tanam: bibit/benih tanaman, tanaman hias, pupuk, media tanam; BUKAN sayuran segar (sayuran)',
   'pembasmi-serangga':
     'Pembasmi serangga & anti-nyamuk: spray/elektrik/bakar (BAYGON, HIT, VAPE, FUMAKILLA); BUKAN air freshener (pewangi-ruangan)',
-  lainnya: 'Tidak cocok dengan kategori mana pun di atas',
+  lainnya:
+    'Tidak cocok dengan kategori mana pun di atas; kertas HVS/kertas printer dan alat tulis/stationery (pulpen, pensil, buku tulis) masuk di sini',
 }
 
 /** The 48 sealed bucket slugs, in the CRITERIA declaration order. */

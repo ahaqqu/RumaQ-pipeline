@@ -285,6 +285,26 @@ page whose scrolling is slow loses the warm-up, never every crop.
   usable), a stale temp file from an interrupted save is reaped on the next
   load, and a corrupt cache is discarded and re-embedded. See `docs/DEPLOY.md` for the format, the migration and the
   measured before/after memory.
+- The category cache (state dir `category-cache.json`) is keyed by the
+  **name hash plus the taxonomy version**, and `TAXO_VERSION` is all-or-nothing
+  on purpose: a bump discards every entry, so the next run is one **cold
+  pass** over every distinct name. Measured 2026-11-09 over the production
+  catalogue: **1,500 distinct names × ~0.85 s serial ≈ 21 minutes** of the run
+  (~$0.06 at the measured decision price). The pass is therefore bounded-
+  concurrent — `CLASSIFY_CONCURRENCY`, default 4, clamped 1..8 — which turns
+  that into **~5 minutes** with the same one-decision-per-name answers, the
+  same `low_confidence`/`disagreement` flags, and the same cache bytes
+  (answers are zipped back by first-seen index and the cache is serialized
+  with sorted keys, so nothing depends on completion order). The breaker still
+  counts the run's consecutive failures across workers, so a dead endpoint is
+  bounded at `threshold + concurrency - 1` calls, not per worker.
+  **Scoped/per-bucket invalidation is deliberately not implemented.** The
+  decision wire sends all 48 bucket texts as ONE prompt and the rules head
+  compares an answer against one answer, so any bucket's wording can change
+  any name's answer: invalidating only the buckets whose text moved would keep
+  stale answers that were decided against the previous prompt — a correctness
+  guarantee traded for one 21-minute pass once per taxonomy edit. Pay the
+  cold pass; do not scope it.
 - `needs_review` index products are visible but not matchable. Provisional
   products are matchable and their results are flagged visibly in the run
   state and report until an admin makes them canonical. Approved aliases are

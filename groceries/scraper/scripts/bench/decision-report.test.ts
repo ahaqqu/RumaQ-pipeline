@@ -18,7 +18,7 @@ import {
   wilsonInterval,
 } from './decision-report.js'
 import { renderDecisionReport, shortLabel } from './decision-report-render.js'
-import { decisionRunFile } from './decision-samples.js'
+import { decisionRunFile, generateDecisionSamples } from './decision-samples.js'
 import { listDecisionRuns, writeDecisionRun } from './decision-store.js'
 import { stableJson } from './store.js'
 import { decisionRunFixture, makeDecisionRepo } from './decision-test-helpers.js'
@@ -176,6 +176,12 @@ describe('selection rule', () => {
       modelSlug: overrides.model.replace(/[^a-z0-9]+/gi, '-').toLowerCase(),
       runFile: '',
       baseline: false,
+      samplesVersion: 2,
+      samplesManifestHash: 'sha256:fixture',
+      taxonomyVersion: 'v0.3',
+      taxonomyHash: 'sha256:fixture',
+      superseded: false,
+      sampleOverlap: 0,
       resolvedModels: [],
       providers: [],
       calls: 0,
@@ -495,29 +501,91 @@ describe('report assembly and rendering', () => {
     }
   })
 
-  it('refuses a run recorded against different sample bytes at the same version', () => {
+  it('prints a run sealed at earlier sample bytes as superseded, not as current', () => {
     const repo = makeDecisionRepo()
     try {
       const run = decisionRunFixture({ samples: repo.decision, model: 'x/y' })
+      // Same version, different manifest bytes: a re-seal under the same number.
       writeDecisionRun(repo.root, {
         ...run,
         samples: { ...run.samples, manifestHash: 'deadbeef' },
       })
+      const report = buildDecisionReport({ root: repo.root, baseline: null })
+      expect(report.supersededRuns).toBe(1)
+      expect(report.arms[0]).toMatchObject({
+        superseded: true,
+        samplesVersion: 1,
+        samplesManifestHash: 'deadbeef',
+      })
+      const markdown = renderDecisionReport(report)
+      expect(markdown).toContain('**Superseded evidence.**')
+      expect(markdown).toContain('v1 (superseded)')
+      expect(markdown).toContain('This recommendation rests on superseded evidence')
+      // The numbers themselves are the committed ones, untouched.
+      expect(report.arms[0]!.goldCorrect).toBe(2)
+    } finally {
+      repo.cleanup()
+    }
+  })
+
+  it('marks the committed v1 runs superseded once the samples move to v2', () => {
+    const repo = makeDecisionRepo()
+    try {
+      const v1 = repo.decision
+      const run = decisionRunFixture({ samples: v1, model: 'x/y' })
+      writeDecisionRun(repo.root, run)
+      // The documented bump: same seed/count, only the taxonomy seal moves.
+      generateDecisionSamples({
+        root: repo.root,
+        version: 2,
+        seed: 'test-seed',
+        count: 3,
+        created: '2026-02-02T00:00:00.000Z',
+      })
+      const report = buildDecisionReport({ root: repo.root, baseline: null })
+      expect(report.samples.version).toBe(2)
+      expect(report.supersededRuns).toBe(1)
+      expect(report.arms[0]).toMatchObject({
+        superseded: true,
+        samplesVersion: 1,
+        taxonomyVersion: v1.taxonomy.version,
+      })
+      // The run's own numbers survive the bump; nothing is re-estimated.
+      expect(report.arms[0]!.goldCorrect).toBe(run.totals.goldItems)
+      expect(report.totalCalls).toBe(run.records.length)
+    } finally {
+      repo.cleanup()
+    }
+  })
+
+  it('refuses to carry a superseded run scored against a different gold set', () => {
+    const repo = makeDecisionRepo()
+    try {
+      const run = decisionRunFixture({ samples: repo.decision, model: 'x/y' })
+      let ghost = 0
+      const ghosted = {
+        ...run,
+        records: run.records.map((record) =>
+          record.sets.includes('gold') ? { ...record, sourceEntryId: `ghost-${ghost++}` } : record
+        ),
+        samples: { ...run.samples, manifestHash: 'deadbeef' },
+      }
+      writeDecisionRun(repo.root, ghosted)
       expect(() => buildDecisionReport({ root: repo.root, baseline: null })).toThrow(
-        /samples manifest|different sample/
+        /different gold set/
       )
     } finally {
       repo.cleanup()
     }
   })
 
-  it('refuses a run that declares a different samples version', () => {
+  it('refuses a run that declares a NEWER samples version than the committed one', () => {
     const repo = makeDecisionRepo()
     try {
       const run = decisionRunFixture({ samples: repo.decision, model: 'x/y' })
       writeDecisionRun(repo.root, { ...run, samples: { ...run.samples, version: 2 } })
       expect(() => buildDecisionReport({ root: repo.root, baseline: null })).toThrow(
-        /produced at samples v2/
+        /newer than the committed samples v1/
       )
     } finally {
       repo.cleanup()
