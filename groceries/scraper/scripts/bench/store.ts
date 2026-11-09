@@ -34,6 +34,7 @@ import {
   nullable,
   number,
   object,
+  optional,
   pipe,
   safeParse,
   string,
@@ -486,7 +487,13 @@ const embeddingItemRunSchema = object({
   id: string(),
   entryId: string(),
   predictedEntryId: string(),
-  similarity: number(),
+  // The calibration trio (see types.ts). Optional because pre-calibration run
+  // files carry only `similarity` — the committed store is append-only, so the
+  // reader tolerates the older shape instead of refusing the gemini baseline.
+  top1Similarity: optional(number()),
+  trueSimilarity: optional(number()),
+  runnerUpSimilarity: optional(nullable(number())),
+  similarity: optional(number()),
   correct: boolean(),
 })
 

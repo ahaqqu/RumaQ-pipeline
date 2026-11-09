@@ -51,17 +51,16 @@ export interface ScraperConfig {
     priceRatioMax: number
     /**
      * The OpenRouter wire id of the embedding model replacing haqita's
-     * sentence-transformers (§6), e.g. `google/gemini-embedding-001`.
+     * sentence-transformers (§6), e.g. `qwen/qwen3-embedding-8b`.
      */
     embeddingModel: string
     /**
-     * The on-disk cache's model identity. Deliberately NOT the wire id: the
-     * existing ~900-vector cache is keyed `gemini-embedding-001`, and
-     * OpenRouter is a pass-through for `google/gemini-embedding-001`, so
-     * keeping the bare string means the migration re-embeds nothing (that
-     * equality is what the post-topup probe in docs/OPENROUTER.md measures
-     * before the first nightly). Derived by `embeddingCacheModel`, so a real
-     * model change still invalidates the cache.
+     * The on-disk cache's model identity, derived by `embeddingCacheModel`.
+     * It follows the wire model id, so a model switch invalidates the cache by
+     * design: vectors from different models are not comparable. The `google/`
+     * prefix is still stripped for one reason — a rollback to
+     * `google/gemini-embedding-001` then reuses the gemini-era vectors instead
+     * of re-embedding them.
      */
     embeddingCacheModel: string
     /** AI-verifier retries (config.yaml ai_verifier.max_retries). */
@@ -133,11 +132,52 @@ export const DEFAULT_VISION_MODEL_CHAIN = [
 ] as const
 
 /**
- * The embedding model's OpenRouter wire id. The cache identity stays the bare
- * `gemini-embedding-001` (see `consolidation.embeddingCacheModel`): the
- * vectors are identical through OpenRouter, so nothing is re-embedded.
+ * The embedding model's OpenRouter wire id. `qwen/qwen3-embedding-8b` was
+ * chosen by the committed benchmark (`benchmarks/report.md`, samples v1): it
+ * scored 98.8% recall@1 (26/26 hard) against `google/gemini-embedding-001`'s
+ * 76.8% (21/26 hard), at ~1/11 the measured cost. `EMBEDDING_MODEL`
+ * overrides it.
+ *
+ * The cache identity follows the model id, so the gemini-era vectors
+ * self-invalidate: the first run after this switch re-embeds the cached names
+ * once and then hits its own cache. No dual-write, no migration — vectors from
+ * different models are not comparable.
  */
-export const DEFAULT_EMBEDDING_MODEL = 'google/gemini-embedding-001'
+export const DEFAULT_EMBEDDING_MODEL = 'qwen/qwen3-embedding-8b'
+
+/**
+ * Gate-4 auto-match cutoff, re-derived for `qwen/qwen3-embedding-8b` from the
+ * committed calibration (`benchmarks/report.md` §Cosine-cutoff calibration;
+ * 82 items, 26 hard, 2,032 entries). Measured spreads:
+ *
+ *   positive (item → true entry)   min 0.804  p50 0.990  max 0.997
+ *   negative (item → best wrong)   min 0.765  p50 0.954  max 0.983
+ *
+ *   cutoff     0.70   0.75   0.80   0.85   0.90
+ *   recall     98.8   98.8   98.8   97.6   96.3   (of all 82, matched right)
+ *   precision  98.8   98.8   98.8   98.8   98.8   (of auto-matches, right)
+ *
+ * The qwen scale is compressed and the two spreads overlap, so the cutoff is
+ * NOT a precision lever: the matcher commits to its best candidate and is
+ * right 81/82 at every cutoff above (the miss is a 210 ml vs 30 ml near-tie
+ * that gate 4's unit check rejects). What the cutoff decides is how many items
+ * the embedding stage settles on its own. 0.80 is the highest sweep cutoff at
+ * or below every measured positive (floor 0.804) — the same relation the old
+ * 0.85 had to gemini's measured 0.877 positive floor — so it keeps all 82 in
+ * the auto band; 0.85 would move the 0.804 alias to the verifier for no
+ * precision gain, and 0.90 two items. Candidates below the cutoff keep falling
+ * to the verifier band instead of being guessed.
+ */
+export const EMBEDDING_AUTO_MATCH = 0.8
+
+/**
+ * Below this cosine the embedding stage abstains (`no_match` — the item founds
+ * or attaches by the existing path); the [EMBEDDING_AMBIGUOUS_LOW,
+ * EMBEDDING_AUTO_MATCH) band goes to the AI verifier. Unchanged by the qwen
+ * switch: it is a floor, not the match cutoff, and qwen's negative spread sits
+ * mostly above it, so the verifier still receives every weak candidate.
+ */
+export const EMBEDDING_AMBIGUOUS_LOW = 0.55
 
 export function loadConfig(): ScraperConfig {
   const embeddingModel = env('EMBEDDING_MODEL', DEFAULT_EMBEDDING_MODEL)
@@ -162,8 +202,8 @@ export function loadConfig(): ScraperConfig {
     },
     consolidation: {
       tokenJaccardMin: 0.3,
-      embeddingAutoMatch: 0.85,
-      embeddingAmbiguousLow: 0.55,
+      embeddingAutoMatch: EMBEDDING_AUTO_MATCH,
+      embeddingAmbiguousLow: EMBEDDING_AMBIGUOUS_LOW,
       unitTolerancePct: 15,
       priceRatioMax: 3.0,
       embeddingModel,

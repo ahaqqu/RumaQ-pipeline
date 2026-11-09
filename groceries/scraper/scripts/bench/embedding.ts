@@ -3,9 +3,13 @@
 // `/embeddings` client, then score each variant's TOP-1 pick over the canonical
 // set by cosine similarity (the same `cosineSimilarity` the matcher uses).
 //
-// Raw vectors are never written: the run file keeps the prediction, the
-// similarity and whether it was right. A failed batch aborts the run before
-// any file exists (a partial vector set cannot be scored; fail closed).
+// Raw vectors are never written: the run file keeps the prediction, the three
+// similarities and whether it was right. The similarity trio is the cutoff
+// calibration — production applies a cosine CUTOFF, not an argmax, so the
+// report re-derives the threshold from the positive side (the item's true
+// entry) and the negative side (its best wrong entry). A failed batch aborts
+// the run before any file exists (a partial vector set cannot be scored; fail
+// closed).
 //
 // Cost note: the per-item cost includes embedding the canonical side. A matching
 // benchmark cannot score without it, and 2,032 texts dominate 82 items — the
@@ -70,6 +74,36 @@ export function topEntry(
     }
   }
   return { entryId: bestId, similarity: best }
+}
+
+/**
+ * Best WRONG entry for one vector: the highest cosine over entries whose name
+ * differs from the true entry's name. Same-name duplicates (a canonical name
+ * that two contract ids share) are the same product, so a cosine of 1.0
+ * against one of them is not a false positive the cutoff could suppress — the
+ * samples carry such pairs, and counting them would make every negative
+ * distribution look like the positive one. Ties keep the first entry in sample
+ * order, like `topEntry`. Null when the entry set has no other name.
+ */
+export function bestWrongEntry(
+  vector: number[],
+  trueEntry: { id: string; name: string },
+  entries: readonly { id: string; name: string }[],
+  entryVectors: ReadonlyMap<string, number[]>
+): { entryId: string; similarity: number } | null {
+  let bestId: string | null = null
+  let best = Number.NEGATIVE_INFINITY
+  for (const entry of entries) {
+    if (entry.id === trueEntry.id || entry.name === trueEntry.name) continue
+    const candidate = entryVectors.get(entry.id)
+    if (!candidate) continue
+    const similarity = cosineSimilarity(vector, candidate)
+    if (similarity > best) {
+      best = similarity
+      bestId = entry.id
+    }
+  }
+  return bestId === null ? null : { entryId: bestId, similarity: best }
 }
 
 /**
@@ -146,18 +180,29 @@ export async function runEmbedding(options: EmbeddingRunOptions): Promise<Embedd
     }
     entryVectors.set(entry.id, vector)
   }
+  const entryById = new Map(samples.entries.map((entry) => [entry.id, entry]))
 
   const items: EmbeddingItemRun[] = samples.items.map((item) => {
     const vector = vectors.get(item.text)
     if (!vector) {
       throw new BenchError(`embedding: no vector for frozen item "${item.id}" (internal error)`)
     }
+    const trueEntry = entryById.get(item.entryId)
+    const trueVector = entryVectors.get(item.entryId)
+    if (!trueEntry || !trueVector) {
+      throw new BenchError(
+        `embedding: no canonical entry "${item.entryId}" for frozen item "${item.id}" (internal error)`
+      )
+    }
     const predicted = topEntry(vector, samples.entries, entryVectors)
+    const wrong = bestWrongEntry(vector, trueEntry, samples.entries, entryVectors)
     return {
       id: item.id,
       entryId: item.entryId,
       predictedEntryId: predicted.entryId,
-      similarity: round6(predicted.similarity),
+      top1Similarity: round6(predicted.similarity),
+      trueSimilarity: round6(cosineSimilarity(vector, trueVector)),
+      runnerUpSimilarity: wrong === null ? null : round6(wrong.similarity),
       correct: predicted.entryId === item.entryId,
     }
   })

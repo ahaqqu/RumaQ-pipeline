@@ -4,19 +4,20 @@
 // input text so repeat runs (novelty-filtered) cost nothing; a model change
 // discards the cache because vectors from different models are incomparable.
 //
-// Transport moved to OpenRouter's `/embeddings` endpoint (owner decision
-// 2026-11-08: one AI access point), but the CACHE IDENTITY DID NOT MOVE. The
-// wire id is `google/gemini-embedding-001`; the on-disk cache keeps the bare
-// `gemini-embedding-001` model string, because OpenRouter is a pass-through
-// for that model, so the existing ~900-vector cache stays valid with no
-// re-embedding.
+// The model is `qwen/qwen3-embedding-8b`, chosen by the committed benchmark
+// (benchmarks/report.md, samples v1: 98.8% recall@1 / 26-26 hard against
+// gemini-embedding-001's 76.8% / 21-26 at ~1/11 the cost), reached through
+// OpenRouter's `/embeddings` endpoint. The cache identity is the model id, so
+// the switch from `google/gemini-embedding-001` self-invalidates the
+// gemini-era vectors: the first nightly re-embeds the cached names once and
+// then hits its own cache. No dual-write, no migration, no compatibility shim
+// — vectors from different models are not comparable.
 //
-// That equality is the one assumption of the migration an offline test cannot
-// prove (a dimension check does not: two 3072-d builds are not comparable).
-// The post-topup probe in docs/OPENROUTER.md re-checks it against a vector
-// already in `embeddings.json` and must print a cosine of >= 0.999 before the
-// first nightly; if it does not, the cache has to be rebuilt (see that
-// section) rather than compared against a foreign vector space.
+// `embeddingCacheModel` still strips a `google/` provider prefix. That is now
+// only the ROLLBACK path: setting EMBEDDING_MODEL back to
+// `google/gemini-embedding-001` must look up the bare `gemini-embedding-001`
+// identity the direct-Google era wrote, so the rollback reuses that cache
+// instead of re-embedding it. The qwen default has no prefix to strip.
 
 import { Data, Effect } from 'effect'
 
@@ -40,12 +41,13 @@ import {
 export type EmbeddingClient = EmbeddingsClient
 
 /**
- * The cache's model identity for a wire model id. OpenRouter ids carry a
- * provider prefix; Google's embeddings are the one family whose vectors are
- * verified identical through both transports (OpenRouter is a pass-through),
- * so the `google/` prefix is stripped — the 900-vector production cache (keyed
- * `gemini-embedding-001`) keeps hitting. Any other provider prefix stays, so a
- * real model change still discards the cache.
+ * The cache's model identity for a wire model id. It follows the id, so any
+ * model switch discards the cache by design (vectors from different models are
+ * incomparable). The one transformation is the `google/` prefix strip, kept
+ * for the rollback path: the gemini-era cache is keyed `gemini-embedding-001`,
+ * and a return to `google/gemini-embedding-001` must hit it rather than
+ * re-embed. Every other provider prefix stays, so the qwen default is keyed
+ * `qwen/qwen3-embedding-8b`.
  */
 export function embeddingCacheModel(wireModel: string): string {
   const trimmed = wireModel.trim()
@@ -83,7 +85,7 @@ export function cosineSimilarity(a: number[], b: number[]): number {
 
 export interface EmbedOptions {
   apiKey?: string
-  /** The OpenRouter wire model id (e.g. 'google/gemini-embedding-001'). */
+  /** The OpenRouter wire model id (e.g. 'qwen/qwen3-embedding-8b'). */
   model: string
   /** Extra attempts after the first (quota-aware policy). */
   retries?: number

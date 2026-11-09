@@ -45,23 +45,27 @@ shows the item even after the campaign page changes.
 
 ### Which models are used, and why
 
-OpenRouter is the single AI access point: vision OCR, the match verifier and
-the embedding sweep all reach Google's models through it, and product
-categories come from its decisions API (`perplexity/pplx-decider-v1.2` by
-default, `~typesafe/jev-latest` selectable with `DECISION_MODEL`), degrading to
-sealed rules when it is unavailable. One credential (`OPEN_ROUTER_KEY`) and one
-usage/credit pool cover every AI call the run makes.
+OpenRouter is the single AI access point: vision OCR and the match verifier
+reach Google's models through it, the embedding sweep reaches Qwen's, and
+product categories come from its decisions API
+(`perplexity/pplx-decider-v1.2` by default, `~typesafe/jev-latest` selectable
+with `DECISION_MODEL`), degrading to sealed rules when it is unavailable. One
+credential (`OPEN_ROUTER_KEY`) and one usage/credit pool cover every AI call
+the run makes.
 
 - **google/gemini-3.8-flash (vision)** extracts product rows from brochure
   pages. It is the primary model in a fallback chain (3.8 → 3.7 → 3.6 → 3.5
   Flash → 3.5 Flash-Lite, all as OpenRouter ids), so a quota, capacity or
   model-retirement problem moves to the next model instead of losing the
   night's run.
-- **google/gemini-embedding-001 (embeddings)** compares product names by
-  meaning, so the same item is recognised across stores even when the wording
-  differs. The wire id carries OpenRouter's provider prefix; the on-disk cache
-  keeps the bare `gemini-embedding-001` identity, so the move did not
-  invalidate a single stored vector.
+- **qwen/qwen3-embedding-8b (embeddings)** compares product names by meaning,
+  so the same item is recognised across stores even when the wording differs.
+  It was chosen by the committed benchmark (`benchmarks/report.md`): 98.8%
+  recall@1 (26/26 hard) against gemini-embedding-001's 76.8% (21/26 hard) at
+  ~11× lower cost per scored item. The on-disk cache is keyed by the model
+  id, so the switch re-embeds the catalog once; the match cutoff was re-derived
+  for the new model's similarity scale (see `benchmarks/README.md`
+  §calibration).
 - **google/gemini-3.8-flash (verifier)** answers YES/NO on pairs that are too
   close to match automatically but not confident enough to accept, preventing a
   wrong cross-store link. If the verifier is unavailable, the pair goes to

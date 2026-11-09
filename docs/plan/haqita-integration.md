@@ -295,7 +295,10 @@ scraper/
 
 Ported thresholds (from haqita `config.yaml`): `token_jaccard_min: 0.30`,
 `embedding_auto_match: 0.85`, `embedding_ambiguous_low: 0.55`,
-`unit_tolerance_pct: 15`, `price_ratio_max: 3.0`; OCR model `gemini-3.5-flash`
+`unit_tolerance_pct: 15`, `price_ratio_max: 3.0` — the embedding cutoff has
+since been re-derived for `qwen/qwen3-embedding-8b` from the committed
+calibration (`benchmarks/report.md`); `groceries/scraper/src/config.ts` carries
+the live values. OCR model `gemini-3.5-flash`
 (+ verifier `gemini-2.5-flash`), or whatever the current models are at implementation
 time.
 

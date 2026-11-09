@@ -11,7 +11,7 @@ benchmark harness (see [Carve-out](#carve-out-the-ocr-lab) below).
 | --------- | --------------------------- | -------------------------------------- | ------------------------------------------------- |
 | Vision    | `POST /chat/completions`    | `google/gemini-3.8-flash` (chain of 5) | `OCR_MODEL_CHAIN` / `OCR_MODEL`                   |
 | Verifier  | `POST /chat/completions`    | same chain                             | `OCR_VERIFIER_MODEL_CHAIN` / `OCR_VERIFIER_MODEL` |
-| Embedding | `POST /embeddings`          | `google/gemini-embedding-001`          | `EMBEDDING_MODEL`                                 |
+| Embedding | `POST /embeddings`          | `qwen/qwen3-embedding-8b`              | `EMBEDDING_MODEL`                                 |
 | Decisions | `POST /api/alpha/decisions` | `perplexity/pplx-decider-v1.2`         | `DECISION_MODEL`                                  |
 
 A scalar pin collapses the chain to one rung (failover off); a comma-separated
@@ -35,26 +35,27 @@ double-spend quota and skew the verifier's per-pair budget. A 402
 (`payment required` / `insufficient credit`) classifies as quota exhaustion —
 retrying cannot help, so it fails fast and the run degrades on its normal path.
 
-## Cache identity (no re-embedding on the move)
+## Cache identity (the model id — no dual-write, no migration)
 
-The wire id is `google/gemini-embedding-001`; the disk cache stores the bare
-`gemini-embedding-001` identity it has always stored. `embeddingCacheModel()`
-strips the provider prefix at the lookup — OpenRouter is a pass-through for
-that model, so the existing ~900 vectors remain comparable and the first run
-after the move embeds only new names. A genuine model change still changes the
-identity and discards the cache, as before.
+The disk cache is keyed by the model identity `embeddingCacheModel()` derives
+from the wire id. The default `qwen/qwen3-embedding-8b` has no prefix to strip,
+so the lookups key `qwen/qwen3-embedding-8b`; the gemini era wrote the bare
+`gemini-embedding-001`. **The switch therefore self-invalidates the ~900
+gemini-era vectors**: `loadEmbeddingCache` sees a different `model` and starts
+empty, the first nightly re-embeds the cached names once, and every run after
+that hits its own cache. That is the whole migration — no dual-write, no
+backfill, no compatibility shim. Comparing vectors from different models would
+neither error nor redden a run; it would quietly change what matches, so a
+foreign cache is discarded rather than trusted.
 
-**This equality is the migration's one unprovable-by-test assumption.** A
-matching dimension does not prove a matching vector space: two 3072-d builds
-from different model versions are not comparable, and comparing against the
-wrong space would neither error nor redden a run — it would quietly change
-what matches (cross-store links lost, or wrong pairs pushed at the verifier).
-The [post-topup probe](#post-topup-probe) therefore measures it against a
-vector already in `embeddings.json`; **it must show `cosine >= 0.999` before the
-first nightly**. If it does not, rebuild the cache instead of comparing it:
-`embeddings.json` may be deleted (or the model identity changed) so every name
-is re-embedded in the new space — one night of extra embedding spend, never a
-night of silent mismatches.
+The one transformation kept is the `google/` prefix strip, and it is now the
+**rollback path**: setting `EMBEDDING_MODEL=google/gemini-embedding-001`
+resolves to the bare `gemini-embedding-001` identity and reuses the gemini-era
+cache instead of re-embedding it. A same-id re-probe still has a place when the
+provider changes underneath a model: the [post-deploy probe](#post-deploy-probe)
+checks that a fresh vector matches the cached one (`cosine >= 0.999`) and that
+the cache names the configured model; if it does not, delete `embeddings.json`
+and let the next run re-embed rather than compare across spaces.
 
 ## Usage accounting
 
@@ -75,7 +76,10 @@ The box's `/etc/rumaq/scraper.env` needs `OPEN_ROUTER_KEY` (already there for
 decisions) and, only if overriding, the new `OCR_*` / `EMBEDDING_MODEL` names.
 `GEMINI_API_KEY`, `GEMINI_MODEL*` and `GEMINI_VERIFIER_MODEL*` are not read at
 all — there is no deprecated fallback, so a stale name silently lands on the
-shipped defaults. No data migration, no cache invalidation, no state reset.
+shipped defaults. No data migration and no state reset. The embedding cache is
+invalidated **once** by the qwen switch (its identity is the model id, see
+[Cache identity](#cache-identity-the-model-id--no-dual-write-no-migration)) —
+the first nightly re-embeds the cached names.
 
 The host template lives in `ahaqqu/vps` (`rumaq/env/scraper.env.example`) and
 **needs a companion PR in that repo**: it still documents only `GEMINI_API_KEY`
@@ -92,13 +96,15 @@ reading the public catalog. Both gates and the operator rotation sequence are
 in
 [DEPLOY.md](DEPLOY.md#openrouter-credential-preflight-and-key-rotation-issue-58).
 
-## Post-topup probe
+## Post-deploy probe
 
-After the owner tops up OpenRouter credit, this is the end-to-end check. It
-exercises both wire paths, prints what the provider charged, **and** measures
-the migration assumption above: one name already in the state dir's
-`embeddings.json` is re-embedded and compared with its cached vector. Two calls
-total, a fraction of a cent.
+After a model switch, and whenever the provider changes under a model, this is
+the end-to-end check. It exercises both wire paths, prints what the provider
+charged, **and** measures the cache assumption above: one name already in the
+state dir's `embeddings.json` is re-embedded and compared with its cached
+vector. Two calls total, a fraction of a cent. (Run one nightly after a switch
+first, so the cache is in the configured model's space and there is a vector to
+compare.)
 
 ```sh
 cd groceries/scraper
@@ -107,10 +113,10 @@ import { Effect } from "effect";
 import { readFileSync } from "node:fs";
 import { createOpenRouterClient } from "./src/util/openrouter.ts";
 import { cosineSimilarity, embeddingCacheModel } from "./src/match/embedding.ts";
-const WIRE = "google/gemini-embedding-001";
+const WIRE = "qwen/qwen3-embedding-8b";
 const client = createOpenRouterClient();
 
-// 1. cache compatibility: a Google-era vector vs a fresh OpenRouter vector.
+// 1. cache compatibility: a cached vector vs a fresh vector from the same id.
 const cache = JSON.parse(readFileSync(`${process.env.STATE_DIR}/embeddings.json`, "utf8"));
 const name = Object.keys(cache.vectors)[0];
 const fresh = await Effect.runPromise(client.embed({ model: WIRE, input: [name] }));
@@ -133,13 +139,14 @@ console.log({ reply: chat.text.trim(), chatCost: chat.usage.cost });
 
 Expected:
 
-- `cachedModel: 'gemini-embedding-001'` and `expectedModel: 'gemini-embedding-001'`
-  — the identity the file has always carried, still the identity this build
-  looks up;
-- `cosine: 1` (accept **≥ 0.999**; anything lower means the two transports do
-  **not** share a vector space — stop and rebuild the cache, see
-  [Cache identity](#cache-identity-no-re-embedding-on-the-move));
-- `dims: 3072`, `reply: 'ok'`, both costs a small positive number.
+- `cachedModel: 'qwen/qwen3-embedding-8b'` and
+  `expectedModel: 'qwen/qwen3-embedding-8b'` — the configured model is the one
+  that wrote the cache, so the vectors are comparable;
+- `cosine: 1` (accept **≥ 0.999**; anything lower means the cached vector is
+  from another space or the provider's build moved — stop and rebuild the
+  cache, see [Cache identity](#cache-identity-the-model-id--no-dual-write-no-migration));
+- `dims` is the configured model's dimension, `reply: 'ok'`, both costs a small
+  positive number.
 
 `OpenRouterError … status: 402` means the credit has not landed; `status: 401`
 means the key is wrong; `404` means the model id is not in the listing that
@@ -148,7 +155,7 @@ checks each id against the one that can serve it: the OCR chain against the
 default `GET /api/v1/models` (the chat catalog), and `EMBEDDING_MODEL` against
 `GET /api/v1/models?output_modalities=embeddings` (the embeddings catalog). The
 default listing is filtered to chat models and omits every embedding-only id —
-`google/gemini-embedding-001` is servable and listed only under
+`qwen/qwen3-embedding-8b` is servable and listed only under
 `output_modalities=embeddings` — so a green selfcheck rules the 404 out for the
 configured chain ids and for `EMBEDDING_MODEL`, and a red one names the listing
 it checked.
@@ -157,9 +164,16 @@ it checked.
 
 Revert the migration commit (`git revert <sha>`): `src/util/gemini.ts`,
 `src/ocr/gemini.ts` and the Google-SDK call sites come back, and the box env
-needs `GEMINI_API_KEY` plus the old `GEMINI_MODEL*` names again. The embedding
-cache stays valid in both directions because the cache identity was never
-changed, and items already published are unaffected.
+needs `GEMINI_API_KEY` plus the old `GEMINI_MODEL*` names again. Items already
+published are unaffected.
+
+Rolling the **embedding model** back is separate and cheaper: set
+`EMBEDDING_MODEL=google/gemini-embedding-001` (and restore
+`EMBEDDING_AUTO_MATCH` to the gemini-era value from the same commit). The
+`google/` prefix strip resolves the old bare `gemini-embedding-001` cache
+identity, so the gemini-era vectors are reused if they are still on disk; if
+they were pruned, the first run re-embeds once. Reverting the constant alone is
+also safe in the other direction: the qwen cache simply stops being read.
 
 ## Carve-out: the OCR-lab
 

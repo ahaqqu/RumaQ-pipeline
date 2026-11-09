@@ -4,23 +4,30 @@ import { describe, expect, it } from 'vite-plus/test'
 
 import { SCRAPE_STORE_SLUGS } from '@rumaq/contract'
 
-import { loadConfig, storeBySlug, storeProxyUrl } from '../src/config.js'
+import {
+  EMBEDDING_AMBIGUOUS_LOW,
+  EMBEDDING_AUTO_MATCH,
+  loadConfig,
+  storeBySlug,
+  storeProxyUrl,
+} from '../src/config.js'
 import { createPlugin } from '../src/stores/index.js'
 
 describe('loadConfig', () => {
-  it('carries the haqita consolidation thresholds verbatim', () => {
+  it('carries the consolidation thresholds the gates read', () => {
     const config = loadConfig()
     expect(config.consolidation).toEqual({
       tokenJaccardMin: 0.3,
-      embeddingAutoMatch: 0.85,
+      // Re-derived for qwen3-embedding-8b from the committed calibration; the
+      // pin is deliberate, the numbers are not defaults (benchmarks/report.md).
+      embeddingAutoMatch: 0.8,
       embeddingAmbiguousLow: 0.55,
       unitTolerancePct: 15,
       priceRatioMax: 3.0,
-      // Wire identity vs cache identity: OpenRouter addresses the model with
-      // a provider prefix, while the disk cache keeps the bare id the
-      // Google-SDK era wrote, so the ~900 cached vectors stay valid.
-      embeddingModel: 'google/gemini-embedding-001',
-      embeddingCacheModel: 'gemini-embedding-001',
+      // The cache identity follows the wire model id, so the gemini-era
+      // vectors self-invalidate on the switch (no dual-write, no migration).
+      embeddingModel: 'qwen/qwen3-embedding-8b',
+      embeddingCacheModel: 'qwen/qwen3-embedding-8b',
       verifierRetries: 3,
       // Issue #418 defaults: the per-run budget (calls / wall-clock ms) and
       // the consecutive-failure breaker threshold.
@@ -37,6 +44,19 @@ describe('loadConfig', () => {
         gate6AiVerifier: true,
       },
     })
+  })
+
+  it('pins the embedding cutoff re-derived for qwen3-embedding-8b', () => {
+    // Measured, not assumed: benchmarks/report.md §Cosine-cutoff calibration
+    // sweeps 0.70/0.75/0.80/0.85/0.90 and 0.80 is the highest cutoff at or
+    // below every measured positive. Changing the embedding model means
+    // re-running that calibration, not editing these numbers to match.
+    expect(EMBEDDING_AUTO_MATCH).toBe(0.8)
+    expect(EMBEDDING_AMBIGUOUS_LOW).toBe(0.55)
+    expect(EMBEDDING_AMBIGUOUS_LOW).toBeLessThan(EMBEDDING_AUTO_MATCH)
+    const config = loadConfig()
+    expect(config.consolidation.embeddingAutoMatch).toBe(EMBEDDING_AUTO_MATCH)
+    expect(config.consolidation.embeddingAmbiguousLow).toBe(EMBEDDING_AMBIGUOUS_LOW)
   })
 
   it('reads the verifier resilience overrides as positive ints only (issue #418)', () => {
@@ -110,8 +130,8 @@ describe('loadConfig', () => {
         'google/gemini-3.5-flash',
         'google/gemini-3.5-flash-lite',
       ])
-      expect(config.consolidation.embeddingModel).toBe('google/gemini-embedding-001')
-      expect(config.consolidation.embeddingCacheModel).toBe('gemini-embedding-001')
+      expect(config.consolidation.embeddingModel).toBe('qwen/qwen3-embedding-8b')
+      expect(config.consolidation.embeddingCacheModel).toBe('qwen/qwen3-embedding-8b')
     } finally {
       overrideVars.forEach((name, i) => {
         if (previous[i] !== undefined) process.env[name] = previous[i]!
@@ -217,7 +237,7 @@ describe('loadConfig', () => {
       const config = loadConfig()
       expect(config.ocr.modelChain[0]).toBe('google/gemini-3.8-flash')
       expect(config.ocr.verifierModelChain[0]).toBe('google/gemini-3.8-flash')
-      expect(config.consolidation.embeddingModel).toBe('google/gemini-embedding-001')
+      expect(config.consolidation.embeddingModel).toBe('qwen/qwen3-embedding-8b')
     } finally {
       retired.forEach((name, i) => {
         if (previous[i] !== undefined) process.env[name] = previous[i]!

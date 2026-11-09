@@ -6,6 +6,7 @@
 import { describe, expect, it } from 'vite-plus/test'
 import { Effect } from 'effect'
 
+import { EMBEDDING_AMBIGUOUS_LOW, EMBEDDING_AUTO_MATCH } from '../../src/config.js'
 import { allGates, type MatchGateConfig } from '../../src/match/gates.js'
 import { cosineSimilarity, emptyCache, EmbeddingError } from '../../src/match/embedding.js'
 import {
@@ -135,6 +136,80 @@ describe('runMatch — embedding tier', () => {
     expect(outcomes[0]!.matchMethod).toBe('embedding')
     expect(outcomes[0]!.matchConfidence).toBeCloseTo(1.0, 4)
     expect(stats.embedding).toBe(1)
+  })
+
+  // The production cutoff is a measured constant (config.ts reads it off the
+  // committed calibration), not the test CFG's older 0.85 — these cases land on
+  // either side of the value the pipeline actually ships.
+  describe('the measured cutoff', () => {
+    const PROD_CFG: MatchGateConfig = {
+      ...CFG,
+      embeddingAutoMatch: EMBEDDING_AUTO_MATCH,
+      embeddingAmbiguousLow: EMBEDDING_AMBIGUOUS_LOW,
+    }
+
+    /** A 2-D vector whose cosine against [1, 0] is exactly `cosine`. */
+    function at(cosine: number): number[] {
+      return [cosine, Math.sqrt(1 - cosine * cosine)]
+    }
+
+    async function seededWith(vectors: Record<string, number[]>) {
+      const seeded = emptyCatalog()
+      const seed: MatchInputItem = {
+        storeSlug: 'superindo',
+        product: product({ name: 'Indomie Goreng Spesial' }),
+      }
+      await run([seed], deps({ cfg: PROD_CFG, embedClient: embedClient(vectors) }), seeded)
+      return seeded
+    }
+
+    it('auto-matches a pair above the cutoff', async () => {
+      const vectors = { 'Indomie Goreng Spesial': [1, 0], 'Indomie Goreng': at(0.95) }
+      const seeded = await seededWith(vectors)
+      const fresh: MatchInputItem = { storeSlug: 'lotte-mart', product: product() }
+      const { outcomes } = await run(
+        [fresh],
+        deps({ cfg: PROD_CFG, embedClient: embedClient(vectors) }),
+        seeded
+      )
+      expect(outcomes[0]!.matchMethod).toBe('embedding')
+      expect(outcomes[0]!.matchConfidence).toBeCloseTo(0.95, 3)
+    })
+
+    it('holds a pair in the ambiguous band for the verifier', async () => {
+      const mid = (EMBEDDING_AUTO_MATCH + EMBEDDING_AMBIGUOUS_LOW) / 2
+      const vectors = { 'Indomie Goreng Spesial': [1, 0], 'Indomie Goreng': at(mid) }
+      const seeded = await seededWith(vectors)
+      const fresh: MatchInputItem = { storeSlug: 'lotte-mart', product: product() }
+      const { outcomes } = await run(
+        [fresh],
+        deps({
+          cfg: PROD_CFG,
+          embedClient: embedClient(vectors),
+          verifyClient: verifyClient(['YES']),
+        }),
+        seeded
+      )
+      // Below the cutoff the embedding stage does not match on its own: the
+      // pair is verified, and the YES keeps it as an AI-resolved match.
+      expect(outcomes[0]!.matchMethod).toBe('ai')
+      expect(outcomes[0]!.productKey).toBe(Object.keys(seeded.entries)[0])
+    })
+
+    it('founds a new entry below the ambiguous floor — the existing path', async () => {
+      const vectors = { 'Indomie Goreng Spesial': [1, 0], 'Indomie Goreng': at(0.4) }
+      const seeded = await seededWith(vectors)
+      const seededKey = Object.keys(seeded.entries)[0]!
+      const fresh: MatchInputItem = { storeSlug: 'lotte-mart', product: product() }
+      const { outcomes } = await run(
+        [fresh],
+        deps({ cfg: PROD_CFG, embedClient: embedClient(vectors) }),
+        seeded
+      )
+      expect(outcomes[0]!.matchMethod).toBe('solo')
+      expect(outcomes[0]!.isNew).toBe(true)
+      expect(outcomes[0]!.productKey).not.toBe(seededKey)
+    })
   })
 
   it('fails the run when embeddings are unavailable — no exact-only fallback', async () => {
