@@ -28,6 +28,9 @@ describe('loadConfig', () => {
       // vectors self-invalidate on the switch (no dual-write, no migration).
       embeddingModel: 'qwen/qwen3-embedding-8b',
       embeddingCacheModel: 'qwen/qwen3-embedding-8b',
+      // Issue #63: the cache's working-set ceiling — 256 MiB unless
+      // EMBEDDING_CACHE_MAX_MB overrides it (a positive MB value).
+      embeddingCacheMaxBytes: 256 * 1024 * 1024,
       verifierRetries: 3,
       // Issue #418 defaults: the per-run budget (calls / wall-clock ms) and
       // the consecutive-failure breaker threshold.

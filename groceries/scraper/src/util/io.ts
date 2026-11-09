@@ -5,7 +5,7 @@
 // `wrapIo(ErrorClass)` builds that wrapper for one tagged error class, so a
 // module keeps its own error tag without re-copying the mapping body.
 
-import { rename, rm, writeFile } from 'node:fs/promises'
+import { open, rename, rm } from 'node:fs/promises'
 
 import { Effect } from 'effect'
 
@@ -26,11 +26,36 @@ export interface IoErrorArgs {
  * the rename fails.
  */
 export async function writeFileAtomic(file: string, data: string): Promise<void> {
+  return writeFileAtomicParts(file, [data])
+}
+
+/**
+ * Atomic file replace for data produced in pieces — the #63 embedding cache
+ * writes a header and then base64 chunks so the ~64 MB payload string never
+ * has to be concatenated with the header (one more whole-file copy). Each
+ * piece is written sequentially to the temp file and the rename still
+ * publishes the completed file in one step; a failure removes the temp file
+ * and leaves the previous target untouched.
+ */
+export async function writeFileAtomicParts(file: string, parts: Iterable<string>): Promise<void> {
   const temp = `${file}.tmp-${process.pid}-${Date.now()}`
+  let handle: Awaited<ReturnType<typeof open>> | undefined
   try {
-    await writeFile(temp, data, 'utf8')
+    handle = await open(temp, 'w')
+    for (const part of parts) {
+      const buffer = Buffer.from(part, 'utf8')
+      let offset = 0
+      while (offset < buffer.length) {
+        const { bytesWritten } = await handle.write(buffer, offset, buffer.length - offset)
+        if (bytesWritten === 0) throw new Error(`short write to ${temp}`)
+        offset += bytesWritten
+      }
+    }
+    await handle.close()
+    handle = undefined
     await rename(temp, file)
   } catch (cause) {
+    await handle?.close().catch(() => undefined)
     await rm(temp, { force: true }).catch(() => undefined)
     throw cause
   }

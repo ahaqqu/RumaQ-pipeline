@@ -1,17 +1,42 @@
 // Catalog + embedding-cache persistence — the matcher's durable state in
 // the state dir (catalog.json, embeddings.json), mirroring the novelty
 // state's load/save idiom: typed IO errors, ENOENT is a fresh start, junk
-// entries (and corrupt JSON) are dropped rather than crashing the daily
+// entries (and corrupt state) are dropped rather than crashing the daily
 // run. Saves are atomic (temp file + rename) so an interrupted write can
 // never leave a truncated file behind.
+//
+// Issue #63: `embeddings.json` is no longer decimal-float JSON. Its format,
+// in-memory matrix and working-set guard live in embedding-cache.ts; this
+// module owns the file plumbing: the format sniff, the streaming new-format
+// read (header line, then base64 straight into the matrix), the one-time
+// legacy migration, and the atomic write. The cache is a derived store — a
+// corrupt one is discarded and re-embedded, never a reason to fail the night
+// — but a cache whose projected working set exceeds the configured budget
+// FAILS the run with the typed `EmbeddingCacheTooLarge`: re-embedding it
+// would cost money and re-create the OOM that #63 exists to end.
 
-import { mkdir, readFile } from 'node:fs/promises'
+import { mkdir, open, readFile } from 'node:fs/promises'
 import path from 'node:path'
 
 import { Data, Effect } from 'effect'
 
-import { writeFileAtomic, wrapIo } from '../util/io.js'
-import { emptyCache, type EmbeddingCache } from './embedding.js'
+import { writeFileAtomic, writeFileAtomicParts, wrapIo } from '../util/io.js'
+import {
+  allocateEmbeddingCache,
+  DEFAULT_EMBEDDING_CACHE_MAX_BYTES,
+  EmbeddingBlobDecoder,
+  EmbeddingCacheCorruptError,
+  EmbeddingCacheTooLarge,
+  embeddingCacheTooLarge,
+  emptyCache,
+  formatBytes,
+  MAX_EMBEDDING_CACHE_HEADER_BYTES,
+  parseEmbeddingCacheHeader,
+  parseLegacyEmbeddingCache,
+  projectedEmbeddingCacheBytes,
+  serializeEmbeddingCacheHeader,
+  type EmbeddingCache,
+} from './embedding-cache.js'
 import { emptyCatalog, type Catalog, type CatalogEntry } from './matcher.js'
 
 export class CatalogIo extends Data.TaggedError('CatalogIo')<{
@@ -22,6 +47,11 @@ export class CatalogIo extends Data.TaggedError('CatalogIo')<{
 }> {}
 
 const io = wrapIo(CatalogIo)
+
+/** True when the error is an fs ENOENT (missing state file → fresh start). */
+function isEnoent(error: CatalogIo | EmbeddingCacheTooLarge): boolean {
+  return error._tag === 'CatalogIo' && (error.cause as NodeJS.ErrnoException)?.code === 'ENOENT'
+}
 
 function isEntry(value: unknown): value is CatalogEntry {
   if (typeof value !== 'object' || value === null) return false
@@ -71,53 +101,354 @@ export function saveCatalog(catalog: Catalog, catalogFile: string): Effect.Effec
   )
 }
 
+// --- Embedding cache file --------------------------------------------------
+
+/** First bytes of the post-#63 cache file: the header's schema marker. */
+const NEW_FORMAT_PREFIX = '{"schema":"'
+
+/** Read size for the header line (it grows with the id list, ~100 KB today). */
+const HEADER_READ_CHUNK = 64 * 1024
+
+/** Read size for the base64 payload; decoded straight into the matrix. */
+const BLOB_READ_CHUNK = 1024 * 1024
+
+/** Where a load's cache came from — journal material, not state. */
+export type EmbeddingCacheSource = 'new' | 'migrated' | 'legacy' | 'mismatch' | 'corrupt'
+
+interface EmbeddingCacheRead {
+  cache: EmbeddingCache
+  source: EmbeddingCacheSource
+  /** Journal lines for anything surprising (migration, discard, corruption). */
+  notes: string[]
+}
+
+type EmbeddingCacheReadResult =
+  | { kind: 'ok'; value: EmbeddingCacheRead }
+  | { kind: 'too-large'; error: EmbeddingCacheTooLarge }
+
 /**
- * Load the embedding cache. A model change returns an empty cache — vectors
- * from different embedding models are incomparable, so stale vectors must
- * never be compared against fresh ones.
+ * What the startup budget check learned without allocating the matrix. The
+ * pipeline logs it so a warm cache's size is visible in the journal on every
+ * night; `legacy` defers to the migration, which enforces the same budget
+ * row by row (the decimal header has no count/dims to project from).
  */
-export function loadEmbeddingCache(
-  cacheFile: string,
-  model: string
-): Effect.Effect<EmbeddingCache, CatalogIo> {
-  return io('read', cacheFile, async () => {
-    let parsed: { model?: unknown; vectors?: unknown }
-    try {
-      parsed = JSON.parse(await readFile(cacheFile, 'utf8')) as {
-        model?: unknown
-        vectors?: unknown
-      }
-    } catch (cause) {
-      // Corrupt file (pre-atomic-write truncation): pay the re-embed cost,
-      // never brick the run. Real IO errors keep their typed mapping.
-      if ((cause as NodeJS.ErrnoException)?.code) throw cause
-      return emptyCache(model)
+export interface EmbeddingCacheBudgetCheck {
+  source: 'new' | 'legacy' | 'mismatch' | 'corrupt' | 'missing'
+  count: number
+  dims: number
+  projectedBytes: number
+}
+
+async function readPrefix(file: string): Promise<Buffer> {
+  const handle = await open(file, 'r')
+  try {
+    const prefix = Buffer.allocUnsafe(NEW_FORMAT_PREFIX.length)
+    const { bytesRead } = await handle.read(prefix, 0, prefix.length, 0)
+    return prefix.subarray(0, bytesRead)
+  } finally {
+    await handle.close()
+  }
+}
+
+function isNewFormat(prefix: Buffer): boolean {
+  return prefix.toString('latin1') === NEW_FORMAT_PREFIX
+}
+
+/**
+ * Read the header line (bytes up to the first newline). Bounded so a corrupt
+ * file cannot make the loader assemble an unbounded string.
+ */
+async function readHeaderLine(
+  handle: Awaited<ReturnType<typeof open>>,
+  maxBytes: number
+): Promise<string> {
+  const parts: Buffer[] = []
+  let total = 0
+  for (;;) {
+    const chunk = Buffer.allocUnsafe(HEADER_READ_CHUNK)
+    const { bytesRead } = await handle.read(chunk, 0, chunk.length, total)
+    if (bytesRead === 0) {
+      throw new EmbeddingCacheCorruptError(
+        'the header line has no newline before the end of the file'
+      )
     }
-    if (parsed.model !== model || !parsed.vectors || typeof parsed.vectors !== 'object') {
-      return emptyCache(model)
+    const newline = chunk.subarray(0, bytesRead).indexOf(0x0a)
+    if (newline !== -1) {
+      parts.push(chunk.subarray(0, newline))
+      return Buffer.concat(parts).toString('utf8')
     }
-    const vectors: Record<string, number[]> = {}
-    for (const [text, value] of Object.entries(parsed.vectors)) {
-      if (Array.isArray(value) && value.every((v) => typeof v === 'number')) vectors[text] = value
+    parts.push(chunk.subarray(0, bytesRead))
+    total += bytesRead
+    if (total > maxBytes) {
+      throw new EmbeddingCacheCorruptError(
+        `the header line exceeds ${formatBytes(maxBytes)} (no newline found)`
+      )
     }
-    return { model, vectors }
-  }).pipe(
-    Effect.catchIf(
-      (error) => (error.cause as NodeJS.ErrnoException)?.code === 'ENOENT',
-      () => Effect.succeed(emptyCache(model))
-    )
+  }
+}
+
+/** Decode the base64 payload from `startOffset` to EOF into the matrix. */
+async function streamEmbeddingBlob(
+  handle: Awaited<ReturnType<typeof open>>,
+  startOffset: number,
+  decoder: EmbeddingBlobDecoder
+): Promise<void> {
+  const chunk = Buffer.allocUnsafe(BLOB_READ_CHUNK)
+  let position = startOffset
+  for (;;) {
+    const { bytesRead } = await handle.read(chunk, 0, chunk.length, position)
+    if (bytesRead === 0) break
+    position += bytesRead
+    decoder.push(chunk.toString('utf8', 0, bytesRead))
+  }
+  decoder.finish()
+}
+
+/**
+ * The atomic write: header line, then the matrix encoded as base64 in
+ * 768 KiB byte chunks (whole base64 groups each) so neither the payload
+ * string nor a whole-file concatenation is ever materialised — the write
+ * peak stays at the live matrix plus one ~1 MB part.
+ */
+function* embeddingCacheParts(header: string, cache: EmbeddingCache): Generator<string> {
+  yield `${header}\n`
+  const byteLength = cache.ids.length * cache.dims * 4
+  const bytes = new Uint8Array(cache.vectors.buffer, cache.vectors.byteOffset, byteLength)
+  const chunkBytes = 3 * 256 * 1024
+  for (let offset = 0; offset < byteLength; offset += chunkBytes) {
+    const end = Math.min(offset + chunkBytes, byteLength)
+    yield Buffer.from(bytes.buffer, bytes.byteOffset + offset, end - offset).toString('base64')
+  }
+  yield '\n'
+}
+
+/** Write `cache` to `cacheFile` atomically, in the post-#63 format. */
+export async function writeEmbeddingCacheFile(
+  cache: EmbeddingCache,
+  cacheFile: string
+): Promise<void> {
+  await mkdir(path.dirname(cacheFile), { recursive: true })
+  await writeFileAtomicParts(
+    cacheFile,
+    embeddingCacheParts(serializeEmbeddingCacheHeader(cache), cache)
   )
 }
 
+export interface LoadEmbeddingCacheOptions {
+  /** Working-set ceiling in bytes (see DEFAULT_EMBEDDING_CACHE_MAX_BYTES). */
+  maxBytes?: number
+  /** Journal sink for migration/discard notes. */
+  log?: (message: string) => void
+  /**
+   * Test seam for the legacy migration write: production passes nothing and
+   * gets the real atomic writer. Tests use it to prove a failed migration
+   * leaves the old file byte-for-byte usable.
+   */
+  migrateWrite?: (cache: EmbeddingCache, cacheFile: string) => Promise<void>
+}
+
+/**
+ * Read `file` into a cache, migrating the pre-#63 decimal-JSON format in
+ * place. Domain outcomes are returned (not thrown) so the Effect wrapper can
+ * map them to the two policies: corruption → empty cache + journal note,
+ * over budget → typed `EmbeddingCacheTooLarge`. fs errors still throw and are
+ * mapped to `CatalogIo`.
+ */
+async function readEmbeddingCacheFile(
+  file: string,
+  model: string,
+  options: LoadEmbeddingCacheOptions
+): Promise<EmbeddingCacheReadResult> {
+  const maxBytes = options.maxBytes ?? DEFAULT_EMBEDDING_CACHE_MAX_BYTES
+  const legacy = (note: string): EmbeddingCacheReadResult => ({
+    kind: 'ok',
+    value: { cache: emptyCache(model, { maxBytes }), source: 'mismatch', notes: [note] },
+  })
+  try {
+    const prefix = await readPrefix(file)
+    if (isNewFormat(prefix)) {
+      const handle = await open(file, 'r')
+      try {
+        const headerLine = await readHeaderLine(handle, MAX_EMBEDDING_CACHE_HEADER_BYTES)
+        const header = parseEmbeddingCacheHeader(headerLine)
+        if (header.model !== model) {
+          return legacy(
+            `[embedding-cache] ${file} holds model "${header.model}", not "${model}" — discarding ` +
+              'it (vectors from different models are incomparable; the next save rewrites it)'
+          )
+        }
+        // The guard runs inside allocateEmbeddingCache, before the matrix (or
+        // the payload) is allocated.
+        const cache = allocateEmbeddingCache(header, maxBytes)
+        const decoder = new EmbeddingBlobDecoder(cache)
+        await streamEmbeddingBlob(handle, Buffer.byteLength(headerLine, 'utf8') + 1, decoder)
+        return { kind: 'ok', value: { cache, source: 'new', notes: [] } }
+      } finally {
+        await handle.close()
+      }
+    }
+
+    // Pre-#63 decimal JSON: one read, then a per-vector parse into the same
+    // matrix (the legacy document itself is the only large allocation), then
+    // an atomic rewrite that only replaces the old file when it succeeded.
+    const bytes = await readFile(file)
+    const parsed = parseLegacyEmbeddingCache(bytes, model, maxBytes)
+    if (parsed.kind === 'mismatch') {
+      return legacy(
+        `[embedding-cache] ${file} is the legacy decimal-JSON cache of model "${parsed.model}", ` +
+          `not "${model}" — discarding it (the next save rewrites it in the base64 format)`
+      )
+    }
+    const cache = parsed.cache
+    const write = options.migrateWrite ?? writeEmbeddingCacheFile
+    try {
+      await write(cache, file)
+      return {
+        kind: 'ok',
+        value: {
+          cache,
+          source: 'migrated',
+          notes: [
+            `[embedding-cache] migrated ${file} from the decimal-JSON format to base64 float32: ` +
+              `${cache.ids.length} vectors × ${cache.dims} dims, ` +
+              `${formatBytes(projectedEmbeddingCacheBytes(cache.ids.length, cache.dims))} working set`,
+          ],
+        },
+      }
+    } catch (cause) {
+      // The atomic writer left the old file alone: this run uses the parsed
+      // copy and the next successful save migrates again. Never data loss.
+      return {
+        kind: 'ok',
+        value: {
+          cache,
+          source: 'legacy',
+          notes: [
+            `[embedding-cache] ${file} is still the legacy decimal-JSON format; the in-place ` +
+              `migration write failed (${cause instanceof Error ? cause.message : String(cause)}) ` +
+              '— the old file is untouched and this run uses the parsed copy',
+          ],
+        },
+      }
+    }
+  } catch (cause) {
+    if (cause instanceof EmbeddingCacheTooLarge) return { kind: 'too-large', error: cause }
+    if (cause instanceof EmbeddingCacheCorruptError) {
+      // A cache is disposable: re-embedding is cheaper than bricking the run.
+      return {
+        kind: 'ok',
+        value: {
+          cache: emptyCache(model, { maxBytes }),
+          source: 'corrupt',
+          notes: [`[embedding-cache] ${file}: ${cause.message} — starting from an empty cache`],
+        },
+      }
+    }
+    throw cause
+  }
+}
+
+/**
+ * Load the embedding cache. A model change returns an empty cache — vectors
+ * from different embedding models are incomparable, so stale vectors must
+ * never be compared against fresh ones. A pre-#63 decimal-JSON file is
+ * migrated in place (see readEmbeddingCacheFile); a corrupt one is discarded
+ * with a journal note; one whose projected working set exceeds `maxBytes`
+ * fails typed, before allocating.
+ */
+export function loadEmbeddingCache(
+  cacheFile: string,
+  model: string,
+  options: LoadEmbeddingCacheOptions = {}
+): Effect.Effect<EmbeddingCache, CatalogIo | EmbeddingCacheTooLarge> {
+  const maxBytes = options.maxBytes ?? DEFAULT_EMBEDDING_CACHE_MAX_BYTES
+  return io('read', cacheFile, () => readEmbeddingCacheFile(cacheFile, model, options)).pipe(
+    Effect.flatMap((result) => {
+      if (result.kind === 'too-large') return Effect.fail(result.error)
+      for (const note of result.value.notes) options.log?.(note)
+      return Effect.succeed(result.value.cache)
+    }),
+    Effect.catchIf(isEnoent, () => Effect.succeed(emptyCache(model, { maxBytes })))
+  )
+}
+
+/**
+ * The startup guard (issue #63): read only the header and compute the
+ * projected working set (`count × dims × 4`) BEFORE the run fetches anything.
+ * A new-format cache over `maxBytes` fails with `EmbeddingCacheTooLarge` here,
+ * with no matrix allocated and the old file untouched; a missing, corrupt or
+ * legacy cache returns normally (the loader and the migration enforce the
+ * same limit when the match stage reaches them).
+ */
+async function inspectEmbeddingCacheBudget(
+  file: string,
+  model: string,
+  maxBytes: number
+): Promise<
+  | { kind: 'ok'; check: EmbeddingCacheBudgetCheck }
+  | { kind: 'too-large'; error: EmbeddingCacheTooLarge }
+> {
+  try {
+    const prefix = await readPrefix(file)
+    if (!isNewFormat(prefix)) return { kind: 'ok', check: budgetCheck('legacy') }
+    const handle = await open(file, 'r')
+    try {
+      const header = parseEmbeddingCacheHeader(
+        await readHeaderLine(handle, MAX_EMBEDDING_CACHE_HEADER_BYTES)
+      )
+      if (header.model !== model) return { kind: 'ok', check: budgetCheck('mismatch') }
+      const projectedBytes = projectedEmbeddingCacheBytes(header.count, header.dims)
+      if (projectedBytes > maxBytes) {
+        return {
+          kind: 'too-large',
+          error: embeddingCacheTooLarge(header.count, header.dims, maxBytes),
+        }
+      }
+      return {
+        kind: 'ok',
+        check: { source: 'new', count: header.count, dims: header.dims, projectedBytes },
+      }
+    } finally {
+      await handle.close()
+    }
+  } catch (cause) {
+    if (cause instanceof EmbeddingCacheTooLarge) return { kind: 'too-large', error: cause }
+    if (cause instanceof EmbeddingCacheCorruptError)
+      return { kind: 'ok', check: budgetCheck('corrupt') }
+    throw cause
+  }
+}
+
+function budgetCheck(source: EmbeddingCacheBudgetCheck['source']): EmbeddingCacheBudgetCheck {
+  return { source, count: 0, dims: 0, projectedBytes: 0 }
+}
+
+export function checkEmbeddingCacheBudget(
+  cacheFile: string,
+  model: string,
+  maxBytes: number = DEFAULT_EMBEDDING_CACHE_MAX_BYTES
+): Effect.Effect<EmbeddingCacheBudgetCheck, CatalogIo | EmbeddingCacheTooLarge> {
+  return io('read', cacheFile, () => inspectEmbeddingCacheBudget(cacheFile, model, maxBytes)).pipe(
+    Effect.flatMap((result) =>
+      result.kind === 'too-large' ? Effect.fail(result.error) : Effect.succeed(result.check)
+    ),
+    Effect.catchIf(isEnoent, () => Effect.succeed(budgetCheck('missing')))
+  )
+}
+
+/**
+ * Save the cache in the post-#63 format. The working-set guard runs before
+ * serialisation so a cache that grew past the budget during the embed pass
+ * fails here — still before publish — instead of writing a file the next run
+ * would refuse (or an OOM while writing it).
+ */
 export function saveEmbeddingCache(
   cache: EmbeddingCache,
   cacheFile: string
-): Effect.Effect<void, CatalogIo> {
-  return io('ensure-dir', path.dirname(cacheFile), () =>
-    mkdir(path.dirname(cacheFile), { recursive: true })
-  ).pipe(
-    Effect.flatMap(() =>
-      io('write', cacheFile, () => writeFileAtomic(cacheFile, JSON.stringify(cache) + '\n'))
-    )
-  )
+): Effect.Effect<void, CatalogIo | EmbeddingCacheTooLarge> {
+  const projected = projectedEmbeddingCacheBytes(cache.ids.length, cache.dims)
+  if (projected > cache.maxBytes) {
+    return Effect.fail(embeddingCacheTooLarge(cache.ids.length, cache.dims, cache.maxBytes))
+  }
+  return io('write', cacheFile, () => writeEmbeddingCacheFile(cache, cacheFile))
 }

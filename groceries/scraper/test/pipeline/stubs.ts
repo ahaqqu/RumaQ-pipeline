@@ -88,12 +88,26 @@ export function serveIndomaret(
 // Matching is a hard dependency now, so the stub MUST return one vector per
 // input — a short response is a real EmbeddingError and fails the run.
 // Scenarios that need a specific similarity inject their own client.
+//
+// Issue #63: every vector shares ONE width — the cache is a single Float32
+// matrix, so a growing-width one-hot (the pre-#63 stub) now trips the
+// "refusing to mix vector spaces" guard. The width is production's 4,096
+// dims, which keeps up to 4,096 distinct texts exactly orthogonal (this
+// process-local map holds far fewer; the hard throw makes exhaustion a test
+// bug, never a silent collision).
+const STUB_EMBEDDING_DIMS = 4096
 const stubVectorAxes = new Map<string, number[]>()
 function stubEmbedding(text: string): number[] {
   let vector = stubVectorAxes.get(text)
   if (!vector) {
     const axis = stubVectorAxes.size
-    vector = new Array(axis + 1).fill(0)
+    if (axis >= STUB_EMBEDDING_DIMS) {
+      throw new Error(
+        `stubEmbedding: ${STUB_EMBEDDING_DIMS} distinct texts in one test process — ` +
+          'orthogonal one-hot vectors need a bigger fixed width'
+      )
+    }
+    vector = new Array(STUB_EMBEDDING_DIMS).fill(0)
     vector[axis] = 1
     stubVectorAxes.set(text, vector)
   }

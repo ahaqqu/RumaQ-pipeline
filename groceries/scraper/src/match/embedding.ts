@@ -10,8 +10,17 @@
 // OpenRouter's `/embeddings` endpoint. The cache identity is the model id, so
 // the switch from `google/gemini-embedding-001` self-invalidates the
 // gemini-era vectors: the first nightly re-embeds the cached names once and
-// then hits its own cache. No dual-write, no migration, no compatibility shim
-// — vectors from different models are not comparable.
+// then hits its own cache. No dual-write, no compatibility shim — vectors
+// from different models are not comparable.
+//
+// Issue #63: the cache file is now a base64 Float32 matrix plus a JSON header
+// (see embedding-cache.ts), not a decimal-float JSON object. Vectors are held
+// in one typed matrix and cosines run over `Float32Array` views; the loader
+// streams the payload into that matrix so a warm run never materialises the
+// old `number[][]`. The one migration is the first run on the pre-#63 file:
+// it is parsed once, written atomically in the new format and only then
+// dropped (a failed write leaves the old file usable — a cache fill, not data
+// loss).
 //
 // `embeddingCacheModel` still strips a `google/` provider prefix. That is now
 // only the ROLLBACK path: setting EMBEDDING_MODEL back to
@@ -36,6 +45,15 @@ import {
   withQuotaPolicy,
   type QuotaExhausted,
 } from '../util/retry.js'
+import {
+  cacheAdd,
+  cacheCount,
+  cacheHas,
+  embeddingCacheTooLarge,
+  projectedEmbeddingCacheBytes,
+  type EmbeddingCache,
+  type EmbeddingCacheTooLarge,
+} from './embedding-cache.js'
 
 /**
  * The embeddings surface as the matcher needs it. The production client is
@@ -62,19 +80,15 @@ export class EmbeddingError extends Data.TaggedError('EmbeddingError')<{
   message: string
 }> {}
 
-/** On-disk cache file shape (state dir, embeddings.json). */
-export interface EmbeddingCache {
-  model: string
-  /** input text → vector */
-  vectors: Record<string, number[]>
-}
-
-export function emptyCache(model: string): EmbeddingCache {
-  return { model, vectors: {} }
-}
-
-/** Cosine similarity — the only metric the gates need. */
-export function cosineSimilarity(a: number[], b: number[]): number {
+/**
+ * Cosine similarity — the only metric the gates need. Reads any indexable
+ * float source, so the matcher's `Float32Array` rows and the benchmark's plain
+ * `number[]` share one implementation. The accumulator is f64 even for f32
+ * inputs: the vectors are f32 (7 significant digits) but the dot products are
+ * not, and the measured gates sit ~0.004 above the cutoff — far outside the
+ * ~1e-6 drift float32 storage introduces (see test/match/embedding-cache.test.ts).
+ */
+export function cosineSimilarity(a: ArrayLike<number>, b: ArrayLike<number>): number {
   let dot = 0
   let normA = 0
   let normB = 0
@@ -130,14 +144,22 @@ function batchFailureMessage(batch: string[], cause: unknown): string {
  * The caller must abort the run on both; there is no exact-only fallback
  * (owner directive 2026-11-07: fail the night, re-ingest later — a wrong
  * published row is harder to repair than a missing run).
+ *
+ * Issue #63: vectors are appended to the cache's Float32 matrix (growing it by
+ * doubling), and the working-set budget is enforced before each append — a
+ * cold fill that would cross `cache.maxBytes` fails with the typed
+ * `EmbeddingCacheTooLarge` before the allocation, instead of OOM-killing the
+ * run. A reply whose vectors disagree with the cache's width is a provider
+ * inconsistency and fails typed rather than mixing vector spaces in one
+ * matrix.
  */
 export function embedNames(
   texts: string[],
   cache: EmbeddingCache,
   options: EmbedOptions
-): Effect.Effect<Record<string, number[]>, EmbeddingError | QuotaExhausted> {
-  const misses = [...new Set(texts)].filter((text) => !(text in cache.vectors))
-  if (misses.length === 0) return Effect.succeed(cache.vectors)
+): Effect.Effect<EmbeddingCache, EmbeddingError | QuotaExhausted | EmbeddingCacheTooLarge> {
+  const misses = [...new Set(texts)].filter((text) => !cacheHas(cache, text))
+  if (misses.length === 0) return Effect.succeed(cache)
 
   // The client is built lazily, so a call list that is fully cached makes no
   // HTTP request at all — which keeps this module usable keyless in unit tests
@@ -197,16 +219,33 @@ export function embedNames(
       options.onUsage?.(response.usage)
       for (let i = 0; i < vectors.length; i++) {
         const values = vectors[i]!
+        const text = batch[i]!
         if (values.length === 0) {
           return yield* Effect.fail(
+            new EmbeddingError({ message: `Empty embedding vector for "${text.slice(0, 60)}"` })
+          )
+        }
+        if (cache.dims !== 0 && values.length !== cache.dims) {
+          return yield* Effect.fail(
             new EmbeddingError({
-              message: `Empty embedding vector for "${batch[i]!.slice(0, 60)}"`,
+              message:
+                `Embedding vector for "${text.slice(0, 60)}" has ${values.length} dims but the ` +
+                `cache holds ${cache.dims}-dim vectors — refusing to mix vector spaces`,
             })
           )
         }
-        cache.vectors[batch[i]!] = values
+        // The cache is the only growth point in a run: check the projected
+        // working set before appending, so a cache that would overrun the
+        // budget fails the run cleanly instead of allocating toward an OOM.
+        const projected = projectedEmbeddingCacheBytes(cacheCount(cache) + 1, values.length)
+        if (projected > cache.maxBytes) {
+          return yield* Effect.fail(
+            embeddingCacheTooLarge(cacheCount(cache) + 1, values.length, cache.maxBytes)
+          )
+        }
+        cacheAdd(cache, text, values)
       }
     }
-    return cache.vectors
+    return cache
   })
 }

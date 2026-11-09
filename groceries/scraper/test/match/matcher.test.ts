@@ -8,7 +8,8 @@ import { Effect } from 'effect'
 
 import { EMBEDDING_AMBIGUOUS_LOW, EMBEDDING_AUTO_MATCH } from '../../src/config.js'
 import { allGates, type MatchGateConfig } from '../../src/match/gates.js'
-import { cosineSimilarity, emptyCache, EmbeddingError } from '../../src/match/embedding.js'
+import { cosineSimilarity, EmbeddingError } from '../../src/match/embedding.js'
+import { emptyCache } from '../../src/match/embedding-cache.js'
 import {
   emptyCatalog,
   runMatch,
