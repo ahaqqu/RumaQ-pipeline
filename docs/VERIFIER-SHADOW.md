@@ -138,6 +138,16 @@ prices are unreliable and only pack size/brand decide identity), then re-run
 these 6 rows as a ~$0.0036 regression. That is a production-prompt change and
 therefore out of this PR's scope; this run only supplies the evidence.
 
+**Follow-up (issue #80, done):** the price-anchoring probe measured both fixes
+over 59 frozen pairs (11 gapped controls + 28 identity pairs + 20 equal-price
+controls, 177 calls, $0.130414). Both the instruction and removing the price
+data turned every gapped NO into YES with no equal-price regression; the
+instruction — now the production prompt (v2) — left all identity verdicts
+unchanged, while stripping the data flipped two of them. Full result:
+[docs/VERIFIER-PRICE-ANCHORING.md](VERIFIER-PRICE-ANCHORING.md). **This shadow
+run is prompt v1**; the bench store keeps it as a known historical prompt
+identity, and its numbers are unchanged.
+
 ## Recommendation
 
 **Needs labels first.** The arms agree on 27/28 identity pairs, but with zero

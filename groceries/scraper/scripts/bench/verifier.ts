@@ -182,6 +182,50 @@ export function verifierPairPrompt(pair: VerifierPairData): string {
   })
 }
 
+/**
+ * The production verifier prompt's version. v2 is issue #80's fix: one line
+ * saying a price difference must not affect the identity verdict. v1 is the
+ * prompt the committed shadow run was measured against.
+ */
+export const VERIFIER_PROMPT_VERSION = 2
+
+/**
+ * Every prompt identity this bench recognises, newest last. A run file is
+ * append-only evidence: it keeps the identity it was measured with, and the
+ * store accepts a HISTORICAL identity instead of calling the run corrupt. The
+ * v1 entry is the committed shadow run's own `prompt.hash`; v2 is the current
+ * template, and the decider question has never changed.
+ */
+export const VERIFIER_PROMPT_HISTORY: readonly {
+  version: number
+  arm: VerifierArm
+  id: string
+  hash: string
+  note: string
+}[] = [
+  {
+    version: 1,
+    arm: 'production-gemini',
+    id: 'ocr.verifier.ai_prompt_template',
+    hash: 'sha256:9ce5ddc4242fc941185c2e4dbe262d5d0ee69d7b5e94f19bd52b7f711b17f235',
+    note: 'pre-#80 prompt; measured by the committed shadow run',
+  },
+  {
+    version: 1,
+    arm: 'decider',
+    id: 'bench.verifier.sama_question',
+    hash: `sha256:${sha256(JSON.stringify(verifierQuestion()))}`,
+    note: 'the two-criteria `choice` question; unchanged since the shadow run',
+  },
+  {
+    version: VERIFIER_PROMPT_VERSION,
+    arm: 'production-gemini',
+    id: 'ocr.verifier.ai_prompt_template',
+    hash: `sha256:${sha256(AI_PROMPT_TEMPLATE)}`,
+    note: 'adds the price instruction (#80)',
+  },
+]
+
 /** The prompt identity each arm sends, recorded in the run header. */
 export function verifierPromptIdentity(arm: VerifierArm): { id: string; hash: string } {
   if (arm === 'decider') {
@@ -194,6 +238,19 @@ export function verifierPromptIdentity(arm: VerifierArm): { id: string; hash: st
     id: 'ocr.verifier.ai_prompt_template',
     hash: `sha256:${sha256(AI_PROMPT_TEMPLATE)}`,
   }
+}
+
+/** The known version of a recorded prompt identity, or null when it is unknown. */
+export function verifierPromptVersion(
+  arm: VerifierArm,
+  prompt: { id: string; hash: string }
+): number | null {
+  for (const entry of VERIFIER_PROMPT_HISTORY) {
+    if (entry.arm === arm && entry.id === prompt.id && entry.hash === prompt.hash) {
+      return entry.version
+    }
+  }
+  return null
 }
 
 export type VerifierVerdict = 'yes' | 'no' | 'unresolved'
@@ -490,6 +547,13 @@ export interface VerifierChatCallOptions {
   model: string
   client: ChatClient
   clock: () => number
+  /**
+   * Exact prompt text; omitted = the production prompt for `row.pair`. The
+   * price-anchoring probe (issue #80) renders one variant of the SAME
+   * production prompt and sends it down this identical call path, so a variant
+   * differs only in the prompt bytes, never in the transport or the parser.
+   */
+  prompt?: string
 }
 
 /**
@@ -503,12 +567,13 @@ export async function callProductionGemini(
   options: VerifierChatCallOptions
 ): Promise<VerifierRecord> {
   const { row, model, client, clock } = options
+  const prompt = options.prompt ?? verifierPairPrompt(row.pair)
   const start = clock()
   try {
     const result = await Effect.runPromise(
       client.chat({
         model,
-        text: verifierPairPrompt(row.pair),
+        text: prompt,
         ...deterministicConfig(),
       })
     )

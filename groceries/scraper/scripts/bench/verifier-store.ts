@@ -38,6 +38,7 @@ import {
 import { verifierRunFile, verifierRunsDir, type VerifierSamples } from './verifier-samples.js'
 import {
   verifierPromptIdentity,
+  verifierPromptVersion,
   verifierTotals,
   type VerifierRecord,
   type VerifierRun,
@@ -214,12 +215,16 @@ export function parseVerifierRunFile(raw: unknown, filePath: string): VerifierRu
         'no temperature/seed field, so recording one would imply a pin that was never sent.'
     )
   }
+  // A run is evidence of the prompt it was measured with, so a KNOWN
+  // historical identity is accepted (the committed shadow run predates #80's
+  // price instruction); an unknown one is still refused.
   const expectedPrompt = verifierPromptIdentity(run.arm)
-  if (run.prompt.id !== expectedPrompt.id || run.prompt.hash !== expectedPrompt.hash) {
+  const knownVersion = verifierPromptVersion(run.arm, run.prompt)
+  if (run.prompt.id !== expectedPrompt.id || knownVersion === null) {
     throw new BenchError(
-      `${filePath} records prompt ${run.prompt.id} (${run.prompt.hash}), but the ${run.arm} arm's ` +
-        `prompt is ${expectedPrompt.id} (${expectedPrompt.hash}). The run must be measured against ` +
-        'the prompt this code sends; restore the file or re-run the arm.'
+      `${filePath} records prompt ${run.prompt.id} (${run.prompt.hash}), which is not a known ` +
+        `${run.arm} prompt identity (current: ${expectedPrompt.id} ${expectedPrompt.hash}). ` +
+        'Restore the file or re-run the arm against a prompt this code knows.'
     )
   }
   const seen = new Set<string>()

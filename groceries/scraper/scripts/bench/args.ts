@@ -16,6 +16,7 @@ import { isTask, UsageError } from './store.js'
 import type { Task } from './types.js'
 import { isVerifierArm, VERIFIER_ARMS, type VerifierArm } from './verifier.js'
 import { VERIFIER_SAMPLES_DIR } from './verifier-samples.js'
+import { parseVariantList, type VerifierVariant } from './verifier-variants.js'
 
 /**
  * Every task `run --task` accepts: the vision/embedding store, the decision
@@ -83,6 +84,18 @@ export type Command =
       source: string
       out: string
     }
+  | {
+      kind: 'probe-verifier'
+      /** The three arms of the price-anchoring probe; default all three. */
+      variants: VerifierVariant[]
+      model: string
+      /** Hard ceiling on THIS probe's measured spend. */
+      budgetUsd: number
+      dryRun: boolean
+      force: boolean
+      /** Output directory for the artifact + note; null = the committed dir. */
+      out: string | null
+    }
   | { kind: 'help' }
 
 /** The `run` command, named so a helper can take the parsed command whole. */
@@ -132,6 +145,14 @@ export const USAGE = `Usage: ./scripts/bench.sh <command> [flags]
                                        freeze the pending match-review queue: the
                                        source is the read-only \`cf d1 query\` output
                                        of the query recorded in the manifest
+  probe    --task verifier --variant baseline|price-stripped|price-instructed|all
+           [--model <id>] [--budget-usd <n>] [--out <dir>] [--dry-run] [--force]
+                                       price-anchoring probe (issue #80): the three
+                                       prompt variants over the SAME 59 frozen pairs
+                                       (11 gapped controls + 28 identity pairs + 20
+                                       seeded equal-price controls); writes the
+                                       artifact + generated note under
+                                       benchmarks/verifier/probes/
   help                                this text
 
 Vision runs read the 10 committed pages by default (benchmarks/samples/vision/),
@@ -155,6 +176,16 @@ projects the full-arm cost and refuses to continue above the budget
 (--budget-usd, default $0.60); --max-calls may not truncate the frozen plan
 (a cap below it is refused before any call).
 --dry-run spends nothing.
+
+probe --task verifier measures the price-anchoring question (issue #80): three
+variants of the production prompt — baseline, price-stripped and
+price-instructed — over the same 59 frozen pairs. It is a probe, not a run:
+nothing under benchmarks/verifier/runs/ changes. --variant may name one, several
+or all three; --model defaults to the production verifier model. The budget
+(--budget-usd, default $0.05) bounds THIS probe only; the first 10 calls are
+measured, the rest projected, and an over-budget projection aborts with no
+artifact. --out writes the artifact + note to another directory (tests).
+--dry-run prints the plan and the projection, spends nothing.
 `
 
 interface Parsed {
@@ -383,6 +414,48 @@ export function parseCommand(argv: readonly string[]): Command {
         )
       }
       return { kind: 'report', baseline, out }
+    }
+    case 'probe': {
+      assertNoPositionals(parsed)
+      assertKnownFlags(parsed, [
+        'task',
+        'variant',
+        'model',
+        'budget-usd',
+        'out',
+        'dry-run',
+        'force',
+      ])
+      const taskValue = requiredString(parsed, 'task')
+      if (taskValue !== 'verifier') {
+        throw new UsageError(
+          `probe --task must be "verifier" (the price-anchoring probe is verifier-only), got ` +
+            `"${taskValue}"`
+        )
+      }
+      const model = stringFlag(parsed, 'model')
+      const variantValue = stringFlag(parsed, 'variant') ?? 'all'
+      let variants: VerifierVariant[]
+      try {
+        variants = parseVariantList(variantValue)
+      } catch (error) {
+        // The parser is shared with the probe runner (BenchError); a bad CLI
+        // value is a usage error, so it exits 2 before any sample or key read.
+        throw new UsageError(error instanceof Error ? error.message : String(error))
+      }
+      return {
+        kind: 'probe-verifier',
+        variants,
+        // The production verifier model; --model only overrides deliberately.
+        model: parseModel(model ?? 'google/gemini-3.8-flash'),
+        budgetUsd:
+          stringFlag(parsed, 'budget-usd') === undefined
+            ? 0.05
+            : parseCurrency(stringFlag(parsed, 'budget-usd')!, '--budget-usd'),
+        dryRun: booleanFlag(parsed, 'dry-run'),
+        force: booleanFlag(parsed, 'force'),
+        out: stringFlag(parsed, 'out') ?? null,
+      }
     }
     case 'status': {
       assertNoPositionals(parsed)

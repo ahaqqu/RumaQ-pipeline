@@ -157,6 +157,8 @@ export interface VerifierSamples {
   created: string
   /** SHA-256 (hex) of `samples/version.json`, recorded in every run. */
   manifestHash: string
+  /** SHA-256 (hex) of `samples/pairs.json`, from the manifest's own `hashes.pairs`. */
+  pairsHash: string
   source: VerifierSource
   counts: VerifierSampleCounts
   rules: { identityPair: string }
@@ -620,6 +622,7 @@ export function loadVerifierSamples(root: string): VerifierSamples {
     version,
     created: requireString(parsed.created, `${versionPath} created`),
     manifestHash: sha256(versionRaw),
+    pairsHash: pairsHash.replace(/^sha256:/, ''),
     source,
     counts,
     rules: { identityPair: identityRule },
@@ -668,7 +671,8 @@ export interface VerifierProbeAttempt {
   rawResponse: string | null
 }
 
-export interface VerifierProbe {
+export interface VerifierQuestionShapeProbe {
+  type: 'question-shape'
   kind: string
   probedAt: string
   model: string
@@ -678,6 +682,27 @@ export interface VerifierProbe {
   calls: number
   attempts: VerifierProbeAttempt[]
 }
+
+/**
+ * A second probe shape in the same directory: the price-anchoring variant
+ * probe (issue #80) writes a full artifact of its own, and `status` lists it
+ * without loading 177 records. The artifact is parsed in full by
+ * `verifier-probe.ts`; this summary exists so the probe directory loader never
+ * silently ignores a committed file.
+ */
+export interface VerifierVariantProbeSummary {
+  type: 'variant-probe'
+  kind: string
+  probedAt: string
+  model: string
+  resolvedModel: string | null
+  costUsd: number
+  calls: number
+  /** The variants the artifact measured, in canonical order. */
+  variants: string[]
+}
+
+export type VerifierProbe = VerifierQuestionShapeProbe | VerifierVariantProbeSummary
 
 function parseProbeAttempt(raw: unknown, what: string): VerifierProbeAttempt {
   if (!isRecord(raw)) throw new BenchError(`verifier samples: ${what} must be an object`)
@@ -695,13 +720,48 @@ function parseProbeAttempt(raw: unknown, what: string): VerifierProbeAttempt {
   }
 }
 
-/** Parse one probe file; the shape is validated so a hand edit fails loudly. */
+/**
+ * Parse one probe file; the shape is validated so a hand edit fails loudly.
+ * Two shapes share the directory: the question-shape probe (`attempts`) and the
+ * price-anchoring variant probe (`variants` + a `spend` block). A file with
+ * neither is refused.
+ */
 export function parseVerifierProbe(raw: unknown, what: string): VerifierProbe {
   if (!isRecord(raw)) throw new BenchError(`verifier samples: ${what} must be a JSON object`)
+  if (Array.isArray(raw.variants)) {
+    if (!Array.isArray(raw.variants) || raw.variants.length === 0) {
+      throw new BenchError(`verifier samples: ${what}.variants must be a non-empty array`)
+    }
+    if (!isRecord(raw.spend)) {
+      throw new BenchError(`verifier samples: ${what}.spend must be an object`)
+    }
+    return {
+      type: 'variant-probe',
+      kind: requireString(raw.kind, `${what}.kind`),
+      probedAt: requireString(raw.probedAt, `${what}.probedAt`),
+      model: requireString(raw.model, `${what}.model`),
+      resolvedModel:
+        raw.resolvedModel === null
+          ? null
+          : requireString(raw.resolvedModel, `${what}.resolvedModel`),
+      costUsd: requireNumber(
+        (raw.spend as Record<string, unknown>).measuredUsd,
+        `${what}.spend.measuredUsd`
+      ),
+      calls: requireInteger((raw.spend as Record<string, unknown>).calls, `${what}.spend.calls`, 1),
+      variants: raw.variants.map((entry, index) => {
+        if (!isRecord(entry)) {
+          throw new BenchError(`verifier samples: ${what}.variants[${index}] must be an object`)
+        }
+        return requireString(entry.variant, `${what}.variants[${index}].variant`)
+      }),
+    }
+  }
   if (!Array.isArray(raw.attempts) || raw.attempts.length === 0) {
     throw new BenchError(`verifier samples: ${what}.attempts must be a non-empty array`)
   }
   return {
+    type: 'question-shape',
     kind: requireString(raw.kind, `${what}.kind`),
     probedAt: requireString(raw.probedAt, `${what}.probedAt`),
     model: requireString(raw.model, `${what}.model`),

@@ -21,7 +21,7 @@ import {
   type ChatClient,
   type EmbeddingsClient,
 } from '../../src/util/openrouter.js'
-import { parseCommand, USAGE, type RunCommand } from './args.js'
+import { parseCommand, USAGE, type Command, type RunCommand } from './args.js'
 import {
   planDecisionTasks,
   runDecision,
@@ -67,6 +67,15 @@ import {
   VERIFIER_SAMPLES_DIR,
   VERIFIER_VERSION_FILE,
 } from './verifier-samples.js'
+import {
+  priceAnchoringProbeFile,
+  probeArmSummaries,
+  probeConclusion,
+  projectProbeCost,
+  runPriceAnchoringProbe,
+  writePriceAnchoringProbe,
+} from './verifier-probe.js'
+import { PRICE_ANCHORING_PROBE, selectPriceAnchoringPairs } from './verifier-variants.js'
 import {
   assertVerifierAppendable,
   listVerifierRuns,
@@ -316,7 +325,12 @@ function printVerifierStatus(root: string, stdout: (line: string) => void): void
   )
   stdout('  integrity: ok — pairs.json matches version.json; the manifest counts reproduce')
   const probes = loadVerifierProbes(root)
-  stdout(`  probes                   ${probes.length} committed question-shape probe(s)`)
+  const questionProbes = probes.filter((probe) => probe.type === 'question-shape').length
+  const variantProbes = probes.length - questionProbes
+  stdout(
+    `  probes                   ${probes.length} committed probe(s)` +
+      (variantProbes > 0 ? `: ${questionProbes} question-shape, ${variantProbes} variant` : '')
+  )
   const runs = listVerifierRuns(root)
   const models = runs.map((run) => `${run.arm} (${run.model})`)
   stdout(
@@ -600,6 +614,141 @@ async function runVerifierCommand(cmd: VerifierTaskRun, deps: CliDeps): Promise<
   return 0
 }
 
+type ProbeVerifierCommand = Extract<Command, { kind: 'probe-verifier' }>
+
+/**
+ * The price-anchoring probe (issue #80). It is a probe, not a run: nothing
+ * under benchmarks/verifier/runs/ changes, so the shadow report's two-arm
+ * store stays intact. The order is: frozen-sample check → selection → pre-run
+ * projection against the cap → existing-artifact guard → key check → calls.
+ * A refused pre-run projection costs zero calls.
+ */
+async function runProbeVerifierCommand(cmd: ProbeVerifierCommand, deps: CliDeps): Promise<number> {
+  const stdout = deps.stdout ?? ((line: string) => process.stdout.write(`${line}\n`))
+  const stderr = deps.stderr ?? ((line: string) => process.stderr.write(`${line}\n`))
+  const samples = loadVerifierSamples(deps.root)
+  const selection = selectPriceAnchoringPairs(samples)
+  const projection = projectProbeCost(selection, cmd.variants.length, listVerifierRuns(deps.root))
+  const outDir = cmd.out === null ? null : path.resolve(cmd.out)
+  const targetJson =
+    outDir === null
+      ? priceAnchoringProbeFile(deps.root)
+      : path.join(outDir, PRICE_ANCHORING_PROBE.fileName)
+  const overwritten = existsSync(targetJson)
+  const plannedCalls = selection.pairs.length * cmd.variants.length
+
+  stdout(`plan: verifier price-anchoring probe · ${cmd.variants.join(', ')} · ${cmd.model}`)
+  stdout(
+    `samples: v${samples.version} · ${samples.counts.pairs} frozen pairs · probe ${selection.counts.total} ` +
+      `(${selection.counts.gappedControl} gapped + ${selection.counts.identityPair} identity + ` +
+      `${selection.counts.equalPriceControl} equal-price) · seed ${selection.seed}`
+  )
+  stdout(`selection: ${selection.hash}`)
+  stdout(
+    `calls: ${plannedCalls} = ${selection.pairs.length} pair(s) × ${cmd.variants.length} variant(s); ` +
+      `one attempt each, no retries`
+  )
+  stdout(
+    `gapped controls first, so the spend gate measures the expensive replies before projecting`
+  )
+  if (projection.known && projection.totalUsd !== null) {
+    stdout(
+      `projected: $${projection.totalUsd.toFixed(4)} (${projection.basis}) — cap ` +
+        `$${cmd.budgetUsd.toFixed(2)} for this probe`
+    )
+  } else {
+    stdout(
+      `projected: unknown (${projection.basis}); the in-run gate measures the first ` +
+        `${VERIFIER_PROBE_CALLS} calls`
+    )
+  }
+  stdout(
+    `output: ${relative(deps.root, targetJson)} ` +
+      `(${overwritten ? 'exists; --force would overwrite it' : 'new'})`
+  )
+  if (cmd.dryRun) {
+    stdout('dry run: no network, no key read, nothing written.')
+    return 0
+  }
+  if (projection.known && projection.totalUsd !== null && projection.totalUsd > cmd.budgetUsd) {
+    throw new BenchError(
+      `verifier probe: the pre-run projection for ${plannedCalls} call(s) is ` +
+        `$${projection.totalUsd.toFixed(4)} (${projection.basis}), above the ` +
+        `$${cmd.budgetUsd.toFixed(2)} cap. No call made and nothing written; raise --budget-usd ` +
+        'deliberately or lower the sample.'
+    )
+  }
+  if (overwritten && !cmd.force) {
+    throw new BenchError(
+      `refusing to overwrite ${relative(deps.root, targetJson)}; the probe artifact is evidence. ` +
+        'Pass --force to re-measure it deliberately.'
+    )
+  }
+  const injected = deps.chatClient
+  const hasKey = deps.hasKey ?? (() => resolveOpenRouterKey() !== undefined)
+  if (injected === undefined && !hasKey()) {
+    throw new BenchError(
+      'OPEN_ROUTER_KEY is not set in this shell; the probe would spend credit and cannot call. ' +
+        'Export the key in the caller environment (never via .env) or use --dry-run.'
+    )
+  }
+  // Printed once more immediately before the first paid call: the number this
+  // run is authorised against, on the same measured basis as the dry run.
+  stdout(
+    `spend: one attempt per call; hard cap $${cmd.budgetUsd.toFixed(2)} (this probe only)` +
+      (projection.known && projection.totalUsd !== null
+        ? ` · pre-run projection $${projection.totalUsd.toFixed(4)}`
+        : ' · pre-run projection unknown (in-run gate only)')
+  )
+  const artifact = await runPriceAnchoringProbe({
+    samples,
+    selection,
+    variants: cmd.variants,
+    model: cmd.model,
+    client: injected ?? defaultChatClient(),
+    costLimitUsd: cmd.budgetUsd,
+    ...(projection.known ? { priorCostUsd: projection.costById } : {}),
+    ...(deps.clock ? { clock: deps.clock } : {}),
+    ...(deps.now ? { now: deps.now } : {}),
+    onRecord: (_variant, _record, done, total) => {
+      if (done % 20 === 0 || done === total) stdout(`… ${done}/${total} calls recorded`)
+    },
+    log: () => {},
+  })
+  const written = writePriceAnchoringProbe(deps.root, artifact, outDir ?? undefined)
+  stdout(
+    `measured: $${artifact.spend.measuredUsd.toFixed(6)} over ${artifact.spend.calls} call(s) ` +
+      `(gate: first ${artifact.spend.probeCalls} priced call(s) at $${artifact.spend.probeCostUsd.toFixed(6)} ` +
+      `→ projected $${artifact.spend.projectedCostUsd.toFixed(4)} at call ${artifact.spend.projectedAtCall})`
+  )
+  for (const arm of probeArmSummaries(artifact)) {
+    stdout(
+      `arm ${arm.variant}: gapped ${arm.gappedYes}/${arm.gappedTotal} YES · ` +
+        `identity ${arm.identityYes}/${arm.identityTotal} YES · ` +
+        `equal-price ${arm.equalYes}/${arm.equalTotal} YES · ` +
+        `cost $${arm.costUsd.toFixed(6)} · ${arm.answered}/${arm.calls} answered` +
+        (arm.completed ? '' : ' · PARTIAL')
+    )
+  }
+  const conclusion = probeConclusion(artifact)
+  if (conclusion !== null) {
+    stdout(`conclusion: ${conclusion.headline}`)
+  } else {
+    stdout('conclusion: no cross-variant conclusion (partial probe or missing arm)')
+  }
+  stdout(
+    `probe: wrote ${relative(deps.root, written.json)} + ${relative(deps.root, written.markdown)}`
+  )
+  if (!artifact.complete) {
+    stderr(
+      `bench: probe incomplete — ${artifact.stopReason ?? 'an arm stopped early'}. The partial ` +
+        'artifact is committed as evidence; the missing comparisons are listed in the note.'
+    )
+    return 1
+  }
+  return 0
+}
+
 type SampleTaskRun = RunCommand & { task: Task }
 
 function dryRun(
@@ -781,6 +930,8 @@ export async function runCli(argv: readonly string[], deps: CliDeps): Promise<nu
       case 'status':
         printStatus(deps.root, stdout)
         return 0
+      case 'probe-verifier':
+        return await runProbeVerifierCommand(command, deps)
       case 'report': {
         const report = buildReport({ root: deps.root, baselineIds: command.baseline })
         const markdown = renderReport(report)

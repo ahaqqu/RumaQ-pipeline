@@ -14,7 +14,7 @@ import type {
   VerifierDisagreement,
   VerifierReport,
 } from './verifier-report.js'
-import type { VerifierProbe } from './verifier-samples.js'
+import type { VerifierQuestionShapeProbe } from './verifier-samples.js'
 
 function money(value: number, digits = 4): string {
   return `$${value.toFixed(digits)}`
@@ -185,7 +185,7 @@ function disagreementTable(
 }
 
 function probesSection(
-  probes: readonly VerifierProbe[],
+  probes: readonly VerifierQuestionShapeProbe[],
   question: VerifierReport['question']
 ): string {
   if (probes.length === 0) return ''

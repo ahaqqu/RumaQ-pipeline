@@ -66,7 +66,12 @@ why, and for the growth policy that keeps this honest.
   arms, not accuracy** (the queue has zero decided rows). The run measures its
   first 10 calls, projects the full-arm cost and refuses to continue above the
   budget (default $0.60); `--max-calls` may not truncate the frozen plan —
-  a cap below it is refused before any call.
+  a cap below it is refused before any call. A **variant probe**
+  (`probe --task verifier`) runs three variants of the pinned pre-#80 production
+  prompt — baseline, price-stripped, price-instructed — over 11 gapped controls
+  - the 28 identity pairs + 20 seeded equal-price controls (177 calls), writes
+    `verifier/probes/<date>-price-anchoring.json` and a generated note beside it;
+    see [docs/VERIFIER-PRICE-ANCHORING.md](../docs/VERIFIER-PRICE-ANCHORING.md).
 
 Run files keep the validator's **valid name + price pairs** per page so the
 report can compute name/price agreement offline when a baseline is added later,
@@ -112,8 +117,12 @@ benchmarks/
                                hash, the identity-pair rule
   verifier/samples/pairs.json    every frozen pending row: review columns plus
                                the contract pair verbatim
-  verifier/probes/<date>-<topic>.json  raw request/response of a deliberate live
-                               probe (the decisions question-type check)
+  verifier/probes/<date>-<topic>.json  a deliberate live probe's raw evidence: the
+                               decisions question-type check, or the price-
+                               anchoring variant probe (all 177 prompts, raw
+                               responses, verdicts, costs, selection, spend gate)
+  verifier/probes/<date>-<topic>.md    a generated note for a variant probe;
+                               derived from the JSON, never hand-edited
   verifier/runs/<model-slug>.json  one committed arm run (raw response, verdict,
                                latency, tokens, cost per pair)
   verifier/report.md           generated offline; never hand-edited
@@ -651,6 +660,10 @@ When aliases accumulate, or the vision page set changes, regenerate deliberately
 ./scripts/bench.sh run --task verifier --arm decider \
   --model perplexity/pplx-decider-v1.2
 ./scripts/bench.sh report --task verifier
+
+# Price-anchoring variant probe (issue #80): plan first, then 177 calls.
+./scripts/bench.sh probe --task verifier --dry-run
+./scripts/bench.sh probe --task verifier --budget-usd 0.17
 
 # Writes the three sample files + version.json at v2 (refuses to redefine v1).
 ./scripts/bench.sh samples --version 2 \

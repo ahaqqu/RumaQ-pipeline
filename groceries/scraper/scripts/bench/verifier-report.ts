@@ -21,6 +21,7 @@ import { wilsonInterval } from './decision-report.js'
 import {
   isSelfPair,
   type VerifierProbe,
+  type VerifierQuestionShapeProbe,
   type VerifierSamplePair,
   type VerifierSamples,
 } from './verifier-samples.js'
@@ -138,7 +139,7 @@ export interface VerifierReport {
   disagreements: VerifierDisagreement[]
   identityDisagreements: VerifierDisagreement[]
   selfDisagreements: VerifierDisagreement[]
-  probes: VerifierProbe[]
+  probes: VerifierQuestionShapeProbe[]
   /**
    * The decider arm's question: the two criteria the committed run was measured
    * against (the run header records their SHA-256; `parseVerifierRunFile`
@@ -435,6 +436,11 @@ export function buildVerifierReport(options: {
   probes: VerifierProbe[]
 }): VerifierReport {
   const { samples } = options
+  // The report renders the decisions question-shape probe only; the
+  // price-anchoring variant probe (issue #80) is its own artifact + note.
+  const questionProbes = options.probes.filter(
+    (probe): probe is VerifierQuestionShapeProbe => probe.type === 'question-shape'
+  )
   for (const run of options.runs) {
     if (
       run.samples.version !== samples.version ||
@@ -498,7 +504,7 @@ export function buildVerifierReport(options: {
     disagreements: allDisagreements,
     identityDisagreements,
     selfDisagreements,
-    probes: options.probes,
+    probes: questionProbes,
     question:
       deciderRun === undefined
         ? null
