@@ -3,17 +3,20 @@
 // byte-identically, and status verifies the samples offline. Every call goes
 // through an injected fake fetch.
 
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 
 import { describe, expect, it } from 'vite-plus/test'
 
 import { runCli, type CliDeps } from './main.js'
 import type { FetchLike } from './decision.js'
-import { decisionRunFile, decisionSupersededFile } from './decision-samples.js'
+import { decisionRunFile } from './decision-samples.js'
 import { writeDecisionRun } from './decision-store.js'
-import { stableJson } from './store.js'
-import { decisionRunFixture, makeDecisionRepo } from './decision-test-helpers.js'
+import {
+  decisionRunFixture,
+  makeDecisionRepo,
+  writeArchivedDecisionRun,
+} from './decision-test-helpers.js'
 
 interface Io {
   out: string[]
@@ -232,13 +235,7 @@ describe('decision CLI', () => {
     try {
       writeDecisionRun(repo.root, decisionRunFixture({ samples: repo.decision, model: 'a/active' }))
       const archived = decisionRunFixture({ samples: repo.decision, model: 'b/archived' })
-      const archiveFile = decisionSupersededFile(
-        repo.root,
-        repo.decision.version,
-        archived.modelSlug
-      )
-      mkdirSync(path.dirname(archiveFile), { recursive: true })
-      writeFileSync(archiveFile, stableJson(archived))
+      writeArchivedDecisionRun(repo.root, archived)
 
       const reportPath = path.join(repo.root, 'benchmarks/decisions/report.md')
       // Naming the active run but not the archived one must be STALE: the

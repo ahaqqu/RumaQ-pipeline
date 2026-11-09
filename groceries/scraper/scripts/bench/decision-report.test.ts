@@ -20,14 +20,17 @@ import {
 import { renderDecisionReport, shortLabel } from './decision-report-render.js'
 import {
   decisionRunFile,
-  decisionSupersededFile,
   generateDecisionSamples,
   loadDecisionSamples,
 } from './decision-samples.js'
 import { decisionTotals } from './decision.js'
 import { listDecisionRuns, writeDecisionRun } from './decision-store.js'
 import { stableJson } from './store.js'
-import { decisionRunFixture, makeDecisionRepo } from './decision-test-helpers.js'
+import {
+  decisionRunFixture,
+  makeDecisionRepo,
+  writeArchivedDecisionRun,
+} from './decision-test-helpers.js'
 
 describe('wilson interval', () => {
   it('returns a non-degenerate interval at the edge of a small sample', () => {
@@ -582,9 +585,7 @@ describe('report assembly and rendering', () => {
     try {
       const v1 = repo.decision
       const oldRun = decisionRunFixture({ samples: v1, model: 'a/older', cost: 0.00000001 })
-      const archiveFile = decisionSupersededFile(repo.root, 1, oldRun.modelSlug)
-      mkdirSync(path.dirname(archiveFile), { recursive: true })
-      writeFileSync(archiveFile, stableJson(oldRun))
+      writeArchivedDecisionRun(repo.root, oldRun)
       // The documented bump: same seed/count, only the taxonomy seal moves.
       generateDecisionSamples({
         root: repo.root,
@@ -634,9 +635,7 @@ describe('report assembly and rendering', () => {
     const repo = makeDecisionRepo()
     try {
       const run = decisionRunFixture({ samples: repo.decision, model: 'a/current' })
-      const archiveFile = decisionSupersededFile(repo.root, repo.decision.version, run.modelSlug)
-      mkdirSync(path.dirname(archiveFile), { recursive: true })
-      writeFileSync(archiveFile, stableJson(run))
+      writeArchivedDecisionRun(repo.root, run)
       expect(() => buildDecisionReport({ root: repo.root, baseline: null })).toThrow(
         /archived under superseded\/ but was produced at the committed samples v1/
       )
@@ -651,9 +650,7 @@ describe('report assembly and rendering', () => {
       const v1 = repo.decision
       const oldRun = decisionRunFixture({ samples: v1, model: 'a/old' })
       expect(oldRun.goldMeasured).toMatchObject({ items: 2, answered: 2, correct: 2 })
-      const archiveFile = decisionSupersededFile(repo.root, v1.version, oldRun.modelSlug)
-      mkdirSync(path.dirname(archiveFile), { recursive: true })
-      writeFileSync(archiveFile, stableJson(oldRun))
+      writeArchivedDecisionRun(repo.root, oldRun)
       const v1GoldSha = v1.goldSha256
 
       // Relabel the two gold items (same ids and count, different expected
@@ -692,6 +689,79 @@ describe('report assembly and rendering', () => {
       expect(markdown).toContain('accuracy frozen at measurement time')
     } finally {
       repo.cleanup()
+    }
+  })
+
+  it('refuses each invalid gold-provenance variant with its own message', () => {
+    const generateV2 = (root: string) =>
+      generateDecisionSamples({
+        root,
+        version: 2,
+        seed: 'test-seed',
+        count: 3,
+        created: '2026-02-02T00:00:00.000Z',
+      })
+    const cases: Array<{
+      variant: string
+      prepare: (root: string) => void
+      message: RegExp
+    }> = [
+      {
+        // G3: history without a pin would have to be re-scored to be printed.
+        variant: 'archived without a pin',
+        prepare: (root) => {
+          const run = decisionRunFixture({ samples: loadDecisionSamples(root), model: 'old' })
+          run.goldSha256 = null
+          run.goldMeasured = null
+          writeArchivedDecisionRun(root, run)
+          generateV2(root)
+        },
+        message: /superseded run old \(samples v1\) has no gold provenance pin/,
+      },
+      {
+        // G5: current evidence must carry the pin; there is no history excuse.
+        variant: 'current without a pin',
+        prepare: (root) => {
+          const run = decisionRunFixture({ samples: loadDecisionSamples(root), model: 'current' })
+          run.goldSha256 = null
+          run.goldMeasured = null
+          writeDecisionRun(root, run)
+        },
+        message: /current run current has no gold provenance/,
+      },
+      {
+        // G6: the frozen value must agree with the records under current labels.
+        variant: 'current frozen value',
+        prepare: (root) => {
+          const run = decisionRunFixture({ samples: loadDecisionSamples(root), model: 'current' })
+          run.goldMeasured = { ...run.goldMeasured!, correct: 1 }
+          writeDecisionRun(root, run)
+        },
+        message:
+          /froze 1 correct gold answer\(s\) but its records yield 2 under the committed labels/,
+      },
+      {
+        // G7: a pinned archive is cross-checked against the committed gold.
+        variant: 'pinned archive frozen value',
+        prepare: (root) => {
+          const run = decisionRunFixture({ samples: loadDecisionSamples(root), model: 'archived' })
+          run.goldMeasured = { ...run.goldMeasured!, correct: 1 }
+          writeArchivedDecisionRun(root, run)
+          generateV2(root)
+        },
+        message: /froze 1\/2 correct but its records yield 2 under the committed gold/,
+      },
+    ]
+    for (const { variant, prepare, message } of cases) {
+      const repo = makeDecisionRepo()
+      try {
+        prepare(repo.root)
+        expect(() => buildDecisionReport({ root: repo.root, baseline: null }), variant).toThrow(
+          message
+        )
+      } finally {
+        repo.cleanup()
+      }
     }
   })
 

@@ -3,7 +3,10 @@
 //
 // Invariants (same contract as the vision/embedding store):
 //   1. a run file is written once; `run` refuses an overwrite without --force,
-//      and a forced re-run warns on stderr naming the file it replaces;
+//      and a forced re-run warns on stderr naming the file it replaces. The one
+//      documented in-place change is the v2 gold-provenance backfill (PR #71):
+//      the records/totals/answers payload is unchanged (verified by a
+//      canonical-subset hash), so run identity is semantic, not the file sha256;
 //   2. every run in the ACTIVE store (`runs/`) shares ONE decision samples
 //      identity (version + manifest hash): a re-sealed generation is refused,
 //      not mixed. An earlier generation is kept under `superseded/v<n>/`,
@@ -13,7 +16,7 @@
 //   4. serialization is deterministic (sorted keys, trailing newline, atomic
 //      write), so regenerating a report never changes a run file.
 
-import { existsSync, readdirSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import path from 'node:path'
 
 import {
@@ -41,7 +44,7 @@ import {
   type DecisionSamples,
 } from './decision-samples.js'
 import { decisionTotals, type DecisionRecord, type DecisionTotals } from './decision.js'
-import { BenchError, errorMessage, readJson, stableJson, writeJsonAtomic } from './store.js'
+import { BenchError, errorMessage, readJson, sha256, stableJson, writeJsonAtomic } from './store.js'
 
 /** The run file header every consumer relies on. */
 export interface DecisionRunHeader {
@@ -60,8 +63,10 @@ export interface DecisionRunHeader {
   provider: string | null
   /**
    * SHA-256 (hex) of the committed `gold.json` the run was measured against,
-   * recorded at write time. `null` on legacy files written before the pin; the
-   * report refuses to print an archived or current row without it.
+   * recorded at write time. The key is required even when `null`: a file that
+   * omits it is refused, so a restored pre-pin row must be explicitly nulled
+   * (not left absent). The report refuses to print an archived or current row
+   * without the pin.
    */
   goldSha256: string | null
   /**
@@ -355,11 +360,58 @@ export function listSupersededDecisionRuns(root: string): DecisionSupersededRun[
   for (const directory of directories) {
     const version = Number(directory.slice(1))
     const dir = path.join(base, directory)
-    for (const name of readdirSync(dir)
+    const names = readdirSync(dir)
       .filter((entry) => entry.endsWith('.json'))
-      .sort()) {
+      .sort()
+    if (names.length === 0) continue
+    // The archive carries its own sample manifest, and it is evidence, not
+    // decoration: the manifest's bytes must be the runs' manifestHash, and its
+    // gold seal must be the gold file those runs pinned. An unpinned row (null)
+    // is left to the report to refuse; every pinned row must match the manifest.
+    const manifestPath = path.join(dir, 'samples', 'version.json')
+    let manifestText: string
+    try {
+      manifestText = readFileSync(manifestPath, 'utf8')
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      throw new BenchError(
+        code === 'ENOENT'
+          ? `${manifestPath} is missing; every archived generation must commit the sample ` +
+              'manifest that pins its runs (and its gold seal) beside the run files.'
+          : `cannot read ${manifestPath}: ${errorMessage(error)}`
+      )
+    }
+    const manifestSha = sha256(manifestText)
+    let goldSeal: unknown
+    try {
+      goldSeal = (JSON.parse(manifestText) as { hashes?: { gold?: unknown } }).hashes?.gold
+    } catch (error) {
+      throw new BenchError(`${manifestPath} is not JSON: ${errorMessage(error)}`)
+    }
+    if (typeof goldSeal !== 'string' || !/^sha256:[0-9a-f]{64}$/.test(goldSeal)) {
+      throw new BenchError(
+        `${manifestPath} has no hashes.gold sha256 seal; the archived generation must pin ` +
+          'the gold file its runs were measured against.'
+      )
+    }
+    const manifestGoldSha = goldSeal.slice('sha256:'.length)
+    for (const name of names) {
       const filePath = path.join(dir, name)
       const run = parseDecisionRunFile(readJson<unknown>(filePath), filePath)
+      if (run.samples.manifestHash !== manifestSha) {
+        throw new BenchError(
+          `${filePath} records samples manifest ${run.samples.manifestHash}, but ` +
+            `${manifestPath} is sha256:${manifestSha}; the archive manifest must pin the run ` +
+            'it sits beside.'
+        )
+      }
+      if (run.goldSha256 !== null && run.goldSha256 !== manifestGoldSha) {
+        throw new BenchError(
+          `${filePath} pins gold ${run.goldSha256}, but ${manifestPath} pins ` +
+            `${manifestGoldSha}; the archived gold file is not the one this run was measured ` +
+            'against.'
+        )
+      }
       if (run.samples.version !== version) {
         throw new BenchError(
           `${filePath} declares samples v${run.samples.version}; the archive directory ${directory} ` +

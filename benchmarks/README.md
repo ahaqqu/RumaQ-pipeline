@@ -12,8 +12,9 @@ vision runs are the production model at three reasoning budgets (`default`,
 `low`, `medium`) — the cost lever this benchmark exists to measure.
 
 The point of the design is **additive runs**: adding a model later costs exactly
-one run plus one re-report. Old models' run files are never rewritten, and the
-report is derived offline from the committed files.
+one run plus one re-report. Old models' run files are not re-run; the one
+documented additive migration (the v2 gold-provenance backfill) is recorded under
+Invariants, and the report is derived offline from the committed files.
 
 The vision sample's 10 page images are **committed bytes** under
 `benchmarks/samples/vision/` — they are the sample itself, not a cache — so a
@@ -116,8 +117,10 @@ so the anchor does not move.
 The three v1 run files are **kept, not deleted**: they live under
 `decisions/superseded/v1/` with their records, totals and answers unchanged, plus
 an additive `goldSha256`/`goldMeasured` provenance block backfilled from those
-records and the v1 sample manifest at `superseded/v1/samples/version.json`. The
-report reads each run's own sample seal and prints its row marked
+records and the v1 sample manifest at `superseded/v1/samples/version.json` (the
+loader verifies the manifest bytes against each run's `samples.manifestHash` and
+its `hashes.gold` against `goldSha256`). The report reads each run's own sample
+seal and prints its row marked
 `v1 (superseded)` with the draw overlap (494/500), using the frozen v1 accuracy
 rather than re-scoring it against the v2 gold bytes. The active store
 (`decisions/runs/`) holds the v2 measurement: 3 runs × 541 calls, **1,623 calls,
@@ -163,7 +166,12 @@ version; scoring inputs are never edited in place.
    **prints a warning on stderr** naming the file and the samples version it
    replaces — the destructive path is never silent. `--force` is for a
    deliberate redo of the _same_ model at the _same_ samples version, and even
-   then the previous bytes remain in git history.
+   then the previous bytes remain in git history. The single documented in-place
+   change is the v2 gold-provenance backfill (PR #71): `goldSha256` and
+   `goldMeasured` were added to the six committed decision run files without
+   touching records, totals or answers. Run identity is therefore semantic — the
+   records/totals/answers payload, verified by a canonical-subset hash — not the
+   file's sha256. Any future migration must be recorded here the same way.
 2. **One samples version per ACTIVE task store; older generations are archived.**
    A new run is refused when the active runs for that task were produced at a
    different `samples/version.json` version — a mixed active store cannot be
@@ -471,9 +479,9 @@ provider's own `usage.cost`.
 git add benchmarks/runs/vision/<new-model-slug>.json benchmarks/report.md
 ```
 
-Old run files are not touched or re-run; the report recomputes every table and
-every pairwise agreement from the committed evidence. That is the entire
-workflow.
+Old run files are not re-run; the only in-place change is the recorded
+provenance backfill (Invariant 1). The report recomputes every table and every
+pairwise agreement from the committed evidence. That is the entire workflow.
 
 ## How to read the report
 

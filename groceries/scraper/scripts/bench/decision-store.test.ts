@@ -2,7 +2,7 @@
 // append-only guard, and the guarantee that every committed run file parses.
 
 import { createHash } from 'node:crypto'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 
 import { describe, expect, it } from 'vite-plus/test'
@@ -22,7 +22,12 @@ import {
   generateDecisionSamples,
   loadDecisionSamples,
 } from './decision-samples.js'
-import { decisionRunFixture, makeDecisionRepo, REPO_ROOT } from './decision-test-helpers.js'
+import {
+  decisionRunFixture,
+  makeDecisionRepo,
+  REPO_ROOT,
+  writeArchivedDecisionRun,
+} from './decision-test-helpers.js'
 
 describe('decision run parsing', () => {
   it('round-trips a fixture through the deterministic serializer', () => {
@@ -93,6 +98,45 @@ describe('decision run parsing', () => {
       const run = decisionRunFixture({ samples: repo.decision, model: 'x/y' })
       run.budget.cap = 1
       expect(() => parseDecisionRunFile(run, 'run.json')).toThrow(/above its planned\/cap budget/)
+    } finally {
+      repo.cleanup()
+    }
+  })
+
+  it('refuses a frozen gold block that does not describe the run', () => {
+    const repo = makeDecisionRepo()
+    try {
+      const base = decisionRunFixture({ samples: repo.decision, model: 'x/y' })
+      expect(base.goldMeasured).toMatchObject({ items: 2, answered: 2, correct: 2 })
+      const cases: Array<{
+        variant: string
+        edit: (run: typeof base) => unknown
+        message: RegExp
+      }> = [
+        {
+          variant: 'planned items',
+          edit: (run) => ({ ...run, goldMeasured: { ...run.goldMeasured!, items: 1 } }),
+          message: /froze 1 gold item\(s\) but planned 2/,
+        },
+        {
+          variant: 'answered items',
+          edit: (run) => ({ ...run, goldMeasured: { ...run.goldMeasured!, answered: 1 } }),
+          message: /froze 1 answered gold item\(s\) but its records hold 2/,
+        },
+        {
+          variant: 'impossible counts',
+          edit: (run) => ({ ...run, goldMeasured: { ...run.goldMeasured!, correct: 3 } }),
+          message: /frozen gold counts are impossible/,
+        },
+        {
+          variant: 'half the provenance',
+          edit: (run) => ({ ...run, goldMeasured: null }),
+          message: /carries only half the gold provenance/,
+        },
+      ]
+      for (const { variant, edit, message } of cases) {
+        expect(() => parseDecisionRunFile(edit(base), 'run.json'), variant).toThrow(message)
+      }
     } finally {
       repo.cleanup()
     }
@@ -317,19 +361,56 @@ describe('committed run store', () => {
     const repo = makeDecisionRepo()
     try {
       const run = decisionRunFixture({ samples: repo.decision, model: 'a/model' })
-      const right = decisionSupersededFile(repo.root, 1, run.modelSlug)
-      mkdirSync(path.dirname(right), { recursive: true })
-      writeFileSync(right, stableJson(run))
+      writeArchivedDecisionRun(repo.root, run)
       expect(listSupersededDecisionRuns(repo.root)).toHaveLength(1)
       // A v1 header in a v2 directory: the path is the generation the report
       // links to, so the mismatch must fail rather than be relabelled.
-      const wrongGeneration = decisionSupersededFile(repo.root, 2, run.modelSlug)
-      mkdirSync(path.dirname(wrongGeneration), { recursive: true })
-      writeFileSync(wrongGeneration, stableJson(run))
+      writeArchivedDecisionRun(repo.root, run, { dirVersion: 2 })
       expect(() => listSupersededDecisionRuns(repo.root)).toThrow(/archive directory v2/)
       // A file name that is not the model slug.
       writeFileSync(decisionSupersededFile(repo.root, 1, 'not-the-slug'), stableJson(run))
       expect(() => listSupersededDecisionRuns(repo.root)).toThrow(/file name must match/)
+    } finally {
+      repo.cleanup()
+    }
+  })
+
+  it('refuses an archived run whose sample manifest is missing or does not pin it', () => {
+    const repo = makeDecisionRepo()
+    try {
+      const run = decisionRunFixture({ samples: repo.decision, model: 'a/model' })
+      const file = decisionSupersededFile(repo.root, 1, run.modelSlug)
+      mkdirSync(path.dirname(file), { recursive: true })
+      writeFileSync(file, stableJson(run))
+      expect(() => listSupersededDecisionRuns(repo.root)).toThrow(/sample manifest/)
+
+      writeArchivedDecisionRun(repo.root, run)
+      expect(listSupersededDecisionRuns(repo.root)).toHaveLength(1)
+      const manifestPath = path.join(
+        repo.root,
+        'benchmarks/decisions/superseded/v1/samples/version.json'
+      )
+      appendFileSync(manifestPath, '\n')
+      expect(() => listSupersededDecisionRuns(repo.root)).toThrow(
+        /archive manifest must pin the run/
+      )
+    } finally {
+      repo.cleanup()
+    }
+  })
+
+  it('refuses an archived gold pin that its generation manifest does not seal', () => {
+    const repo = makeDecisionRepo()
+    try {
+      const run = decisionRunFixture({ samples: repo.decision, model: 'a/model' })
+      writeArchivedDecisionRun(repo.root, run)
+      // The manifest is the authority for the gold seal: keep its bytes (the
+      // run's manifestHash still matches) and change only the run's pin.
+      run.goldSha256 = 'deadbeef'
+      writeFileSync(decisionSupersededFile(repo.root, 1, run.modelSlug), stableJson(run))
+      expect(() => listSupersededDecisionRuns(repo.root)).toThrow(
+        /archived gold file is not the one/
+      )
     } finally {
       repo.cleanup()
     }

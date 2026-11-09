@@ -196,9 +196,13 @@ measurement time). The report reads each run's own sample seal from its header,
 marks the row `v1 (superseded)`, prints the draw overlap (`494/500`), and never
 ranks it against the v2 arms. A later gold re-seal cannot silently rewrite the
 v1 number: the report prints the frozen value, and if the pinned gold bytes equal
-the committed ones it cross-checks the freeze against the records. The v1 sample
-manifest (`samples/version.json`, sha `5ad8ff4e…`) is committed inside the
-archive, so the generation is self-contained.
+the committed ones it cross-checks the freeze against the records. The archive
+commits the v1 sample manifest (`superseded/v1/samples/version.json`, sha
+`5ad8ff4e…`) and the gold seal it records (`f8e2bba4…`); `names.json` and
+`gold.json` themselves remain in git history. The loader verifies the manifest
+hash against each run's `samples.manifestHash` and its gold seal against
+`goldSha256`, so the archived pin is self-verifying without pretending the full
+sample tree is present.
 
 **The three arms were re-run at v2** (one run each, 541 calls, **$0.0919**,
 0 failures). The v1 files were moved — not deleted — to
@@ -275,7 +279,8 @@ Exactly one run plus one re-report:
 ```
 
 The run file lands at `benchmarks/decisions/runs/<model-slug>.json`; old arms
-are never rewritten. A new arm must use the committed samples **v2** (the active
+are not re-run (the one in-place migration is recorded under Invariants). A new
+arm must use the committed samples **v2** (the active
 store refuses a different version **or a different manifest hash**, so a
 re-sealed version is refused rather than silently mixed) and is compared on the
 same gold set and draw. An earlier generation belongs in
@@ -296,8 +301,9 @@ silently substituting a different model.
   probes; refuses edits that do not match the committed hashes and exposes the
   gold file's sha256 for the per-run provenance pin.
 - `decision-store.ts` — run schema, totals reconciliation, append-only guard,
-  samples-version guard, slug collision, read-only superseded archive, and the
-  `goldSha256`/`goldMeasured` provenance block reconciliation.
+  samples-version guard, slug collision, read-only superseded archive with its
+  manifest/gold-seal verification, and the `goldSha256`/`goldMeasured` provenance
+  block reconciliation.
 - `decision-report.ts` — gold accuracy + Wilson CI, cost/1,000, p50/p95,
   agreement matrices, calibration buckets/ECE, gold-miss list, selection rule.
 - `decision-report-render.ts` — the pure Markdown renderer (byte-stable); split
