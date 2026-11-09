@@ -294,7 +294,7 @@ append-only store cannot have v1 mean two sample sets. After a v2:
 ## Tests and gates
 
 ```bash
-./scripts/test.sh bench          # 112 offline tests, fake clients only
+./scripts/test.sh bench          # 113 offline tests, fake clients only
 ./scripts/bench.sh status        # samples integrity + store inventory, no key
 ./scripts/style.sh --check       # formatting, lint, type-check
 ./scripts/github/ci.sh           # the full CI sequence, offline model-wise
