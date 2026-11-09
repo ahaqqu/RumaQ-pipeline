@@ -4,7 +4,7 @@
     "goldItems": 60,
     "names": 500
   },
-  "created": "2026-11-09T10:50:32.519Z",
+  "created": "2026-11-09T12:26:27.470Z",
   "draw": {
     "allocation": "one name per non-empty stratum, the remainder proportional to stratum size by largest remainder (ties: larger stratum, then codepoint order)",
     "count": 500,
@@ -15,9 +15,13 @@
     "strata": "classifyByRules(name) from the sealed rules head (src/categorize/rules.ts); null becomes \"unmatched\""
   },
   "hashes": {
-    "gold": "sha256:fb6acadce995a75cc749510f9dda66d772c7c0c613c274ab2c70ee33006ccd66",
-    "names": "sha256:8677fee81506c9f73e3b7145b09975e52514b4862517372bd379fd3a61290a81"
+    "gold": "sha256:9c59be982855265b6dec87d06782d409720bab21889c4bf9871f3a90451dda27",
+    "names": "sha256:ba3008315ec9b7c4ea1ef87932b00aa72a937a2f90db7a4ad7dd741df643e222"
   },
+  "notes": [
+    "Unmeasured by owner decision: v3 re-seals the sample for taxonomy v0.4 (`alat-tulis-kantor`) without re-running the benchmark. The owner's instruction was to test the one changed item, not to re-measure the arms; the three v2 run files under `superseded/v2/` stay frozen measurements at taxonomy v0.3.",
+    "One-item probe: `probes/2026-11-09-stationery-alat-tulis-kantor.json` records 3 live decisions calls (`perplexity/pplx-decider-v1.2`, $0.000118 total) — `Kertas Hvs A4 75gr` → `alat-tulis-kantor`, `Handuk Kertas 2 ply` → `tissue-towel`, `Tisu Basah Bayi` → `popok-perlengkapan-bayi`."
+  ],
   "probes": [
     {
       "accepted": false,
@@ -176,6 +180,7 @@
     "alas-kaki": 1,
     "alat-makan": 4,
     "alat-mandi": 21,
+    "alat-tulis-kantor": 1,
     "ayam-unggas": 18,
     "beras": 11,
     "buah": 19,
@@ -188,7 +193,6 @@
     "kacang-bijian": 8,
     "keju-yogurt": 9,
     "kosmetik": 11,
-    "lainnya": 1,
     "mainan": 4,
     "makanan-bayi": 6,
     "makanan-beku": 10,
@@ -226,6 +230,7 @@
     "alas-kaki": 1,
     "alat-makan": 14,
     "alat-mandi": 92,
+    "alat-tulis-kantor": 2,
     "ayam-unggas": 76,
     "beras": 46,
     "buah": 82,
@@ -238,7 +243,6 @@
     "kacang-bijian": 32,
     "keju-yogurt": 34,
     "kosmetik": 43,
-    "lainnya": 2,
     "mainan": 15,
     "makanan-bayi": 23,
     "makanan-beku": 42,
@@ -274,8 +278,8 @@
   },
   "task": "decision",
   "taxonomy": {
-    "hash": "sha256:85eae6c65662fc2eec3d2b38670f0b97d377999f8c10ed1eb377243b6025650b",
-    "version": "v0.3"
+    "hash": "sha256:169d36eef7f2070a86f6bff2dcdcbf020dc6eb630d56045c517fb7b438d5c64b",
+    "version": "v0.4"
   },
-  "version": 2
+  "version": 3
 }

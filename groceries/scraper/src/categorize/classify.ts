@@ -251,7 +251,7 @@ export function classifyItems(
             // Any answer proves the endpoint is reachable: reset the counter.
             decisionFailures = 0
           }
-          // Domain guard (issue #373): a choice outside the sealed 48
+          // Domain guard (issue #373): a choice outside the sealed 49
           // buckets is not an answer — it must never ride the payload, the
           // cache, or the explorer's filter domain (the Worker contract
           // accepts any producer string, so the producer is the gate).

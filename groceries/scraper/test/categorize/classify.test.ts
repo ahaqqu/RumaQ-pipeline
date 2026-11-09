@@ -348,7 +348,7 @@ describe('classifyItems (#373)', () => {
     const { storeTaxonomy } = await import('../../src/categorize/classify.js')
     const superindo = storeTaxonomy([item('Beras Ramos 5kg', 'superindo')], outcome.byName)
     expect(superindo).toEqual({
-      taxoVersion: 'v0.3',
+      taxoVersion: 'v0.4',
       classified: 1,
       cacheHits: 0,
       fallbackRules: 0,
@@ -412,7 +412,7 @@ describe('classifyItems — bounded name pass (concurrency)', () => {
         names.map((name) => item(name)),
         {
           decision: serial.client,
-          cache: emptyCache('v0.3'),
+          cache: emptyCache('v0.4'),
           cacheFile: null,
           concurrency: 1,
         }
@@ -427,7 +427,7 @@ describe('classifyItems — bounded name pass (concurrency)', () => {
         names.map((name) => item(name)),
         {
           decision: bounded.client,
-          cache: emptyCache('v0.3'),
+          cache: emptyCache('v0.4'),
           cacheFile: null,
           concurrency: 4,
         }
@@ -472,7 +472,7 @@ describe('classifyItems — bounded name pass (concurrency)', () => {
         {
           // A finishes first, D last: the serial completion order.
           decision: latencyStub((name) => names.indexOf(name) * 4, answers).client,
-          cache: emptyCache('v0.3'),
+          cache: emptyCache('v0.4'),
           cacheFile: path.join(dir, 'forward.json'),
           concurrency: 4,
         }
@@ -485,7 +485,7 @@ describe('classifyItems — bounded name pass (concurrency)', () => {
           // Dispatch order D,C,B,A but the completion order is A,D,C,B — the
           // opposite of the dispatch order the first run recorded.
           decision: latencyStub((name) => (names.length - names.indexOf(name)) * 4, answers).client,
-          cache: emptyCache('v0.3'),
+          cache: emptyCache('v0.4'),
           cacheFile: path.join(dir, 'reverse.json'),
           concurrency: 4,
         }
@@ -516,7 +516,7 @@ describe('classifyItems — bounded name pass (concurrency)', () => {
         names.map((name) => item(name)),
         {
           decision: decision.client,
-          cache: emptyCache('v0.3'),
+          cache: emptyCache('v0.4'),
           cacheFile: null,
           concurrency: 4,
           log: (message) => logs.push(message),
@@ -543,7 +543,7 @@ describe('classifyItems — bounded name pass (concurrency)', () => {
         names.map((name) => item(name)),
         {
           decision: decision.client,
-          cache: emptyCache('v0.3'),
+          cache: emptyCache('v0.4'),
           cacheFile: null,
           log: () => {},
         }
@@ -592,7 +592,7 @@ describe('classifyItems — sealed-domain guard (thermos A2, #373)', () => {
     expect(outcome.stats.fallbackRules).toBe(1)
     // The cache holds the rules answer — not the out-of-domain choice.
     expect(Object.values(outcome.cache.entries)).toEqual([
-      { category: 'beras', taxoVersion: 'v0.3', confidence: null, source: 'rules' },
+      { category: 'beras', taxoVersion: 'v0.4', confidence: null, source: 'rules' },
     ])
   })
 

@@ -1,10 +1,12 @@
 # Model benchmark — vision + embedding + decision (append-only)
 
 **Status: framework + frozen v1 vision/embedding samples + the 10 committed page
-images + 12 vision and 5 embedding runs, plus decision samples **v2** measured by
-3 arms (500-name draw + 60 hand-labelled gold items; 3 × 541 = **1,623 calls,
-$0.0919 measured**), with the 3 v1 arms kept as superseded history (1,632 calls,
-$0.0895) under `decisions/superseded/v1/`.** Building the framework and
+images + 12 vision and 5 embedding runs, plus decision samples **v3** (taxonomy
+v0.4) that are **unmeasured by owner decision**: the last measurement is v2 (3
+arms, 500-name draw + 60 hand-labelled gold items, 3 × 541 = **1,623 calls,
+$0.0919**), kept as frozen history under `decisions/superseded/v2/` with the v1
+generation (1,632 calls, $0.0895) under `decisions/superseded/v1/`. A 3-call,
+$0.000118 probe is the only live evidence for v3.** Building the framework and
 committing the pages made no live model call; the runs were executed afterwards
 (with the exported key) and are committed as the evidence. Every test in the
 suite uses a fake client/fetch, and `status` makes no request. Three of the
@@ -43,7 +45,7 @@ why, and for the growth policy that keeps this honest.
   turns into the cosine-cutoff sweep that justifies the production threshold.
 - **Decision** — one POST per name to OpenRouter's alpha **decisions** endpoint,
   with the byte-identical production body (`state: [name]`, `model`,
-  `questions: kategoriQuestion()` — the sealed 48-bucket taxonomy is imported,
+  `questions: kategoriQuestion()` — the sealed 49-bucket taxonomy is imported,
   never retyped). Every run covers the frozen **500-name draw** (agreement) and
   the **60-item hand-labelled gold set** (absolute accuracy), deduplicated by
   catalog entry id. The report measures gold accuracy with a 95% Wilson
@@ -73,13 +75,18 @@ benchmarks/
   runs/vision/<model-slug>.json   one committed file per model run
   runs/vision/<model-slug>-reasoning-<setting>.json  one per reasoning budget
   runs/embedding/<model-slug>.json
-  decisions/samples/version.json  decision manifest (v2): version, seed, draw rule,
-                               taxonomy version/hash, file hashes, probe evidence
+  decisions/samples/version.json  decision manifest (v3): version, seed, draw rule,
+                               taxonomy version/hash, file hashes, model-id
+                               probe evidence, seal notes (why/what is measured)
   decisions/samples/names.json   500 drawn {id, name, sourceEntryId}
   decisions/samples/gold.json    60 hand-labelled items (name, expected slug,
-                               taxonomy-quoting rationale) + the five v0.2
+                               taxonomy-quoting rationale, previousExpected
+                               when a label moved) + the five v0.2
                                taxonomy-ambiguity exclusions (kept unscored)
-  decisions/runs/<model-slug>.json  one committed decision arm (active store)
+  decisions/probes/<date>-<topic>.json  raw request/response of a deliberate live
+                               probe (v0.4: the 3-call stationery check)
+  decisions/runs/<model-slug>.json  one committed decision arm (active store; empty
+                               while the committed samples are unmeasured)
   decisions/superseded/v<n>/<model-slug>.json
                                an earlier samples generation, kept as read-only
                                history the report prints superseded; its sample
@@ -104,30 +111,40 @@ times in the report without any run overwriting another, and the run file
 records the budget it sent (`reasoning`, absent for the default) so the report
 never has to guess from the file name.
 
-## Decision samples (v2)
+## Decision samples (v3, unmeasured)
 
-The committed decision sample is **v2**: the same schema and the same 500-name
-draw rule as v1, re-sealed at taxonomy **v0.3** (which resolved the car
-freshener, baby bath/shampoo and paper boundaries, and aligned the sealed rules
-head with the car-shampoo and baby-wipes edges those texts already decided).
-Re-sealing re-derives `names.json` from the documented rule, so the v2 draw
-shares 494 of the 500 names the v1 runs called; the 60 gold labels are unchanged
-but re-sealed to the new prompt hash, and the five `excluded` rows stay unscored
-so the anchor does not move.
-The three v1 run files are **kept, not deleted**: they live under
-`decisions/superseded/v1/` with their records, totals and answers unchanged, plus
-an additive `goldSha256`/`goldMeasured` provenance block backfilled from those
-records and the v1 sample manifest at `superseded/v1/samples/version.json` (the
-loader verifies the manifest bytes against each run's `samples.manifestHash` and
-its `hashes.gold` against `goldSha256`). The report reads each run's own sample
-seal and prints its row marked
-`v1 (superseded)` with the draw overlap (494/500), using the frozen v1 accuracy
-rather than re-scoring it against the v2 gold bytes. The active store
-(`decisions/runs/`) holds the v2 measurement: 3 runs × 541 calls, **1,623 calls,
-$0.0919**, 0 failures; the report ranks selection and agreement on those v2 rows
-only. The archive is read-only history — `run` never writes there, and moving a
-generation in is a deliberate PR action. See
-[DECISION-BENCH.md](../docs/DECISION-BENCH.md#sample-v2-the-taxonomy-bump-and-what-moved)
+The committed decision sample is **v3**: the same schema and the same 500-name
+draw rule, re-sealed at taxonomy **v0.4**, which added the
+`alat-tulis-kantor` stationery bucket (49 buckets) and removed the v0.3
+`BUKAN kertas HVS…` negation from `tissue-towel` plus the stationery claim from
+`lainnya`. **v3 is unmeasured by owner decision** — the owner asked for the one
+changed item to be tested, not the benchmark re-run — so `decisions/runs/` is
+empty and every committed arm row is history. The 3-call stationery probe under
+`decisions/probes/` is the only live evidence; a v3 run would be 541 calls per
+arm (the v3 draw is name-identical to v2's 500).
+
+Re-sealing re-derives `names.json` from the documented rule and it came out
+500/500 identical to the v2 draw: the two `Kertas Hvs` SKUs moved from `lainnya`
+to `alat-tulis-kantor` together, the stratum count stayed 48, and the
+largest-remainder allocation landed on the same names. Exactly one gold label
+moved — g046 `Kertas Hvs A4 75gr` now expects `alat-tulis-kantor`, with
+`previousExpected: "lainnya"` recording the old expectation — and the other 59
+ids and slugs are unchanged; the five `excluded` rows stay unscored so the
+anchor does not move.
+
+The three v2 run files and the three v1 run files are **kept, not deleted**:
+they live under `decisions/superseded/v2/` and `superseded/v1/` with their
+records, totals and answers unchanged, and each generation's sample manifest at
+`superseded/v<n>/samples/version.json` (the loader verifies the manifest bytes
+against each run's `samples.manifestHash` and its `hashes.gold` against
+`goldSha256`). The report reads each run's own sample seal and prints its row
+marked `v2 (superseded)` / `v1 (superseded)` with the draw overlap (500/500 and
+494/500), using the accuracy frozen in each run header rather than re-scoring it
+against the v3 gold bytes. It also prints the seal notes verbatim, the gold
+re-label and an "Unmeasured by decision" callout. The archive is read-only
+history — `run` never writes there, and moving a generation in is a deliberate
+PR action. See
+[DECISION-BENCH.md](../docs/DECISION-BENCH.md#sample-v3-the-stationery-bucket-unmeasured-by-decision)
 for what moved and why.
 
 The decision draw is reproducible from the committed
@@ -143,19 +160,23 @@ records `sourceSha256` (the catalog snapshot) and the taxonomy version/hash
 
 The gold set is **hand-labelled from the sealed taxonomy text**, never from a
 model's answers: each item carries the expected slug and a one-line rationale
-quoting the bucket description it rests on. The names the v0.2 taxonomy text could not
-decide (car air freshener was claimed by both `pewangi-ruangan` and `otomotif`;
-baby soap/shampoo straddled `popok-perlengkapan-bayi` and `alat-mandi`; a hair
-lotion fits neither bucket text cleanly) are listed in `excluded` and are **not
-scored** — v0.3 resolves four of them, but they stay unscored. The 60 ids and
-`expected` labels are unchanged since v1; the `gold.json` bytes moved at the v2
-re-seal (one rationale re-quoted), so every run pins the gold file it was
-measured against and archived accuracy is printed frozen instead of re-scored.
-Two sealed
-buckets (`alas-kaki`, `cocok-tanam`) have no unambiguous catalog entry in the
-frozen source and are therefore not represented rather than padded with a
-synthetic name. A new taxonomy version or a changed gold set is a new samples
-version; scoring inputs are never edited in place.
+quoting the bucket description it rests on, plus `previousExpected` when a
+deliberate re-label moved it. The names the v0.2 taxonomy text could not decide
+(car air freshener was claimed by both `pewangi-ruangan` and `otomotif`; baby
+soap/shampoo straddled `popok-perlengkapan-bayi` and `alat-mandi`; a hair lotion
+fits neither bucket text cleanly) are listed in `excluded` and are **not
+scored** — v0.3 resolves four of them, but they stay unscored at v3 too. Exactly
+one label moved at v0.4: g046 `Kertas Hvs A4 75gr` now expects
+`alat-tulis-kantor`, with `previousExpected: "lainnya"`. The other 59 ids and
+`expected` slugs are unchanged since v1. The `gold.json` bytes moved at the v2
+re-seal (one rationale re-quoted) and at v3 (the re-label), so every run pins the
+gold file it was measured against and archived accuracy is printed frozen
+instead of re-scored. Two sealed buckets (`alas-kaki`, `cocok-tanam`) have no
+unambiguous catalog entry in the frozen source and are therefore not represented
+rather than padded with a synthetic name; `lainnya` has no scored item at v3
+because its only anchor moved to `alat-tulis-kantor`. A new taxonomy version or a
+changed gold set is a new samples version; scoring inputs are never edited in
+place.
 
 ## Invariants
 
@@ -180,9 +201,13 @@ version; scoring inputs are never edited in place.
    under `benchmarks/decisions/superseded/v<n>/`, still in git and still read by
    the report, which prints it marked `superseded` with the draw overlap and
    never ranks it against the current arms. `run` never writes to the archive.
+   The archive is also allowed to be the _only_ evidence: at v3 every committed
+   row is superseded and `runs/` is empty, which the report states as
+   "unmeasured by decision" rather than treating as stale data to hide.
 3. **The samples are frozen by hash.** `samples/version.json` carries a SHA-256
-   for each sample file; every command verifies them before doing anything.
-   Editing a sample file without deliberately regenerating it fails the load.
+   for each sample file and the seal notes verbatim; every command verifies them
+   before doing anything. Editing a sample file without deliberately regenerating
+   it fails the load.
 4. **Deterministic files.** Run JSON is serialized with sorted object keys at
    every depth, fixed array order and a trailing newline, written atomically
    (temp + rename). `report` uses no clock, so two renders of the same run

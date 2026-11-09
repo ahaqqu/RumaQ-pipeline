@@ -275,71 +275,73 @@ describe('append-only guard', () => {
 })
 
 describe('committed run store', () => {
-  it('parses every committed decision run file, active and archived', () => {
-    const runs = listDecisionRuns(REPO_ROOT)
-    expect(runs).toHaveLength(3)
-    for (const run of runs) {
-      expect(run.task).toBe('decision')
-      expect(run.modelSlug).toBe(decisionModelSlug(run.model))
-      expect(run.records.length).toBe(run.totals.calls)
-      // Committed evidence stays in the writer's canonical bytes; the formatter
-      // is told to ignore benchmarks/decisions/** for exactly this reason.
-      expect(stableJson(run)).toBe(readFileSync(decisionRunFile(REPO_ROOT, run.modelSlug), 'utf8'))
-    }
+  it('parses every committed decision run file in the archive', () => {
+    // v3 is unmeasured by owner decision, so the ACTIVE store is empty and all
+    // six committed rows are history: the v1 generation and the v2 one just
+    // archived beside it.
+    expect(listDecisionRuns(REPO_ROOT)).toHaveLength(0)
     const archived = listSupersededDecisionRuns(REPO_ROOT)
-    expect(archived).toHaveLength(3)
+    expect(archived).toHaveLength(6)
     for (const { run, file } of archived) {
       expect(run.task).toBe('decision')
       expect(run.modelSlug).toBe(decisionModelSlug(run.model))
-      expect(file).toMatch(/^superseded\/v1\/.+\.json$/)
+      expect(run.records.length).toBe(run.totals.calls)
+      expect(file).toMatch(/^superseded\/v[12]\/.+\.json$/)
+      // Committed evidence stays in the writer's canonical bytes; the formatter
+      // is told to ignore benchmarks/decisions/** for exactly this reason.
       expect(stableJson(run)).toBe(
         readFileSync(path.join(REPO_ROOT, 'benchmarks/decisions', file), 'utf8')
       )
     }
   })
 
-  it('measures v2 in the active store and keeps the v1 generation in the archive', () => {
+  it('keeps the v2 measurement archived and the v3 sample unmeasured', () => {
     const samples = loadDecisionSamples(REPO_ROOT)
     const versionPath = path.join(REPO_ROOT, 'benchmarks/decisions/samples/version.json')
     const manifestHash = createHash('sha256').update(readFileSync(versionPath)).digest('hex')
-    // The committed samples are v2 (taxonomy v0.3). The active runs are the v2
-    // measurement; the v1 evidence is kept, byte-for-byte, under superseded/v1/.
-    expect(samples.version).toBe(2)
-    expect(samples.taxonomy.version).toBe('v0.3')
-    const runs = listDecisionRuns(REPO_ROOT)
-    expect(runs.length).toBe(3)
-    for (const run of runs) {
-      expect(run.samples.version).toBe(2)
-      expect(run.samples.manifestHash).toBe(manifestHash)
-      expect(run.taxonomy.version).toBe('v0.3')
-      expect(run.taxonomy.hash).toBe(samples.taxonomy.hash)
-    }
+    // The committed samples are v3 (taxonomy v0.4) and the owner decided not to
+    // re-measure: `runs/` is empty, both earlier generations are archived, and
+    // the committed gold has moved (the paper re-label) so no v2 row may be
+    // re-scored against it.
+    expect(samples.version).toBe(3)
+    expect(samples.taxonomy.version).toBe('v0.4')
+    expect(listDecisionRuns(REPO_ROOT)).toHaveLength(0)
     const archived = listSupersededDecisionRuns(REPO_ROOT)
-    expect(archived.length).toBe(3)
-    for (const { run } of archived) {
-      expect(run.samples.version).toBe(1)
+    const v2 = archived.filter((entry) => entry.run.samples.version === 2)
+    const v1 = archived.filter((entry) => entry.run.samples.version === 1)
+    expect(v2).toHaveLength(3)
+    expect(v1).toHaveLength(3)
+    for (const { run } of v2) {
+      expect(run.samples.manifestHash).not.toBe(manifestHash)
+      expect(run.taxonomy.version).toBe('v0.3')
+      expect(run.taxonomy.hash).not.toBe(samples.taxonomy.hash)
+    }
+    for (const { run } of v1) {
       expect(run.samples.manifestHash).not.toBe(manifestHash)
       expect(run.taxonomy.version).toBe('v0.2')
       expect(run.taxonomy.hash).not.toBe(samples.taxonomy.hash)
     }
-    // The same three arms were measured at both generations, not a different set.
-    expect(runs.map((run) => run.model).sort()).toEqual(
-      archived.map((entry) => entry.run.model).sort()
+    // The same three arms were measured at both earlier generations.
+    expect(v2.map((entry) => entry.run.model).sort()).toEqual(
+      v1.map((entry) => entry.run.model).sort()
     )
-    // Every committed run pins the gold bytes it was measured against: v2 rows
-    // the committed gold, v1 rows the archived v1 gold (f8e2bba4…), and each
-    // freezes the outcome instead of leaving it to be re-scored later.
-    expect(new Set(runs.map((run) => run.goldSha256))).toEqual(new Set([samples.goldSha256]))
-    expect(new Set(archived.map((entry) => entry.run.goldSha256))).toEqual(
+    // Every archived row pins the gold bytes it was measured against and freezes
+    // the outcome instead of leaving it to be re-scored later: v2 rows the v2
+    // gold (fb6acadc…), v1 rows the archived v1 gold (f8e2bba4…).
+    expect(new Set(v2.map((entry) => entry.run.goldSha256))).toEqual(
+      new Set(['fb6acadce995a75cc749510f9dda66d772c7c0c613c274ab2c70ee33006ccd66'])
+    )
+    expect(new Set(v1.map((entry) => entry.run.goldSha256))).toEqual(
       new Set(['f8e2bba4d414624e0cce33f49a8f3820840c8644b3880585b370495309583eda'])
     )
-    for (const run of [...runs, ...archived.map((entry) => entry.run)]) {
+    expect([...v2, ...v1].every((entry) => entry.run.goldSha256 !== samples.goldSha256)).toBe(true)
+    for (const { run } of archived) {
       expect(run.goldMeasured).toMatchObject({ items: 60, answered: 60 })
     }
     const correctByModel = new Map(
-      [...runs, ...archived.map((entry) => entry.run)].map((run) => [
-        `${run.model}#v${run.samples.version}`,
-        run.goldMeasured?.correct,
+      archived.map((entry) => [
+        `${entry.run.model}#v${entry.run.samples.version}`,
+        entry.run.goldMeasured?.correct,
       ])
     )
     expect(correctByModel.get('perplexity/pplx-decider-v1.2#v2')).toBe(60)
@@ -348,13 +350,18 @@ describe('committed run store', () => {
     expect(correctByModel.get('perplexity/pplx-decider-v1.2#v1')).toBe(60)
     expect(correctByModel.get('perplexity/pplx-decider-flash-v1.2#v1')).toBe(59)
     expect(correctByModel.get('~typesafe/jev-latest#v1')).toBe(59)
-    // N1: the v1 sample manifest is committed inside the archive, so the
+    // N1: each earlier sample manifest is committed inside its archive, so a
     // generation's provenance is checkable without reaching into git history.
-    const archivedManifest = readFileSync(
-      path.join(REPO_ROOT, 'benchmarks/decisions/superseded/v1/samples/version.json')
-    )
-    const archivedManifestHash = createHash('sha256').update(archivedManifest).digest('hex')
-    for (const { run } of archived) expect(run.samples.manifestHash).toBe(archivedManifestHash)
+    for (const [dirVersion, entries] of [
+      [1, v1],
+      [2, v2],
+    ] as const) {
+      const archivedManifest = readFileSync(
+        path.join(REPO_ROOT, `benchmarks/decisions/superseded/v${dirVersion}/samples/version.json`)
+      )
+      const archivedManifestHash = createHash('sha256').update(archivedManifest).digest('hex')
+      for (const { run } of entries) expect(run.samples.manifestHash).toBe(archivedManifestHash)
+    }
   })
 
   it('refuses an archived run filed under the wrong generation or slug', () => {

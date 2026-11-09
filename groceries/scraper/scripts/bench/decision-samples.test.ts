@@ -3,7 +3,7 @@
 // no key); the mutable paths use a throwaway repo so a failure never edits the
 // evidence.
 
-import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 
 import { describe, expect, it } from 'vite-plus/test'
@@ -21,20 +21,20 @@ import {
   validateGold,
   type DecisionGoldFile,
 } from './decision-samples.js'
-import { stableJson } from './store.js'
+import { sha256, stableJson } from './store.js'
 import { makeDecisionRepo, REPO_ROOT } from './decision-test-helpers.js'
-import { TAXO_VERSION } from '../../src/categorize/taxonomy.js'
+import { kategoriQuestion, TAXO_VERSION } from '../../src/categorize/taxonomy.js'
 
 const sourcePath = path.join(REPO_ROOT, 'benchmarks/samples/embedding-entries.json')
 
 describe('committed decision samples', () => {
-  it('loads v2, verifies both hashes and reproduces the documented draw', () => {
+  it('loads v3, verifies both hashes and reproduces the documented draw', () => {
     const samples = loadDecisionSamples(REPO_ROOT)
-    expect(samples.version).toBe(2)
+    expect(samples.version).toBe(3)
     expect(samples.names).toHaveLength(500)
     expect(samples.gold.items).toHaveLength(60)
     expect(samples.gold.excluded).toHaveLength(5)
-    expect(samples.taxonomy.version).toBe('v0.3')
+    expect(samples.taxonomy.version).toBe('v0.4')
     expect(samples.taxonomy.hash).toBe(taxonomyHash())
     expect(new Set(samples.names.map((item) => item.id)).size).toBe(500)
     expect(new Set(samples.names.map((item) => item.sourceEntryId)).size).toBe(500)
@@ -47,14 +47,86 @@ describe('committed decision samples', () => {
 
   it('covers every stratum with at least one name and every gold slug is a bucket', () => {
     const samples = loadDecisionSamples(REPO_ROOT)
-    // v0.3 gives `lainnya` a positive stationery claim, so the draw reaches it:
-    // every bucket the catalogue can populate is covered (48 strata).
+    // Taxonomy v0.4 has 49 buckets but only 48 strata: `cocok-tanam` has no
+    // catalog entry and `lainnya` is empty again now that stationery has its
+    // own bucket, so neither gets a seat. Every non-empty stratum is covered.
     expect(Object.keys(samples.strata)).toHaveLength(48)
-    expect(samples.strata.lainnya).toBeGreaterThanOrEqual(1)
+    expect(samples.strata['alat-tulis-kantor']).toBeGreaterThanOrEqual(1)
+    expect(samples.strata.lainnya).toBeUndefined()
     for (const count of Object.values(samples.strata)) expect(count).toBeGreaterThan(0)
     for (const item of samples.gold.items) {
       expect(item.rationale.length).toBeGreaterThan(20)
       expect(item.expected).not.toBe('')
+    }
+  })
+
+  it('records the v0.4 gold re-label with the expectation it replaced', () => {
+    const samples = loadDecisionSamples(REPO_ROOT)
+    const paper = samples.gold.items.find((item) => item.name === 'Kertas Hvs A4 75gr')!
+    expect(paper.expected).toBe('alat-tulis-kantor')
+    expect(paper.previousExpected).toBe('lainnya')
+    // Exactly one label moved: everything else has no previous expectation.
+    expect(samples.gold.items.filter((item) => item.previousExpected !== undefined)).toHaveLength(1)
+    expect(paper.rationale).toContain('alat-tulis-kantor')
+  })
+
+  it('seals the v3 notes: unmeasured by decision, with the probe evidence named', () => {
+    const samples = loadDecisionSamples(REPO_ROOT)
+    expect(samples.notes.length).toBeGreaterThanOrEqual(2)
+    expect(samples.notes.join('\n')).toMatch(/Unmeasured by owner decision/)
+    expect(samples.notes.join('\n')).toMatch(
+      /probes\/2026-11-09-stationery-alat-tulis-kantor\.json/
+    )
+  })
+
+  it('keeps the one-item v0.4 probe auditable and inside its call budget', () => {
+    const probesDir = path.join(REPO_ROOT, 'benchmarks/decisions/probes')
+    const files = readdirSync(probesDir).filter(
+      (file) => file.endsWith('.json') && file.includes('stationery-alat-tulis-kantor')
+    )
+    expect(files).toHaveLength(1)
+    const record = JSON.parse(readFileSync(path.join(probesDir, files[0]!), 'utf8')) as {
+      taxonomy: { version: string; hash: string; buckets: number }
+      budget: { capCalls: number; calls: number; spendUsd: number }
+      calls: Array<{
+        name: string
+        expected: string
+        rulesHead: string | null
+        choice: string | null
+        confidence: number | null
+        request: { body: { state: string[]; questions: unknown }; bodySha256: string }
+        response: { status: number }
+      }>
+    }
+    expect(record.taxonomy).toEqual({
+      version: 'v0.4',
+      hash: taxonomyHash(),
+      buckets: 49,
+    })
+    // The owner capped the probe at five paid calls; the record must prove it
+    // stayed inside that and did not hide an attempt in a retry loop.
+    expect(record.budget.calls).toBeLessThanOrEqual(record.budget.capCalls)
+    expect(record.calls).toHaveLength(record.budget.calls)
+    expect(record.budget.spendUsd).toBeCloseTo(0.000118, 6)
+    const expected = new Map([
+      ['Kertas Hvs A4 75gr', 'alat-tulis-kantor'],
+      ['Handuk Kertas 2 ply', 'tissue-towel'],
+      ['Tisu Basah Bayi', 'popok-perlengkapan-bayi'],
+    ])
+    for (const call of record.calls) {
+      // The record is self-verifying: the request carries the committed prompt,
+      // its hash pins the exact bytes sent, and the recorded answer matches the
+      // recorded expectation.
+      expect(call.request.body.questions).toEqual(kategoriQuestion())
+      expect(call.request.body.state).toEqual([call.name])
+      expect(call.request.bodySha256).toBe(`sha256:${sha256(JSON.stringify(call.request.body))}`)
+      expect(expected.get(call.name)).toBe(call.expected)
+      expect(call.response.status).toBe(200)
+      expect(call.choice).toBe(call.expected)
+      expect(call.rulesHead).toBe(call.expected)
+      expect(call.confidence).toBeGreaterThan(0.5)
+      // A committed probe record must never carry the API key.
+      expect(JSON.stringify(call)).not.toMatch(/Bearer [^<"]/)
     }
   })
 
@@ -162,8 +234,8 @@ describe('sample generation', () => {
     const repo = makeDecisionRepo()
     try {
       expect(() =>
-        generateDecisionSamples({ root: repo.root, version: 3, seed: 'test-seed', count: 3 })
-      ).toThrow(/version must be one of 1, 2/)
+        generateDecisionSamples({ root: repo.root, version: 4, seed: 'test-seed', count: 3 })
+      ).toThrow(/version must be one of 1, 2, 3/)
     } finally {
       repo.cleanup()
     }
@@ -204,8 +276,61 @@ describe('sample generation', () => {
       manifest.taxonomy = { version: 'v0.2', hash: 'sha256:a7b9e06d' }
       writeFileSync(versionPath, stableJson(manifest))
       expect(() => loadDecisionSamples(repo.root)).toThrow(
-        /pins taxonomy v0\.2, production is v0\.3/
+        /pins taxonomy v0\.2, production is v0\.4/
       )
+    } finally {
+      repo.cleanup()
+    }
+  })
+
+  it('preserves seal notes across a version bump and clears them only explicitly', () => {
+    const repo = makeDecisionRepo()
+    try {
+      generateDecisionSamples({
+        root: repo.root,
+        version: 2,
+        seed: 'test-seed',
+        count: 3,
+        created: '2026-02-02T00:00:00.000Z',
+        notes: ['measured at v2', 'kept for the record'],
+      })
+      generateDecisionSamples({
+        root: repo.root,
+        version: 3,
+        seed: 'test-seed',
+        count: 3,
+        created: '2026-03-03T00:00:00.000Z',
+      })
+      expect(loadDecisionSamples(repo.root).notes).toEqual([
+        'measured at v2',
+        'kept for the record',
+      ])
+      generateDecisionSamples({
+        root: repo.root,
+        version: 3,
+        seed: 'test-seed',
+        count: 3,
+        notes: [],
+        force: true,
+      })
+      expect(loadDecisionSamples(repo.root).notes).toEqual([])
+    } finally {
+      repo.cleanup()
+    }
+  })
+
+  it('refuses a notes file that is not a JSON array of non-empty strings', () => {
+    const repo = makeDecisionRepo()
+    try {
+      expect(() =>
+        generateDecisionSamples({
+          root: repo.root,
+          version: 2,
+          seed: 'test-seed',
+          count: 3,
+          notes: [''],
+        })
+      ).toThrow(/notes\[0\] must be a non-empty string/)
     } finally {
       repo.cleanup()
     }

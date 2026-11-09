@@ -88,7 +88,7 @@ describe('createDecisionClient (OpenRouter decisions wire)', () => {
     expect(Object.keys(body.questions.kategori.criteria)).toEqual([...BUCKETS])
     expect(body.questions.kategori.criteria['teh-kopi']).toBe(CRITERIA['teh-kopi'])
     expect(body.questions.kategori.criteria['teh-kopi']).not.toMatch(/^- teh-kopi:/)
-    expect(BUCKETS).toHaveLength(48)
+    expect(BUCKETS).toHaveLength(49)
   })
 
   it('DECISION_MODEL switches the model, and an explicit override wins over it', async () => {

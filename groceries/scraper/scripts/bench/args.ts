@@ -58,6 +58,8 @@ export type Command =
       source: string
       /** Optional path to a JSON array of probe records sealed in version.json. */
       probes: string | null
+      /** Optional path to a JSON array of seal notes (why this generation exists). */
+      notes: string | null
       out: string
       force: boolean
     }
@@ -96,9 +98,11 @@ export const USAGE = `Usage: ./scripts/bench.sh <command> [flags]
                                        vision/embedding samples (v2+) from a fresh
                                        catalog snapshot
   samples  --task decision --version <n> [--seed <seed>] [--source <entries.json>]
-           [--probes <probes.json>] [--out <dir>] [--force]
+           [--probes <probes.json>] [--notes <notes.json>] [--out <dir>] [--force]
                                        regenerate the deterministic decision draw
-                                       (gold.json is hand-labelled and never generated)
+                                       (gold.json is hand-labelled and never generated;
+                                       --notes seals free-text notes — why this
+                                       generation exists, whether it was measured)
   help                                this text
 
 Vision runs read the 10 committed pages by default (benchmarks/samples/vision/),
@@ -312,6 +316,7 @@ export function parseCommand(argv: readonly string[]): Command {
         'seed',
         'source',
         'probes',
+        'notes',
         'force',
       ])
       const version = parsePositiveInt(requiredString(parsed, 'version'), '--version')
@@ -328,6 +333,7 @@ export function parseCommand(argv: readonly string[]): Command {
           seed: stringFlag(parsed, 'seed') ?? DECISION_DRAW_SEED,
           source: stringFlag(parsed, 'source') ?? DECISION_SOURCE_FILE,
           probes: stringFlag(parsed, 'probes') ?? null,
+          notes: stringFlag(parsed, 'notes') ?? null,
           out: stringFlag(parsed, 'out') ?? DEFAULT_DECISION_SAMPLES_OUT,
           force: booleanFlag(parsed, 'force'),
         }
@@ -338,7 +344,7 @@ export function parseCommand(argv: readonly string[]): Command {
         )
       }
       if (taskValue !== undefined) {
-        for (const flag of ['seed', 'source', 'probes']) {
+        for (const flag of ['seed', 'source', 'probes', 'notes']) {
           if (stringFlag(parsed, flag) !== undefined) {
             throw new UsageError(`--${flag} does not apply to --task ${taskValue}`)
           }

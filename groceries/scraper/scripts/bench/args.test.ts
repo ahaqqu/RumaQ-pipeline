@@ -280,6 +280,7 @@ describe('samples command', () => {
       seed: 'rumaq-decision-v1-20261109',
       source: 'benchmarks/samples/embedding-entries.json',
       probes: null,
+      notes: null,
       out: 'benchmarks/decisions/samples',
       force: false,
     })
@@ -291,6 +292,7 @@ describe('samples command', () => {
         '--seed=seed',
         '--source=entries.json',
         '--probes=probes.json',
+        '--notes=notes.json',
         '--out=/tmp/s',
         '--force',
       ])
@@ -300,6 +302,7 @@ describe('samples command', () => {
       seed: 'seed',
       source: 'entries.json',
       probes: 'probes.json',
+      notes: 'notes.json',
       out: '/tmp/s',
       force: true,
     })

@@ -39,6 +39,7 @@ import {
   decisionSupersededDir,
   generateDecisionSamples,
   loadDecisionSamples,
+  loadNotesFile,
   loadProbeFile,
   type DecisionSamples,
 } from './decision-samples.js'
@@ -588,6 +589,8 @@ export async function runCli(argv: readonly string[], deps: CliDeps): Promise<nu
       case 'samples-decision': {
         const probes =
           command.probes === null ? undefined : loadProbeFile(path.resolve(command.probes))
+        const notes =
+          command.notes === null ? undefined : loadNotesFile(path.resolve(command.notes))
         const generated = generateDecisionSamples({
           root: deps.root,
           version: command.version,
@@ -596,6 +599,7 @@ export async function runCli(argv: readonly string[], deps: CliDeps): Promise<nu
           outDir: path.resolve(command.out),
           force: command.force,
           ...(probes === undefined ? {} : { probes }),
+          ...(notes === undefined ? {} : { notes }),
           ...(deps.now ? { created: deps.now().toISOString() } : {}),
         })
         stdout(

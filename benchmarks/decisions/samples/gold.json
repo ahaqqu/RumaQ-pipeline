@@ -363,10 +363,11 @@
       "sourceEntryId": "dd13db3a-a612-4830-a7e8-3fbe0ddc1297"
     },
     {
-      "expected": "lainnya",
+      "expected": "alat-tulis-kantor",
       "id": "g046",
       "name": "Kertas Hvs A4 75gr",
-      "rationale": "lainnya: v0.3 lists paper/stationery positively (\"Tidak cocok dengan kategori mana pun di atas; kertas HVS/kertas printer dan alat tulis/stationery … masuk di sini\"), and tissue-towel excludes it (\"BUKAN kertas HVS/kertas printer/alat tulis (lainnya)\")",
+      "previousExpected": "lainnya",
+      "rationale": "alat-tulis-kantor: v0.4 gives stationery its own bucket (\"Alat tulis & kertas kantor: kertas HVS/printer (A4, F4), ...\"); this was the previous expectation `lainnya`, and tissue-towel no longer carries a BUKAN clause for paper",
       "sourceEntryId": "5eefde1e-18f0-44e5-983a-20bd58fb0b6c"
     },
     {
@@ -468,10 +469,10 @@
       "sourceEntryId": "73f84671-97ba-4c0a-9d19-f6206d14a596"
     }
   ],
-  "method": "Hand-labelled from the sealed taxonomy text (src/categorize/taxonomy.ts). The 60 labels were written against v0.2 and re-sealed unchanged at v0.3, which resolves the three boundary conflicts the excluded rows name (car air freshener → pewangi-ruangan, baby bath/shampoo → popok-perlengkapan-bayi, paper → lainnya) without renaming, renumbering or reordering any bucket. Each expected slug is decided by the bucket’s own description; the rationale quotes it. No model answer was consulted while labelling, and no label is derived from a run. The excluded list holds catalog names whose v0.2 taxonomy text conflicted; four of them are now decided, but all five stay unscored so the committed 60-item anchor does not move for a run already measured against it. Two sealed buckets have no unambiguous catalog entry in the frozen source (alas-kaki: the only footwear-adjacent name is shoe glue; cocok-tanam: the catalog has no seed/fertiliser product), so they are not represented here rather than padded with a synthetic name.",
+  "method": "Hand-labelled from the sealed taxonomy text (src/categorize/taxonomy.ts). The 60 labels were written against v0.2 and re-sealed unchanged at v0.3 (car air freshener → pewangi-ruangan, baby bath/shampoo → popok-perlengkapan-bayi, paper → lainnya, with no rename, renumber or reorder). At v0.4 exactly one label moved deliberately: g046 \"Kertas Hvs A4 75gr\" now expects \"alat-tulis-kantor\", because v0.4 replaces the stationery negation with a real bucket; its previous expectation (\"lainnya\") is recorded in previousExpected, and the other 59 labels are unchanged. Each expected slug is decided by the bucket’s own description; the rationale quotes it. No model answer was consulted while labelling, and no label is derived from a run. The excluded list holds catalog names whose v0.2 taxonomy text conflicted; four of them are now decided, but all five stay unscored so the committed 60-item anchor does not move for a run already measured against it. Two sealed buckets have no unambiguous catalog entry in the frozen source (alas-kaki: the only footwear-adjacent name is shoe glue; cocok-tanam: the catalog has no seed/fertiliser product), so they are not represented here rather than padded with a synthetic name.",
   "taxonomy": {
-    "hash": "sha256:85eae6c65662fc2eec3d2b38670f0b97d377999f8c10ed1eb377243b6025650b",
-    "version": "v0.3"
+    "hash": "sha256:169d36eef7f2070a86f6bff2dcdcbf020dc6eb630d56045c517fb7b438d5c64b",
+    "version": "v0.4"
   },
   "version": 1
 }

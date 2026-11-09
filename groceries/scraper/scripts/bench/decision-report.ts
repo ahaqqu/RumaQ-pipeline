@@ -15,6 +15,7 @@
 
 import path from 'node:path'
 
+import { BUCKETS } from '../../src/categorize/taxonomy.js'
 import { loadDecisionSamples, type DecisionSamples } from './decision-samples.js'
 import type { DecisionProbe } from './decision-samples.js'
 import { percentile } from './text.js'
@@ -167,6 +168,18 @@ export interface DecisionReport {
     goldExcluded: number
     taxonomyVersion: string
     taxonomyHash: string
+    /** The sealed bucket count (one choice over this many criteria). */
+    buckets: number
+    /**
+     * Seal notes verbatim from the manifest: why this generation exists and
+     * whether it was measured. Empty on manifests that predate the field.
+     */
+    notes: string[]
+    /**
+     * Gold labels this generation deliberately moved, with the previous
+     * expectation recorded in gold.json (never inferred from a run).
+     */
+    relabelled: Array<{ name: string; expected: string; previousExpected: string }>
   }
   probes: DecisionProbe[]
   runs: number
@@ -174,6 +187,13 @@ export interface DecisionReport {
   supersededRuns: number
   /** Runs measured at the committed samples generation (the ones selection uses). */
   measuredRuns: number
+  /**
+   * The samples generation the comparison sections (agreement, calibration,
+   * selection) describe. It is the committed version when a run exists at it;
+   * otherwise the NEWEST superseded generation is compared on its own, because
+   * mixing generations would score a prompt change as a model disagreement.
+   */
+  focusSamplesVersion: number
   totalCalls: number
   totalCostUsd: number
   /** Calls/spend of the measured generation only; the rest is superseded history. */
@@ -776,7 +796,15 @@ export function buildDecisionReport(options: DecisionReportOptions): DecisionRep
   // bump and the re-run has no current run, so the report falls back to history
   // and says above the selection that the pick rests on superseded evidence.
   const measuredRuns = ordered.filter(isCurrent)
-  const focusRuns = measuredRuns.length > 0 ? measuredRuns : ordered
+  // Comparing a v1 row against a v2 row would measure the taxonomy edit, not the
+  // arms: when the committed generation is unmeasured, focus the newest measured
+  // generation only and let the older rows print as separate history.
+  const newestMeasuredVersion =
+    ordered.length > 0 ? Math.max(...ordered.map((run) => run.samples.version)) : samples.version
+  const focusRuns =
+    measuredRuns.length > 0
+      ? measuredRuns
+      : ordered.filter((run) => run.samples.version === newestMeasuredVersion)
   const arms = ordered.map((run) =>
     armSummary(run, samples, goldByEntry, sampleEntryIds, run === baselineRun, fileOf.get(run)!)
   )
@@ -799,11 +827,24 @@ export function buildDecisionReport(options: DecisionReportOptions): DecisionRep
       goldExcluded: samples.gold.excluded.length,
       taxonomyVersion: samples.taxonomy.version,
       taxonomyHash: samples.taxonomy.hash,
+      buckets: BUCKETS.length,
+      notes: [...samples.notes],
+      relabelled: samples.gold.items
+        .filter(
+          (item): item is typeof item & { previousExpected: string } =>
+            item.previousExpected !== undefined
+        )
+        .map((item) => ({
+          name: item.name,
+          expected: item.expected,
+          previousExpected: item.previousExpected,
+        })),
     },
     probes: samples.probes,
     runs: runs.length,
     supersededRuns: arms.filter((arm) => arm.superseded).length,
     measuredRuns: measuredArms.length,
+    focusSamplesVersion: focusRuns[0]?.samples.version ?? samples.version,
     totalCalls: runs.reduce((sum, run) => sum + run.records.length, 0),
     totalCostUsd: arms.reduce((sum, arm) => sum + arm.costUsd, 0),
     measuredCalls: measuredArms.reduce((sum, arm) => sum + arm.calls, 0),

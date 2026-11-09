@@ -9,13 +9,15 @@ import { createHash } from 'node:crypto'
 import { BUCKETS, CRITERIA, TAXO_VERSION, kategoriQuestion } from '../../src/categorize/taxonomy.js'
 import { classifyByRules, rulesBucketsKnown, RULES } from '../../src/categorize/rules.js'
 
-// sha-256 of the canonical JSON of the 48-bucket criteria dict, in the sealed
+// sha-256 of the canonical JSON of the 49-bucket criteria dict, in the sealed
 // declaration order. Computed from the sealed #373 block at v0.2 (the criteria
 // diffed VERBATIM against the issue text, entry by entry); re-sealed at v0.3
 // for the three boundary resolutions (car freshener, baby bath/shampoo, paper)
-// — the bucket set, order and slugs are untouched, so this stays a drift pin,
-// not a snapshot of a reworded taxonomy. A single character of drift fails it.
-const SEALED_CRITERIA_SHA256 = '3bc8be14756230f33324ccb53671105f4276f81c541b1d61d02081dd6562574b'
+// and at v0.4 for the stationery bucket (`alat-tulis-kantor` replaces the v0.3
+// negation) — the bucket set, order and slugs otherwise untouched, so this
+// stays a drift pin, not a snapshot of a reworded taxonomy. A single character
+// of drift fails it.
+const SEALED_CRITERIA_SHA256 = '5c487c37badc4378f40f5a80c5cf08d342b156a15e028b21aeabd06e3535c3db'
 
 /**
  * The POSITIVE half of one bucket's criteria: everything before its first
@@ -27,11 +29,11 @@ function positiveClaim(slug: string): string {
   return (CRITERIA[slug] ?? '').split('; BUKAN ')[0]!
 }
 
-describe('taxonomy v0.3 — the sealed 48 buckets (#373)', () => {
+describe('taxonomy v0.4 — the sealed 49 buckets (#373)', () => {
   it('stays on the sealed version and bucket count', () => {
-    expect(TAXO_VERSION).toBe('v0.3')
-    expect(BUCKETS).toHaveLength(48)
-    expect(new Set(BUCKETS).size).toBe(48)
+    expect(TAXO_VERSION).toBe('v0.4')
+    expect(BUCKETS).toHaveLength(49)
+    expect(new Set(BUCKETS).size).toBe(49)
   })
 
   it('carries the criteria verbatim — pinned by hash', () => {
@@ -44,11 +46,13 @@ describe('taxonomy v0.3 — the sealed 48 buckets (#373)', () => {
       expect(slug).toMatch(/^[a-z-]+$/)
       expect(text.length).toBeGreaterThan(10)
     }
-    // v0.3: the catch-all still opens with the sealed one-liner and now says
-    // positively that paper/stationery lands here.
-    expect(CRITERIA.lainnya).toContain('Tidak cocok dengan kategori mana pun di atas')
-    expect(positiveClaim('lainnya')).toMatch(/kertas HVS/i)
-    expect(positiveClaim('lainnya')).toMatch(/alat tulis\/stationery/i)
+    // v0.4: the catch-all is honest again — it names nothing, stationery
+    // included. A catch-all that enumerates is a bucket pretending to be one.
+    expect(CRITERIA.lainnya).toBe('Tidak cocok dengan kategori mana pun di atas')
+    expect(CRITERIA.lainnya).not.toMatch(/kertas|alat tulis|stationery|pulpen|pensil/i)
+    // The stationery bucket is positively claimed: its whole text is the claim,
+    // and it carries no `BUKAN` because no other bucket competes for it.
+    expect(CRITERIA['alat-tulis-kantor']).not.toContain('BUKAN')
   })
 
   it('the decision question carries the sealed criteria as a choice-keyed record', () => {
@@ -59,20 +63,22 @@ describe('taxonomy v0.3 — the sealed 48 buckets (#373)', () => {
     // choice — the taxonomy map verbatim, no `- slug:` string serialization.
     expect(question.kategori.criteria).toEqual({ ...CRITERIA })
     expect(Object.keys(question.kategori.criteria)).toEqual([...BUCKETS])
-    expect(Object.values(question.kategori.criteria)).toHaveLength(48)
+    expect(Object.values(question.kategori.criteria)).toHaveLength(49)
     for (const slug of BUCKETS) {
       expect(question.kategori.criteria[slug]).toBe(CRITERIA[slug])
     }
   })
 })
 
-// v0.3 resolutions: three names the v0.2 text let two buckets claim. Each test
-// pins BOTH halves of the resolution — the intended bucket answers the name
-// (through the sealed head, which is the fallback and the disagreement guard),
-// and the reciprocal bucket's criteria carries no positive claim on it any
-// more, only the explicit `BUKAN … (slug)` exclusion. A regression in either
-// half would re-open the ambiguity the bump closed.
-describe('taxonomy v0.3 — the three boundary resolutions', () => {
+// v0.3 resolved three names the v0.2 text let two buckets claim. Each test pins
+// BOTH halves of a resolution — the intended bucket answers the name (through
+// the sealed head, which is the fallback and the disagreement guard), and the
+// reciprocal bucket's criteria carries no positive claim on it any more, only
+// the explicit `BUKAN … (slug)` exclusion. v0.4 adds the stationery bucket and
+// keeps the first two resolutions; the paper resolution is superseded (paper
+// now has its own bucket instead of the catch-all). A regression in either half
+// would re-open the ambiguity the bump closed.
+describe('taxonomy v0.4 — the stationery bucket and the two v0.3 boundaries', () => {
   it('car air freshener belongs to pewangi-ruangan, not otomotif', () => {
     // The exemplar the taxonomy names, and the catalogue spelling that used to
     // ride the otomotif `pengharum mobil` alternative.
@@ -122,32 +128,74 @@ describe('taxonomy v0.3 — the three boundary resolutions', () => {
     expect(classifyByRules('Tisu Basah Dettol 50s')).toBe('tissue-towel')
   })
 
-  it('paper is stationery (lainnya), not tissue — the flash arm’s 0.83 miss', () => {
-    expect(classifyByRules('Kertas Hvs A4 75gr')).toBe('lainnya')
-    expect(classifyByRules('Kertas Hvs F4 75gr')).toBe('lainnya')
-    // Reciprocals: tissue no longer claims paper, and the catch-all claims it
-    // positively instead of being a shrug.
-    expect(positiveClaim('tissue-towel')).not.toMatch(/hvs|printer/i)
-    expect(CRITERIA['tissue-towel']).toContain(
-      'BUKAN kertas HVS/kertas printer/alat tulis (lainnya)'
-    )
-    expect(positiveClaim('lainnya')).toMatch(/kertas HVS\/kertas printer/i)
+  it('paper and office supplies are alat-tulis-kantor, not tissue or the catch-all', () => {
+    // The four probe names, resolved exactly as the live evidence recorded them
+    // (`benchmarks/decisions/probes/2026-11-09-stationery-alat-tulis-kantor.json`):
+    // the gold item, its F4 sibling, kitchen paper, and baby wipes.
+    expect(classifyByRules('Kertas Hvs A4 75gr')).toBe('alat-tulis-kantor')
+    expect(classifyByRules('Kertas Hvs F4 75gr')).toBe('alat-tulis-kantor')
+    expect(classifyByRules('Handuk Kertas 2 ply')).toBe('tissue-towel')
+    expect(classifyByRules('Tisu Basah Bayi')).toBe('popok-perlengkapan-bayi')
+    // …and an adult wet tissue still is tissue-towel (the `bayi` boundary).
+    expect(classifyByRules('Tisu Basah Dettol 50s')).toBe('tissue-towel')
+    // The bucket owns the whole family, positively.
+    const stationery = positiveClaim('alat-tulis-kantor').toLowerCase()
+    for (const token of [
+      'kertas hvs',
+      'printer',
+      'buku tulis',
+      'pulpen',
+      'pensil',
+      'spidol',
+      'map',
+      'ordner',
+      'staples',
+      'tinta',
+      'toner',
+      'amplop',
+      'kwitansi',
+    ]) {
+      expect(stationery).toContain(token)
+    }
+    // Reciprocals: tissue keeps tissue and carries no paper exclusion; the
+    // catch-all enumerates nothing. A negation moves the decision to a
+    // catch-all — a positive bucket gives the app a category to show.
+    expect(positiveClaim('tissue-towel')).not.toMatch(/hvs|printer|alat tulis/i)
+    expect(CRITERIA['tissue-towel']).not.toContain('kertas HVS')
+    expect(positiveClaim('lainnya')).not.toMatch(/kertas|alat tulis|stationery/i)
+    // No bucket is claimed twice: no other bucket's POSITIVE text names a
+    // stationery item, which is why alat-tulis-kantor needs no `BUKAN` and can
+    // always win its own names.
+    const stationeryClaim =
+      /kertas hvs|kertas printer|buku tulis|pulpen|pensil|spidol|\bmap\b|ordner|staples|tinta|toner|amplop|kwitansi/i
+    for (const slug of BUCKETS) {
+      if (slug === 'alat-tulis-kantor') continue
+      expect(positiveClaim(slug), slug).not.toMatch(stationeryClaim)
+    }
     // Real tissue keeps its answer. The fixture must NOT lean on `paseo`: it
     // has to be answered through the `handuk kertas` alternative itself, or a
     // reordering of the stationery rule goes unnoticed.
     expect(classifyByRules('Tisu Wajah Paseo 250s')).toBe('tissue-towel')
     expect(classifyByRules('Handuk Kertas 250s')).toBe('tissue-towel')
-    // The stationery rule must stay LAST: a bundle name both rules match keeps
-    // the earlier bucket's answer. Moving the stationery rule above tissue
-    // flips this one name, which is exactly what the position buys.
+    // The stationery rule stays LAST: a bundle name both rules match keeps the
+    // earlier bucket's answer, and a toy whose name says "tempat pensil" stays
+    // a toy. Moving the stationery rule above tissue flips the bundle, which is
+    // exactly what the position buys.
     expect(classifyByRules('Kertas Hvs A4 75gr + Tisu Wajah')).toBe('tissue-towel')
-    expect(RULES.findIndex(([, bucket]) => bucket === 'lainnya')).toBeGreaterThan(
+    expect(classifyByRules('Marvel Puzzle Tempat Pensil + Puzzle Mainan Anak Assorted')).toBe(
+      'mainan'
+    )
+    expect(RULES.findIndex(([, bucket]) => bucket === 'alat-tulis-kantor')).toBeGreaterThan(
       RULES.findIndex(([, bucket]) => bucket === 'tissue-towel')
     )
+    // The catch-all is no longer an answer the head gives: a name that fits
+    // nowhere stays null so the decision model decides, never a guessed bucket.
+    expect(RULES.some(([, bucket]) => bucket === 'lainnya')).toBe(false)
+    expect(classifyByRules('ZZZX QWXY Unknown Gadget Pro')).toBeNull()
   })
 })
 
-describe('fallback rules head v0.3 — sealed behavior', () => {
+describe('fallback rules head v0.4 — sealed behavior', () => {
   it('every rule targets a sealed bucket', () => {
     expect(rulesBucketsKnown()).toBe(true)
     expect(RULES).toHaveLength(50)
@@ -242,7 +290,17 @@ describe('fallback rules head v0.3 — sealed behavior', () => {
       // rides the alat-mandi handuk rule (35) ahead of tissue-towel (38).
       ['Handuk Dapur', 'alat-mandi'],
       ['Handuk Kertas Paseo 250s', 'tissue-towel'],
+      ['Handuk Kertas 2 ply', 'tissue-towel'],
       ['Tisu Wajah Paseo 250s', 'tissue-towel'],
+      ['Tisu Basah Bayi 50s', 'popok-perlengkapan-bayi'],
+      ['Tisu Basah Dettol 50s', 'tissue-towel'],
+      ['Kertas Hvs A4 75gr', 'alat-tulis-kantor'],
+      ['Kertas Hvs F4 75gr', 'alat-tulis-kantor'],
+      ['Buku Tulis Sidu 38', 'alat-tulis-kantor'],
+      ['Pulpen Standard AE7', 'alat-tulis-kantor'],
+      ['Map Plastik', 'alat-tulis-kantor'],
+      ['Amplop Coklat', 'alat-tulis-kantor'],
+      ['Tinta Printer Epson', 'alat-tulis-kantor'],
       ['Deterjen Rinso Anti Noda 770gr', 'cuci-baju'],
       ['Pelembut Pakaian Molto 800ml', 'cuci-baju'],
       ['Sabun Cuci Piring Sunlight 755ml', 'cuci-piring'],

@@ -85,11 +85,15 @@ the run makes.
 - **OpenRouter decisions** (`perplexity/pplx-decider-v1.2` by default) assigns a
   product category to every run's items. The committed decision benchmark
   ([benchmarks/decisions/report.md](benchmarks/decisions/report.md)) draws 500
-  real catalogue names plus a 60-item hand-labelled gold set: v1.2 answered
-  60/60, the cheaper `perplexity/pplx-decider-flash-v1.2` 59/60 (its one miss is
-  the "Kertas Hvs A4 75gr" paper → tissue-towel case) and `~typesafe/jev-latest`
-  59/60 at $0.1085 per 1,000 decisions — 5.8× the flash arm's $0.0187 — so the
-  default stays v1.2 on the owner's "similar quality → cheaper" rule.
+  real catalogue names plus a 60-item hand-labelled gold set: at samples v2 /
+  taxonomy v0.3, v1.2 answered 60/60, the cheaper
+  `perplexity/pplx-decider-flash-v1.2` 59/60 (its one miss is the car-shampoo
+  edge) and `~typesafe/jev-latest` 59/60 at $0.1118 per 1,000 decisions — 5.8×
+  the flash arm's $0.0194 — so the default stays v1.2 on the owner's "similar
+  quality → cheaper" rule. The samples are now **v3 / taxonomy v0.4**, which
+  gives stationery its own `alat-tulis-kantor` bucket; the arms are deliberately
+  **not re-measured** (owner decision), so those rows are frozen history and the
+  report says so.
   `DECISION_MODEL` selects another arm. If the provider is unavailable, the
   pipeline falls back to sealed rules; rules-sourced labels are cached as
   upgrade candidates and re-asked on a later run, while low-confidence answers
