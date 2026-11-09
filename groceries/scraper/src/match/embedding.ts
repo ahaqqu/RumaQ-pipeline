@@ -16,8 +16,11 @@
 // `embeddingCacheModel` still strips a `google/` provider prefix. That is now
 // only the ROLLBACK path: setting EMBEDDING_MODEL back to
 // `google/gemini-embedding-001` must look up the bare `gemini-embedding-001`
-// identity the direct-Google era wrote, so the rollback reuses that cache
-// instead of re-embedding it. The qwen default has no prefix to strip.
+// identity the direct-Google era wrote. It only pays off BEFORE the switch has
+// run once — the state dir holds a single `embeddings.json`, and the first
+// successful qwen run overwrites the gemini-era vectors with qwen ones, after
+// which a rollback re-embeds the catalog (a cache fill, not a data loss). The
+// qwen default has no prefix to strip.
 
 import { Data, Effect } from 'effect'
 
@@ -44,9 +47,10 @@ export type EmbeddingClient = EmbeddingsClient
  * The cache's model identity for a wire model id. It follows the id, so any
  * model switch discards the cache by design (vectors from different models are
  * incomparable). The one transformation is the `google/` prefix strip, kept
- * for the rollback path: the gemini-era cache is keyed `gemini-embedding-001`,
- * and a return to `google/gemini-embedding-001` must hit it rather than
- * re-embed. Every other provider prefix stays, so the qwen default is keyed
+ * for the rollback window: the gemini-era cache is keyed `gemini-embedding-001`,
+ * so a return to `google/gemini-embedding-001` hits it rather than re-embedding
+ * — as long as the switch has not yet overwritten `embeddings.json`. Every
+ * other provider prefix stays, so the qwen default is keyed
  * `qwen/qwen3-embedding-8b`.
  */
 export function embeddingCacheModel(wireModel: string): string {

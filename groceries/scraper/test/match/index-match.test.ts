@@ -12,6 +12,7 @@ import { describe, expect, it } from 'vite-plus/test'
 import { Effect } from 'effect'
 import type { CanonicalIndex, CanonicalProduct, ProductSize } from '@rumaq/contract'
 
+import { EMBEDDING_AMBIGUOUS_LOW, EMBEDDING_AUTO_MATCH } from '../../src/config.js'
 import { emptyCache } from '../../src/match/embedding.js'
 import { allGates, gate1Brand, type MatchGateConfig } from '../../src/match/gates.js'
 import { buildIndexLookup, matchIndexProduct } from '../../src/match/index-match.js'
@@ -269,8 +270,9 @@ describe('buildIndexLookup — approved aliases', () => {
 
 const CFG: MatchGateConfig = {
   tokenJaccardMin: 0.3,
-  embeddingAutoMatch: 0.85,
-  embeddingAmbiguousLow: 0.55,
+  // The shipped pair (config.ts), so no matcher fixture runs a stale cutoff.
+  embeddingAutoMatch: EMBEDDING_AUTO_MATCH,
+  embeddingAmbiguousLow: EMBEDDING_AMBIGUOUS_LOW,
   unitTolerancePct: 15,
   priceRatioMax: 3.0,
   gates: allGates(),

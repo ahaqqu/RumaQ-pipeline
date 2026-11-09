@@ -51,11 +51,16 @@ foreign cache is discarded rather than trusted.
 The one transformation kept is the `google/` prefix strip, and it is now the
 **rollback path**: setting `EMBEDDING_MODEL=google/gemini-embedding-001`
 resolves to the bare `gemini-embedding-001` identity and reuses the gemini-era
-cache instead of re-embedding it. A same-id re-probe still has a place when the
-provider changes underneath a model: the [post-deploy probe](#post-deploy-probe)
-checks that a fresh vector matches the cached one (`cosine >= 0.999`) and that
-the cache names the configured model; if it does not, delete `embeddings.json`
-and let the next run re-embed rather than compare across spaces.
+cache. That window closes on the first successful qwen run: the state dir holds
+one `embeddings.json`, and the run save rewrites it whole, so the gemini-era
+vectors are replaced (not pruned, not kept aside) by qwen ones. A rollback after
+that re-embeds the catalog — one cache fill, and no data loss, since vectors are
+derived data and `catalog.json` is untouched. A same-id re-probe still has a
+place when the provider changes underneath a model: the
+[post-deploy probe](#post-deploy-probe) checks that a fresh vector matches the
+cached one (`cosine >= 0.999`) and that the cache names the configured model; if
+it does not, delete `embeddings.json` and let the next run re-embed rather than
+compare across spaces.
 
 ## Usage accounting
 
@@ -167,13 +172,16 @@ Revert the migration commit (`git revert <sha>`): `src/util/gemini.ts`,
 needs `GEMINI_API_KEY` plus the old `GEMINI_MODEL*` names again. Items already
 published are unaffected.
 
-Rolling the **embedding model** back is separate and cheaper: set
+Rolling the **embedding model** back is separate: set
 `EMBEDDING_MODEL=google/gemini-embedding-001` (and restore
 `EMBEDDING_AUTO_MATCH` to the gemini-era value from the same commit). The
 `google/` prefix strip resolves the old bare `gemini-embedding-001` cache
-identity, so the gemini-era vectors are reused if they are still on disk; if
-they were pruned, the first run re-embeds once. Reverting the constant alone is
-also safe in the other direction: the qwen cache simply stops being read.
+identity, so the gemini-era vectors are reused **only if the qwen switch has not
+run yet** — the first successful qwen run overwrites the single
+`embeddings.json` with qwen-keyed vectors, and the rollback then re-embeds the
+catalog once. No state is lost either way: `catalog.json` never holds vectors,
+and the cache is a pure fill. Reverting the constant alone is also safe in the
+other direction: the qwen cache simply stops being read.
 
 ## Carve-out: the OCR-lab
 
