@@ -9,13 +9,17 @@
 // in-memory matrix and working-set guard live in embedding-cache.ts; this
 // module owns the file plumbing: the format sniff, the streaming new-format
 // read (header line, then base64 straight into the matrix), the one-time
-// legacy migration, and the atomic write. The cache is a derived store — a
-// corrupt one is discarded and re-embedded, never a reason to fail the night
-// — but a cache whose projected working set exceeds the configured budget
-// FAILS the run with the typed `EmbeddingCacheTooLarge`: re-embedding it
-// would cost money and re-create the OOM that #63 exists to end.
+// legacy migration, the atomic write, and the integrity check: the header's
+// sha256 of the payload bytes is verified after the decode, so a substituted
+// or damaged blob is discarded instead of being loaded as this cache's
+// vectors. A stale `*.tmp-*` sibling left by an interrupted save is reaped on
+// the next load. The cache is a derived store — a corrupt one is discarded
+// and re-embedded, never a reason to fail the night — but a cache whose
+// projected working set exceeds the configured budget FAILS the run with the
+// typed `EmbeddingCacheTooLarge`: re-embedding it would cost money and
+// re-create the OOM that #63 exists to end.
 
-import { mkdir, open, readFile } from 'node:fs/promises'
+import { mkdir, open, readFile, readdir, rm, stat } from 'node:fs/promises'
 import path from 'node:path'
 
 import { Data, Effect } from 'effect'
@@ -27,6 +31,7 @@ import {
   EmbeddingBlobDecoder,
   EmbeddingCacheCorruptError,
   EmbeddingCacheTooLarge,
+  embeddingCachePayloadSha256,
   embeddingCacheTooLarge,
   emptyCache,
   formatBytes,
@@ -228,9 +233,13 @@ export async function writeEmbeddingCacheFile(
   cacheFile: string
 ): Promise<void> {
   await mkdir(path.dirname(cacheFile), { recursive: true })
+  // One extra pass over the matrix (~48 MB for the current cache, tens of ms)
+  // stamps the header with the payload digest the loader verifies — see
+  // embeddingCachePayloadSha256.
+  const sha256 = embeddingCachePayloadSha256(cache)
   await writeFileAtomicParts(
     cacheFile,
-    embeddingCacheParts(serializeEmbeddingCacheHeader(cache), cache)
+    embeddingCacheParts(serializeEmbeddingCacheHeader(cache, sha256), cache)
   )
 }
 
@@ -254,7 +263,7 @@ export interface LoadEmbeddingCacheOptions {
  * over budget → typed `EmbeddingCacheTooLarge`. fs errors still throw and are
  * mapped to `CatalogIo`.
  */
-async function readEmbeddingCacheFile(
+async function readEmbeddingCacheBody(
   file: string,
   model: string,
   options: LoadEmbeddingCacheOptions
@@ -282,6 +291,19 @@ async function readEmbeddingCacheFile(
         const cache = allocateEmbeddingCache(header, maxBytes)
         const decoder = new EmbeddingBlobDecoder(cache)
         await streamEmbeddingBlob(handle, Buffer.byteLength(headerLine, 'utf8') + 1, decoder)
+        // Integrity (review A2): the length checks prove the payload is
+        // well-formed base64 of the declared size, not that it is *this*
+        // cache's data. A substituted 48 MB blob of the same shape passes
+        // every other check and would silently poison cosines, so the digest
+        // the writer stamped is verified before the cache is used. A mismatch
+        // is corruption: discard + re-embed, never trust.
+        const actual = embeddingCachePayloadSha256(cache)
+        if (actual !== header.sha256) {
+          throw new EmbeddingCacheCorruptError(
+            `the vector payload does not match the header's sha256 (header ${header.sha256.slice(0, 12)}…, ` +
+              `payload ${actual.slice(0, 12)}…) — the file was substituted or damaged`
+          )
+        }
         return { kind: 'ok', value: { cache, source: 'new', notes: [] } }
       } finally {
         await handle.close()
@@ -346,6 +368,63 @@ async function readEmbeddingCacheFile(
     }
     throw cause
   }
+}
+
+/** Temp files younger than this may belong to a save still in flight. */
+const STALE_EMBEDDING_CACHE_TEMP_MS = 10 * 60 * 1000
+
+/**
+ * Remove `embeddings.json.tmp-*` siblings left behind by a crashed or
+ * OOM-killed atomic write (review A5). The writer removes its own temp file
+ * when its catch runs; a SIGKILL cannot. Ten minutes is far longer than a save
+ * (sub-second) yet short enough that one orphan per crash cannot accumulate.
+ * Best-effort by design: a temp file this loader cannot inspect or remove is
+ * never a reason to fail the run.
+ */
+async function reapStaleEmbeddingCacheTemps(cacheFile: string): Promise<string[]> {
+  const dir = path.dirname(cacheFile)
+  const prefix = `${path.basename(cacheFile)}.tmp-`
+  let entries: string[]
+  try {
+    entries = await readdir(dir)
+  } catch {
+    return [] // no state dir yet (or unreadable): nothing to reap
+  }
+  const cutoff = Date.now() - STALE_EMBEDDING_CACHE_TEMP_MS
+  const removed: string[] = []
+  for (const entry of entries.sort()) {
+    if (!entry.startsWith(prefix)) continue
+    const candidate = path.join(dir, entry)
+    try {
+      const info = await stat(candidate)
+      if (!info.isFile() || info.mtimeMs > cutoff) continue
+      await rm(candidate, { force: true })
+      removed.push(entry)
+    } catch {
+      // An orphan we cannot remove is not worth a run.
+    }
+  }
+  return removed
+}
+
+/**
+ * Read the cache, first reaping a stale temp file from an interrupted save.
+ * The reap note is logged directly (not through the result's `notes`) so it
+ * still appears when the read itself fails or the file does not exist yet.
+ */
+async function readEmbeddingCacheFile(
+  file: string,
+  model: string,
+  options: LoadEmbeddingCacheOptions
+): Promise<EmbeddingCacheReadResult> {
+  const reaped = await reapStaleEmbeddingCacheTemps(file)
+  if (reaped.length > 0) {
+    options.log?.(
+      `[embedding-cache] removed ${reaped.length} stale temp file(s) from an interrupted save: ` +
+        reaped.join(', ')
+    )
+  }
+  return readEmbeddingCacheBody(file, model, options)
 }
 
 /**

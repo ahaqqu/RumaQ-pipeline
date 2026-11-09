@@ -277,10 +277,13 @@ page whose scrolling is slow loses the warm-up, never every crop.
   1.5 GiB MemoryHigh: a cache over the limit fails the run at startup with
   `embedding_cache_too_large` before allocating, instead of inflating into the
   cgroup limit (issue #63). The cache identity is the model id plus the vector
-  width, so another model's file is discarded, never merged; a pre-#63
-  decimal-JSON cache migrates in place on first load (atomic rewrite; a failed
-  write leaves the old file usable), and a corrupt cache is discarded and
-  re-embedded. See `docs/DEPLOY.md` for the format, the migration and the
+  width, so another model's file is discarded, never merged; the header's
+  `sha256` digest of the payload bytes is verified after decode, so a
+  substituted or damaged blob is discarded exactly like any other corruption
+  (never loaded as this cache's vectors); a pre-#63 decimal-JSON cache migrates
+  in place on first load (atomic rewrite; a failed write leaves the old file
+  usable), a stale temp file from an interrupted save is reaped on the next
+  load, and a corrupt cache is discarded and re-embedded. See `docs/DEPLOY.md` for the format, the migration and the
   measured before/after memory.
 - `needs_review` index products are visible but not matchable. Provisional
   products are matchable and their results are flagged visibly in the run

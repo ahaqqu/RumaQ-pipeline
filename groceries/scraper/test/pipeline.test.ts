@@ -797,6 +797,9 @@ describe('runPipeline', () => {
         dims: 4096,
         count,
         encoding: 'base64/float32le',
+        // Well-formed digest: the guard must fail on the projected working
+        // set, not on a header the parser rejects first.
+        sha256: 'a'.repeat(64),
         writtenAt: '2026-10-24T23:00:00Z',
         ids: Array.from({ length: count }, (_, index) => `product-${index}`),
       }) + '\n'

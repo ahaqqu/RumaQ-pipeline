@@ -11,15 +11,24 @@
 // This module replaces that with a two-part file:
 //
 //   {"schema":"rumaq.scraper.embedding-cache","version":2,"model":"…",
-//    "dims":4096,"count":2932,"encoding":"base64/float32le",
+//    "dims":4096,"count":2932,"encoding":"base64/float32le","sha256":"…",
 //    "writtenAt":"…","ids":["…"]}
 //   <base64 of one little-endian Float32 matrix, row-major>
 //
 // The header stays human-readable (`head -1 embeddings.json` names the model,
-// the width, the entry count and the ids), the payload is 4 bytes/dim — the
-// ~16 KB per 4,096-dim vector the issue asked for — and the loader decodes it
-// straight into the Float32Array the matcher computes cosines over, so there
-// is no intermediate `number[][]`.
+// the width, the entry count, the payload digest and the ids), the payload is
+// 4 bytes/dim — the ~16 KB per 4,096-dim vector the issue asked for — and the
+// loader decodes it straight into the Float32Array the matcher computes
+// cosines over, so there is no intermediate `number[][]`.
+//
+// Integrity: `sha256` is the hex digest of the exact payload bytes (the matrix,
+// not the base64 text). It is computed once when the file is written and
+// verified after the loader has decoded the payload. A mismatch means the
+// payload was substituted or damaged in a way the length checks cannot see —
+// a valid-length blob from another run — so it is treated exactly like any
+// other corruption: the cache is discarded (the journal says why) and the
+// entries are re-embedded. Never silently trusted: a cache is derived data, a
+// wrong vector is a wrong match.
 //
 // Memory: the live working set is exactly `count × dims × 4` bytes (48 MB for
 // the current cache) and the budget guard refuses a file whose projected
@@ -42,6 +51,8 @@
 // buffer. A failed write leaves the old file byte-for-byte untouched, so a
 // migration can never lose the cache: the run continues with the freshly
 // parsed in-memory copy either way.
+
+import { createHash } from 'node:crypto'
 
 import { Data } from 'effect'
 
@@ -275,9 +286,14 @@ export interface EmbeddingCacheHeader {
   dims: number
   count: number
   encoding: string
+  /** Hex sha256 of the payload bytes (see embeddingCachePayloadSha256). */
+  sha256: string
   writtenAt: string
   ids: string[]
 }
+
+/** The digest shape the format accepts: lowercase hex sha256. */
+const SHA256_HEX = /^[0-9a-f]{64}$/
 
 /** Largest header line the loader will assemble (ids for ~1M entries). */
 export const MAX_EMBEDDING_CACHE_HEADER_BYTES = 8 * 1024 * 1024
@@ -285,8 +301,23 @@ export const MAX_EMBEDDING_CACHE_HEADER_BYTES = 8 * 1024 * 1024
 /** Hard cap on the id list, independent of the byte budget (dims can be 0). */
 const MAX_EMBEDDING_CACHE_IDS = 1_000_000
 
+/**
+ * Hex sha256 of the exact payload bytes a save writes: the live matrix,
+ * `count × dims × 4` bytes, row-major little-endian — never the trailing
+ * capacity of a grown matrix and never the base64 text. Used by the writer (to
+ * stamp the header) and by the loader (to verify what it decoded).
+ */
+export function embeddingCachePayloadSha256(cache: EmbeddingCache): string {
+  const bytes = new Uint8Array(
+    cache.vectors.buffer,
+    cache.vectors.byteOffset,
+    cache.ids.length * cache.dims * 4
+  )
+  return createHash('sha256').update(bytes).digest('hex')
+}
+
 /** Serialise only the header line (the payload is streamed separately). */
-export function serializeEmbeddingCacheHeader(cache: EmbeddingCache): string {
+export function serializeEmbeddingCacheHeader(cache: EmbeddingCache, sha256: string): string {
   const header: EmbeddingCacheHeader = {
     schema: EMBEDDING_CACHE_SCHEMA,
     version: EMBEDDING_CACHE_VERSION,
@@ -294,6 +325,7 @@ export function serializeEmbeddingCacheHeader(cache: EmbeddingCache): string {
     dims: cache.dims,
     count: cache.ids.length,
     encoding: EMBEDDING_CACHE_ENCODING,
+    sha256,
     writtenAt: new Date().toISOString(),
     ids: cache.ids,
   }
@@ -341,6 +373,14 @@ export function parseEmbeddingCacheHeader(line: string): EmbeddingCacheHeader {
   if (typeof header.model !== 'string' || header.model.length === 0) {
     throw new EmbeddingCacheCorruptError('the header has no model id')
   }
+  if (typeof header.sha256 !== 'string' || !SHA256_HEX.test(header.sha256)) {
+    // A v2 file always carries the payload digest; a header without one was
+    // written by a pre-merge build or edited by hand, and its payload cannot
+    // be trusted (see the module header).
+    throw new EmbeddingCacheCorruptError(
+      'the header has no valid sha256 payload digest (expected 64 lowercase hex characters)'
+    )
+  }
   const dims = header.dims
   const count = header.count
   if (typeof dims !== 'number' || !Number.isInteger(dims) || dims < 0) {
@@ -375,6 +415,7 @@ export function parseEmbeddingCacheHeader(line: string): EmbeddingCacheHeader {
     dims,
     count,
     encoding: header.encoding,
+    sha256: header.sha256,
     writtenAt: typeof header.writtenAt === 'string' ? header.writtenAt : '',
     ids,
   }

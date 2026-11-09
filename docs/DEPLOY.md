@@ -380,13 +380,13 @@ agent's 1 GiB cgroup OOM-killed mid-rebuild (ahaqqu/vps#25 raised the ceiling to
 
 ```
 {"schema":"rumaq.scraper.embedding-cache","version":2,"model":"qwen/qwen3-embedding-8b",
- "dims":4096,"count":2932,"encoding":"base64/float32le","writtenAt":"…","ids":["…"]}
+ "dims":4096,"count":2932,"encoding":"base64/float32le","sha256":"…","writtenAt":"…","ids":["…"]}
 <base64 of one row-major Float32 matrix>
 ```
 
 - The header is one JSON line: `head -1 embeddings.json` names the schema,
-  model, vector width, entry count and ids — enough to answer "what is this
-  file" without decoding anything.
+  model, vector width, entry count, payload digest and ids — enough to answer
+  "what is this file" without decoding anything.
 - The payload is the matrix as float32 (4 bytes/dim, so **16 KiB per
   4,096-dim vector**), base64 so the file stays text and diffable at the
   edges. For the current cache: 48,037,888 bytes of vectors (~45.8 MiB
@@ -395,6 +395,15 @@ agent's 1 GiB cgroup OOM-killed mid-rebuild (ahaqqu/vps#25 raised the ceiling to
   set, then streams the base64 into the pre-allocated `Float32Array` in 1 MiB
   chunks; cosines run over typed-array views. Nothing is parsed into
   `number[][]`, and no whole-file copy is made.
+- `sha256` is the hex digest of the **payload bytes** (the matrix, not the
+  base64 text), stamped once at save and verified once after the load decode.
+  The length checks prove the payload is well-formed base64 of the declared
+  size; they cannot prove it is _this_ cache's data, and a same-shape blob from
+  another run would silently change every cosine. A mismatch — a flipped byte,
+  a substituted payload, a hand edit — is corruption: the cache is discarded,
+  the journal names the header and payload digests, and the entries are
+  re-embedded. A v2 header with no digest (only a pre-merge build wrote one)
+  is itself corrupt and discarded the same way.
 
 **Identity is the model id plus the vector width.** A file whose `model` is
 not the configured `embeddingCacheModel` (or whose payload width contradicts
@@ -438,12 +447,20 @@ with a cold page cache for the first run of each path). Times are **CPU time**
 (`process.cpuUsage`) so they do not depend on what else the host is doing; wall
 times on an idle machine track them within ~10 %:
 
-| path                                  | file size          | load time (CPU)           | peak RSS   |
-| ------------------------------------- | ------------------ | ------------------------- | ---------- |
-| pre-#63 decimal JSON (old loader)     | 217.4 MB           | 1.30–1.47 s               | ~408 MB    |
-| post-#63 base64 float32 (warm loader) | 64.1 MB            | 0.31–0.36 s               | 170–193 MB |
-| cold rebuild (fill + save, post-#63)  | 64.1 MB            | 0.35–0.38 s + 0.10–0.15 s | 209–214 MB |
-| migration (legacy → post-#63, once)   | 217.4 MB → 64.1 MB | 3.18–3.27 s               | 534–541 MB |
+| path                                  | file size          | load time (CPU)               | peak RSS   |
+| ------------------------------------- | ------------------ | ----------------------------- | ---------- |
+| pre-#63 decimal JSON (old loader)     | 217.4 MB           | 1.30–1.47 s                   | ~408 MB    |
+| post-#63 base64 float32 (warm loader) | 64.1 MB            | 0.31–0.36 s                   | 170–193 MB |
+| cold rebuild (fill + save, post-#63)  | 64.1 MB            | 0.35–0.38 s + 0.23–0.28 s     | 209–214 MB |
+| migration (legacy → post-#63, once)   | 217.4 MB → 64.1 MB | 3.18–3.27 s (+0.13–0.16 hash) | 534–541 MB |
+
+The integrity digest costs one hash pass over the 48 MB matrix: measured at
+**0.13–0.16 s of CPU** on this host (`node:crypto` sha256, no extra buffer — it
+streams over the matrix view), paid once per save and once per load. The save
+term above includes it; a warm load measured with verification is 0.31–0.32 s
+CPU / 0.28–0.30 s wall at 180–182 MB peak (three runs, same batch as the
+table). That is the price of never loading a substituted payload as if it were
+this cache's vectors.
 
 The floor for the warm path is the base64 decode itself: reading the 64.1 MB
 file and decoding it into the 48 MB matrix with no framework code takes
@@ -457,11 +474,18 @@ loader. `status.json`/the journal carry one `[embedding-cache]` line per run
 with the vector count, dims and projected working set.
 
 **Corruption is disposable; an over-budget cache is not.** A truncated,
-non-base64 or unreadable payload (or a file from a newer format version) is
-journal-noted with the precise reason and the run starts from an empty cache
-and re-embeds — a cache is derived state, never a reason to fail the night. A
-cache that is too large _does_ fail the run: re-embedding it would cost money
-and re-create the OOM this check exists to prevent.
+non-base64 or unreadable payload, a `sha256` mismatch, or a file from a newer
+format version is journal-noted with the precise reason and the run starts from
+an empty cache and re-embeds — a cache is derived state, never a reason to fail
+the night. A cache that is too large _does_ fail the run: re-embedding it would
+cost money and re-create the OOM this check exists to prevent.
+
+A crash mid-save can leave an `embeddings.json.tmp-*` file behind (the atomic
+writer removes its temp when its own catch runs, but a SIGKILL/OOM cannot). The
+next load removes siblings matching that prefix once they are more than ten
+minutes old — far longer than a save takes, so a write still in flight is never
+touched — and the journal says which. A young temp of 64 MB is not evidence of
+a crash; a day-old one is.
 
 **Rollback.** Reverting the deploy is safe but not free: the pre-#63 reader
 cannot parse the two-part file, so it treats the cache as corrupt, starts

@@ -18,9 +18,11 @@
 //   - a truncated, non-base64 or unreadable payload fails with a clear reason
 //     instead of crashing the nightly.
 
+import { existsSync } from 'node:fs'
+import { createHash } from 'node:crypto'
 import { describe, expect, it, vi } from 'vite-plus/test'
 import { Effect } from 'effect'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import os from 'node:os'
 
@@ -38,6 +40,7 @@ import {
   EMBEDDING_CACHE_ENCODING,
   EMBEDDING_CACHE_SCHEMA,
   EMBEDDING_CACHE_VERSION,
+  embeddingCachePayloadSha256,
   emptyCache,
   parseEmbeddingCacheHeader,
   projectedEmbeddingCacheBytes,
@@ -113,11 +116,19 @@ describe('embedding cache file format (issue #63)', () => {
       const blob = rest.join('\n').trim()
       expect(blob).toMatch(/^[A-Za-z0-9+/]+={0,2}$/)
       expect(Buffer.from(blob, 'base64').length).toBe(texts.length * dims * 4)
+      // The header digest is the sha256 of the decoded payload bytes, so the
+      // loader can prove the blob it read is the blob that was written.
+      expect(header.sha256).toBe(
+        createHash('sha256').update(Buffer.from(blob, 'base64')).digest('hex')
+      )
 
       const loaded = await Effect.runPromise(loadEmbeddingCache(file, 'qwen/qwen3-embedding-8b'))
       expect(loaded.model).toBe('qwen/qwen3-embedding-8b')
       expect(loaded.dims).toBe(dims)
       expect(cacheCount(loaded)).toBe(texts.length)
+      // The loader verified the digest; recomputing it over the loaded matrix
+      // matches the header too (the digest covers the payload, not the text).
+      expect(embeddingCachePayloadSha256(loaded)).toBe(header.sha256)
 
       // Components: float32 keeps ~7 significant digits; every value here is
       // O(1), so the absolute error is comfortably below 1e-6.
@@ -189,6 +200,9 @@ describe('embedding cache file format (issue #63)', () => {
         dims: 3,
         count: 2,
         encoding: EMBEDDING_CACHE_ENCODING,
+        // The decoder does not verify the digest; any well-formed value is a
+        // valid header here.
+        sha256: 'a'.repeat(64),
         writtenAt: 't',
         ids: ['A', 'B'],
       })
@@ -389,6 +403,97 @@ describe('embedding cache identity and corruption', () => {
     }
   })
 
+  it('discards a payload with one flipped byte — sha256 catches what the length checks cannot', async () => {
+    const dir = await tempDir()
+    try {
+      const file = path.join(dir, 'embeddings.json')
+      await Effect.runPromise(saveEmbeddingCache(cacheWith('m', ['A', 'B', 'C'], 8), file))
+      const raw = await readFile(file, 'utf8')
+      const [header, blob] = raw.split('\n')
+      const payload = blob!.trim()
+      // Flip one character in the middle (the first character of a whole
+      // group): the payload keeps its length and still decodes to the declared
+      // number of bytes, so only the digest can tell it from the written blob.
+      const index = Math.floor(payload.length / 2)
+      const flipped =
+        payload.slice(0, index) + (payload[index] === 'A' ? 'B' : 'A') + payload.slice(index + 1)
+      expect(flipped.length).toBe(payload.length)
+      expect(Buffer.from(flipped, 'base64').length).toBe(Buffer.from(payload, 'base64').length)
+      await writeFile(file, `${header}\n${flipped}\n`)
+
+      const log = vi.fn<(message: string) => void>()
+      const cache = await Effect.runPromise(loadEmbeddingCache(file, 'm', { log }))
+      expect(cache).toEqual(emptyCache('m'))
+      const notes = log.mock.calls.map(([message]) => message).join('\n')
+      expect(notes).toContain('sha256')
+      expect(notes).toContain('starting from an empty cache')
+      // A read never rewrites: the damaged file stays for forensics and the
+      // next successful save replaces it.
+      expect(await readFile(file, 'utf8')).toBe(`${header}\n${flipped}\n`)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('a truncated payload and a digest mismatch take the same discard path', async () => {
+    const dir = await tempDir()
+    try {
+      const file = path.join(dir, 'embeddings.json')
+      await Effect.runPromise(saveEmbeddingCache(cacheWith('m', ['A', 'B'], 4), file))
+      const raw = await readFile(file, 'utf8')
+      const [header, blob] = raw.split('\n')
+      const payload = blob!.trim()
+      const cases = [
+        { reason: 'truncated', bytes: `${header}\n${payload.slice(0, -8)}\n` },
+        {
+          reason: 'sha256',
+          bytes: `${header}\n` + (payload[0] === 'A' ? 'B' : 'A') + payload.slice(1) + '\n',
+        },
+      ] as const
+      for (const testCase of cases) {
+        await writeFile(file, testCase.bytes)
+        const log = vi.fn<(message: string) => void>()
+        const cache = await Effect.runPromise(loadEmbeddingCache(file, 'm', { log }))
+        // Both mean "a cache we cannot trust": empty in memory, untouched on
+        // disk, one journal note naming the file and the reason, no failure.
+        expect(cache).toEqual(emptyCache('m'))
+        const notes = log.mock.calls.map(([message]) => message).join('\n')
+        expect(notes).toContain(testCase.reason)
+        expect(notes).toContain(file)
+        expect(await readFile(file, 'utf8')).toBe(testCase.bytes)
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('reaps a stale temp file from an interrupted save, but leaves a young one', async () => {
+    const dir = await tempDir()
+    try {
+      const file = path.join(dir, 'embeddings.json')
+      await Effect.runPromise(saveEmbeddingCache(cacheWith('m', ['A'], 2), file))
+      const stale = path.join(dir, 'embeddings.json.tmp-999-1')
+      const young = path.join(dir, 'embeddings.json.tmp-999-2')
+      const other = path.join(dir, 'catalog.json.tmp-999-3')
+      await writeFile(other, 'not ours')
+      await writeFile(young, 'a save still in flight')
+      await writeFile(stale, 'crashed mid-save')
+      const longAgo = new Date(Date.now() - 60 * 60 * 1000)
+      await utimes(stale, longAgo, longAgo)
+      await utimes(other, longAgo, longAgo)
+
+      const log = vi.fn<(message: string) => void>()
+      const cache = await Effect.runPromise(loadEmbeddingCache(file, 'm', { log }))
+      expect(cacheCount(cache)).toBe(1)
+      expect(existsSync(stale)).toBe(false)
+      expect(existsSync(young)).toBe(true)
+      expect(existsSync(other)).toBe(true)
+      expect(log.mock.calls.map(([message]) => message).join('\n')).toContain('stale temp file')
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
   it('a non-base64 payload fails with a clear reason instead of decoding garbage', async () => {
     const dir = await tempDir()
     try {
@@ -416,6 +521,7 @@ describe('embedding cache identity and corruption', () => {
         dims: 2,
         count: 1,
         encoding: EMBEDDING_CACHE_ENCODING,
+        sha256: 'a'.repeat(64),
         writtenAt: 't',
         ids: ['A'],
       }
@@ -424,6 +530,10 @@ describe('embedding cache identity and corruption', () => {
         [JSON.stringify({ ...goodHeader, version: 99 }), 'version'],
         [JSON.stringify({ ...goodHeader, count: 2 }), 'ids'],
         [JSON.stringify({ ...goodHeader, schema: 'something-else' }), 'schema'],
+        // A v2 file always carries the payload digest (review A2): a header
+        // without one, or with a non-sha256 value, is not trustworthy.
+        [JSON.stringify({ ...goodHeader, sha256: undefined }), 'sha256'],
+        [JSON.stringify({ ...goodHeader, sha256: 'not-a-digest' }), 'sha256'],
       ] as const) {
         await writeFile(file, `${header}\n`)
         const log = vi.fn<(message: string) => void>()
@@ -445,6 +555,9 @@ describe('embedding cache identity and corruption', () => {
         dims: 4,
         count: 2,
         encoding: EMBEDDING_CACHE_ENCODING,
+        // The decoder does not verify the digest; any well-formed value is a
+        // valid header here.
+        sha256: 'a'.repeat(64),
         writtenAt: 't',
         ids: ['A', 'B'],
       })
@@ -497,6 +610,7 @@ describe('embedding cache working-set guard', () => {
         dims,
         count,
         encoding: EMBEDDING_CACHE_ENCODING,
+        sha256: 'a'.repeat(64),
         writtenAt: 't',
         ids: Array.from({ length: count }, (_, index) => `entry-${index}`),
       }) + '\n'
@@ -561,6 +675,7 @@ describe('embedding cache working-set guard', () => {
           dims,
           count,
           encoding: EMBEDDING_CACHE_ENCODING,
+          sha256: 'a'.repeat(64),
           writtenAt: 't',
           ids: Array.from({ length: count }, (_, index) => `product-${index}`),
         }) + '\n'
