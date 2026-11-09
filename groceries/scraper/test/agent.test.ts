@@ -678,17 +678,57 @@ describe('run logs (issue #56)', () => {
   it('is a no-op when the run-log directory does not exist yet', async () => {
     await expect(pruneRunLogs('/nonexistent/rumaq-runs', 2)).resolves.toBeUndefined()
   })
+
+  // The handshake markers (issue #56 A1) are not logs: they belong to a log
+  // and must go with it, or the run directory grows three files per run.
+  it('prunes the handshake markers with their log, and orphans without one', async () => {
+    const dir = await tempStateDir('rumaq-run-markers')
+    const base = Date.parse('2026-11-09T00:00:00Z')
+    for (let index = 0; index < 3; index++) {
+      const file = path.join(dir, `run-${index}.log`)
+      await writeFile(file, 'x')
+      await utimes(file, new Date(base + index * 1000), new Date(base + index * 1000))
+      await writeFile(`${file}.end`, '{}')
+      await writeFile(`${file}.drained`, '')
+    }
+    // A marker left behind by a log that is already gone.
+    await writeFile(path.join(dir, 'gone.log.end'), '{}')
+    await pruneRunLogs(dir, 1)
+    expect((await readdir(dir)).sort()).toEqual(['run-2.log', 'run-2.log.drained', 'run-2.log.end'])
+  })
 })
 
-type RecordedFinish = { commandId: string; body: Record<string, unknown>; auth: string | undefined }
+type RecordedFinish = {
+  commandId: string
+  body: Record<string, unknown>
+  auth: string | undefined
+  /** Arrival number, shared with `accepted`/`refused` (the A1 ordering proof). */
+  order: number
+}
+type RecordedEvent = { seq: number; message: string; order: number }
 
-/** A Worker stand-in: one claim, then it records every finish post. */
+/**
+ * A Worker stand-in for one claimed command, mirroring the two rules the real
+ * routes enforce: `appendScrapeEvents` refuses events for a terminal command
+ * (409 — the agent then gives up, it is not retryable) and
+ * `finishScrapeCommand` accepts a terminal state.
+ *
+ * `accepted`/`refused` exist for issue #56 review A1: the run's own finish
+ * must never overtake the agent's last event post, because the refusal is
+ * silent and the line is gone from the admin's log.
+ */
 async function startFakeWorker(commandId: string): Promise<{
   url: string
   finishes: RecordedFinish[]
+  accepted: RecordedEvent[]
+  refused: RecordedEvent[]
   close: () => Promise<void>
 }> {
   const finishes: RecordedFinish[] = []
+  const accepted: RecordedEvent[] = []
+  const refused: RecordedEvent[] = []
+  let terminal = false
+  let order = 0
   const server: Server = createServer((request, response) => {
     let raw = ''
     request.on('data', (chunk) => {
@@ -711,11 +751,22 @@ async function startFakeWorker(commandId: string): Promise<{
           commandId: finish[1]!,
           body: JSON.parse(raw || '{}') as Record<string, unknown>,
           auth: request.headers.authorization,
+          order: order++,
         })
+        terminal = true
         response.end('{"ok":true}')
         return
       }
       if (url.endsWith('/events')) {
+        const events = ((JSON.parse(raw || '{}') as { events?: Array<Record<string, unknown>> })
+          .events ?? []) as Array<{ seq: number; message: string }>
+        if (terminal) {
+          refused.push(...events.map((event) => ({ ...event, order: order++ })))
+          response.statusCode = 409
+          response.end('{"error":"command already terminal"}')
+          return
+        }
+        accepted.push(...events.map((event) => ({ ...event, order: order++ })))
         response.end('{"ok":true}')
         return
       }
@@ -728,6 +779,8 @@ async function startFakeWorker(commandId: string): Promise<{
   return {
     url: `http://127.0.0.1:${address.port}`,
     finishes,
+    accepted,
+    refused,
     // Drop keep-alive sockets too: a lingering one would keep `close()` (and
     // the test worker) waiting after the agent is killed.
     close: () =>
@@ -773,7 +826,10 @@ describe('deploy safety (issue #56)', () => {
           `process.stdout.write(new Date().toISOString() + ' [pipeline] started\\n')`,
           `await new Promise((resolve) => setTimeout(resolve, 800))`,
           `process.stdout.write(new Date().toISOString() + ' [pipeline] scrape finished after the agent died\\n')`,
-          `await createCommandReporter({ commandId }).finish({ status: 'success', exitCode: 0, error: null })`,
+          `// The agent is dead in this test: the handshake's wait is capped short`,
+          `// so the run reports itself after 500 ms instead of the 15 s default.`,
+          `await createCommandReporter({ commandId, stateDir: arg('--state-dir='), drainTimeoutMs: 500 })`,
+          `  .finish({ status: 'success', exitCode: 0, error: null })`,
           `clearTimeout(giveUp)`,
           `process.exit(0)`,
         ].join('\n')
@@ -851,6 +907,108 @@ describe('deploy safety (issue #56)', () => {
             // Already gone.
           }
         }
+        await worker.close()
+      }
+    },
+    30_000
+  )
+
+  // Issue #56 review A1: with the agent alive, the run's own finish used to
+  // overtake the agent's last event post. The Worker refuses events for a
+  // terminal command (409, non-retryable), so the run's summary lines — the
+  // per-store line, the match line, "published N prices" — were dropped on
+  // EVERY normal run, silently, with `logTruncated` false. This test is the
+  // ordering invariant: every line of the run log lands before the finish.
+  it.skipIf(!canRun)(
+    'posts the whole run log before the finish, so no event is refused',
+    async () => {
+      const dir = await tempStateDir('rumaq-agent-order')
+      const runStateDir = path.join(dir, 'state')
+      const distDir = path.join(dir, 'dist')
+      await mkdir(distDir, { recursive: true })
+      const commandId = '5d26b362-1c6f-4d2a-9a4e-6f5f2f1d0c11'
+      const summary = [
+        'superindo: 4 pages, 2 new, 18 items, 0 rejected',
+        'match: 12 exact, 3 embedding, 1 ai, 0 review',
+        'published 16 prices (FINAL SUMMARY)',
+      ]
+      // The fake run: a burst of lines (the store/match summaries) and then
+      // its own finish, with no pause in between — the exact shape that lost
+      // the tail: the finish is posted while the agent has not polled yet.
+      await writeFile(
+        path.join(distDir, 'index.js'),
+        [
+          `const { createCommandReporter } = await import('${REPORTER_MODULE}')`,
+          `const args = process.argv.slice(2)`,
+          `const arg = (prefix) => {`,
+          `  const found = args.find((value) => value.startsWith(prefix))`,
+          `  return found === undefined ? undefined : found.slice(prefix.length)`,
+          `}`,
+          `const commandId = arg('--command-id=')`,
+          `for (let index = 0; index < 4; index++) {`,
+          `  process.stdout.write(new Date().toISOString() + ' [pipeline] fetched page ' + index + '\\n')`,
+          `}`,
+          `for (const line of ${JSON.stringify(summary)}) {`,
+          `  process.stdout.write(new Date().toISOString() + ' [pipeline] ' + line + '\\n')`,
+          `}`,
+          `const reporter = createCommandReporter({ commandId, stateDir: arg('--state-dir=') })`,
+          `await reporter.finish({ status: 'success', exitCode: 0, error: null })`,
+          `process.exit(0)`,
+        ].join('\n')
+      )
+
+      const bun = BUN!
+      const worker = await startFakeWorker(commandId)
+      let agentOutput = ''
+      const agent = spawn(bun, [AGENT_ENTRY], {
+        env: {
+          ...process.env,
+          RUMAQ_INGEST_URL: `${worker.url}/api/internal/ingest/prices`,
+          RUMAQ_INGEST_SECRET: 'order-secret',
+          RUMAQ_SCRAPER_STATE_DIR: runStateDir,
+          RUMAQ_SCRAPER_DIST_DIR: distDir,
+          RUMAQ_SCRAPER_BUN_PATH: bun,
+        },
+        stdio: ['ignore', 'pipe', 'pipe'],
+      })
+      agent.stdout?.on('data', (chunk) => {
+        agentOutput += String(chunk)
+      })
+      agent.stderr?.on('data', (chunk) => {
+        agentOutput += String(chunk)
+      })
+      try {
+        try {
+          await waitFor(
+            () => agentOutput.includes(': finished success'),
+            15_000,
+            'the agent to drive the run to a terminal state'
+          )
+        } catch (cause) {
+          throw new Error(
+            `${String(cause)}\n--- agent output ---\n${agentOutput}\n` +
+              `--- refused events ---\n${JSON.stringify(worker.refused, null, 2)}`
+          )
+        }
+        // The A1 assertion: nothing was refused for a terminal command.
+        expect(worker.refused).toEqual([])
+        expect(worker.finishes).toHaveLength(1)
+        expect(worker.finishes[0]!.body).toMatchObject({
+          status: 'success',
+          exitCode: 0,
+          error: null,
+        })
+        // Every line landed, in order, and the finish is the LAST thing the
+        // Worker saw (A1's ordering guarantee).
+        const messages = worker.accepted.map((event) => event.message)
+        expect(messages).toHaveLength(4 + summary.length)
+        for (const [index, line] of summary.entries()) {
+          expect(messages[4 + index]).toContain(line)
+        }
+        const finishOrder = worker.finishes[0]!.order
+        expect(worker.accepted.every((event) => event.order < finishOrder)).toBe(true)
+      } finally {
+        if (isAlive(agent.pid)) agent.kill('SIGKILL')
         await worker.close()
       }
     },

@@ -436,8 +436,11 @@ page whose scrolling is slow loses the warm-up, never every crop.
 - A run is a detached process with its own log file that reports its own
   terminal state, so an agent restart (a deploy, a config apply) never kills
   work in flight: the agent supervises and backstops, it does not own the
-  run's lifetime. The systemd half of that guarantee (`KillMode=process` on
-  the agent unit) is host configuration in
+  run's lifetime. Because the Worker refuses events for a terminal command,
+  the two reporters use a bounded handshake (`<log>.end` from the run,
+  `<log>.drained` from the agent) so the run's last lines are always posted
+  before its finish, on every path. The systemd half of that guarantee
+  (`KillMode=process` on the agent unit) is host configuration in
   [ahaqqu/vps](https://github.com/ahaqqu/vps). See `docs/DEPLOY.md`.
 - The deployable artifact contains the CLI, the agent and the browser runtime.
   It is built, verified, uploaded and swapped as one unit.

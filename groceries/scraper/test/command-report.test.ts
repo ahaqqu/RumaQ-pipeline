@@ -3,6 +3,9 @@
 // plain, bounded POST whose failure is never fatal — the run is already over
 // when it happens, and the agent's backstop covers a miss.
 
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import path from 'node:path'
+
 import { describe, expect, it } from 'vite-plus/test'
 
 import {
@@ -11,11 +14,19 @@ import {
   commandFinishUrl,
   createCommandReporter,
   createSignalReport,
+  DEFAULT_DRAIN_TIMEOUT_MS,
   deriveScrapeBase,
   FINISH_ERROR_MAX,
   installCrashReport,
+  readRunEnd,
+  runLogPaths,
+  waitForRunDrained,
+  writeRunDrained,
+  writeRunEnd,
   type CommandReporter,
 } from '../src/command-report.js'
+
+import { tempStateDir } from './support/temp-dir.js'
 
 const INGEST = 'https://rumaq.ahaqqu.com/api/internal/ingest/prices'
 const ENV = { RUMAQ_INGEST_URL: INGEST, RUMAQ_INGEST_SECRET: 's3cret' }
@@ -298,5 +309,147 @@ describe('installCrashReport (issue #56: a crashed run still closes its row)', (
     expect(reported).toHaveLength(1)
     expect(String(reported[0]!.error)).toContain('nobody awaited me')
     expect(exitCodes).toEqual([1])
+  })
+})
+
+/** Poll until `predicate` holds; the message names what we waited for. */
+async function waitFor(
+  predicate: () => boolean | Promise<boolean>,
+  timeoutMs: number,
+  what: string
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs
+  for (;;) {
+    if (await predicate()) return
+    if (Date.now() >= deadline) throw new Error(`timed out waiting for ${what}`)
+    await new Promise((resolve) => setTimeout(resolve, 5))
+  }
+}
+
+describe('run-log handshake (issue #56 review A1)', () => {
+  /** A run that the agent is tailing: the log file exists. */
+  async function seededRun(commandId: string) {
+    const stateDir = await tempStateDir('rumaq-handshake')
+    const paths = runLogPaths(stateDir, commandId)
+    await mkdir(path.dirname(paths.logPath), { recursive: true })
+    await writeFile(paths.logPath, '2026-11-09T01:52:41.000Z [pipeline] started\n')
+    return { stateDir, paths }
+  }
+
+  it('derives the three paths from the state dir and the command id', () => {
+    const paths = runLogPaths('/var/lib/rumaq-scraper', COMMAND_ID)
+    expect(paths.logPath).toBe(`/var/lib/rumaq-scraper/runs/${COMMAND_ID}.log`)
+    expect(paths.endPath).toBe(`${paths.logPath}.end`)
+    expect(paths.drainedPath).toBe(`${paths.logPath}.drained`)
+  })
+
+  it('publishes the outcome in `.end` and reads it back', async () => {
+    const { paths } = await seededRun(COMMAND_ID)
+    expect(await readRunEnd(paths)).toBeNull()
+    expect(
+      await writeRunEnd(paths, { status: 'failed', exitCode: 2, error: '  embedding quota  ' })
+    ).toBe(true)
+    expect(await readRunEnd(paths)).toEqual({
+      status: 'failed',
+      exitCode: 2,
+      error: 'embedding quota',
+    })
+    // Not a partial file: whatever the agent reads is a complete outcome.
+    expect(JSON.parse(await readFile(paths.endPath, 'utf8'))).toMatchObject({ exitCode: 2 })
+  })
+
+  it('treats an unreadable `.end` as absent instead of guessing', async () => {
+    const { paths } = await seededRun(COMMAND_ID)
+    await writeFile(paths.endPath, '{"status":"success","exitCode":7}')
+    expect(await readRunEnd(paths)).toBeNull()
+    await writeFile(paths.endPath, 'not json')
+    expect(await readRunEnd(paths)).toBeNull()
+  })
+
+  // The ordering guarantee: the run that finished its log waits to be drained
+  // instead of posting a finish the agent's next event batch would 409 on.
+  it('leaves the report to the agent when the drain ack arrives', async () => {
+    const { stateDir, paths } = await seededRun(COMMAND_ID)
+    const api = fakeApi()
+    const reporter = createCommandReporter({
+      commandId: COMMAND_ID,
+      stateDir,
+      env: ENV,
+      fetch: api.fetch,
+      log: () => {},
+      drainTimeoutMs: 5_000,
+      pollMs: 5,
+    })!
+    const finishing = reporter.finish({ status: 'success', exitCode: 0, error: null })
+    await waitFor(
+      async () => (await readRunEnd(paths)) !== null,
+      2_000,
+      'the run to announce `.end`'
+    )
+    // The agent is still draining: the run must not have posted anything yet.
+    expect(api.posts).toHaveLength(0)
+    expect(await waitForRunDrained(paths, 10, 5)).toBe(false)
+    await writeRunDrained(paths)
+    expect(await finishing).toBe(true)
+    // The agent's own finish is the only one; the run stays silent.
+    expect(api.posts).toHaveLength(0)
+  })
+
+  it('reports itself when no agent answers the handshake (a deploy killed it)', async () => {
+    const { stateDir } = await seededRun(COMMAND_ID)
+    const api = fakeApi()
+    const reporter = createCommandReporter({
+      commandId: COMMAND_ID,
+      stateDir,
+      env: ENV,
+      fetch: api.fetch,
+      log: () => {},
+      drainTimeoutMs: 30,
+      pollMs: 5,
+    })!
+    const started = Date.now()
+    expect(await reporter.finish({ status: 'failed', exitCode: 1, error: 'boom' })).toBe(true)
+    expect(Date.now() - started).toBeGreaterThanOrEqual(25)
+    expect(api.posts).toHaveLength(1)
+    expect(api.posts[0]!.body).toMatchObject({ status: 'failed', exitCode: 1, error: 'boom' })
+  })
+
+  it('reports at once when no agent ever tailed the run (a direct CLI run)', async () => {
+    const stateDir = await tempStateDir('rumaq-handshake-direct')
+    const api = fakeApi()
+    const reporter = createCommandReporter({
+      commandId: COMMAND_ID,
+      stateDir,
+      env: ENV,
+      fetch: api.fetch,
+      log: () => {},
+      drainTimeoutMs: DEFAULT_DRAIN_TIMEOUT_MS,
+      pollMs: 5,
+    })!
+    const started = Date.now()
+    expect(await reporter.finish({ status: 'success', exitCode: 0, error: null })).toBe(true)
+    expect(Date.now() - started).toBeLessThan(1_000)
+    expect(api.posts).toHaveLength(1)
+  })
+
+  it('hands off on a signal too, and falls back to posting when unacked', async () => {
+    const { stateDir, paths } = await seededRun(COMMAND_ID)
+    const api = fakeApi()
+    const reporter = createCommandReporter({
+      commandId: COMMAND_ID,
+      stateDir,
+      env: ENV,
+      fetch: api.fetch,
+      log: () => {},
+      drainTimeoutMs: 30,
+      pollMs: 5,
+    })!
+    expect(await reporter.finishForSignal('SIGTERM')).toBe(true)
+    expect(await readRunEnd(paths)).toMatchObject({
+      status: 'failed',
+      exitCode: 1,
+      error: 'scrape terminated by SIGTERM before it finished',
+    })
+    expect(api.posts).toHaveLength(1)
   })
 })

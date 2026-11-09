@@ -700,6 +700,38 @@ Two halves make the restart harmless:
   post stays as the backstop for a run that died before it could report; the
   Worker only accepts `running → terminal`, so the two are idempotent.
 
+### The two reporters must not race (review A1)
+
+Two reporters are only safe if the **events go first**: `appendScrapeEvents`
+refuses events for a terminal command (409, and `postJson` does not retry a
+4xx), so a finish that overtakes the agent's last batch silently drops the
+run's final lines. It did: on a measured run the per-store summary, the match
+summary and `published N prices (FINAL SUMMARY)` — the lines an operator reads
+first — were refused on **every** normal run, with `logTruncated` false.
+
+So the run hands the terminal state over instead of racing for it, through two
+markers beside its log:
+
+| marker                       | written by | meaning                                              |
+| ---------------------------- | ---------- | ---------------------------------------------------- |
+| `runs/<command>.log.end`     | the run    | "my log is complete"; content is its outcome         |
+| `runs/<command>.log.drained` | the agent  | "my events and the finish are in" — the run may exit |
+
+The sequence: the run writes `.end` and **keeps running**; the agent's tailer
+stops at `.end`, drains the file, posts the events, posts the finish from the
+run's own outcome, and only then writes `.drained`; the run sees the ack and
+exits without posting. If no ack arrives (a deploy killed the agent) the run
+posts the finish itself after a bounded wait — 15 s, 5 s on SIGTERM/SIGINT — so
+the row is always terminal, and the events are posted before it on both paths.
+A successful post is what triggers the ack: if the Worker refused the finish,
+the run retries on its own. A run with no log file (a direct CLI run, the
+nightly) never waits: nothing is tailing it.
+
+The agent's hard timeout (60 min) is unchanged and authoritative: a timed-out
+run is `failed` / exit 1 even if its own report races the deadline. The
+handshake is bounded on both sides; a run that hangs after its report is killed
+after a 30 s grace, so a wedged run can never wedge the agent's poll loop.
+
 The invariants are unchanged. `run.lock` is still held by the **run** (flock
 wraps the child), so the nightly's `flock -n` and the next on-demand run
 cannot overlap a run that outlived its agent — the kernel holds the lock, not
@@ -718,7 +750,9 @@ its row instead of leaving it `running`, so there is no stuck command and no 409
 Accepted trade-off: if the agent is restarted mid-run, the live event stream
 stops (nothing adopts the run) while the run keeps writing its log file and
 still reports its finish. The admin sees the finished row; the tail of the log
-is in the run's file and in the journal.
+is in the run's file and in the journal. Those unstreamed lines are NOT marked
+`logTruncated` — that flag means the agent's event buffer dropped lines, and a
+restart is a different loss (the admin can read the file).
 
 ## Shadow-OCR audit (opt-in — enabling it is a HOST change)
 

@@ -89,7 +89,12 @@ if (args.selfCheck) {
   // Issue #56: the run reports its own terminal state. Null for the nightly
   // and for a direct CLI run — nothing to report to, and the behaviour must
   // stay exactly as it was.
-  const reporter = createCommandReporter({ commandId: args.commandId })
+  const reporter = createCommandReporter({
+    commandId: args.commandId,
+    // Where the agent's run log and the drain handshake live (#56 A1): the run
+    // announces its end there and waits to be drained before it exits.
+    stateDir: args.stateDir,
+  })
   // A crash is the third way a run ends (the other two are the Effect's own
   // success/failure branches): report it, or the row is `running` for 2 h.
   installCrashReport(reporter)
