@@ -1,9 +1,11 @@
-# Model benchmark — vision + embedding (append-only)
+# Model benchmark — vision + embedding + decision (append-only)
 
 **Status: framework + frozen v1 samples + the 10 committed page images + 12
-vision and 5 embedding runs committed.** Building the framework and committing
-the pages made no live model call; the runs were executed afterwards (by the
-owner, with the exported key) and are committed as the evidence. Every test in
+vision and 5 embedding runs, plus the decision v1 samples and the committed
+decider runs (500-name draw + 60 hand-labelled gold items, 3 arms, 1,632 calls,
+$0.0895 measured).** Building the framework and committing the pages made no
+live model call; the runs were executed afterwards (by the owner, with the
+exported key) and are committed as the evidence. Every test in
 the suite uses a fake client/fetch, and `status` makes no request. Three of the
 vision runs are the production model at three reasoning budgets (`default`,
 `low`, `medium`) — the cost lever this benchmark exists to measure.
@@ -37,6 +39,15 @@ why, and for the growth policy that keeps this honest.
   of its **true** canonical entry and its best **wrong** entry — the
   positive/negative pair [`report`](#cosine-cutoff-calibration-why-the-threshold-in-src-configts-is-what-it-is)
   turns into the cosine-cutoff sweep that justifies the production threshold.
+- **Decision** — one POST per name to OpenRouter's alpha **decisions** endpoint,
+  with the byte-identical production body (`state: [name]`, `model`,
+  `questions: kategoriQuestion()` — the sealed 48-bucket taxonomy is imported,
+  never retyped). Every run covers the frozen **500-name draw** (agreement) and
+  the **60-item hand-labelled gold set** (absolute accuracy), deduplicated by
+  catalog entry id. The report measures gold accuracy with a 95% Wilson
+  interval, cost per 1,000 decisions, p50/p95 latency, coverage, pairwise
+  agreement raw and at confidence ≥ 0.60, the confidence-calibration gap, and
+  the disagreement list. One attempt per name: a call is a call.
 
 Run files keep the validator's **valid name + price pairs** per page so the
 report can compute name/price agreement offline when a baseline is added later,
@@ -58,6 +69,14 @@ benchmarks/
   runs/vision/<model-slug>.json   one committed file per model run
   runs/vision/<model-slug>-reasoning-<setting>.json  one per reasoning budget
   runs/embedding/<model-slug>.json
+  decisions/samples/version.json  decision v1 manifest: version, seed, draw rule,
+                               taxonomy version/hash, file hashes, probe evidence
+  decisions/samples/names.json   500 drawn {id, name, sourceEntryId}
+  decisions/samples/gold.json    60 hand-labelled items (name, expected slug,
+                               taxonomy-quoting rationale) + the exclusions for
+                               taxonomy ambiguity
+  decisions/runs/<model-slug>.json  one committed decision arm
+  decisions/report.md          generated offline; never hand-edited
   report.md                    generated offline; never hand-edited
 scripts/bench.sh               run | report | status | samples
 groceries/scraper/scripts/bench/ TypeScript implementation + offline tests
@@ -77,6 +96,31 @@ times in the report without any run overwriting another, and the run file
 records the budget it sent (`reasoning`, absent for the default) so the report
 never has to guess from the file name.
 
+## Decision samples (v1)
+
+The decision draw is reproducible from the committed
+`benchmarks/samples/embedding-entries.json` alone: stratum =
+`classifyByRules(name) ?? "unmatched"` (the sealed rules head, not a model), one
+name per non-empty stratum, the remaining 453 allocated in proportion to
+stratum size by largest remainder, and within a stratum ascending
+`sha256("<seed>:<sourceEntryId>")`. The seed and the rule are sealed in
+`decisions/samples/version.json`; `loadDecisionSamples` re-runs the draw and
+refuses a `names.json` that does not match it byte for byte. The same manifest
+records `sourceSha256` (the catalog snapshot) and the taxonomy version/hash
+(the exact `kategoriQuestion()` prompt identity).
+
+The gold set is **hand-labelled from the sealed taxonomy text**, never from a
+model's answers: each item carries the expected slug and a one-line rationale
+quoting the bucket description it rests on. The names the taxonomy itself
+cannot decide (car air freshener is claimed by both `pewangi-ruangan` and
+`otomotif`; baby soap/shampoo straddles `popok-perlengkapan-bayi` and
+`alat-mandi`; a hair lotion fits neither bucket text cleanly) are listed in
+`excluded` and are **not scored**. Two sealed
+buckets (`alas-kaki`, `cocok-tanam`) have no unambiguous catalog entry in the
+frozen source and are therefore not represented rather than padded with a
+synthetic name. A new taxonomy version or a changed gold set is a new samples
+version; scoring inputs are never edited in place.
+
 ## Invariants
 
 1. **Append-only run store.** A run file is written once. `run` refuses to
@@ -90,7 +134,8 @@ never has to guess from the file name.
 2. **One samples version per task store.** A new run is refused when the
    committed runs for that task were produced at a different
    `samples/version.json` version — a mixed store cannot be compared. The
-   report refuses a mixed store too.
+   report refuses a mixed store too. The decision task's store is
+   `benchmarks/decisions/runs/` at `benchmarks/decisions/samples/version.json`.
 3. **The samples are frozen by hash.** `samples/version.json` carries a SHA-256
    for each sample file; every command verifies them before doing anything.
    Editing a sample file without deliberately regenerating it fails the load.
@@ -99,8 +144,8 @@ never has to guess from the file name.
    (temp + rename). `report` uses no clock, so two renders of the same run
    files are byte-identical.
 5. **One attempt per call.** The bench client is built with `retries: 0`; a
-   call count equals a page/batch count. A transient failure is evidence (a
-   failed page/call), not something the bench retries silently.
+   call count equals a page/batch/name count. A transient failure is evidence
+   (a failed page/batch/name), not something the bench retries silently.
 6. **No secrets or vectors in a run file; the page bytes are the sample.** The
    run reads `OPEN_ROUTER_KEY` from the caller's exported environment only (the
    wrapper runs Bun with `--no-env-file`), never prints it, and records neither

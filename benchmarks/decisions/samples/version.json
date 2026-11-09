@@ -1,0 +1,279 @@
+{
+  "counts": {
+    "goldExcluded": 5,
+    "goldItems": 60,
+    "names": 500
+  },
+  "created": "2026-11-09T08:46:45.428Z",
+  "draw": {
+    "allocation": "one name per non-empty stratum, the remainder proportional to stratum size by largest remainder (ties: larger stratum, then codepoint order)",
+    "count": 500,
+    "order": "within a stratum, ascending sha256(\"<seed>:<sourceEntryId>\")",
+    "seed": "rumaq-decision-v1-20261109",
+    "source": "benchmarks/samples/embedding-entries.json",
+    "sourceSha256": "sha256:720d73619a72f6a3f4b4c13683915a6bbe8a59122de5e5692b5f5ebfaaa1d68a",
+    "strata": "classifyByRules(name) from the sealed rules head (src/categorize/rules.ts); null becomes \"unmatched\""
+  },
+  "hashes": {
+    "gold": "sha256:f8e2bba4d414624e0cce33f49a8f3820840c8644b3880585b370495309583eda",
+    "names": "sha256:bbfc2b26f9d3cd666b0d81d91d7e21da966ba1372a3d641729ba382e7d75edf9"
+  },
+  "probes": [
+    {
+      "accepted": false,
+      "error": "Model google/gemini-3.8-flash does not exist",
+      "model": "google/gemini-3.8-flash",
+      "probedAt": "2026-11-09T08:46:45Z",
+      "resolvedModel": null,
+      "status": 400
+    },
+    {
+      "accepted": false,
+      "error": "Model perplexity/pplx-decider-flash-latest does not exist",
+      "model": "perplexity/pplx-decider-flash-latest",
+      "probedAt": "2026-11-09T08:46:45Z",
+      "resolvedModel": null,
+      "status": 400
+    },
+    {
+      "accepted": true,
+      "error": null,
+      "model": "perplexity/pplx-decider-flash-v1.2",
+      "probedAt": "2026-11-09T08:46:45Z",
+      "resolvedModel": "perplexity/pplx-decider-flash-v1.2-20261016",
+      "status": 200
+    },
+    {
+      "accepted": true,
+      "error": null,
+      "model": "perplexity/pplx-decider-flash-v1.2-20261016",
+      "probedAt": "2026-11-09T08:46:45Z",
+      "resolvedModel": "perplexity/pplx-decider-flash-v1.2-20261016",
+      "status": 200
+    },
+    {
+      "accepted": false,
+      "error": "Model perplexity/pplx-decider-flash-v1.3 does not exist",
+      "model": "perplexity/pplx-decider-flash-v1.3",
+      "probedAt": "2026-11-09T08:46:45Z",
+      "resolvedModel": null,
+      "status": 400
+    },
+    {
+      "accepted": false,
+      "error": "Model perplexity/pplx-decider-flash-v2 does not exist",
+      "model": "perplexity/pplx-decider-flash-v2",
+      "probedAt": "2026-11-09T08:46:45Z",
+      "resolvedModel": null,
+      "status": 400
+    },
+    {
+      "accepted": false,
+      "error": "Model perplexity/pplx-decider-latest does not exist",
+      "model": "perplexity/pplx-decider-latest",
+      "probedAt": "2026-11-09T08:46:45Z",
+      "resolvedModel": null,
+      "status": 400
+    },
+    {
+      "accepted": false,
+      "error": "Model perplexity/pplx-decider-v1 does not exist",
+      "model": "perplexity/pplx-decider-v1",
+      "probedAt": "2026-11-09T08:46:45Z",
+      "resolvedModel": null,
+      "status": 400
+    },
+    {
+      "accepted": true,
+      "error": null,
+      "model": "perplexity/pplx-decider-v1.2",
+      "probedAt": "2026-11-09T08:46:45Z",
+      "resolvedModel": "perplexity/pplx-decider-v1.2-20261016",
+      "status": 200
+    },
+    {
+      "accepted": true,
+      "error": null,
+      "model": "perplexity/pplx-decider-v1.2-20261016",
+      "probedAt": "2026-11-09T08:46:45Z",
+      "resolvedModel": "perplexity/pplx-decider-v1.2-20261016",
+      "status": 200
+    },
+    {
+      "accepted": false,
+      "error": "Model perplexity/pplx-decider-v1.2.1 does not exist",
+      "model": "perplexity/pplx-decider-v1.2.1",
+      "probedAt": "2026-11-09T08:46:45Z",
+      "resolvedModel": null,
+      "status": 400
+    },
+    {
+      "accepted": false,
+      "error": "Model perplexity/pplx-decider-v1.3 does not exist",
+      "model": "perplexity/pplx-decider-v1.3",
+      "probedAt": "2026-11-09T08:46:45Z",
+      "resolvedModel": null,
+      "status": 400
+    },
+    {
+      "accepted": false,
+      "error": "Model perplexity/pplx-decider-v1.4 does not exist",
+      "model": "perplexity/pplx-decider-v1.4",
+      "probedAt": "2026-11-09T08:46:45Z",
+      "resolvedModel": null,
+      "status": 400
+    },
+    {
+      "accepted": false,
+      "error": "Model perplexity/pplx-decider-v2 does not exist",
+      "model": "perplexity/pplx-decider-v2",
+      "probedAt": "2026-11-09T08:46:45Z",
+      "resolvedModel": null,
+      "status": 400
+    },
+    {
+      "accepted": true,
+      "error": null,
+      "model": "typesafe/jev-1.14-20261014",
+      "probedAt": "2026-11-09T08:46:45Z",
+      "resolvedModel": "typesafe/jev-1.14-20261014",
+      "status": 200
+    },
+    {
+      "accepted": false,
+      "error": "Model typesafe/jev-latest does not exist",
+      "model": "typesafe/jev-latest",
+      "probedAt": "2026-11-09T08:46:45Z",
+      "resolvedModel": null,
+      "status": 400
+    },
+    {
+      "accepted": false,
+      "error": "Model typesafe/jev-router does not exist",
+      "model": "typesafe/jev-router",
+      "probedAt": "2026-11-09T08:46:45Z",
+      "resolvedModel": null,
+      "status": 400
+    },
+    {
+      "accepted": true,
+      "error": null,
+      "model": "~perplexity/pplx-decider-latest",
+      "probedAt": "2026-11-09T08:46:45Z",
+      "resolvedModel": "perplexity/pplx-decider-v1.2-20261016",
+      "status": 200
+    },
+    {
+      "accepted": true,
+      "error": null,
+      "model": "~typesafe/jev-latest",
+      "probedAt": "2026-11-09T08:46:45Z",
+      "resolvedModel": "typesafe/jev-1.14-20261014",
+      "status": 200
+    }
+  ],
+  "strata": {
+    "alas-kaki": 1,
+    "alat-makan": 4,
+    "alat-mandi": 30,
+    "ayam-unggas": 18,
+    "beras": 11,
+    "buah": 19,
+    "bumbu-bahan-masak": 5,
+    "cuci-baju": 23,
+    "cuci-piring": 6,
+    "elektronik": 7,
+    "es-krim-dessert": 4,
+    "ikan-seafood": 14,
+    "kacang-bijian": 8,
+    "keju-yogurt": 9,
+    "kosmetik": 11,
+    "mainan": 4,
+    "makanan-bayi": 6,
+    "makanan-beku": 10,
+    "makanan-hewan": 3,
+    "makanan-siap-saji": 2,
+    "mi-instan-pasta": 12,
+    "minuman-lain": 8,
+    "minyak-goreng": 8,
+    "otomotif": 5,
+    "pakaian": 2,
+    "pakaian-dalam": 1,
+    "parfum-deodoran": 14,
+    "pembalut": 2,
+    "pembasmi-serangga": 5,
+    "pembersih-rumah": 6,
+    "perawatan-mulut": 2,
+    "perlengkapan-rumah": 6,
+    "pewangi-ruangan": 4,
+    "popok-perlengkapan-bayi": 11,
+    "roti-bakery-cake": 5,
+    "sapi-beef": 6,
+    "saus-kecap": 4,
+    "sayuran": 9,
+    "snack": 7,
+    "suplemen-herbal-obat": 11,
+    "susu-formula": 13,
+    "susu-uht": 13,
+    "teh-kopi": 5,
+    "telur": 4,
+    "tepung-bahan-kue": 1,
+    "tissue-towel": 5,
+    "unmatched": 136
+  },
+  "strataCatalog": {
+    "alas-kaki": 1,
+    "alat-makan": 14,
+    "alat-mandi": 131,
+    "ayam-unggas": 76,
+    "beras": 46,
+    "buah": 82,
+    "bumbu-bahan-masak": 19,
+    "cuci-baju": 98,
+    "cuci-piring": 23,
+    "elektronik": 25,
+    "es-krim-dessert": 13,
+    "ikan-seafood": 58,
+    "kacang-bijian": 32,
+    "keju-yogurt": 34,
+    "kosmetik": 43,
+    "mainan": 15,
+    "makanan-bayi": 23,
+    "makanan-beku": 42,
+    "makanan-hewan": 7,
+    "makanan-siap-saji": 4,
+    "mi-instan-pasta": 50,
+    "minuman-lain": 33,
+    "minyak-goreng": 29,
+    "otomotif": 18,
+    "pakaian": 3,
+    "pakaian-dalam": 1,
+    "parfum-deodoran": 57,
+    "pembalut": 6,
+    "pembasmi-serangga": 17,
+    "pembersih-rumah": 21,
+    "perawatan-mulut": 3,
+    "perlengkapan-rumah": 23,
+    "pewangi-ruangan": 15,
+    "popok-perlengkapan-bayi": 45,
+    "roti-bakery-cake": 19,
+    "sapi-beef": 24,
+    "saus-kecap": 13,
+    "sayuran": 35,
+    "snack": 29,
+    "suplemen-herbal-obat": 43,
+    "susu-formula": 54,
+    "susu-uht": 55,
+    "teh-kopi": 17,
+    "telur": 12,
+    "tepung-bahan-kue": 1,
+    "tissue-towel": 16,
+    "unmatched": 607
+  },
+  "task": "decision",
+  "taxonomy": {
+    "hash": "sha256:a7b9e06dfb39d14525b81b0b10666f7b969b007a1a8e53faadd57badbcf857d6",
+    "version": "v0.2"
+  },
+  "version": 1
+}

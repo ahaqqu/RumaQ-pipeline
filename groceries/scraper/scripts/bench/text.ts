@@ -162,7 +162,7 @@ function longestMatch(
 }
 
 /**
- * Nearest-rank percentile (the same rule as scripts/decision-bench/report.ts):
+ * Nearest-rank percentile (the same rule the benchmark reports use):
  * rank = ceil(p * n), 1-based, clamped. Returns null for an empty list.
  */
 export function percentile(values: readonly number[], p: number): number | null {

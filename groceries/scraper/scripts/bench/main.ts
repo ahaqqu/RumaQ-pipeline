@@ -14,6 +14,7 @@
 import { existsSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 
+import { DECISION_MODEL } from '../../src/categorize/decision.js'
 import {
   createOpenRouterClient,
   resolveOpenRouterKey,
@@ -21,6 +22,28 @@ import {
   type EmbeddingsClient,
 } from '../../src/util/openrouter.js'
 import { parseCommand, USAGE, type RunCommand } from './args.js'
+import {
+  planDecisionTasks,
+  runDecision,
+  DECISION_TIMEOUT_MS,
+  type DecisionRecord,
+  type FetchLike,
+} from './decision.js'
+import {
+  DECISION_GOLD_FILE,
+  DECISION_NAMES_FILE,
+  DECISION_SAMPLES_DIR,
+  DECISION_VERSION_FILE,
+  decisionReportFile,
+  decisionSamplesFile,
+  generateDecisionSamples,
+  loadDecisionSamples,
+  loadProbeFile,
+  type DecisionSamples,
+} from './decision-samples.js'
+import { assertDecisionAppendable, listDecisionRuns, writeDecisionRun } from './decision-store.js'
+import { buildDecisionReport } from './decision-report.js'
+import { renderDecisionReport } from './decision-report-render.js'
 import { EMBEDDING_BATCH_SIZE, planTexts, plannedBatchCount, runEmbedding } from './embedding.js'
 import { buildReport, renderReport } from './report.js'
 import { generateSamples } from './samples.js'
@@ -53,6 +76,9 @@ export interface CliDeps {
   clock?: () => number
   /** Key probe override; defaults to the production resolver. */
   hasKey?: () => boolean
+  /** Injected decision transport/clock: CLI tests never touch the network. */
+  decisionFetch?: FetchLike
+  decisionClock?: () => number
 }
 
 function defaultChatClient(): ChatClient {
@@ -138,12 +164,185 @@ function printStatus(root: string, stdout: (line: string) => void): void {
       })`
     )
   }
+  printDecisionStatus(root, stdout)
   stdout('No network call; no key read.')
 }
 
-function dryRun(
+/**
+ * Decision samples + run inventory. A checkout before the decision samples were
+ * generated prints `missing` instead of failing, so the vision/embedding store
+ * remains usable on its own; once committed, every hash, the documented draw and
+ * the gold labels are verified here with no key and no network.
+ */
+function printDecisionStatus(root: string, stdout: (line: string) => void): void {
+  const versionPath = decisionSamplesFile(root, DECISION_VERSION_FILE)
+  if (!existsSync(versionPath)) {
+    stdout(
+      `decision samples: missing under ${DECISION_SAMPLES_DIR}/ — generate the draw with ` +
+        './scripts/bench.sh samples --task decision --version 1'
+    )
+    return
+  }
+  const samples = loadDecisionSamples(root)
+  stdout(
+    `decision samples: v${samples.version} (seed ${samples.draw.seed}, taxonomy ` +
+      `${samples.taxonomy.version})`
+  )
+  stdout(
+    `  ${DECISION_NAMES_FILE.padEnd(23)} ${samples.names.length} drawn names from ${samples.draw.source}`
+  )
+  stdout(
+    `  ${DECISION_GOLD_FILE.padEnd(23)} ${samples.gold.items.length} labelled items ` +
+      `(+${samples.gold.excluded.length} excluded: taxonomy ambiguity)`
+  )
+  stdout('  integrity: ok — 2 file hashes match version.json; the documented draw reproduces')
+  const accepted = samples.probes.filter((probe) => probe.accepted).length
+  stdout(
+    `  probes                   ${accepted}/${samples.probes.length} model id(s) accepted by the ` +
+      'decisions endpoint'
+  )
+  const runs = listDecisionRuns(root)
+  const models = runs.map((run) => run.model)
+  stdout(
+    `  decision ${String(runs.length).padStart(2)} run(s)${models.length ? `: ${models.join(', ')}` : ''}`
+  )
+  const report = decisionReportFile(root)
+  if (!existsSync(report)) {
+    stdout(
+      `decision report: ${relative(root, report)} (missing — run ./scripts/bench.sh report --task decision)`
+    )
+  } else {
+    const markdown = readFileSync(report, 'utf8')
+    const missing = runs.filter((run) => !markdown.includes(`runs/${run.modelSlug}.json`))
+    stdout(
+      `decision report: ${relative(root, report)} (${
+        missing.length > 0 ? 'STALE — run ./scripts/bench.sh report --task decision' : 'up to date'
+      })`
+    )
+  }
+}
+
+function decisionGoldMap(samples: DecisionSamples): Map<string, string> {
+  return new Map(samples.gold.items.map((item) => [item.sourceEntryId, item.expected]))
+}
+
+function dryRunDecision(
   root: string,
   cmd: RunCommand,
+  samples: DecisionSamples,
+  target: { filePath: string; overwritten: boolean },
+  stdout: (line: string) => void
+): void {
+  const tasks = planDecisionTasks(samples.names, samples.gold.items)
+  const goldOnly = tasks.filter((task) => !task.sets.includes('sample')).length
+  stdout(`plan: decision · ${cmd.model}`)
+  stdout(
+    `samples: v${samples.version} · seed ${samples.draw.seed} · taxonomy ${samples.taxonomy.version}`
+  )
+  stdout(
+    `names: ${samples.names.length} sampled + ${samples.gold.items.length} gold = ` +
+      `${tasks.length} distinct calls (${goldOnly} gold-only)`
+  )
+  stdout(
+    `output: ${relative(root, target.filePath)} ` +
+      `(${target.overwritten ? 'exists; --force would overwrite it' : 'new'})`
+  )
+  stdout(
+    `calls: ${tasks.length} (one attempt each, ${DECISION_TIMEOUT_MS} ms timeout) · ` +
+      `${samples.probes.filter((probe) => probe.accepted).length} probe-accepted arm(s) available`
+  )
+  stdout('dry run: no network, no key read, nothing written.')
+}
+
+function decisionSummary(
+  run: {
+    records: DecisionRecord[]
+    totals: {
+      answered: number
+      calls: number
+      sampleAnswered: number
+      goldAnswered: number
+      usage: { cost: number; costMissing: number }
+      latencyMs: { p50: number | null }
+      resolvedModels: string[]
+    }
+  },
+  samples: DecisionSamples
+): string[] {
+  const gold = decisionGoldMap(samples)
+  const correct = run.records.filter(
+    (record) =>
+      record.ok && record.sets.includes('gold') && record.choice === gold.get(record.sourceEntryId)
+  ).length
+  return [
+    `calls ${run.totals.answered}/${run.totals.calls} ok · sample ${run.totals.sampleAnswered}/${samples.names.length} · ` +
+      `gold ${run.totals.goldAnswered}/${samples.gold.items.length} (${correct} correct)`,
+    costLine(run.totals),
+    `resolved: ${run.totals.resolvedModels.length > 0 ? run.totals.resolvedModels.join(', ') : '—'}`,
+  ]
+}
+
+async function runDecisionCommand(cmd: RunCommand, deps: CliDeps): Promise<number> {
+  const stdout = deps.stdout ?? ((line: string) => process.stdout.write(`${line}\n`))
+  const stderr = deps.stderr ?? ((line: string) => process.stderr.write(`${line}\n`))
+  const samples = loadDecisionSamples(deps.root)
+  // The guard runs before any model work: a refusal costs zero calls.
+  const target = assertDecisionAppendable(deps.root, cmd.model, samples, cmd.force, {
+    dryRun: cmd.dryRun,
+  })
+  if (cmd.dryRun) {
+    dryRunDecision(deps.root, cmd, samples, target, stdout)
+    return 0
+  }
+  if (target.overwritten) {
+    stderr(
+      `warning: overwriting ${relative(deps.root, target.filePath)} — a run at samples ` +
+        `v${target.previousSamplesVersion ?? '?'} is being replaced; the old bytes survive only ` +
+        'in git history.'
+    )
+  }
+  const hasKey = deps.hasKey ?? (() => resolveOpenRouterKey() !== undefined)
+  if (deps.decisionFetch === undefined && !hasKey()) {
+    throw new BenchError(
+      'OPEN_ROUTER_KEY is not set in this shell; the run would spend credit and cannot call. ' +
+        'Export the key in the caller environment (never via .env) or use --dry-run.'
+    )
+  }
+  const apiKey = deps.decisionFetch !== undefined ? 'injected' : (resolveOpenRouterKey() ?? '')
+  if (apiKey.length === 0) {
+    throw new BenchError('OPEN_ROUTER_KEY resolved empty; refusing to send unauthenticated calls')
+  }
+  const tasks = planDecisionTasks(samples.names, samples.gold.items)
+  stdout(
+    `run: decision · ${cmd.model} · samples v${samples.version} · ` +
+      `${tasks.length} call(s) (${samples.names.length} sampled + ${samples.gold.items.length} gold)`
+  )
+  stdout('spend: one attempt per call, no retries')
+  const run = await runDecision({
+    samples,
+    model: cmd.model,
+    apiKey,
+    ...(deps.decisionFetch ? { fetch: deps.decisionFetch } : {}),
+    ...(deps.decisionClock ? { clock: deps.decisionClock } : {}),
+    ...(deps.now ? { now: deps.now } : {}),
+    onRecord: (record, done, total) => {
+      if (done % 50 === 0 || done === total) {
+        stdout(`… ${done}/${total} calls recorded`)
+      }
+    },
+  })
+  const written = writeDecisionRun(deps.root, run)
+  for (const line of decisionSummary(run, samples)) stdout(line)
+  stdout(`run: wrote ${relative(deps.root, written)}`)
+  stdout('next: ./scripts/bench.sh report --task decision')
+  return 0
+}
+
+type SampleTaskRun = RunCommand & { task: Task }
+
+function dryRun(
+  root: string,
+  cmd: SampleTaskRun,
   samples: Samples,
   target: AppendableTarget,
   stdout: (line: string) => void
@@ -200,18 +399,43 @@ function embeddingSummary(run: EmbeddingRun): string[] {
   ]
 }
 
+function isDecisionRun(cmd: RunCommand): cmd is RunCommand & { task: 'decision' } {
+  return cmd.task === 'decision'
+}
+
+/**
+ * The store helper takes the two sample-backed tasks only; a decision command
+ * has already returned by the time this is called, and this keeps that
+ * narrowing explicit instead of casting at each call site.
+ */
+function sampleTaskRun(cmd: RunCommand): SampleTaskRun {
+  if (cmd.task === 'decision') {
+    throw new BenchError('internal: a decision run reached the vision/embedding path')
+  }
+  return { ...cmd, task: cmd.task }
+}
+
 async function runCommand(cmd: RunCommand, deps: CliDeps): Promise<number> {
+  if (isDecisionRun(cmd)) return await runDecisionCommand(cmd, deps)
+  const sampleCmd = sampleTaskRun(cmd)
   const stdout = deps.stdout ?? ((line: string) => process.stdout.write(`${line}\n`))
   const stderr = deps.stderr ?? ((line: string) => process.stderr.write(`${line}\n`))
   const samples = loadSamples(deps.root)
-  const reasoning = cmd.reasoning ?? undefined
+  const reasoning = sampleCmd.reasoning ?? undefined
   // Build the guard BEFORE any model work; a refusal costs zero calls.
-  const target = assertAppendable(deps.root, cmd.task, cmd.model, samples, cmd.force, {
-    dryRun: cmd.dryRun,
-    ...(reasoning === undefined ? {} : { reasoning }),
-  })
-  if (cmd.dryRun) {
-    dryRun(deps.root, cmd, samples, target, stdout)
+  const target = assertAppendable(
+    deps.root,
+    sampleCmd.task,
+    sampleCmd.model,
+    samples,
+    sampleCmd.force,
+    {
+      dryRun: sampleCmd.dryRun,
+      ...(reasoning === undefined ? {} : { reasoning }),
+    }
+  )
+  if (sampleCmd.dryRun) {
+    dryRun(deps.root, sampleCmd, samples, target, stdout)
     return 0
   }
   // The one destructive path in the store. It must SAY SO: an append-only store
@@ -225,9 +449,9 @@ async function runCommand(cmd: RunCommand, deps: CliDeps): Promise<number> {
     )
   }
 
-  const plan = planCounts(cmd.task, samples)
+  const plan = planCounts(sampleCmd.task, samples)
   const hasKey = deps.hasKey ?? (() => resolveOpenRouterKey() !== undefined)
-  const injectedClient = cmd.task === 'vision' ? deps.chatClient : deps.embeddingsClient
+  const injectedClient = sampleCmd.task === 'vision' ? deps.chatClient : deps.embeddingsClient
   if (injectedClient === undefined && !hasKey()) {
     throw new BenchError(
       'OPEN_ROUTER_KEY is not set in this shell; the run would spend credit and cannot call. ' +
@@ -235,17 +459,17 @@ async function runCommand(cmd: RunCommand, deps: CliDeps): Promise<number> {
     )
   }
   stdout(
-    `run: ${cmd.task} · ${cmd.model} · reasoning ${reasoningLabel(reasoning)} · ` +
+    `run: ${sampleCmd.task} · ${sampleCmd.model} · reasoning ${reasoningLabel(reasoning)} · ` +
       `samples v${samples.version} · ${plan.calls} call(s)`
   )
   stdout(`spend: ${plan.calls} bounded call(s), no retries; ${plan.detail}`)
 
   let written: string
-  if (cmd.task === 'vision') {
+  if (sampleCmd.task === 'vision') {
     const run = await runVision({
       root: deps.root,
-      model: cmd.model,
-      pagesDir: cmd.pagesDir,
+      model: sampleCmd.model,
+      pagesDir: sampleCmd.pagesDir,
       client: deps.chatClient ?? defaultChatClient(),
       ...(reasoning === undefined ? {} : { reasoning }),
       ...(deps.now ? { now: deps.now } : {}),
@@ -256,7 +480,7 @@ async function runCommand(cmd: RunCommand, deps: CliDeps): Promise<number> {
   } else {
     const run = await runEmbedding({
       root: deps.root,
-      model: cmd.model,
+      model: sampleCmd.model,
       client: deps.embeddingsClient ?? defaultEmbeddingsClient(),
       ...(deps.now ? { now: deps.now } : {}),
       ...(deps.clock ? { clock: deps.clock } : {}),
@@ -304,6 +528,50 @@ export async function runCli(argv: readonly string[], deps: CliDeps): Promise<nu
         const out = command.out === null ? reportFile(deps.root) : path.resolve(command.out)
         writeTextAtomic(out, markdown)
         stdout(`report: wrote ${relative(deps.root, out)}`)
+        return 0
+      }
+      case 'report-decision': {
+        const report = buildDecisionReport({
+          root: deps.root,
+          baseline: command.baseline[0] ?? null,
+          defaultModel: DECISION_MODEL,
+        })
+        const markdown = renderDecisionReport(report)
+        if (command.out === '-') {
+          stdout(markdown.trimEnd())
+          return 0
+        }
+        const out = command.out === null ? decisionReportFile(deps.root) : path.resolve(command.out)
+        writeTextAtomic(out, markdown)
+        stdout(`report: wrote ${relative(deps.root, out)}`)
+        return 0
+      }
+      case 'samples-decision': {
+        const probes =
+          command.probes === null ? undefined : loadProbeFile(path.resolve(command.probes))
+        const generated = generateDecisionSamples({
+          root: deps.root,
+          version: command.version,
+          seed: command.seed,
+          source: command.source,
+          outDir: path.resolve(command.out),
+          force: command.force,
+          ...(probes === undefined ? {} : { probes }),
+          ...(deps.now ? { created: deps.now().toISOString() } : {}),
+        })
+        stdout(
+          `samples: wrote decision v${generated.version} to ${path.resolve(command.out)} — ` +
+            `${generated.counts.names} names over ${Object.keys(generated.strata).length} strata, ` +
+            `${generated.counts.goldItems} gold items (+${generated.counts.goldExcluded} excluded)`
+        )
+        for (const file of generated.files) {
+          stdout(
+            `  ${file.fileName.padEnd(24)} ${String(file.bytes).padStart(8)} bytes  ${file.sha256}`
+          )
+        }
+        stdout(
+          'next: commit the samples; a run is one call set per model, then report --task decision'
+        )
         return 0
       }
       case 'samples': {

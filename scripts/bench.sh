@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # Model benchmark — the append-only vision + embedding framework.
 #
-#   ./scripts/bench.sh run    --task vision|embedding --model <id> [--force] [--dry-run]
-#   ./scripts/bench.sh report [--baseline <id>[,<id>]] [--out <file|->]
+#   ./scripts/bench.sh run    --task vision|embedding|decision --model <id> [--force] [--dry-run]
+#   ./scripts/bench.sh report [--task decision] [--baseline <id>[,<id>]] [--out <file|->]
 #   ./scripts/bench.sh status
 #   ./scripts/bench.sh samples --version <n> --catalog <catalog.json> \
 #                              --canonical <canonical-index.json> [--pages-dir <dir>]
+#   ./scripts/bench.sh samples --task decision --version <n> [--seed <s>] [--probes <f>] [--force]
 #
 # Everything lives in groceries/scraper/scripts/bench/ (TypeScript, tested
 # offline) and

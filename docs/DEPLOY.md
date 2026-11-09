@@ -312,11 +312,16 @@ the vendored schema + fixtures are in `contract/`).
 - **Classification.** Every run classifies every distinct product name with
   OpenRouter's decisions API (`POST /api/alpha/decisions`, `OPEN_ROUTER_KEY`)
   using the benchmark default `perplexity/pplx-decider-v1.2`;
-  `DECISION_MODEL` switches it (`~typesafe/jev-latest` is the documented
-  alternative). The #48 benchmark (200 real catalogue names, 3 arms, 600
-  calls) picked pplx-decider-v1.2 on the owner's "similar quality → cheaper"
-  rule: 2.9x cheaper per 1,000 decisions ($0.0371 vs $0.1085) at 97.5%
-  agreement when both models are confident (89.5% raw). One paid call per name
+  `DECISION_MODEL` switches it (`~typesafe/jev-latest` and
+  `perplexity/pplx-decider-flash-v1.2` are the measured alternatives). The
+  committed decision benchmark (2026-11-09: 500-name draw + 60 hand-labelled
+  gold items × 3 arms, 1,632 calls, $0.0895;
+  `benchmarks/decisions/report.md`) keeps v1.2 as the only arm with 60/60 gold
+  answers at $0.0373 per 1,000; flash is half the price (59/60, its one miss is
+  the confident paper→`tissue-towel` case) and Jev 2.9× (59/60, one
+  low-confidence car-shampoo taxonomy edge). The report's mechanical "cheapest overlapping CI" pick
+  is flash, with that risk printed next to it; the production default is
+  unchanged pending the owner's call. One paid call per name
   per taxonomy version, cached by name hash in `category-cache.json`, and
   publishes `category` + `taxoVersion` on every item (the owner accepted this
   standing per-run cost on 2026-11-07). The cache source tag moved `'jev'` →

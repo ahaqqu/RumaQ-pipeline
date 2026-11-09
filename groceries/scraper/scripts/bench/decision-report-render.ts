@@ -1,0 +1,403 @@
+// The decision report as Markdown: one pure `DecisionReport -> string`
+// renderer, split from the maths/assembly so neither module grows past a
+// screenful of concerns. Every value here is already computed and tested in
+// decision-report.ts; this file only formats it (no network, no clock, no env)
+// and is byte-stable for the same inputs.
+
+import {
+  CALIBRATION_TOLERANCE,
+  CONFIDENCE_FLOOR,
+  type DecisionArmSummary,
+  type DecisionPairSummary,
+  type DecisionReport,
+} from './decision-report.js'
+
+/* ------------------------------------------------------------------------- */
+/* Markdown rendering                                                         */
+/* ------------------------------------------------------------------------- */
+
+function formatUsd(value: number | null): string {
+  if (value === null || !Number.isFinite(value)) return '—'
+  if (value === 0) return '$0'
+  const magnitude = Math.abs(value)
+  if (magnitude < 0.001) return `$${value.toFixed(6)}`
+  if (magnitude < 1) return `$${value.toFixed(4)}`
+  return `$${value.toFixed(2)}`
+}
+
+function pct(value: number | null): string {
+  return value === null ? '—' : `${value.toFixed(1)}%`
+}
+
+function ms(value: number | null): string {
+  return value === null ? '—' : `${Math.round(value)} ms`
+}
+
+function confidence(value: number | null): string {
+  return value === null ? '—' : value.toFixed(3)
+}
+
+function table(headers: readonly string[], rows: readonly (readonly string[])[]): string {
+  const head = `| ${headers.join(' | ')} |`
+  const rule = `| ${headers.map(() => '---').join(' | ')} |`
+  const body = rows.map((row) => `| ${row.join(' | ')} |`)
+  return [head, rule, ...body].join('\n')
+}
+
+/** A short, stable column label: the model id without the provider prefix. */
+export function shortLabel(model: string): string {
+  return model.replace(/^~/, '').split('/').pop() ?? model
+}
+
+function accuracyCell(arm: DecisionArmSummary): string {
+  if (arm.accuracyPct === null || arm.accuracyInterval === null) return '—'
+  return (
+    `${arm.accuracyPct.toFixed(1)}% (${arm.goldCorrect}/${arm.goldAnswered}; ` +
+    `95% CI ${arm.accuracyInterval.lowPct.toFixed(1)}–${arm.accuracyInterval.highPct.toFixed(1)}%)`
+  )
+}
+
+function agreementCell(pair: DecisionPairSummary): string {
+  if (pair.bothAnswered === 0) return '—'
+  return `${pair.agree}/${pair.bothAnswered} (${pair.agreementPct!.toFixed(1)}%)`
+}
+
+function confidentCell(pair: DecisionPairSummary): string {
+  if (pair.confidentBoth === 0) return '—'
+  return `${pair.confidentAgree}/${pair.confidentBoth} (${pair.confidentAgreementPct!.toFixed(1)}%)`
+}
+
+/** Render the report markdown. No clock, no locale, fixed decimals. */
+export function renderDecisionReport(report: DecisionReport): string {
+  const lines: string[] = []
+  const labels = new Map(report.arms.map((arm) => [arm.modelSlug, shortLabel(arm.model)]))
+  const nameOf = (slug: string): string => labels.get(slug) ?? slug
+
+  lines.push('# Decision benchmark report')
+  lines.push('')
+  lines.push(
+    'Generated offline from the committed samples (`benchmarks/decisions/samples/`) and run ' +
+      'files (`benchmarks/decisions/runs/`) — never hand-edited. The request is the production ' +
+      'categorization prompt (`kategoriQuestion()`), one HTTP attempt per name, no retries.'
+  )
+  lines.push('')
+  lines.push(
+    `- Samples **v${report.samples.version}** — **${report.samples.names}** drawn names ` +
+      `(seed \`${report.samples.seed}\`) + **${report.samples.goldItems}** hand-labelled gold ` +
+      `items (${report.samples.goldExcluded} excluded for taxonomy ambiguity).`
+  )
+  lines.push(
+    `- Taxonomy **${report.samples.taxonomyVersion}** (\`${report.samples.taxonomyHash}\`), one ` +
+      'choice over the 48 sealed buckets.'
+  )
+  lines.push(
+    `- Runs: **${report.runs}**, calls: **${report.totalCalls}**, measured spend: ` +
+      `**${formatUsd(report.totalCostUsd)}** (\`usage.cost\`).`
+  )
+  lines.push('')
+
+  lines.push('## Probe evidence')
+  lines.push('')
+  if (report.probes.length === 0) {
+    lines.push('No probe records are committed in the sample manifest.')
+  } else {
+    lines.push(
+      'The decisions endpoint accepts only decider endpoints; these were the probe attempts, ' +
+        'recorded in `samples/version.json` so the rejections are evidence, not folklore.'
+    )
+    lines.push('')
+    lines.push(
+      table(
+        ['Model', 'HTTP', 'Accepted', 'Resolved id', 'Provider message'],
+        report.probes.map((probe) => [
+          `\`${probe.model}\``,
+          String(probe.status),
+          probe.accepted ? 'yes' : 'no',
+          probe.resolvedModel ? `\`${probe.resolvedModel}\`` : '—',
+          probe.error ?? '—',
+        ])
+      )
+    )
+  }
+  lines.push('')
+
+  lines.push('## Arms')
+  lines.push('')
+  if (report.arms.length === 0) {
+    lines.push('No decision runs committed yet.')
+    lines.push('')
+    return `${lines.join('\n')}\n`
+  }
+  lines.push(
+    table(
+      [
+        'Model',
+        'Run file',
+        'Baseline',
+        'Resolved id',
+        'Calls ok',
+        'Coverage',
+        'Gold accuracy',
+        'Cost / 1,000',
+        'p50',
+        'p95',
+      ],
+      report.arms.map((arm) => [
+        `\`${arm.model}\``,
+        `\`${arm.runFile}\``,
+        arm.baseline ? 'yes' : '—',
+        arm.resolvedModels.length > 0
+          ? arm.resolvedModels.map((id) => `\`${id}\``).join(', ')
+          : '—',
+        `${arm.answered}/${arm.calls}`,
+        pct(arm.coveragePct),
+        accuracyCell(arm),
+        formatUsd(arm.costPerThousandUsd),
+        ms(arm.p50LatencyMs),
+        ms(arm.p95LatencyMs),
+      ])
+    )
+  )
+  lines.push('')
+  const unpriced = report.arms.reduce((sum, arm) => sum + arm.costMissing, 0)
+  if (unpriced > 0) {
+    lines.push(
+      `**Unpriced calls:** ${unpriced} answered call(s) returned no \`usage.cost\`; means and ` +
+        'cost per 1,000 exclude them rather than guessing.'
+    )
+    lines.push('')
+  }
+  const routed = report.arms.filter((arm) => arm.providers.length > 1)
+  if (routed.length > 0) {
+    lines.push(
+      '**Provider routing:** ' +
+        routed
+          .map(
+            (arm) =>
+              `\`${arm.model}\` was answered by ` +
+              arm.providers.map((route) => `${route.provider} (${route.answered})`).join(', ')
+          )
+          .join('; ') +
+        '. Cost and latency are a blend of those routes; the run header can name only one ' +
+        'provider, so the split is printed here.'
+    )
+    lines.push('')
+  }
+  lines.push(
+    'Gold accuracy is `correct / answered gold items`, with a 95% Wilson binomial interval; ' +
+      'p50/p95 cover answered calls only. A failed call is never scored as wrong and never enters ' +
+      'the latency sample, so read Coverage beside accuracy: an arm that skips its hard items ' +
+      'cannot earn credit for them. ' +
+      `${report.arms[0]!.goldItems} gold items make the interval wide: read overlapping intervals ` +
+      'as "not separated by this sample", not as a tie on quality.'
+  )
+  lines.push('')
+
+  lines.push('## Selection')
+  lines.push('')
+  const selection = report.selection
+  if (selection.recommended === null) {
+    lines.push(selection.reason)
+  } else {
+    lines.push(`**Recommendation: \`${selection.recommended.model}\`.** ${selection.reason}`)
+    if (selection.cheapest) {
+      lines.push('')
+      lines.push(
+        `Cheapest measured arm: \`${selection.cheapest.model}\` at ` +
+          `${formatUsd(selection.cheapest.costPerThousandUsd)} per 1,000 decisions` +
+          (selection.bestAccuracy
+            ? `; best measured gold accuracy: \`${selection.bestAccuracy.model}\`.`
+            : '.')
+      )
+    }
+    if (
+      report.productionDefault !== null &&
+      selection.recommended.model !== report.productionDefault
+    ) {
+      lines.push('')
+      lines.push(
+        `**Production default:** \`${report.productionDefault}\` stays the default. This report ` +
+          "supplies evidence for the owner's call; it does not switch the default by itself."
+      )
+    }
+  }
+  lines.push('')
+  lines.push(
+    'The rule is mechanical: the recommended arm is the cheapest among the arms whose 95% gold ' +
+      'accuracy interval overlaps the best arm\'s. That is "if quality is similar, choose the ' +
+      'cheaper" made explicit. If no other arm overlaps, the best-accuracy arm is the pick; an ' +
+      'arm that did not answer every gold item is never eligible (its accuracy would be measured ' +
+      'over the answers it chose to give).'
+  )
+  lines.push('')
+
+  lines.push('## Agreement matrix (raw)')
+  lines.push('')
+  const rawRows = report.arms.map((rowArm) => [
+    shortLabel(rowArm.model),
+    ...report.arms.map((columnArm) => {
+      if (rowArm.modelSlug === columnArm.modelSlug) return '—'
+      const pair = report.pairs.find(
+        (candidate) =>
+          (candidate.left === rowArm.modelSlug && candidate.right === columnArm.modelSlug) ||
+          (candidate.left === columnArm.modelSlug && candidate.right === rowArm.modelSlug)
+      )
+      return pair ? agreementCell(pair) : '—'
+    }),
+  ])
+  lines.push(table(['Arm', ...report.arms.map((arm) => shortLabel(arm.model))], rawRows))
+  lines.push('')
+  lines.push(
+    `Cells are \`agree/both (percent)\` over the ${report.samples.names}-name draw, matched by ` +
+      'source entry id. A failed call or a missing answer is not a disagreement: it leaves the ' +
+      'denominator.'
+  )
+  lines.push('')
+
+  lines.push(`## Agreement matrix (both confidence ≥ ${CONFIDENCE_FLOOR.toFixed(2)})`)
+  lines.push('')
+  const confidentRows = report.arms.map((rowArm) => [
+    shortLabel(rowArm.model),
+    ...report.arms.map((columnArm) => {
+      if (rowArm.modelSlug === columnArm.modelSlug) return '—'
+      const pair = report.pairs.find(
+        (candidate) =>
+          (candidate.left === rowArm.modelSlug && candidate.right === columnArm.modelSlug) ||
+          (candidate.left === columnArm.modelSlug && candidate.right === rowArm.modelSlug)
+      )
+      return pair ? confidentCell(pair) : '—'
+    }),
+  ])
+  lines.push(table(['Arm', ...report.arms.map((arm) => shortLabel(arm.model))], confidentRows))
+  lines.push('')
+  lines.push(
+    'The confident view only counts rows where BOTH arms answered at or above the floor — a ' +
+      'low-confidence abstention is not a disagreement worth scoring.'
+  )
+  lines.push('')
+
+  lines.push('## Gold misses')
+  lines.push('')
+  lines.push(
+    'The absolute anchor is only useful if its misses are visible. These are the hand-labelled ' +
+      'items an arm got wrong, most confident first. A single confident miss on a taxonomy edge ' +
+      'is a real failure mode even when the headline accuracy is high.'
+  )
+  lines.push('')
+  const withMisses = report.arms.filter((arm) => arm.goldMisses.length > 0)
+  if (withMisses.length === 0) {
+    lines.push('No arm missed a gold item.')
+    lines.push('')
+  }
+  for (const arm of withMisses) {
+    lines.push(`### ${shortLabel(arm.model)} — ${arm.goldMisses.length} miss(es)`)
+    lines.push('')
+    lines.push(
+      table(
+        ['Name', 'Expected', 'Answered', 'Confidence', 'Taxonomy rationale'],
+        arm.goldMisses.map((miss) => [
+          miss.name.replace(/\|/g, '\\|'),
+          miss.expected,
+          miss.answered,
+          confidence(miss.confidence),
+          miss.rationale.replace(/\|/g, '\\|'),
+        ])
+      )
+    )
+    lines.push('')
+  }
+
+  lines.push('## Is confidence calibrated?')
+  lines.push('')
+  lines.push(
+    'Calibration is measured on the gold answers only (accuracy is known there). `ECE` is the ' +
+      `count-weighted gap between stated confidence and observed accuracy; ≤ ${CALIBRATION_TOLERANCE.toFixed(2)} ` +
+      'is reported as calibrated. A well-ranked but over-confident model can be useful and still ' +
+      'fail this check — the point is to know which it is.'
+  )
+  lines.push('')
+  for (const arm of report.arms) {
+    lines.push(`### ${shortLabel(arm.model)} — ${arm.model}`)
+    lines.push('')
+    lines.push(
+      table(
+        ['Confidence', 'Answers', 'Correct', 'Accuracy', 'Mean stated'],
+        arm.calibration.buckets.map((bucket) => [
+          bucket.label,
+          String(bucket.count),
+          String(bucket.correct),
+          pct(bucket.accuracyPct),
+          confidence(bucket.meanConfidence),
+        ])
+      )
+    )
+    lines.push('')
+    if (arm.calibration.ece === null) {
+      lines.push('No answered gold items: calibration is not measurable.')
+    } else {
+      lines.push(
+        `ECE **${arm.calibration.ece.toFixed(3)}** over ${arm.calibration.items} gold answer(s) — ` +
+          `**${arm.calibration.calibrated ? 'confidence is calibrated' : 'confidence is not calibrated'}** ` +
+          `at the ${CALIBRATION_TOLERANCE.toFixed(2)} tolerance.`
+      )
+    }
+    lines.push('')
+  }
+
+  lines.push('## Where the arms disagree')
+  lines.push('')
+  if (report.pairs.length === 0) {
+    lines.push('A single arm has no pair to disagree with.')
+    lines.push('')
+  }
+  for (const pair of report.pairs) {
+    lines.push(
+      `### ${nameOf(pair.left)} ↔ ${nameOf(pair.right)} — ` +
+        `${pair.disagreements.length}/${pair.bothAnswered} rows`
+    )
+    lines.push('')
+    if (pair.disagreements.length === 0) {
+      lines.push('No disagreements on the draw.')
+      lines.push('')
+      continue
+    }
+    lines.push(
+      table(
+        ['Name', nameOf(pair.left), nameOf(pair.right)],
+        pair.disagreements.map((row) => [
+          row.name.replace(/\|/g, '\\|'),
+          `${row.leftChoice} (${confidence(row.leftConfidence)})`,
+          `${row.rightChoice} (${confidence(row.rightConfidence)})`,
+        ])
+      )
+    )
+    lines.push('')
+    lines.push(
+      'Sorted by the lower of the two confidences, descending: the top rows are where both arms ' +
+        'were sure and still split.'
+    )
+    lines.push('')
+  }
+
+  lines.push('## How to read this')
+  lines.push('')
+  lines.push(
+    '- **Accuracy is gold-set accuracy.** The 500-name draw measures agreement, not truth; the ' +
+      'hand-labelled gold items are the only absolute anchor. Their rationales quote the ' +
+      'taxonomy, and the `excluded` entries are the names the taxonomy itself cannot decide ' +
+      '(they are never scored).'
+  )
+  lines.push(
+    '- **Cost is measured.** `usage.cost` from the provider, per answered call, × 1,000; a run ' +
+      'that failed calls shows it in coverage, not in a lower price.'
+  )
+  lines.push(
+    '- **One attempt per call.** A 429, a 5xx or a timeout is a failed row, never retried. Re-run ' +
+      'that model later if the failure rate is material.'
+  )
+  lines.push(
+    '- **Adding a model is two commands:** `./scripts/bench.sh run --task decision --model <id>` ' +
+      'then `./scripts/bench.sh report --task decision`. No old file is touched.'
+  )
+  return `${lines.join('\n')}\n`
+}

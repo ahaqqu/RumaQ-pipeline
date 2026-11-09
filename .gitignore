@@ -21,7 +21,3 @@ playwright-report/
 
 # OCR prompt lab run output (scripts/ocr-lab.sh)
 .ocr-lab/
-
-# Decision benchmark run output (scripts/decision-bench.sh): calls.jsonl,
-# summary.md and report.json are evidence kept locally, never committed.
-.decision-bench/

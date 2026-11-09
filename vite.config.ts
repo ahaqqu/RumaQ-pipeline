@@ -22,6 +22,7 @@ export default defineConfig({
       'benchmarks/samples/**',
       'benchmarks/runs/**',
       'benchmarks/report.md',
+      'benchmarks/decisions/**',
     ],
     overrides: [
       {
@@ -72,20 +73,6 @@ export default defineConfig({
           // degenerate case — every machine with 3+ cores keeps the default —
           // and every file still gets its own isolated worker, so test
           // isolation is unchanged.
-          maxWorkers: Math.max(2, availableParallelism() - 1),
-        },
-      },
-      {
-        // Offline unit tests for the decision benchmark harness
-        // (scripts/decision-bench/): payload builder, report math and the
-        // retry/call-cap runner, driven by a fake fetch. No live calls.
-        extends: true,
-        test: {
-          name: 'decision-bench',
-          root: '.',
-          environment: 'node',
-          include: ['scripts/decision-bench/**/*.test.ts'],
-          testTimeout: 15000,
           maxWorkers: Math.max(2, availableParallelism() - 1),
         },
       },
