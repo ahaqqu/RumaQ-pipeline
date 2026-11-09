@@ -5,6 +5,8 @@
 // the embeddings batch, the typed error vocabulary the retry engines classify
 // on, the sealed retry-once contract, per-attempt timeouts, and usage capture.
 
+import { createHash } from 'node:crypto'
+
 import { describe, expect, it, vi } from 'vite-plus/test'
 import { Effect } from 'effect'
 
@@ -13,6 +15,7 @@ import {
   DEFAULT_OPENROUTER_BASE_URL,
   isOpenRouterFatal,
   OpenRouterError,
+  parseChatReasoning,
   resolveOpenRouterBaseUrl,
   resolveOpenRouterKey,
 } from '../../src/util/openrouter.js'
@@ -20,6 +23,8 @@ import { classifyQuotaError, isModelFatalError, isSaturationError } from '../../
 
 interface Recorded {
   url: string
+  /** The exact body bytes — reasoning is asserted on the wire, not on a re-stringify. */
+  raw: string
   body: unknown
   headers: Record<string, string>
   signal: AbortSignal | undefined
@@ -34,9 +39,11 @@ function fakeFetch(handler: (call: Recorded) => Response | Promise<Response>): {
   return {
     calls,
     fetch: async (url: string, init?: RequestInit) => {
+      const raw = String(init?.body)
       const call: Recorded = {
         url,
-        body: init?.body ? JSON.parse(String(init.body)) : undefined,
+        raw,
+        body: init?.body ? JSON.parse(raw) : undefined,
         headers: (init?.headers ?? {}) as Record<string, string>,
         signal: init?.signal ?? undefined,
       }
@@ -184,6 +191,78 @@ describe('chat completions', () => {
     expect((uncapped.calls[0]!.body as Record<string, unknown>).max_tokens).toBeUndefined()
   })
 
+  it('sends `reasoning` only when the caller sets a budget, byte-exactly', async () => {
+    const off = fakeFetch(() => chatBody('[]'))
+    await Effect.runPromise(
+      client(off.fetch).chat({ model: 'm', text: 'p', reasoning: { max_tokens: 0 } })
+    )
+    expect((off.calls[0]!.body as Record<string, unknown>).reasoning).toEqual({ max_tokens: 0 })
+    expect(off.calls[0]!.raw).toContain('"reasoning":{"max_tokens":0}')
+
+    const low = fakeFetch(() => chatBody('[]'))
+    await Effect.runPromise(
+      client(low.fetch).chat({ model: 'm', text: 'p', reasoning: { effort: 'low' } })
+    )
+    expect((low.calls[0]!.body as Record<string, unknown>).reasoning).toEqual({ effort: 'low' })
+    expect(low.calls[0]!.raw).toContain('"reasoning":{"effort":"low"}')
+
+    // Unset sends NO key at all (not `reasoning: null`, not `{}`).
+    const unset = fakeFetch(() => chatBody('[]'))
+    await Effect.runPromise(client(unset.fetch).chat({ model: 'm', text: 'p' }))
+    expect(unset.calls[0]!.raw).not.toContain('reasoning')
+    expect(Object.keys(unset.calls[0]!.body as Record<string, unknown>)).toEqual([
+      'model',
+      'messages',
+    ])
+  })
+
+  it('leaves the pre-reasoning request bodies byte-identical (pinned hashes)', async () => {
+    // These digests were taken from the transport BEFORE the reasoning field
+    // existed. A body that changes bytes for a caller that never asks for a
+    // reasoning budget would silently move every existing caller — including
+    // the production OCR path — even though nothing was meant to change.
+    const digest = (raw: string) => createHash('sha256').update(raw).digest('hex')
+    const send = async (request: Parameters<ReturnType<typeof client>['chat']>[0]) => {
+      const { fetch, calls } = fakeFetch(() => chatBody('[]'))
+      await Effect.runPromise(client(fetch).chat(request))
+      return digest(calls[0]!.raw)
+    }
+
+    // A vision page: text part, data URL, temperature 0, seed 42.
+    expect(
+      await send({
+        model: 'google/gemini-3.8-flash',
+        text: 'Extract all product promotions from this Hypermart supermarket brochure image.\n\n{}',
+        image: { mimeType: 'image/jpeg', base64: 'QUJD' },
+        temperature: 0,
+        seed: 42,
+      })
+    ).toBe('5e7b57b8c3c5077d09497397054e79c95f5c619fdbdf5fa94803f6bffc4e99a2')
+
+    // A text-only verifier call: no image, no generation config.
+    expect(await send({ model: 'google/gemini-3.8-flash', text: 'same product?' })).toBe(
+      'f6ba2e12b72bd60007d0b97c0412c8c4630479057e31dd2a7852ded74c87e684'
+    )
+
+    // The docs probe: capped generation.
+    expect(
+      await send({
+        model: 'google/gemini-3.8-flash',
+        text: 'Reply with the single word: ok',
+        maxTokens: 8,
+      })
+    ).toBe('7db6cb3224e04552afa099778849b3d695b68cd38c93ed7274e301ee4f5de0d1')
+
+    // And a reasoning budget is exactly one extra key at the end.
+    expect(
+      await send({
+        model: 'google/gemini-3.8-flash',
+        text: 'same product?',
+        reasoning: { max_tokens: 0 },
+      })
+    ).not.toBe('f6ba2e12b72bd60007d0b97c0412c8c4630479057e31dd2a7852ded74c87e684')
+  })
+
   it('captures usage tokens and the provider-reported cost', async () => {
     const { fetch } = fakeFetch(() => chatBody('[]'))
     const result = await Effect.runPromise(client(fetch).chat({ model: 'm', text: 'p' }))
@@ -224,6 +303,39 @@ describe('chat completions', () => {
     expect(error.retryable).toBe(false)
     expect(error.message).toContain('parse failed')
     expect(calls).toHaveLength(1)
+  })
+})
+
+describe('reasoning schema', () => {
+  it('accepts exactly the two documented shapes', () => {
+    expect(parseChatReasoning({ max_tokens: 0 })).toEqual({ max_tokens: 0 })
+    expect(parseChatReasoning({ effort: 'low' })).toEqual({ effort: 'low' })
+    expect(parseChatReasoning({ effort: 'medium' })).toEqual({ effort: 'medium' })
+    expect(parseChatReasoning({ effort: 'high' })).toEqual({ effort: 'high' })
+  })
+
+  it('refuses everything else — an unknown effort is not a paid 400', () => {
+    for (const value of [
+      undefined,
+      null,
+      {},
+      { effort: 'none' },
+      { effort: 'HIGH' },
+      { maxTokens: 0 },
+      { max_tokens: 1 },
+      { max_tokens: '0' },
+      // Two budgets at once is ambiguous: the provider gets one shape.
+      { max_tokens: 0, effort: 'low' },
+      'off',
+    ]) {
+      expect(parseChatReasoning(value)).toBeNull()
+    }
+  })
+
+  it('normalises a parsed value to the schema output, not the input object', () => {
+    const parsed = parseChatReasoning({ max_tokens: 0 })
+    expect(parsed).toEqual({ max_tokens: 0 })
+    expect(parsed && 'effort' in parsed).toBe(false)
   })
 })
 
