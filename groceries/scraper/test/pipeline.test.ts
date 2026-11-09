@@ -221,6 +221,12 @@ describe('runPipeline', () => {
     )
 
     expect(status.stage).toBe('done')
+    // Issue #58: every status records the run-start credential preflight so
+    // the freshness gate can tell a credential outage from a model outage.
+    expect(status.ai.credentials).toEqual({
+      ok: true,
+      checkedAt: '2026-10-24T23:00:05.000Z',
+    })
     const entry = status.stores['superindo']!
     expect(entry.pagesFound).toBeGreaterThanOrEqual(1)
     expect(entry.newImages).toBeGreaterThanOrEqual(1)
@@ -742,12 +748,14 @@ describe('runPipeline', () => {
     expect(runItems).toContain('Gula Pasir')
   })
 
-  it('completes a dry-run with zero new images and no OPEN_ROUTER_KEY', async () => {
+  it('fails at preflight with zero fetches when OPEN_ROUTER_KEY is unset', async () => {
     const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    let fetchCalls = 0
     const fetchMock = async (
       url: string,
       init?: RequestInit & { proxy?: string }
     ): Promise<Response> => {
+      fetchCalls++
       expect(init?.headers).toBeDefined()
       // Neither listing page has a matching gallery → zero pages, zero OCR.
       // (scopedOptions wraps the indomaret branches around this mock.)
@@ -756,14 +764,19 @@ describe('runPipeline', () => {
     const previous = process.env.OPEN_ROUTER_KEY
     delete process.env.OPEN_ROUTER_KEY
     try {
-      const status = await Effect.runPromise(
+      // Issue #58 replaces the pre-migration contract here. The old test
+      // proved "zero new images needs no key"; the 2026-11-09 02:14Z run
+      // proved the opposite is the safe rule — a keyless box must fail BEFORE
+      // the fetch that night spent 36 pages on.
+      const exit = await Effect.runPromiseExit(
         runPipeline(scopedOptions(stateDir, ['superindo'], { dryRun: true, fetch: fetchMock }))
       )
-      expect(status.stage).toBe('done')
-      const entry = status.stores['superindo']!
-      expect(entry.pagesFound).toBe(0)
-      expect(entry.newImages).toBe(0)
-      expect(entry.itemsExtracted).toBe(0)
+      const error = exitError(exit) as Error & { exitCode?: number; code?: string }
+      expect(error.message).toBe('missing credential: OPEN_ROUTER_KEY')
+      expect(error.code).toBe('missing_credential')
+      expect(error.exitCode).toBe(1)
+      expect(fetchCalls).toBe(0)
+      expect(existsSync(path.join(stateDir, 'superindo'))).toBe(false)
     } finally {
       if (previous !== undefined) process.env.OPEN_ROUTER_KEY = previous
     }

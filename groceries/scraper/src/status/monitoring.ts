@@ -193,12 +193,32 @@ export function formatAiUsage(usage: AiUsage): string {
   ].join('; ')
 }
 
+/**
+ * The run-start credential preflight (issue #58), surfaced on status.json so
+ * a credential outage is distinguishable from a model outage in the
+ * freshness gate: `ok: false` means the run never reached a store because
+ * `OPEN_ROUTER_KEY` was empty/whitespace, while a model/catalog failure leaves
+ * this `ok: true`. Presence is all a run can prove without spending a request;
+ * the deploy self-check's `openrouter-auth` probe proves the key is ACCEPTED.
+ */
+export interface AiCredentialCheck {
+  ok: boolean
+  /** ISO time the preflight read the transport config (run start). */
+  checkedAt: string
+}
+
 export interface AiConfig {
   ocr: AiStageConfig & { promptId: string; promptHash: string }
   verifier: AiStageConfig
   classifier: AiClassifierConfig
   /** Per-stage spend, accumulated live during the run (see AiStageUsage). */
   usage: AiUsage
+  /**
+   * Issue #58: the run-start credential preflight. Optional only because
+   * `buildAiConfig` is a pure builder shared with tests; `runPipeline` sets it
+   * on every status object (success and failure) before anything else runs.
+   */
+  credentials?: AiCredentialCheck
 }
 
 /**

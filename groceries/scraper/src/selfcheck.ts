@@ -1,8 +1,13 @@
 // Post-deploy self-check: proves the shipped tree can actually run the
-// nightly job — required env present, state dir writable, and the Tier-2
-// browser launches with the installed chromium revision. Runs on the VPS as
-// the service user (rumaq-scraper-selfcheck.service) right after a deploy,
-// so a broken deploy turns the deploy red instead of surfacing at 06:00 WIB.
+// nightly job — required env present, the OpenRouter credential AUTHENTICATED
+// (issue #58), state dir writable, and the Tier-2 browser launches with the
+// installed chromium revision. Runs on the VPS as the service user
+// (rumaq-scraper-selfcheck.service) right after a deploy, so a broken deploy
+// turns the deploy red instead of surfacing at 06:00 WIB.
+//
+// The key is never printed: results and log lines pass through
+// `redactSecrets`, and the `/key` probe deliberately does not read or print
+// the response body.
 
 import { mkdir, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
@@ -43,6 +48,13 @@ export interface SelfCheckOptions {
    * `/models?output_modalities=embeddings`). Tests never touch the network.
    */
   listModels?: (listing: CatalogListing) => Promise<string[]>
+  /**
+   * Injectable OpenRouter transport for the authenticated `/key` probe
+   * (issue #58) and the default catalog listing. Tests inject a fake fetch;
+   * production uses global fetch. The key is sent only in the request header
+   * and never appears in a result or log line.
+   */
+  openRouterFetch?: FetchLike
   log?: (message: string) => void
 }
 
@@ -70,7 +82,9 @@ const BROWSER_REVISION_RECOVERY =
 function checkEnv(options: SelfCheckOptions): CheckResult {
   const env = options.env ?? process.env
   const missing: string[] = []
-  if (!env.OPEN_ROUTER_KEY) missing.push('OPEN_ROUTER_KEY')
+  // Whitespace is unset — the same rule resolveOpenRouterKey applies, so the
+  // deploy gate cannot pass a key the run-start preflight would reject.
+  if (!env.OPEN_ROUTER_KEY?.trim()) missing.push('OPEN_ROUTER_KEY')
   if (options.publish) {
     if (!env.RUMAQ_INGEST_URL) missing.push('RUMAQ_INGEST_URL')
     if (!env.RUMAQ_INGEST_SECRET) missing.push('RUMAQ_INGEST_SECRET')
@@ -83,7 +97,7 @@ function checkEnv(options: SelfCheckOptions): CheckResult {
         ? options.publish
           ? 'OPEN_ROUTER_KEY + ingest credentials present'
           : 'OPEN_ROUTER_KEY present (dry-run: ingest credentials optional)'
-        : `missing: ${missing.join(', ')} (from /etc/rumaq-scraper/env)`,
+        : `missing: ${missing.join(', ')} (from /etc/rumaq/scraper.env)`,
   }
 }
 
@@ -161,6 +175,88 @@ export async function listOpenRouterModelIds(
 }
 
 /**
+ * Redact anything that could echo the OpenRouter credential (issue #58).
+ *
+ * The exact key is removed when it is long enough to be a real secret — a
+ * one-character test key would otherwise shred ordinary words — and any
+ * key-shaped token (`sk-…`) is removed regardless, because a provider, proxy
+ * or transport error can quote an Authorization header even when this module
+ * never puts the key in a message. Self-check details and log lines pass
+ * through here before they leave the process.
+ */
+export function redactSecrets(text: string, secret?: string): string {
+  let redacted = text
+  const trimmed = secret?.trim()
+  if (trimmed && trimmed.length >= 8) redacted = redacted.split(trimmed).join('[redacted]')
+  return redacted.replace(/\bsk-[A-Za-z0-9][A-Za-z0-9_-]{7,}\b/g, '[redacted]')
+}
+
+export interface AuthProbeResult {
+  ok: boolean
+  detail: string
+}
+
+/** Bounded: a self-check must never hang a deploy on a stalled `/key` probe. */
+const AUTH_PROBE_TIMEOUT_MS = 10_000
+
+/**
+ * The authenticated probe (issue #58): `GET {OPENROUTER_BASE_URL}/key` with
+ * the bearer key. Model-id catalog membership proves only that an id exists —
+ * it is a PUBLIC listing that needs no credential, which is exactly how the
+ * 2026-11-09 deploy self-check went green on a keyless box while the nightly
+ * died on `HTTP 401 Missing Authentication header`. This is the first check
+ * that actually presents the credential.
+ *
+ * 401/403 is the missing/rejected-key class and gets the operator sentence;
+ * every other non-ok response and a transport failure fail with the status
+ * (or the redacted cause). The response body is deliberately not read or
+ * printed: it is untrusted and can echo request headers.
+ */
+export async function probeOpenRouterAuth(
+  doFetch: FetchLike,
+  apiKey: string,
+  baseUrl: string = resolveOpenRouterBaseUrl()
+): Promise<AuthProbeResult> {
+  const endpoint = '/key'
+  try {
+    const response = await doFetch(`${baseUrl}${endpoint}`, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${apiKey}` },
+      signal: AbortSignal.timeout(AUTH_PROBE_TIMEOUT_MS),
+    })
+    if (response.ok) {
+      return { ok: true, detail: `GET ${endpoint} accepted the bearer credential` }
+    }
+    if (response.status === 401 || response.status === 403) {
+      return { ok: false, detail: 'the key is missing or rejected' }
+    }
+    return { ok: false, detail: `GET ${endpoint} answered HTTP ${response.status}` }
+  } catch (cause) {
+    return {
+      ok: false,
+      detail: `GET ${endpoint} probe failed (network error): ${redactSecrets(String(cause), apiKey)}`,
+    }
+  }
+}
+
+/**
+ * Run the authenticated probe from the injected env. A blank key is skipped:
+ * the env check already reds the deploy, and there is no credential to prove.
+ */
+async function checkOpenRouterAuth(options: SelfCheckOptions): Promise<CheckResult | null> {
+  const env = options.env ?? process.env
+  const apiKey = env.OPEN_ROUTER_KEY?.trim()
+  if (!apiKey) return null
+  const doFetch = options.openRouterFetch ?? (fetch as FetchLike)
+  const result = await probeOpenRouterAuth(
+    doFetch,
+    apiKey,
+    resolveOpenRouterBaseUrl(env.OPENROUTER_BASE_URL)
+  )
+  return { name: 'openrouter-auth', ok: result.ok, detail: result.detail }
+}
+
+/**
  * The model-chain visibility probe (issue #347, re-based on OpenRouter): a
  * configured rung that the CHAT catalog does not carry is a typo or a retired
  * id. A missing rung is the DESIGNED case (it skips on 404), so only zero known
@@ -187,7 +283,7 @@ async function checkModelChain(options: SelfCheckOptions): Promise<CheckResult |
   const env = options.env ?? process.env
   // The env check already reports a missing key, and the public catalog needs
   // no key — but a keyless run still has nothing to prove about its models.
-  if (!env.OPEN_ROUTER_KEY) return null
+  if (!env.OPEN_ROUTER_KEY?.trim()) return null
   const chainEnv = env.OCR_MODEL_CHAIN
   const scalar = env.OCR_MODEL?.trim() ?? ''
   const chain = parseModelChain(chainEnv, scalar || undefined, DEFAULT_VISION_MODEL_CHAIN)
@@ -199,7 +295,11 @@ async function checkModelChain(options: SelfCheckOptions): Promise<CheckResult |
   const probe =
     options.listModels ??
     ((listing: CatalogListing) =>
-      listOpenRouterModelIds(fetch, resolveOpenRouterBaseUrl(), listing))
+      listOpenRouterModelIds(
+        options.openRouterFetch ?? (fetch as FetchLike),
+        resolveOpenRouterBaseUrl(env.OPENROUTER_BASE_URL),
+        listing
+      ))
 
   let chatIds: string[]
   let embeddingIds: string[]
@@ -276,20 +376,24 @@ export function runSelfCheck(options: SelfCheckOptions): Effect.Effect<CheckResu
   const log = options.log ?? (() => {})
   return Effect.promise(async () => {
     const results: CheckResult[] = []
-    const env = checkEnv(options)
-    results.push(env)
-    log(`selfcheck: ${env.ok ? 'ok' : 'FAIL'} env — ${env.detail}`)
-    const state = await checkStateDir(options.stateDir)
-    results.push(state)
-    log(`selfcheck: ${state.ok ? 'ok' : 'FAIL'} state-dir — ${state.detail}`)
-    const browser = await checkBrowser(options)
-    results.push(browser)
-    log(`selfcheck: ${browser.ok ? 'ok' : 'FAIL'} browser — ${browser.detail}`)
-    const chain = await checkModelChain(options)
-    if (chain) {
-      results.push(chain)
-      log(`selfcheck: ${chain.ok ? 'ok' : 'FAIL'} openrouter-chain — ${chain.detail}`)
+    const secret = (options.env ?? process.env).OPEN_ROUTER_KEY
+    // Issue #58: one gate for every result and log line — nothing that could
+    // echo the key leaves this process, whichever check produced it.
+    const push = (result: CheckResult): void => {
+      const safe = { ...result, detail: redactSecrets(result.detail, secret) }
+      results.push(safe)
+      log(`selfcheck: ${safe.ok ? 'ok' : 'FAIL'} ${safe.name} — ${safe.detail}`)
     }
+    push(checkEnv(options))
+    // Issue #58: the authenticated probe comes right after env — the deploy
+    // must red on a rejected key before spending a browser launch or a public
+    // catalog read that cannot prove the credential.
+    const auth = await checkOpenRouterAuth(options)
+    if (auth) push(auth)
+    push(await checkStateDir(options.stateDir))
+    push(await checkBrowser(options))
+    const chain = await checkModelChain(options)
+    if (chain) push(chain)
     return results
   })
 }

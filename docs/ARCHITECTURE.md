@@ -53,12 +53,16 @@ matching. Host configuration is operator-managed in
   the public product stay in their own repositories.
 - **Observable runs.** Every run leaves a durable outcome and a per-store
   report; failures are visible without reading logs first. A failed run records
-  its stage and a stable reason (`embedding_quota`, `embedding_unavailable`, or
-  the generic message) in status.json; the run report carries the same reason
-  as its `error` prefix next to the exit code and stage. Deadline outcomes are
-  first-class: a store cut off by its budget is `store timed out`, a store
-  skipped or interrupted by the run deadline is `deadline`, and status.json
-  always carries the budgets plus `hitAt`/`skippedStores`/`interruptedStore`.
+  its stage and a stable reason (`missing_credential`, `embedding_quota`,
+  `embedding_unavailable`, or the generic message) in status.json; the run
+  report carries the same reason as its `error` prefix next to the exit code
+  and stage. A blank OpenRouter credential fails before any fetch:
+  `missing_credential` with `ai.credentials.ok: false` and no store state,
+  which keeps a credential outage distinguishable from a model outage. Deadline
+  outcomes are first-class: a store cut off by its budget is `store timed out`,
+  a store skipped or interrupted by the run deadline is `deadline`, and
+  status.json always carries the budgets plus
+  `hitAt`/`skippedStores`/`interruptedStore`.
   status.json also carries the effective AI config (`ai`) and a per-store
   `monitoring` block — pages, the full reject histogram, quality counters,
   audit health and the failure class — so the extraction-quality questions are

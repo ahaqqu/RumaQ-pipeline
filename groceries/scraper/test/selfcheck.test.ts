@@ -7,7 +7,12 @@ import path from 'node:path'
 import { describe, expect, it, vi } from 'vite-plus/test'
 import { Effect } from 'effect'
 
-import { listOpenRouterModelIds, runSelfCheck, type CatalogListing } from '../src/selfcheck.js'
+import {
+  listOpenRouterModelIds,
+  redactSecrets,
+  runSelfCheck,
+  type CatalogListing,
+} from '../src/selfcheck.js'
 import { DEFAULT_EMBEDDING_MODEL, DEFAULT_VISION_MODEL_CHAIN } from '../src/config.js'
 import type { BrowserLauncher } from '../src/fetch/browser.js'
 import type { FetchLike } from '../src/fetch/strategy.js'
@@ -33,6 +38,12 @@ const failingLauncher: BrowserLauncher = {
 function env(over: Record<string, string> = {}): NodeJS.ProcessEnv {
   return { OPEN_ROUTER_KEY: 'k', RUMAQ_INGEST_URL: 'u', RUMAQ_INGEST_SECRET: 's', ...over }
 }
+
+// Issue #58: the authenticated probe is faked in every self-check call, so the
+// suite never touches the network. `authOk` is the accepted-key answer; the
+// tests below override it per case. The real default is global fetch.
+const authOk: FetchLike = async () =>
+  new Response(JSON.stringify({ data: { label: 'test-key', limit: null } }), { status: 200 })
 
 // Injectable catalog probes (issue #347) — tests never touch the network.
 const CHAIN_IDS = [...DEFAULT_VISION_MODEL_CHAIN]
@@ -68,12 +79,14 @@ describe('runSelfCheck', () => {
           publish: true,
           env: env(),
           launcher: okLauncher,
+          openRouterFetch: authOk,
           listModels: listChatOnly,
         })
       )
       expect(results.every((result) => result.ok)).toBe(true)
       expect(results.map((result) => result.name)).toEqual([
         'env',
+        'openrouter-auth',
         'state-dir',
         'browser',
         'openrouter-chain',
@@ -95,6 +108,7 @@ describe('runSelfCheck', () => {
           publish: false,
           env: env({ OPEN_ROUTER_KEY: '' }),
           launcher: okLauncher,
+          openRouterFetch: authOk,
           listModels: listChatOnly,
         })
       )
@@ -120,6 +134,7 @@ describe('runSelfCheck', () => {
           publish: false,
           env: noIngest,
           launcher: okLauncher,
+          openRouterFetch: authOk,
           listModels: listChatOnly,
         })
       )
@@ -131,6 +146,7 @@ describe('runSelfCheck', () => {
           publish: true,
           env: noIngest,
           launcher: okLauncher,
+          openRouterFetch: authOk,
           listModels: listChatOnly,
         })
       )
@@ -151,6 +167,7 @@ describe('runSelfCheck', () => {
           publish: false,
           env: env(),
           launcher: failingLauncher,
+          openRouterFetch: authOk,
           listModels: listChatOnly,
         })
       )
@@ -165,6 +182,138 @@ describe('runSelfCheck', () => {
     } finally {
       await rm(stateDir, { recursive: true, force: true })
     }
+  })
+})
+
+// Issue #58: the deploy self-check must AUTHENTICATE the OpenRouter credential,
+// not just read the public model catalog. `GET {base}/key` with the bearer key
+// is the probe; 401/403 is the missing/rejected class, everything else fails
+// with its status, and the key never reaches a result or log line.
+async function runAuthProbe(
+  openRouterFetch: FetchLike,
+  over: Record<string, string> = {}
+): Promise<{
+  results: { name: string; ok: boolean; detail: string }[]
+  logs: string[]
+}> {
+  const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-selfcheck-'))
+  const logs: string[] = []
+  try {
+    const results = await Effect.runPromise(
+      runSelfCheck({
+        stateDir,
+        publish: false,
+        env: env(over),
+        launcher: okLauncher,
+        listModels: listChatOnly,
+        openRouterFetch,
+        log: (message) => logs.push(message),
+      })
+    )
+    return { results, logs }
+  } finally {
+    await rm(stateDir, { recursive: true, force: true })
+  }
+}
+
+function authResult(results: { name: string; ok: boolean; detail: string }[]) {
+  return results.find((result) => result.name === 'openrouter-auth')!
+}
+
+describe('runSelfCheck — openrouter-auth probe (issue #58)', () => {
+  it('presents the bearer key to GET {OPENROUTER_BASE_URL}/key and passes on 200', async () => {
+    const calls: {
+      url: string
+      method: string | undefined
+      authorization: string | null
+      bounded: boolean
+    }[] = []
+    const fetchOk: FetchLike = async (url, init) => {
+      calls.push({
+        url,
+        method: init?.method,
+        authorization: new Headers(init?.headers).get('Authorization'),
+        bounded: init?.signal !== undefined && init.signal !== null,
+      })
+      return new Response(JSON.stringify({ data: { label: 'test-key' } }), { status: 200 })
+    }
+    const { results } = await runAuthProbe(fetchOk, {
+      OPEN_ROUTER_KEY: 'sk-or-v1-test',
+      OPENROUTER_BASE_URL: 'https://openrouter.test/api/v1/',
+    })
+    const auth = authResult(results)!
+    expect(auth.ok).toBe(true)
+    expect(auth.detail).toBe('GET /key accepted the bearer credential')
+    expect(calls).toEqual([
+      {
+        url: 'https://openrouter.test/api/v1/key',
+        method: 'GET',
+        authorization: 'Bearer sk-or-v1-test',
+        bounded: true,
+      },
+    ])
+  })
+
+  it('fails 401 and 403 with the operator sentence the deploy prints', async () => {
+    for (const status of [401, 403]) {
+      const fetchRejected: FetchLike = async () =>
+        new Response(JSON.stringify({ error: { message: 'No auth credentials found' } }), {
+          status,
+        })
+      const { results, logs } = await runAuthProbe(fetchRejected)
+      const auth = authResult(results)!
+      expect(auth.ok).toBe(false)
+      expect(auth.detail).toBe('the key is missing or rejected')
+      expect(logs).toContain('selfcheck: FAIL openrouter-auth — the key is missing or rejected')
+      // The catalog checks still run: auth proves the credential, not the ids.
+      expect(results.map((result) => result.name)).toContain('openrouter-chain')
+    }
+  })
+
+  it('fails a 5xx with the status, keeping the catalog path intact', async () => {
+    const fetchUnavailable: FetchLike = async () => new Response('upstream down', { status: 503 })
+    const { results, logs } = await runAuthProbe(fetchUnavailable)
+    const auth = authResult(results)!
+    expect(auth.ok).toBe(false)
+    expect(auth.detail).toBe('GET /key answered HTTP 503')
+    expect(logs).toContain('selfcheck: FAIL openrouter-auth — GET /key answered HTTP 503')
+    expect(results.some((result) => !result.ok)).toBe(true)
+  })
+
+  it('fails a transport error and redacts the key from the detail and the log', async () => {
+    const key = 'sk-or-v1-network-secret'
+    const fetchBoom: FetchLike = async () => {
+      throw new Error(`connect ECONNREFUSED while sending Authorization: Bearer ${key}`)
+    }
+    const { results, logs } = await runAuthProbe(fetchBoom, { OPEN_ROUTER_KEY: key })
+    const auth = authResult(results)!
+    expect(auth.ok).toBe(false)
+    expect(auth.detail).toContain('GET /key probe failed (network error)')
+    expect(auth.detail).toContain('[redacted]')
+    expect(auth.detail).not.toContain(key)
+    expect(logs.join('\n')).not.toContain(key)
+    expect(logs.join('\n')).toContain('[redacted]')
+  })
+
+  it('a blank/whitespace key fails env and never calls the probe', async () => {
+    const fetchSpy = vi.fn(authOk)
+    const { results } = await runAuthProbe(fetchSpy, { OPEN_ROUTER_KEY: '   ' })
+    const envCheck = results.find((result) => result.name === 'env')!
+    expect(envCheck.ok).toBe(false)
+    expect(envCheck.detail).toContain('OPEN_ROUTER_KEY')
+    expect(results.some((result) => result.name === 'openrouter-auth')).toBe(false)
+    expect(fetchSpy).not.toHaveBeenCalled()
+  })
+
+  it('redacts a key-shaped string even without the exact secret', () => {
+    expect(redactSecrets('upstream echoed sk-or-v1-abc123456789', undefined)).toBe(
+      'upstream echoed [redacted]'
+    )
+    expect(redactSecrets('token sk-or-v1-abc123456789 leaked', 'sk-or-v1-abc123456789')).toBe(
+      'token [redacted] leaked'
+    )
+    // A short test key is left alone: replacing every 'k' would shred words.
+    expect(redactSecrets('ok key check', 'k')).toBe('ok key check')
   })
 })
 
@@ -189,6 +338,7 @@ describe('runSelfCheck — openrouter-chain probe', () => {
           publish: false,
           env: env(),
           launcher: okLauncher,
+          openRouterFetch: authOk,
           listModels: catalog(CHAIN_IDS, [DEFAULT_EMBEDDING_MODEL]),
         })
       )
@@ -212,6 +362,7 @@ describe('runSelfCheck — openrouter-chain probe', () => {
           publish: false,
           env: env(),
           launcher: okLauncher,
+          openRouterFetch: authOk,
           listModels: listPartial,
         })
       )
@@ -235,6 +386,7 @@ describe('runSelfCheck — openrouter-chain probe', () => {
           publish: false,
           env: env({ EMBEDDING_MODEL: 'openai/text-embedding-3-large' }),
           launcher: okLauncher,
+          openRouterFetch: authOk,
           // The chain is fully known; the configured id is in neither listing.
           listModels: catalog(CHAIN_IDS, ['cohere/embed-5-fast']),
         })
@@ -262,6 +414,7 @@ describe('runSelfCheck — openrouter-chain probe', () => {
           publish: false,
           env: env(),
           launcher: okLauncher,
+          openRouterFetch: authOk,
           // A healthy chain, an embeddings listing that does not carry the
           // shipped default: the deploy must still fail (no silent skip).
           listModels: catalog(CHAIN_IDS, ['cohere/embed-5-fast']),
@@ -289,6 +442,7 @@ describe('runSelfCheck — openrouter-chain probe', () => {
           publish: false,
           env: env({ EMBEDDING_MODEL: 'google/gemini-3.8-flash' }),
           launcher: okLauncher,
+          openRouterFetch: authOk,
           listModels: catalog(CHAIN_IDS, [DEFAULT_EMBEDDING_MODEL]),
         })
       )
@@ -310,6 +464,7 @@ describe('runSelfCheck — openrouter-chain probe', () => {
           publish: false,
           env: env({ EMBEDDING_MODEL: '  openai/text-embedding-3-large  ' }),
           launcher: okLauncher,
+          openRouterFetch: authOk,
           listModels: listChatOnly,
         })
       )
@@ -331,6 +486,7 @@ describe('runSelfCheck — openrouter-chain probe', () => {
           publish: false,
           env: env(),
           launcher: okLauncher,
+          openRouterFetch: authOk,
           listModels: listNone,
         })
       )
@@ -354,6 +510,7 @@ describe('runSelfCheck — openrouter-chain probe', () => {
           publish: false,
           env: env(),
           launcher: okLauncher,
+          openRouterFetch: authOk,
           listModels: listBoom,
         })
       )
@@ -384,6 +541,7 @@ describe('runSelfCheck — openrouter-chain probe', () => {
           publish: false,
           env: env(),
           launcher: okLauncher,
+          openRouterFetch: authOk,
           listModels: probe,
         })
       )
@@ -406,6 +564,7 @@ describe('runSelfCheck — openrouter-chain probe', () => {
           publish: false,
           env: env({ OCR_MODEL: 'google/gemini-3.8-flash' }),
           launcher: okLauncher,
+          openRouterFetch: authOk,
           listModels: listChatOnly,
         })
       )
@@ -429,6 +588,7 @@ describe('runSelfCheck — openrouter-chain probe', () => {
           publish: false,
           env: env({ OCR_MODEL_CHAIN: 'google/gemini-x, google/gemini-y' }),
           launcher: okLauncher,
+          openRouterFetch: authOk,
           listModels: probe,
         })
       )

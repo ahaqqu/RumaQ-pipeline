@@ -23,6 +23,19 @@ import { fakeBrowserLauncher, fakeChatClient, fakeEmbeddingClient } from '../hel
 
 export const noSleep = async () => {}
 
+/**
+ * The fake credential the offline pipeline scenarios run under (issue #58).
+ * `runPipeline` now preflights OPEN_ROUTER_KEY before any fetch; every test
+ * here injects fake model clients, so a non-blank fake key is all the gate
+ * needs. It is never sent anywhere: the scenarios' clients are stubs.
+ *
+ * Tests that exercise the missing-key path pass a blank `openRouterApiKey`
+ * override (which beats the environment) or delete the variable themselves —
+ * see test/preflight.test.ts and the pipeline regression.
+ */
+export const TEST_OPENROUTER_KEY = 'sk-or-v1-test'
+if (!process.env.OPEN_ROUTER_KEY?.trim()) process.env.OPEN_ROUTER_KEY = TEST_OPENROUTER_KEY
+
 // Lotte rides the Tier-2 ladder in every pipeline run now; by default its
 // listing page yields no promo images so the scoped scenarios stay focused.
 export const emptyLotte = fakeBrowserLauncher('<html><body></body></html>')

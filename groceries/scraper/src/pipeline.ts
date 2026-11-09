@@ -81,6 +81,7 @@ import {
   type RunMonitoring,
 } from './status/monitoring.js'
 import { type ChatClient, type OpenRouterError } from './util/openrouter.js'
+import { preflightOpenRouter } from './preflight.js'
 import {
   assertPayloadValid,
   buildPayload,
@@ -155,9 +156,10 @@ export class PipelineFailure extends Data.TaggedError('PipelineFailure')<{
 /**
  * Failure codes whose reason must survive to the monitor. `embedding_quota`
  * is exit 2 (the contract's quota code) and `embedding_unavailable` is exit 1;
- * both abort before publish (owner directive 2026-11-07).
+ * both abort before publish (owner directive 2026-11-07). `missing_credential`
+ * is the issue #58 run-start preflight: the run never fetched anything.
  */
-export type PipelineFailureCode = 'embedding_quota' | 'embedding_unavailable'
+export type PipelineFailureCode = 'embedding_quota' | 'embedding_unavailable' | 'missing_credential'
 
 export type PipelineStage = 'scrape' | 'match' | 'publish' | 'done'
 
@@ -1948,6 +1950,23 @@ export function runPipeline(
 
   const program: Effect.Effect<PipelineStatus, StoreRunError | PublishFailure | PipelineFailure> =
     Effect.gen(function* () {
+      // Issue #58: credential preflight, BEFORE any fetch, browser launch or
+      // store-state write. Every stage resolves OPEN_ROUTER_KEY lazily, which
+      // is how the 2026-11-09 02:14Z run spent a full fetch and two OCR calls
+      // before OpenRouter answered 401. A blank/whitespace key is a deploy
+      // misconfiguration, so it must fail in the first second — and status.json
+      // records it as `missing_credential` with `ai.credentials.ok: false`, so
+      // the freshness gate can tell a credential outage from a model outage.
+      const preflight = preflightOpenRouter({ apiKey: options.openRouterApiKey })
+      status.ai.credentials = { ok: preflight.ok, checkedAt: now().toISOString() }
+      if (!preflight.ok) {
+        return yield* new PipelineFailure({
+          code: 'missing_credential',
+          exitCode: 1,
+          message: preflight.message,
+        })
+      }
+      log(`[preflight] OpenRouter transport ${preflight.transport.baseUrl}; credential present`)
       // An empty scope (all requested slugs unknown) must fail loudly, never
       // publish an empty snapshot "successfully".
       if (runs.length === 0) {
