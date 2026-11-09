@@ -433,6 +433,12 @@ page whose scrolling is slow loses the warm-up, never every crop.
   per-store fetch (10 min) < run deadline (90 min) < the unit's systemd
   `TimeoutStartSec` (150 min, host configuration). A partial publish is
   deliberately better than a silent zero.
+- A run is a detached process with its own log file that reports its own
+  terminal state, so an agent restart (a deploy, a config apply) never kills
+  work in flight: the agent supervises and backstops, it does not own the
+  run's lifetime. The systemd half of that guarantee (`KillMode=process` on
+  the agent unit) is host configuration in
+  [ahaqqu/vps](https://github.com/ahaqqu/vps). See `docs/DEPLOY.md`.
 - The deployable artifact contains the CLI, the agent and the browser runtime.
   It is built, verified, uploaded and swapped as one unit.
 - A deploy proves the new tree runs before it is considered successful and is

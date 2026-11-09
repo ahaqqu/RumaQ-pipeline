@@ -2,9 +2,11 @@
 // the VPS that polls the Worker's command queue and drives on-demand scrapes:
 //
 //   every 15s  GET  {base}/api/internal/scrape/next          → claim (or null)
-//   on claim   flock run.lock → spawn index.js --publish --stores=… →
-//              stream child stdout+stderr lines → POST …/commands/:id/events
-//   on exit    POST …/commands/:id/finish (status/exitCode/error)
+//   on claim   flock run.lock → spawn index.js --publish --stores=… --command-id=…
+//              → the run's stdout+stderr go to <stateDir>/runs/<id>.log, the
+//              agent tails that file → POST …/commands/:id/events
+//   on exit    POST …/commands/:id/finish (status/exitCode/error) — a BACKSTOP:
+//              the run posts its own finish (issue #56, see below)
 //
 // The base URL and bearer are derived from the SAME RUMAQ_INGEST_URL /
 // RUMAQ_INGEST_SECRET env vars the pipeline already uses (same derivation
@@ -13,43 +15,67 @@
 // nightly never overlap (the nightly side wraps its own ExecStart in
 // `flock -n`, so a collision skips tonight's run instead of queuing).
 //
+// Issue #56: a deploy used to kill the run. The agent was the run's only
+// reporter and the run was a plain member of the agent's systemd cgroup, so
+// `systemctl restart rumaq-scraper-agent` (KillMode=control-group, the
+// default) took the 40–90 min run down with the 2 s agent — the work was lost
+// and the command row sat in `running` until the Worker's 2 h stale sweep.
+// Now:
+//   - the child is spawned DETACHED (its own session/process group) with its
+//     stdio on a log FILE the agent does not own. Nothing the agent owns can
+//     kill it: no pipe to break (a write to a closed pipe is EPIPE, and an
+//     unhandled EPIPE is a dead run), no shared fd, no kill signal.
+//   - the run posts its own `finish` (command-report.ts), so the command row
+//     reaches a terminal state whether or not the agent that spawned it is
+//     alive. The agent's post below stays as the backstop for a run that dies
+//     before it can report; the Worker's `running → terminal` guard makes the
+//     two idempotent.
+//   - the last half is the unit: `KillMode=process` in ahaqqu/vps is what
+//     stops systemd from SIGTERMing the whole cgroup (follow-up on the PR).
+//     Even before that lands, a SIGTERMed run reports itself failed instead of
+//     vanishing — the "stuck command" half is fixed in this repo alone.
+//
 // Issue #54: the lock is no longer anonymous. The holder writes its pid,
 // start time and lease to <stateDir>/run.lock.json; this agent sweeps that
 // sidecar on every poll and immediately before spawning a run, and breaks a
 // holder whose lease expired (SIGTERM → SIGKILL → re-probe the lock). A live,
 // young holder still blocks exactly as before. The sweep is also what keeps
 // the nightly's `flock -n` from skipping silently on a stale holder: it is
-// gone before the next schedule (see run-lock.ts for the safety rules).
+// gone before the next schedule (see run-lock.ts for the safety rules). A
+// detached run that outlives the agent is exactly such a holder: the next
+// agent instance sees it in the sidecar (pid + start + lease) and leaves it
+// alone until its lease expires.
 //
 // Failure philosophy: the agent NEVER exits on error (systemd Restart=always
 // is only a backstop) — a dead Worker, a failed POST, a crashed child are all
-// logged and the loop continues. A command whose finish POST never lands is
-// swept to 'failed' by the Worker's stale sweep after 2h.
+// logged and the loop continues.
 //
 // Event backpressure: lines are batch-posted (≈2s or 25 lines) with the
 // agent-assigned monotonic seq as the idempotency key (the Worker upserts
 // ON CONFLICT DO NOTHING). A ring buffer bounds unposted events at
 // 512KB / 5000 events — overflow drops the HEAD and raises logTruncated, so
-// the admin always sees the TAIL of the log, never unbounded memory.
+// the admin always sees the TAIL of the log, never unbounded memory. The
+// events are read from the run's log file (stdout and stderr are merged
+// there, so a line's `level` is content-derived: stderr itself is not a
+// signal the agent can see any more). If the agent is restarted mid-run the
+// events stop — the run keeps writing the file and still reports its finish —
+// and nothing is lost from the run's point of view.
 
 import { spawn as nodeSpawn } from 'node:child_process'
+import { closeSync, openSync } from 'node:fs'
+import { mkdir, open, readdir, rm, stat } from 'node:fs/promises'
 import path from 'node:path'
 
 import { SCRAPE_STORE_SLUGS } from '@rumaq/contract'
 
+import { COMMAND_ID_PATTERN, deriveScrapeBase } from './command-report.js'
 import { POST_DEADLINE_HEADROOM_MS, resolveDeadlines } from './deadlines.js'
 import { breakStaleRunLock, type StaleLockOptions, type StaleLockResult } from './run-lock.js'
 import { createLog, type LogFn } from './util/log.js'
+import { postJson, type FetchLike } from './util/post.js'
 
-export type FetchLike = (url: string, init?: RequestInit) => Promise<Response>
-
-/** …/api/internal/ingest/prices → <origin>/api/internal/scrape */
-export function deriveScrapeBase(ingestUrl: string): string {
-  const marker = '/api/internal/ingest/'
-  const idx = ingestUrl.indexOf(marker)
-  const origin = idx >= 0 ? ingestUrl.slice(0, idx) : ingestUrl.replace(/\/+$/, '')
-  return `${origin}/api/internal/scrape`
-}
+export { deriveScrapeBase }
+export type { FetchLike }
 
 export type AgentConfig = {
   scrapeBase: string
@@ -101,7 +127,9 @@ export function agentConfigFromEnv(env: NodeJS.ProcessEnv = process.env): AgentC
     // tests and exotic installs.
     distDir: env.RUMAQ_SCRAPER_DIST_DIR ?? path.dirname(process.argv[1] ?? '.'),
     stateDir,
-    bunPath: '/usr/bin/bun',
+    // The box's bun; the same override seam as distDir (tests, exotic
+    // installs — the deploy installs /usr/bin/bun).
+    bunPath: env.RUMAQ_SCRAPER_BUN_PATH ?? '/usr/bin/bun',
     flockPath: '/usr/bin/flock',
     lockPath: `${stateDir}/run.lock`,
     lockWaitSec: 30 * 60,
@@ -117,7 +145,7 @@ export function agentConfigFromEnv(env: NodeJS.ProcessEnv = process.env): AgentC
   }
 }
 
-// --- child process seam (tests inject a fake; prod wraps Bun.spawn) ----------
+// --- child process seam (tests inject a fake; prod wraps node:child_process) ---
 
 export interface AgentChild {
   stdout: AsyncIterable<Uint8Array>
@@ -127,35 +155,176 @@ export interface AgentChild {
   kill(): void
 }
 
-export type AgentSpawn = (
-  cmd: string[],
-  opts: { env: Record<string, string | undefined> }
-) => AgentChild
+/** Everything a spawn needs: the env the run inherits and its log file. */
+export type AgentSpawnOptions = {
+  env: Record<string, string | undefined>
+  /** Where the run's stdout+stderr are written — the file the agent tails. */
+  logPath: string
+}
+
+export type AgentSpawn = (cmd: string[], opts: AgentSpawnOptions) => AgentChild
+
+/** How often the agent re-reads the run's log file. */
+export const RUN_LOG_POLL_MS = 200
+
+/**
+ * Runs keep their own log file so the agent's death cannot break the run's
+ * stdio (issue #56). The files are an operator-facing artifact too (`tail -f
+ * <stateDir>/runs/<command>.log` shows a live run after a deploy), so they are
+ * pruned rather than accumulated.
+ */
+export const RUN_LOG_KEEP = 20
+
+/** `<stateDir>/runs/<command>.log`, with the id made safe for a path. */
+export function runLogPath(stateDir: string, commandId: string): string {
+  const safe = COMMAND_ID_PATTERN.test(commandId)
+    ? commandId
+    : commandId.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 64) || 'run'
+  return path.join(stateDir, 'runs', `${safe}.log`)
+}
+
+/** Create the run-log directory; best effort (a read-only state dir still runs). */
+export async function ensureRunLogDir(logPath: string): Promise<boolean> {
+  try {
+    await mkdir(path.dirname(logPath), { recursive: true })
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Keep only the newest `keep` run logs. Best effort by design: a prune that
+ * fails must never stop a scrape, and a log we cannot stat is not a log we
+ * should delete.
+ */
+export async function pruneRunLogs(logDir: string, keep = RUN_LOG_KEEP): Promise<void> {
+  try {
+    const entries = await readdir(logDir)
+    const logs: Array<{ name: string; mtimeMs: number }> = []
+    for (const name of entries) {
+      if (!name.endsWith('.log')) continue
+      const info = await stat(path.join(logDir, name)).catch(() => null)
+      if (info?.isFile()) logs.push({ name, mtimeMs: info.mtimeMs })
+    }
+    if (logs.length <= keep) return
+    logs.sort((a, b) => b.mtimeMs - a.mtimeMs)
+    for (const stale of logs.slice(keep)) {
+      await rm(path.join(logDir, stale.name), { force: true }).catch(() => undefined)
+    }
+  } catch {
+    // No directory yet (first run) or an unreadable one: nothing to prune.
+  }
+}
+
+/**
+ * Follow a run log file — the replacement for the child pipe the agent used to
+ * own (issue #56).
+ *
+ * Yields the bytes appended since the last read and returns once `done`
+ * (the child's exit) has resolved AND everything written was read out: the
+ * child's stdio is a file, so there is no half-line hazard beyond the newline
+ * `pumpLines` already buffers, and no EPIPE to lose the tail to.
+ */
+export async function* followLogFile(
+  filePath: string,
+  done: Promise<unknown>,
+  pollMs: number = RUN_LOG_POLL_MS
+): AsyncIterable<Uint8Array> {
+  let finished = false
+  const finishedPromise = done.then(
+    () => {
+      finished = true
+    },
+    () => {
+      finished = true
+    }
+  )
+  const handle = await open(filePath, 'r').catch(() => null)
+  if (handle === null) {
+    await finishedPromise
+    return
+  }
+  try {
+    const buffer = Buffer.alloc(64 * 1024)
+    let offset = 0
+    for (;;) {
+      const { bytesRead } = await handle.read(buffer, 0, buffer.length, offset).catch(() => ({
+        bytesRead: 0,
+      }))
+      if (bytesRead > 0) {
+        offset += bytesRead
+        // Copy: the caller decodes asynchronously and this buffer is reused.
+        yield Buffer.from(buffer.subarray(0, bytesRead))
+        continue
+      }
+      if (finished) return
+      await Promise.race([finishedPromise, new Promise((resolve) => setTimeout(resolve, pollMs))])
+    }
+  } finally {
+    await handle.close().catch(() => undefined)
+  }
+}
+
+/** A stream that yields nothing (a log file we could not create). */
+function emptyStream(): AsyncIterable<Uint8Array> {
+  return (async function* () {
+    // Nothing: the run self-reports its finish; only its live log is missing.
+  })()
+}
 
 /**
  * Spawns the child through node:child_process (fully supported under the Bun
- * runtime, which is what ExecStart uses) as its own process GROUP. `close` —
- * not `exit` — feeds the exited promise so stdio is fully flushed before we
- * read the code.
+ * runtime, which is what ExecStart uses) as its own session and process GROUP,
+ * with its stdio on a FILE rather than a pipe.
+ *
+ * Why the file (issue #56): a pipe is owned by the agent. When systemd kills
+ * the agent's cgroup the read end closes, and the run's next log write is an
+ * EPIPE — an unhandled one is a dead run, which is exactly the work this issue
+ * exists to protect. With a file there is nothing to break: the run keeps
+ * writing, the agent tails the file while it is alive, and the operator can
+ * tail it after a deploy.
+ *
+ * Why detached: the command is [flock, …, bun, index.js, …] — flock
+ * fork+exec's the scraper, so the process we spawn is only the WRAPPER. As a
+ * group leader the hard-timeout kill below reaches the whole group; without
+ * it, killing flock would orphan the bun scraper (still holding the lock fd).
+ * `close` — not `exit` — feeds the exited promise so the stdio is fully
+ * flushed before we read the code.
  */
-export function defaultSpawn(
-  cmd: string[],
-  opts: { env: Record<string, string | undefined> }
-): AgentChild {
-  const proc = nodeSpawn(cmd[0]!, cmd.slice(1), {
-    env: opts.env,
-    stdio: ['ignore', 'pipe', 'pipe'],
-    // The command is [flock, …, bun, index.js, …] — flock fork+exec's the
-    // scraper, so the process we spawn is only the WRAPPER. A detached spawn
-    // makes it a group leader and the kill below signals the whole group;
-    // without it, killing flock would orphan the bun scraper (still holding
-    // the lock fd and the pipes) and wedge the agent past the hard timeout.
-    detached: true,
+export function defaultSpawn(cmd: string[], opts: AgentSpawnOptions): AgentChild {
+  let fd: number | null = null
+  try {
+    fd = openSync(opts.logPath, 'a')
+  } catch {
+    // Read-only or missing state dir: run anyway, lose only the live log. The
+    // run still reports its own finish (#56).
+    fd = null
+  }
+  let proc: ReturnType<typeof nodeSpawn>
+  try {
+    proc = nodeSpawn(cmd[0]!, cmd.slice(1), {
+      env: opts.env,
+      stdio: fd === null ? ['ignore', 'ignore', 'ignore'] : ['ignore', fd, fd],
+      detached: true,
+    })
+  } finally {
+    // The child holds its own dup; the parent's copy must not keep the file
+    // open (and an append fd is cheap to reopen for tailing).
+    if (fd !== null) closeSync(fd)
+  }
+  // A spawn that never happened (missing flock/bun) or a kill that failed:
+  // resolve the exit as "unknown" instead of hanging the agent's run for ever.
+  // The run cannot self-report in that case, so the agent's finish below is
+  // the one that closes the row.
+  const exited = new Promise<number | null>((resolve) => {
+    proc.on('close', (code) => resolve(code))
+    proc.on('error', () => resolve(null))
   })
   return {
-    stdout: proc.stdout as unknown as AsyncIterable<Uint8Array>,
-    stderr: proc.stderr as unknown as AsyncIterable<Uint8Array>,
-    exited: new Promise((resolve) => proc.on('close', (code) => resolve(code))),
+    stdout: followLogFile(opts.logPath, exited),
+    stderr: emptyStream(),
+    exited,
     kill: () => {
       try {
         if (proc.pid !== undefined) process.kill(-proc.pid, 'SIGTERM')
@@ -235,40 +404,23 @@ function bufferPush(buffer: EventBuffer, event: AgentEvent, config: AgentConfig)
 
 // --- HTTP helpers --------------------------------------------------------------
 
-function authHeaders(secret: string): Record<string, string> {
-  return { 'Content-Type': 'application/json', Authorization: `Bearer ${secret}` }
-}
-
-/** POST JSON with a couple of retries; resolves false when all attempts fail. */
-async function postJson(
+/** The agent's POSTs (events + the finish backstop) via the shared retry helper. */
+function post(
   fetchFn: FetchLike,
-  url: string,
-  secret: string,
-  body: unknown,
   config: AgentConfig,
+  url: string,
+  body: unknown,
   log: LogFn
 ): Promise<boolean> {
-  for (let attempt = 0; attempt < 3; attempt++) {
-    try {
-      const res = await fetchFn(url, {
-        method: 'POST',
-        headers: authHeaders(secret),
-        body: JSON.stringify(body),
-        signal: AbortSignal.timeout(config.postTimeoutMs),
-      })
-      if (res.ok) return true
-      // A 4xx (other than 429) can never succeed on retry — give up now.
-      if (res.status >= 400 && res.status < 500 && res.status !== 429) {
-        log(`[agent] POST ${url} → HTTP ${res.status} (non-retryable)`)
-        return false
-      }
-      log(`[agent] POST ${url} → HTTP ${res.status} (attempt ${attempt + 1})`)
-    } catch (cause) {
-      log(`[agent] POST ${url} failed (attempt ${attempt + 1}): ${String(cause)}`)
-    }
-    await new Promise((resolve) => setTimeout(resolve, 1000 * (attempt + 1)))
-  }
-  return false
+  return postJson({
+    fetch: fetchFn,
+    url,
+    secret: config.secret,
+    body,
+    timeoutMs: config.postTimeoutMs,
+    tag: 'agent',
+    log,
+  })
 }
 
 // --- the command lifecycle -----------------------------------------------------
@@ -309,17 +461,16 @@ export async function runCommand(
   )
   if (slugs.length === 0) {
     log(`[agent] command ${command.id}: no valid stores in ${JSON.stringify(command.stores)}`)
-    await postJson(
+    await post(
       deps.fetch,
+      config,
       finishUrl,
-      config.secret,
       {
         status: 'failed',
         exitCode: 1,
         error: 'no valid store slugs in command',
         logTruncated: false,
       },
-      config,
       log
     )
     return
@@ -340,9 +491,19 @@ export async function runCommand(
   })
   logLockOutcome(log, 'before on-demand run', lock)
 
+  // Issue #56: the run's stdio goes to a file this agent does not own, so the
+  // agent's death cannot break it. The path is created here (not in the spawn)
+  // because a read-only state dir must still let the run happen — it just
+  // loses the live log, and its own finish report still lands.
+  const logPath = runLogPath(config.stateDir, command.id)
+  const logDirReady = await ensureRunLogDir(logPath)
+  void pruneRunLogs(path.join(config.stateDir, 'runs'))
+
   // flock wraps the CHILD, not the agent: the lock is held exactly as long
   // as the scrape runs and released when it exits. The nightly unit holds
   // the same file with flock -n — whoever is first wins, the other skips.
+  // `--command-id` is what makes the run report its own finish (issue #56);
+  // the nightly never passes it, so the nightly path is unchanged.
   const cmd = [
     config.flockPath,
     '-w',
@@ -353,9 +514,13 @@ export async function runCommand(
     '--publish',
     `--stores=${slugs.join(',')}`,
     `--state-dir=${config.stateDir}`,
+    `--command-id=${command.id}`,
   ]
-  log(`[agent] command ${command.id}: spawning ${slugs.join(',')}`)
-  const child = deps.spawn(cmd, { env: { ...process.env } })
+  log(
+    `[agent] command ${command.id}: spawning ${slugs.join(',')}` +
+      (logDirReady ? ` (log ${logPath})` : ' (no writable run-log dir)')
+  )
+  const child = deps.spawn(cmd, { env: { ...process.env }, logPath })
 
   const buffer: EventBuffer = { pending: [], bytes: 0, truncated: false }
   let nextSeq = 0
@@ -379,14 +544,7 @@ export async function runCommand(
   const flush = async (): Promise<void> => {
     while (buffer.pending.length > 0) {
       const batch = takeBatch()
-      const ok = await postJson(
-        deps.fetch,
-        eventsUrl,
-        config.secret,
-        { events: batch },
-        config,
-        log
-      )
+      const ok = await post(deps.fetch, config, eventsUrl, { events: batch }, log)
       if (!ok) {
         buffer.pending.unshift(...batch)
         for (const event of batch) buffer.bytes += event.message.length
@@ -458,12 +616,17 @@ export async function runCommand(
   const reportedExit = timedOut && clampedExit === 0 ? 1 : clampedExit
 
   log(`[agent] command ${command.id}: finished ${status} (exit ${exitCode})`)
-  await postJson(
+  // Issue #56: this is the BACKSTOP, not the only report. The run posts its
+  // own finish (it holds the same command id and ingest secret), which is what
+  // makes a deploy harmless: the run outlives this agent and still closes its
+  // row. The Worker only accepts `running → terminal`, so the two posts are
+  // idempotent — whichever lands first wins, and a run that died before it
+  // could report is still closed here.
+  await post(
     deps.fetch,
-    finishUrl,
-    config.secret,
-    { status, exitCode: reportedExit, error, logTruncated: buffer.truncated },
     config,
+    finishUrl,
+    { status, exitCode: reportedExit, error, logTruncated: buffer.truncated },
     log
   )
 }

@@ -3,6 +3,8 @@
 
 import { SCRAPE_STORE_SLUGS } from '@rumaq/contract'
 
+import { COMMAND_ID_PATTERN } from './command-report.js'
+
 export type CliArgs = {
   publish: boolean
   selfCheck: boolean
@@ -11,6 +13,14 @@ export type CliArgs = {
   stores?: string[]
   /** Set when --stores carried an empty or unknown slug list. */
   storesError?: string
+  /**
+   * The Scrape Now command this run serves (issue #56). Set by the agent;
+   * the run uses it to post its own `finish`, so a deploy that kills the
+   * agent cannot leave the command stuck in `running`. Unset for the nightly.
+   */
+  commandId?: string
+  /** Set when --command-id carried a value the Worker could not accept. */
+  commandIdError?: string
 }
 
 export function parseArgs(argv: string[], env: NodeJS.ProcessEnv = process.env): CliArgs {
@@ -48,5 +58,21 @@ export function parseArgs(argv: string[], env: NodeJS.ProcessEnv = process.env):
     }
   }
 
-  return { publish, selfCheck, stateDir, stores, storesError }
+  // --command-id=<id> ties this run to a claimed scrape command (issue #56).
+  // Validated here for the same reason the slugs are: the value ends up in a
+  // URL path and a log file name, so a bad one must be a loud usage error,
+  // never a silently unreported run.
+  const commandIdArg = argv.find((arg) => arg.startsWith('--command-id='))
+  let commandId: string | undefined
+  let commandIdError: string | undefined
+  if (commandIdArg !== undefined) {
+    const value = commandIdArg.slice('--command-id='.length).trim()
+    if (COMMAND_ID_PATTERN.test(value)) {
+      commandId = value
+    } else {
+      commandIdError = `--command-id=${JSON.stringify(value)} is not a valid command id`
+    }
+  }
+
+  return { publish, selfCheck, stateDir, stores, storesError, commandId, commandIdError }
 }

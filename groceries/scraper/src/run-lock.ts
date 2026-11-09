@@ -801,6 +801,15 @@ export interface HoldRunLockOptions {
    * no sidecar is written; `null` (unknown) still writes best-effort.
    */
   holdsLock?: (lockPath: string) => Promise<boolean | null>
+  /**
+   * What to do after a terminating signal cleaned the sidecar. The default is
+   * to exit at once (SIGTERM → 143, SIGINT → 130) — correct for a run nobody
+   * is watching. The queue-driven run (issue #56) overrides it to post its own
+   * `finish` first: a SIGTERM is the last chance to leave a terminal
+   * `scrape_commands` row instead of a `running` one for the 2 h stale sweep.
+   * The caller owns the exit in that case.
+   */
+  onSignal?: (signal: 'SIGTERM' | 'SIGINT') => void
 }
 
 export interface RunLockHandle {
@@ -819,6 +828,8 @@ export interface RunLockHandle {
  * continues rather than failing a run that would otherwise scrape. Signal
  * handlers make a SIGTERM (the agent's breaker or systemd) clean the sidecar
  * before exiting; SIGKILL leaves it for the next run's `lock-free` sweep.
+ * `onSignal` lets a caller take over the exit (issue #56: the run posts its
+ * own `finish`, then exits) while still getting the cleanup.
  */
 export async function holdRunLockMetadata(options: HoldRunLockOptions): Promise<RunLockHandle> {
   const startedAt = (options.now ?? (() => new Date()))()
@@ -862,10 +873,18 @@ export async function holdRunLockMetadata(options: HoldRunLockOptions): Promise<
   }
   const onTerminate = (): void => {
     release()
+    if (options.onSignal) {
+      options.onSignal('SIGTERM')
+      return
+    }
     process.exit(143)
   }
   const onInterrupt = (): void => {
     release()
+    if (options.onSignal) {
+      options.onSignal('SIGINT')
+      return
+    }
     process.exit(130)
   }
   process.once('exit', release)

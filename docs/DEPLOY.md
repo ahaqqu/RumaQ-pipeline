@@ -673,6 +673,53 @@ operator can kill the pid named in `run.lock.json` (or the lock's `/proc` fd
 owner). Moving lock acquisition into the CLI is the clean follow-up and
 belongs in the same host-config change that can drop the outer `flock`.
 
+## A deploy must not kill the run (issue #56)
+
+The Scrape Now agent's unit restarts on every deploy/`vps-apply`, and systemd's
+default `KillMode=control-group` SIGTERMs the whole unit cgroup. Until #56 the
+run was just another member of that cgroup and the agent was its only reporter,
+so a restart 53 s into a 90 min run lost the work and left the
+`scrape_commands` row `running` until the Worker's 2 h stale sweep (every new
+scrape 409'd in between). The run is the unit of work; the agent is only its
+supervisor.
+
+Two halves make the restart harmless:
+
+- **The run is spawned detached, with its stdio on a file** —
+  `<stateDir>/runs/<command>.log` (the newest 20 are kept). A pipe belongs to
+  the agent: when the agent dies the read end closes and the run's next log
+  write is an EPIPE. The file is also the operator's live view (`tail -f
+  /var/lib/rumaq-scraper/runs/<command>.log`) and the agent's event source —
+  it tails the file and batch-posts the lines exactly as it used to post the
+  pipe's lines. The level of an event is content-derived (`error|fail`), since
+  stdout and stderr are merged in the file.
+- **The run reports its own `finish`** — the agent passes `--command-id=<id>`
+  (the run already inherits `RUMAQ_INGEST_URL`/`RUMAQ_INGEST_SECRET`), so the
+  end of the run posts `{status, exitCode, error}` itself, including on
+  SIGTERM/SIGINT (`scrape terminated by … before it finished`). The agent's
+  post stays as the backstop for a run that died before it could report; the
+  Worker only accepts `running → terminal`, so the two are idempotent.
+
+The invariants are unchanged. `run.lock` is still held by the **run** (flock
+wraps the child), so the nightly's `flock -n` and the next on-demand run
+cannot overlap a run that outlived its agent — the kernel holds the lock, not
+the agent. The stale-lock breaker keeps working too: a run that outlives the
+agent is exactly a live, young holder and is left alone until its lease
+expires.
+
+**Host follow-up ([ahaqqu/vps](https://github.com/ahaqqu/vps), not this
+repo):** `KillMode=process` on `rumaq/systemd/rumaq-scraper-agent.service`.
+With it, `systemctl restart` signals only the agent and the run keeps running
+(measured on systemd 262: a backgrounded child of a stopped unit dies under
+the default `control-group` and survives under `process`). Until that line
+lands, a restart still kills the run — but the run's SIGTERM handler closes
+its row instead of leaving it `running`, so there is no stuck command and no 409.
+
+Accepted trade-off: if the agent is restarted mid-run, the live event stream
+stops (nothing adopts the run) while the run keeps writing its log file and
+still reports its finish. The admin sees the finished row; the tail of the log
+is in the run's file and in the journal.
+
 ## Shadow-OCR audit (opt-in — enabling it is a HOST change)
 
 The shadow audit re-OCRs a sample of fresh brochure pages with a second model

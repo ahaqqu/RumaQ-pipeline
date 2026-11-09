@@ -2,9 +2,18 @@
 // resolution, event shaping, and the full command lifecycle (claim → spawn →
 // stream → finish) with the spawn and fetch seams faked. Timers are kept
 // long/never-firing; the line-count cadence and the final drain do the work.
+//
+// Issue #56 adds the deploy-safety tests at the bottom: the run log that
+// replaces the child pipe, a run that outlives the agent that spawned it (a
+// real agent process is SIGTERMed mid-run and the fake run still reports its
+// finish), and the run.lock invariant that two runs still cannot overlap.
 
-import { rm, writeFile } from 'node:fs/promises'
+import { spawn, spawnSync } from 'node:child_process'
+import { appendFile, mkdir, readFile, readdir, rm, utimes, writeFile } from 'node:fs/promises'
+import { createServer, type Server } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import path from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import { describe, expect, it } from 'vite-plus/test'
 
@@ -12,29 +21,61 @@ import {
   agentConfigFromEnv,
   defaultSpawn,
   deriveScrapeBase,
+  followLogFile,
   lineToEvent,
   pollOnce,
+  pruneRunLogs,
   runCommand,
+  runLogPath,
   type AgentChild,
   type AgentConfig,
   type AgentSpawn,
 } from '../src/agent.js'
 import {
   clearRunLockMetadataSync,
+  defaultLockProbe,
   readRunLockMetadata,
   writeRunLockMetadata,
 } from '../src/run-lock.js'
 
 import { tempStateDir } from './support/temp-dir.js'
 
+const SRC_DIR = path.dirname(fileURLToPath(import.meta.url))
+const AGENT_ENTRY = path.resolve(SRC_DIR, '../src/agent.ts')
+const REPORTER_MODULE = pathToFileURL(path.resolve(SRC_DIR, '../src/command-report.ts')).href
+const FLOCK = '/usr/bin/flock'
+
+/**
+ * The bun binary, for the tests that run a real agent/run child. The suite is
+ * executed by `vp test`, whose worker is plain node — process.execPath is NOT
+ * bun, and the sources import `./x.js` (resolved to `./x.ts` only by bun).
+ */
+function resolveBun(): string | null {
+  const candidates = [
+    process.env.RUMAQ_TEST_BUN,
+    process.env.BUN_INSTALL ? path.join(process.env.BUN_INSTALL, 'bin', 'bun') : undefined,
+    'bun',
+  ].filter((value): value is string => typeof value === 'string' && value.length > 0)
+  for (const candidate of candidates) {
+    if (spawnSync(candidate, ['--version'], { stdio: 'ignore' }).status === 0) return candidate
+  }
+  return null
+}
+
+const BUN = resolveBun()
+
+// One state dir for the whole file: runCommand now creates <stateDir>/runs for
+// the run log (#56), and a test must never point that at the real /srv.
+const stateDir = await tempStateDir('rumaq-agent')
+
 const baseConfig: AgentConfig = {
   scrapeBase: 'https://api.example.com/api/internal/scrape',
   secret: 's3cret',
   distDir: '/srv/dist',
-  stateDir: '/srv/state',
+  stateDir,
   bunPath: '/usr/bin/bun',
-  flockPath: '/usr/bin/flock',
-  lockPath: '/srv/state/run.lock',
+  flockPath: FLOCK,
+  lockPath: path.join(stateDir, 'run.lock'),
   lockWaitSec: 1800,
   pollMs: 15_000,
   runDeadlineMs: 90 * 60 * 1000,
@@ -218,15 +259,18 @@ describe('runCommand lifecycle', () => {
 
     expect(commands).toHaveLength(1)
     expect(commands[0]).toEqual([
-      '/usr/bin/flock',
+      FLOCK,
       '-w',
       '1800',
-      '/srv/state/run.lock',
+      path.join(stateDir, 'run.lock'),
       '/usr/bin/bun',
       '/srv/dist/index.js',
       '--publish',
       '--stores=superindo,astro',
-      '--state-dir=/srv/state',
+      `--state-dir=${stateDir}`,
+      // Issue #56: the run reports its own finish, so the agent is no longer
+      // the only thing keeping the command row out of `running` forever.
+      '--command-id=cmd-1',
     ])
 
     // Events streamed with monotonic seqs and the bearer secret.
@@ -386,7 +430,7 @@ describe('runCommand lifecycle', () => {
       // proceeded — never a silent skip.
       expect(signals).toEqual(['SIGTERM'])
       expect(commands).toHaveLength(1)
-      expect(commands[0]!.slice(0, 3)).toEqual(['/usr/bin/flock', '-w', '1800'])
+      expect(commands[0]!.slice(0, 3)).toEqual([FLOCK, '-w', '1800'])
       expect(await readRunLockMetadata(lockPath)).toBeNull()
       expect(api.finishes[0]).toMatchObject({ status: 'success' })
     } finally {
@@ -429,7 +473,7 @@ describe('runCommand lifecycle', () => {
         }
       )
       expect(signals).toEqual([])
-      expect(commands[0]!.slice(0, 3)).toEqual(['/usr/bin/flock', '-w', '1800'])
+      expect(commands[0]!.slice(0, 3)).toEqual([FLOCK, '-w', '1800'])
       expect(await readRunLockMetadata(lockPath)).not.toBeNull()
     } finally {
       clearRunLockMetadataSync(lockPath)
@@ -529,10 +573,14 @@ describe('pollOnce', () => {
 describe('defaultSpawn (real process group)', () => {
   // Regression for the hard-kill path: the spawned command is `flock … bun …`,
   // and flock fork+exec's the scraper — a plain proc.kill() would orphan the
-  // grandchild, which keeps the stdio pipes open and wedges the agent past
-  // the timeout. The kill must reach the whole process GROUP.
-  it('kills grandchildren holding stdio, so close fires promptly', async () => {
-    const child = defaultSpawn(['/bin/sh', '-c', 'sleep 30 & wait'], { env: {} })
+  // grandchild, which keeps the lock fd open and wedges the agent past the
+  // timeout. The kill must reach the whole process GROUP.
+  it('kills grandchildren, so close fires promptly', async () => {
+    const dir = await tempStateDir('rumaq-agent-spawn')
+    const child = defaultSpawn(['/bin/sh', '-c', 'sleep 30 & wait'], {
+      env: {},
+      logPath: path.join(dir, 'run.log'),
+    })
     const closed = child.exited.then(() => true)
     await new Promise((resolve) => setTimeout(resolve, 150)) // let sh fork the sleep
     child.kill()
@@ -542,4 +590,303 @@ describe('defaultSpawn (real process group)', () => {
     ])
     expect(closedSoon).toBe(true)
   }, 10_000)
+})
+
+// --- issue #56: a deploy must not kill the run --------------------------------
+
+/** Poll until `predicate` is true; the failure message says what we waited for. */
+async function waitFor(
+  predicate: () => boolean | Promise<boolean>,
+  timeoutMs: number,
+  what: string
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs
+  for (;;) {
+    if (await predicate()) return
+    if (Date.now() >= deadline) throw new Error(`timed out waiting for ${what}`)
+    await new Promise((resolve) => setTimeout(resolve, 25))
+  }
+}
+
+function isAlive(pid: number | undefined): boolean {
+  // pid 0 must never reach process.kill: signal 0 targets the CALLER's whole
+  // process group (that mistake SIGKILLs the test runner).
+  if (pid === undefined || pid <= 0) return false
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch {
+    return false
+  }
+}
+
+describe('followLogFile (issue #56: the run log replaces the child pipe)', () => {
+  it('streams what the run appends and ends when the run exits', async () => {
+    const dir = await tempStateDir('rumaq-run-log')
+    const logPath = path.join(dir, 'run.log')
+    await writeFile(logPath, 'first\n')
+    let finish!: () => void
+    const done = new Promise<void>((resolve) => {
+      finish = resolve
+    })
+    const chunks: string[] = []
+    const consumed = (async () => {
+      for await (const chunk of followLogFile(logPath, done, 5)) {
+        chunks.push(new TextDecoder().decode(chunk))
+      }
+    })()
+    // Appended AFTER the follower started, like a live run.
+    await waitFor(() => chunks.join('').includes('first'), 2000, 'the first chunk')
+    await appendFile(logPath, 'second\n')
+    await waitFor(() => chunks.join('').includes('second'), 2000, 'the appended line')
+    finish()
+    await consumed
+    expect(chunks.join('')).toBe('first\nsecond\n')
+  })
+
+  it('ends instead of throwing when the run has no log file', async () => {
+    const chunks: string[] = []
+    for await (const chunk of followLogFile('/nonexistent/rumaq-run.log', Promise.resolve(), 1)) {
+      chunks.push(String(chunk))
+    }
+    expect(chunks).toEqual([])
+  })
+})
+
+describe('run logs (issue #56)', () => {
+  it('names the log after the command and keeps a non-id id path-safe', () => {
+    expect(runLogPath('/var/lib/rumaq-scraper', 'abc-123')).toBe(
+      '/var/lib/rumaq-scraper/runs/abc-123.log'
+    )
+    const escaped = runLogPath('/s', '../../etc/passwd')
+    expect(escaped.startsWith('/s/runs/')).toBe(true)
+    expect(escaped).not.toContain('..')
+  })
+
+  it('prunes old run logs, keeping the newest N', async () => {
+    const dir = await tempStateDir('rumaq-run-logs')
+    const base = Date.parse('2026-11-09T00:00:00Z')
+    for (let index = 0; index < 5; index++) {
+      const file = path.join(dir, `run-${index}.log`)
+      await writeFile(file, 'x')
+      await utimes(file, new Date(base + index * 1000), new Date(base + index * 1000))
+    }
+    await pruneRunLogs(dir, 2)
+    expect((await readdir(dir)).sort()).toEqual(['run-3.log', 'run-4.log'])
+  })
+
+  it('is a no-op when the run-log directory does not exist yet', async () => {
+    await expect(pruneRunLogs('/nonexistent/rumaq-runs', 2)).resolves.toBeUndefined()
+  })
+})
+
+type RecordedFinish = { commandId: string; body: Record<string, unknown>; auth: string | undefined }
+
+/** A Worker stand-in: one claim, then it records every finish post. */
+async function startFakeWorker(commandId: string): Promise<{
+  url: string
+  finishes: RecordedFinish[]
+  close: () => Promise<void>
+}> {
+  const finishes: RecordedFinish[] = []
+  const server: Server = createServer((request, response) => {
+    let raw = ''
+    request.on('data', (chunk) => {
+      raw += String(chunk)
+    })
+    request.on('end', () => {
+      const url = request.url ?? ''
+      response.setHeader('content-type', 'application/json')
+      if (url === '/api/internal/scrape/next') {
+        response.end(
+          JSON.stringify({
+            command: { id: commandId, stores: ['superindo'], createdAt: '2026-11-09T01:00:00Z' },
+          })
+        )
+        return
+      }
+      const finish = /\/commands\/([^/]+)\/finish$/.exec(url)
+      if (finish) {
+        finishes.push({
+          commandId: finish[1]!,
+          body: JSON.parse(raw || '{}') as Record<string, unknown>,
+          auth: request.headers.authorization,
+        })
+        response.end('{"ok":true}')
+        return
+      }
+      if (url.endsWith('/events')) {
+        response.end('{"ok":true}')
+        return
+      }
+      response.statusCode = 404
+      response.end('{}')
+    })
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const address = server.address() as AddressInfo
+  return {
+    url: `http://127.0.0.1:${address.port}`,
+    finishes,
+    // Drop keep-alive sockets too: a lingering one would keep `close()` (and
+    // the test worker) waiting after the agent is killed.
+    close: () =>
+      new Promise<void>((resolve) => {
+        server.close(() => resolve())
+        server.closeAllConnections()
+      }),
+  }
+}
+
+describe('deploy safety (issue #56)', () => {
+  const canRun = process.platform === 'linux' && BUN !== null
+
+  // The incident, as a test: a run is in flight, the agent is stopped (a CI
+  // deploy / config apply), and the run must survive, finish and report its
+  // own terminal state. The run is a real detached child writing its log file
+  // and posting its finish through the real reporter module; the agent is a
+  // real agent process that is really SIGTERMed mid-run.
+  it.skipIf(!canRun)(
+    'a run outlives the agent that spawned it and reports its own finish',
+    async () => {
+      const dir = await tempStateDir('rumaq-agent-deploy')
+      const runStateDir = path.join(dir, 'state')
+      const distDir = path.join(dir, 'dist')
+      await mkdir(distDir, { recursive: true })
+      const commandId = '5d26b362-1c6f-4d2a-9a4e-6f5f2f1d0c11'
+      // The fake run: a line, a pause long enough to be killed in, a second
+      // line, then the real self-report. No scraping, no model calls.
+      await writeFile(
+        path.join(distDir, 'index.js'),
+        [
+          `import { writeFileSync } from 'node:fs'`,
+          `const { createCommandReporter } = await import('${REPORTER_MODULE}')`,
+          `const args = process.argv.slice(2)`,
+          `const arg = (prefix) => {`,
+          `  const found = args.find((value) => value.startsWith(prefix))`,
+          `  return found === undefined ? undefined : found.slice(prefix.length)`,
+          `}`,
+          `const commandId = arg('--command-id=')`,
+          `writeFileSync(arg('--state-dir=') + '/fixture.pid', String(process.pid))`,
+          `const giveUp = setTimeout(() => process.exit(1), 15000)`,
+          `giveUp.unref()`,
+          `process.stdout.write(new Date().toISOString() + ' [pipeline] started\\n')`,
+          `await new Promise((resolve) => setTimeout(resolve, 800))`,
+          `process.stdout.write(new Date().toISOString() + ' [pipeline] scrape finished after the agent died\\n')`,
+          `await createCommandReporter({ commandId }).finish({ status: 'success', exitCode: 0, error: null })`,
+          `clearTimeout(giveUp)`,
+          `process.exit(0)`,
+        ].join('\n')
+      )
+
+      const bun = BUN!
+      const worker = await startFakeWorker(commandId)
+      let agentOutput = ''
+      const agent = spawn(bun, [AGENT_ENTRY], {
+        env: {
+          ...process.env,
+          RUMAQ_INGEST_URL: `${worker.url}/api/internal/ingest/prices`,
+          RUMAQ_INGEST_SECRET: 'deploy-secret',
+          RUMAQ_SCRAPER_STATE_DIR: runStateDir,
+          RUMAQ_SCRAPER_DIST_DIR: distDir,
+          RUMAQ_SCRAPER_BUN_PATH: bun,
+        },
+        stdio: ['ignore', 'pipe', 'pipe'],
+      })
+      agent.stdout?.on('data', (chunk) => {
+        agentOutput += String(chunk)
+      })
+      agent.stderr?.on('data', (chunk) => {
+        agentOutput += String(chunk)
+      })
+      const logPath = path.join(runStateDir, 'runs', `${commandId}.log`)
+      let fixturePid = 0
+      try {
+        try {
+          await waitFor(
+            async () =>
+              (await readFile(logPath, 'utf8').catch(() => '')).includes('[pipeline] started'),
+            10_000,
+            'the run to start'
+          )
+        } catch (cause) {
+          throw new Error(`${String(cause)}\n--- agent output ---\n${agentOutput}`)
+        }
+        // The deploy: the agent is stopped. With the unit follow-up
+        // (KillMode=process) systemd SIGTERMs only the main process, which is
+        // exactly what this kill models.
+        agent.kill('SIGTERM')
+        await waitFor(() => !isAlive(agent.pid), 5000, 'the agent to die')
+        try {
+          await waitFor(
+            () => worker.finishes.length > 0,
+            10_000,
+            'the run to report its own finish'
+          )
+        } catch (cause) {
+          throw new Error(`${String(cause)}\n--- agent output ---\n${agentOutput}`)
+        }
+
+        // The row is terminal, with the run's own real exit status.
+        expect(worker.finishes).toHaveLength(1)
+        expect(worker.finishes[0]).toMatchObject({ commandId, auth: 'Bearer deploy-secret' })
+        expect(worker.finishes[0]!.body).toMatchObject({
+          status: 'success',
+          exitCode: 0,
+          error: null,
+        })
+        // The second line was written AFTER the agent died: the work kept
+        // going instead of being killed with its supervisor.
+        const log = await readFile(logPath, 'utf8')
+        expect(log).toContain('[pipeline] started')
+        expect(log).toContain('scrape finished after the agent died')
+        fixturePid = Number((await readFile(path.join(runStateDir, 'fixture.pid'), 'utf8')).trim())
+        await waitFor(() => !isAlive(fixturePid), 5000, 'the run to exit')
+      } finally {
+        if (isAlive(agent.pid)) agent.kill('SIGKILL')
+        if (isAlive(fixturePid)) {
+          try {
+            process.kill(fixturePid, 'SIGKILL')
+          } catch {
+            // Already gone.
+          }
+        }
+        await worker.close()
+      }
+    },
+    30_000
+  )
+
+  // Invariant (c) of #56: the run, not the agent, holds run.lock — so the
+  // nightly's `flock -n` and the next on-demand run still cannot overlap it,
+  // and the exclusion survives the agent's death because the kernel holds it.
+  it('cannot start a second run while the detached one is alive', async () => {
+    const dir = await tempStateDir('rumaq-agent-lock-hold')
+    const lockPath = path.join(dir, 'run.lock')
+    await writeFile(lockPath, '')
+    const holder = defaultSpawn([FLOCK, '-n', lockPath, '/bin/sh', '-c', 'sleep 30'], {
+      env: {},
+      logPath: path.join(dir, 'holder.log'),
+    })
+    try {
+      await waitFor(
+        async () => !(await defaultLockProbe(FLOCK)(lockPath)),
+        5000,
+        'the run to take run.lock'
+      )
+      const secondRun = await new Promise<number | null>((resolve) => {
+        const child = spawn(FLOCK, ['-n', lockPath, 'true'], { stdio: 'ignore' })
+        child.on('close', (code) => resolve(code))
+      })
+      expect(secondRun).not.toBe(0)
+    } finally {
+      holder.kill()
+      await Promise.race([holder.exited, new Promise((resolve) => setTimeout(resolve, 3000))])
+    }
+    await waitFor(
+      async () => await defaultLockProbe(FLOCK)(lockPath),
+      5000,
+      'the run to release run.lock'
+    )
+  }, 15_000)
 })

@@ -50,8 +50,10 @@ Nightly path untouched; a manual run lands in `price_runs` automatically via the
   - Poll every 15s: `GET {base}/api/internal/scrape/next` — base URL + bearer derived from existing `RUMAQ_INGEST_URL` / `RUMAQ_INGEST_SECRET` (same derivation pattern as `deriveRunsUrl` in `scraper/src/publish/runs.ts`). No new env vars required.
   - On claim: acquire `flock` (via `/usr/bin/flock -w 1800`) on `<stateDir>/run.lock`, then spawn `bun <distDir>/index.js --publish --stores=<slugs> --state-dir=<stateDir>` (env inherited). Re-validate slugs against `SCRAPE_STORE_SLUGS` before building args (defense-in-depth; slugs are `[a-z-]` so no injection surface).
   - Capture merged stdout+stderr line-by-line; each line = one event (`ts` = prefix if parseable else now, `level` = 'error' when from stderr or line matches /error|fail/i else 'info'). Ring-buffer the full log (cap 512KB / 5000 events per command; beyond that keep the TAIL and set `logTruncated`).
+    - Issue #56 (update): the merged stream is the run's own log file, `<stateDir>/runs/<command>.log`, which the agent tails — a pipe the agent owns would EPIPE the run when the agent's cgroup is killed. See `docs/DEPLOY.md`.
   - Batch-post events (flush ~2s or 25 lines) to `POST /api/internal/scrape/commands/:id/events`; seq is agent-assigned monotonic per command; retries are idempotent (worker does ON CONFLICT DO NOTHING).
   - On child exit: `POST .../finish` with status/exitCode/error (last error line or PipelineFailure message). Kill child after 60min → finish failed 'timeout'.
+    - Issue #56 (update): the agent passes `--command-id=<id>` and the run posts its OWN `finish` (also on SIGTERM), so a deploy that restarts the agent cannot leave a `running` command behind; the agent's post is the backstop. The run is spawned detached (`setsid`-equivalent) so it survives the agent's death once the unit sets `KillMode=process` (ahaqqu/vps follow-up).
   - Agent never exits on error (log + continue loop); systemd `Restart=always` as backstop.
 - Provisioning (current): the live `rumaq-scraper-agent.service` is installed by
   `ahaqqu/vps` `rumaq/` (`systemd/rumaq-scraper-agent.service`): long-running
