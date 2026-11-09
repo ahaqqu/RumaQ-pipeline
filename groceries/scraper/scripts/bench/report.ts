@@ -795,9 +795,14 @@ export function renderReport(report: BenchReport): string {
       'variant→canonical pairing as its only label.'
   )
   lines.push(
-    '- **Images are not committed.** Vision runs read the 10 pages fetched at run time with ' +
-      '`./scripts/ocr-lab.sh fetch --dest /tmp/ocr-pages --pages 10`; each image is checked ' +
-      'against its frozen sha256 before it is sent.'
+    '- **The vision pages are committed.** The 10 images live under ' +
+      '`benchmarks/samples/vision/` and each is verified (size + SHA-256) before it is sent; ' +
+      '`--pages-dir` can read an OCR-lab checkout instead, with the same check.'
+  )
+  lines.push(
+    '- **Raw replies start at run schema 2.** Runs committed before the capture have no ' +
+      '`pages[].rawReply`, so their parser/prompt results cannot be re-scored offline without ' +
+      're-spending those calls; they remain valid, comparable evidence.'
   )
   lines.push(
     '- **Costs are provider-reported** (`usage.cost`), measured when the run executed; a ' +

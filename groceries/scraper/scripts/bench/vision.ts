@@ -10,9 +10,13 @@
 // makes exactly ONE attempt per page through the same OpenRouter client
 // (`retries: 0`), so "calls ok" means calls, and a failure is evidence.
 //
-// Images are read from a local directory the lab `fetch` populated at run time;
-// each image is verified against the frozen sha256 before it is sent. No image
-// bytes and no vectors are ever written to a run file.
+// Images are read from the COMMITTED sample by default (`benchmarks/samples/
+// vision/<store>/<period>/<filename>`, the `path` in vision-pages.json), so a
+// fresh clone with no network and no lab fetch reproduces a run. `--pages-dir`
+// still points at an OCR-lab checkout (`<dir>/<store>/images/<period>/<file>`).
+// Every image is verified (byte size + sha256) BEFORE the first call. No image
+// bytes and no vectors are written to a run file; the raw REPLY text is
+// (schema 2), which is not an image.
 
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
@@ -33,7 +37,15 @@ import {
   OCR_PROMPT_ID,
   type VisionClient,
 } from '../../src/ocr/vision.js'
-import { BenchError, errorMessage, loadSamples, modelSlug, sanitizeError, sha256 } from './store.js'
+import {
+  BenchError,
+  errorMessage,
+  loadSamples,
+  modelSlug,
+  sanitizeError,
+  sha256,
+  VISION_PAGES_DIR,
+} from './store.js'
 import { latencyTotals, usageTotals } from './text.js'
 import type { UsageRecord, VisionPageRun, VisionPageSample, VisionRun } from './types.js'
 
@@ -43,8 +55,11 @@ export const VISION_ATTEMPTS_PER_PAGE = 1
 export interface VisionRunOptions {
   root: string
   model: string
-  /** Local pages root: `<pagesDir>/<store>/images/<period>/<filename>`. */
-  pagesDir: string
+  /**
+   * OCR-lab pages root (`<pagesDir>/<store>/images/<period>/<filename>`), or
+   * null to read the committed sample paths (`benchmarks/samples/vision/…`).
+   */
+  pagesDir: string | null
   client: VisionClient
   /** Monotonic-ish millisecond clock; injectable so tests are not timing-bound. */
   clock?: () => number
@@ -74,30 +89,82 @@ function addRejects(into: RejectHistogram, from: RejectHistogram): void {
   for (const key of Object.keys(into) as (keyof RejectHistogram)[]) into[key] += from[key]
 }
 
+/**
+ * The file one page's bytes are read from: the committed sample by default, or
+ * the OCR lab's `<dir>/<store>/images/<period>/<filename>` when `--pages-dir`
+ * overrides it.
+ */
+export function visionPageImagePath(
+  root: string,
+  page: VisionPageSample,
+  pagesDir: string | null
+): string {
+  if (pagesDir === null) return path.join(root, page.path)
+  return path.join(pagesDir, page.store, 'images', page.period, page.filename)
+}
+
+function missingPageMessage(
+  filePath: string,
+  page: VisionPageSample,
+  pagesDir: string | null
+): string {
+  if (pagesDir === null) {
+    return (
+      `vision: the committed page ${page.path} is missing (${filePath}). The page bytes ARE ` +
+      'the sample; restore it from git (' +
+      `git checkout -- ${page.path}) instead of fetching it.`
+    )
+  }
+  return (
+    `vision: cannot read ${filePath}. That pages directory has no copy — fetch it with ` +
+    `\`./scripts/ocr-lab.sh fetch --dest ${pagesDir} --pages 10\`, or drop --pages-dir to ` +
+    `read the committed sample at ${VISION_PAGES_DIR}/.`
+  )
+}
+
 /** Read + verify one page image; a missing/mismatched image fails before any call. */
 function loadPageImage(
-  pagesDir: string,
-  page: VisionPageSample
-): { bytes: Uint8Array; mimeType: string } {
-  const filePath = path.join(pagesDir, page.store, 'images', page.period, page.filename)
+  root: string,
+  page: VisionPageSample,
+  pagesDir: string | null
+): { bytes: Buffer; mimeType: string } {
+  const filePath = visionPageImagePath(root, page, pagesDir)
   let bytes: Buffer
   try {
     bytes = readFileSync(filePath)
   } catch (error) {
+    throw new BenchError(`${missingPageMessage(filePath, page, pagesDir)} (${errorMessage(error)})`)
+  }
+  if (bytes.byteLength !== page.bytes) {
     throw new BenchError(
-      `vision: cannot read ${filePath} (${errorMessage(error)}). Pages are never committed — ` +
-        'fetch them at run time with `./scripts/ocr-lab.sh fetch --dest ' +
-        `${pagesDir} --pages 10\`.`
+      `vision: ${filePath} is ${bytes.byteLength} bytes but the frozen sample is ${page.bytes}; ` +
+        'the file is truncated or was replaced. Restore the sample bytes and retry.'
     )
   }
   const digest = sha256(bytes)
   if (digest !== page.sha256) {
     throw new BenchError(
       `vision: ${filePath} sha256 ${digest} does not match the frozen sample ${page.sha256}; ` +
-        'the local copy is stale or was modified. Re-fetch the pages via the lab and retry.'
+        'the file was modified. Restore the committed bytes (`git checkout -- ' +
+        `${page.path}\`) or re-fetch the lab copy, then retry.`
     )
   }
   return { bytes, mimeType: mimeTypeFor(page.filename) }
+}
+
+/**
+ * The offline preflight: verify every page the run would send, without a
+ * client, a key or a request. `status` and `--dry-run` use this, so the
+ * fresh-clone proof exercises the same check the paid run relies on.
+ */
+export function verifyVisionPages(
+  root: string,
+  pagesDir: string | null,
+  pages: readonly VisionPageSample[]
+): { pages: number; bytes: number; source: string } {
+  let bytes = 0
+  for (const page of pages) bytes += loadPageImage(root, page, pagesDir).bytes.byteLength
+  return { pages: pages.length, bytes, source: pagesDir ?? VISION_PAGES_DIR }
 }
 
 /**
@@ -111,10 +178,10 @@ export async function runVision(options: VisionRunOptions): Promise<VisionRun> {
   const startedAt = (options.now?.() ?? new Date()).toISOString()
   const generation = deterministicConfig()
 
-  // Verify EVERY local image before the first call: a stale/missing page must
-  // cost zero credit, not fail after some pages were already paid for.
+  // Verify EVERY page before the first call: a stale/missing page must cost
+  // zero credit, not fail after some pages were already paid for.
   const images = new Map(
-    samples.pages.map((page) => [page.id, loadPageImage(options.pagesDir, page)])
+    samples.pages.map((page) => [page.id, loadPageImage(options.root, page, options.pagesDir)])
   )
 
   const pages: VisionPageRun[] = []
@@ -158,6 +225,7 @@ export async function runVision(options: VisionRunOptions): Promise<VisionRun> {
           rejects: emptyRejectHistogram(),
           usage,
           latencyMs,
+          rawReply: '',
         }
       } else {
         const rejects = emptyRejectHistogram()
@@ -189,6 +257,7 @@ export async function runVision(options: VisionRunOptions): Promise<VisionRun> {
           rejects,
           usage,
           latencyMs,
+          rawReply: result.text,
         }
       }
     } catch (error) {
@@ -203,6 +272,7 @@ export async function runVision(options: VisionRunOptions): Promise<VisionRun> {
         rejects: emptyRejectHistogram(),
         usage: zeroUsage(),
         latencyMs: Math.max(0, Math.round(clock() - started)),
+        rawReply: null,
       }
     }
     pages.push(pageRun)
@@ -219,14 +289,16 @@ export async function runVision(options: VisionRunOptions): Promise<VisionRun> {
   }
 
   return {
-    schema: 1,
+    // Schema 2: the only change is `rawReply` per page. A parser/prompt change
+    // can be re-scored offline from the committed file without re-spending.
+    schema: 2,
     task: 'vision',
     model: options.model,
     modelSlug: modelSlug(options.model),
     samples: { version: samples.version, manifestHash: samples.manifestHash },
     prompt: { id: OCR_PROMPT_ID, hash: OCR_PROMPT_HASH },
     generation,
-    pagesDir: options.pagesDir,
+    pagesDir: options.pagesDir ?? VISION_PAGES_DIR,
     startedAt,
     finishedAt: (options.now?.() ?? new Date()).toISOString(),
     pages,

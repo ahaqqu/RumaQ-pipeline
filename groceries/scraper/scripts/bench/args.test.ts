@@ -16,7 +16,7 @@ describe('run command', () => {
         model: 'google/gemini-3.8-flash',
         force: false,
         dryRun: false,
-        pagesDir: DEFAULT_PAGES_DIR,
+        pagesDir: null,
       }
     )
   })

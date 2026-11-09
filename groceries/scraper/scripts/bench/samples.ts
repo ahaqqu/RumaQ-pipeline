@@ -11,13 +11,15 @@
 //     the sample is not padded. `hard` marks variants whose alnum-token
 //     Jaccard against the canonical name is < 0.7.
 //   - embedding-entries: all canonical products (id + canonical name).
-//   - vision-pages: the 10-page lab plan with each local image's sha256.
-//     Images are NOT committed; the run fetches them with the existing lab.
+//   - vision-pages: the 10-page lab plan with each local image's sha256, byte
+//     size and repo-relative committed path. The bytes ARE the sample: they
+//     live under benchmarks/samples/vision/ (v1) or a versioned directory for a
+//     later samples version, so a fresh clone never depends on a lab fetch.
 //
 // The generator refuses to regenerate an EXISTING version number: an append-only
 // store cannot have v1 mean two different sample sets. Bump --version.
 
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, statSync } from 'node:fs'
 import path from 'node:path'
 
 import {
@@ -25,8 +27,8 @@ import {
   errorMessage,
   readJson,
   sha256,
-  sha256File,
   stableJson,
+  visionPagePath,
   writeJsonAtomic,
   writeTextAtomic,
 } from './store.js'
@@ -232,10 +234,15 @@ function loadLabPlan(pagesDir: string): LabPlanPage[] {
   return parsed
 }
 
-/** Hash the local images of the lab plan, in sorted page order. */
+/**
+ * Hash the local images of the lab plan, in sorted page order. `version` picks
+ * the committed layout the `path` points at (v1: `vision/…`, v2+:
+ * `vision/v<n>/…`); it never changes the bytes being hashed.
+ */
 export function buildVisionPages(
   pages: readonly LabPlanPage[],
-  pagesDir: string
+  pagesDir: string,
+  version = 1
 ): VisionPageSample[] {
   const unique = new Map<string, LabPlanPage>()
   for (const page of pages) {
@@ -266,12 +273,15 @@ export function buildVisionPages(
           `(\`./scripts/ocr-lab.sh fetch --dest ${pagesDir} --pages ${VISION_PAGE_COUNT}\`).`
       )
     }
+    const bytes = statSync(filePath).size
     return {
       id: `p${String(index + 1).padStart(2, '0')}`,
       store: page.store,
       period: page.period,
       filename: page.filename,
-      sha256: sha256File(filePath),
+      path: visionPagePath(version, page),
+      bytes,
+      sha256: sha256(readFileSync(filePath)),
     }
   })
 }
@@ -341,7 +351,7 @@ export function generateSamples(options: GenerateSamplesOptions): GeneratedSampl
   }
   const items = buildItems(catalog, productsByKey)
   const entries = buildEntries(canonical.products)
-  const pages = buildVisionPages(loadLabPlan(options.pagesDir), options.pagesDir)
+  const pages = buildVisionPages(loadLabPlan(options.pagesDir), options.pagesDir, options.version)
 
   if (items.length === 0) {
     throw new BenchError(

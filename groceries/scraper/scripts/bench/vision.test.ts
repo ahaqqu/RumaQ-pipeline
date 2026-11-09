@@ -3,7 +3,7 @@
 // 0, seed 42, no retyped prompt), and usage/parse defects are counted. Fake
 // transport only — no live call, no key beyond a placeholder.
 
-import { existsSync, unlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 
 import { Effect } from 'effect'
@@ -198,6 +198,7 @@ describe('runVision failure accounting', () => {
         clock: () => 0,
       })
       expect(run.pages[0]!.invalidJson).toBe(true)
+      expect(run.pages[0]!.rawReply).toBe('I could not read this page.')
       expect(run.pages[0]!.parsedRows).toBe(0)
       expect(run.pages[0]!.rejects).toEqual({
         name_too_short: 0,
@@ -248,6 +249,7 @@ describe('runVision failure accounting', () => {
       expect(run.pages[0]!.error).toMatch(/HTTP 429/)
       expect(run.pages[0]!.usage).toEqual({ promptTokens: 0, completionTokens: 0, cost: null })
       expect(run.pages[0]!.invalidJson).toBe(false)
+      expect(run.pages[0]!.rawReply).toBeNull()
       expect(run.totals.pagesOk).toBe(1)
       expect(run.totals.usage.cost).toBe(0.0001)
       expect(run.totals.usage.costMissing).toBe(1)
@@ -304,6 +306,7 @@ describe('runVision failure accounting', () => {
       // this is a FAILED CALL — not a successful call with unparseable JSON.
       expect(run.pages[0]!.ok).toBe(false)
       expect(run.pages[0]!.error).toMatch(/empty response/)
+      expect(run.pages[0]!.rawReply).toBe('')
       expect(run.pages[0]!.invalidJson).toBe(false)
       expect(run.totals.pagesOk).toBe(1)
       expect(run.totals.invalidJson).toBe(0)
@@ -325,7 +328,11 @@ describe('runVision failure accounting', () => {
       // that verifies each page just before sending it.)
       const page = repo.samples.pages[1]!
       const filePath = path.join(repo.pagesDir, page.store, 'images', page.period, page.filename)
-      writeFileSync(filePath, 'tampered image bytes')
+      // Flip ONE byte: same length, so the SHA-256 check (not the cheap size
+      // check) is what refuses it — exactly the drift this guard exists for.
+      const bytes = readFileSync(filePath)
+      bytes[0] = bytes[0]! ^ 0xff
+      writeFileSync(filePath, bytes)
 
       let called = false
       const client: VisionClient = {
@@ -376,6 +383,112 @@ describe('runVision failure accounting', () => {
           clock: () => 0,
         })
       ).rejects.toThrow(/ocr-lab\.sh fetch --dest/)
+    } finally {
+      repo.cleanup()
+    }
+  })
+})
+
+describe('committed pages', () => {
+  it('reads the committed sample with no --pages-dir, no lab fetch and no network', async () => {
+    const repo = makeRepo()
+    try {
+      // Delete the lab-shaped tree: only the committed copy under
+      // benchmarks/samples/vision/ remains. A default run must still work,
+      // which is what makes a fresh clone reproducible.
+      rmSync(repo.pagesDir, { recursive: true, force: true })
+      const sent: string[] = []
+      const client: VisionClient = {
+        chat: (input) => {
+          if (input.image === undefined) throw new Error('vision request carried no image')
+          sent.push(Buffer.from(input.image.base64, 'base64').toString())
+          return Effect.succeed({
+            text: JSON.stringify([VALID_ROW]),
+            model: MODEL,
+            finishReason: 'stop',
+            usage: { promptTokens: 1, completionTokens: 1, cost: null },
+          })
+        },
+      }
+      const run = await runVision({
+        root: repo.root,
+        model: MODEL,
+        pagesDir: null,
+        client,
+        now: fixedNow,
+        clock: () => 0,
+      })
+      expect(run.schema).toBe(2)
+      expect(run.pagesDir).toBe('benchmarks/samples/vision')
+      expect(sent).toEqual(['fake-jpeg-page-a', 'fake-png-page-b'])
+      expect(run.pages.map((page) => page.rawReply)).toEqual([
+        JSON.stringify([VALID_ROW]),
+        JSON.stringify([VALID_ROW]),
+      ])
+    } finally {
+      repo.cleanup()
+    }
+  })
+
+  it('refuses a committed page corrupted by ONE byte, before any call', async () => {
+    const repo = makeRepo()
+    try {
+      // Flip a byte in the committed copy only; the lab copy stays valid. A
+      // run that wrongly read the lab cache would still succeed, so the
+      // refusal proves the default resolution reads the committed sample.
+      const page = repo.samples.pages[1]!
+      const filePath = path.join(repo.root, ...page.path.split('/'))
+      const bytes = readFileSync(filePath)
+      bytes[Math.floor(bytes.length / 2)] = bytes[Math.floor(bytes.length / 2)]! ^ 0xff
+      writeFileSync(filePath, bytes)
+
+      let called = false
+      const client: VisionClient = {
+        chat: () => {
+          called = true
+          return Effect.succeed({
+            text: '[]',
+            model: MODEL,
+            finishReason: 'stop',
+            usage: { promptTokens: 1, completionTokens: 1, cost: null },
+          })
+        },
+      }
+      await expect(
+        runVision({
+          root: repo.root,
+          model: MODEL,
+          pagesDir: null,
+          client,
+          now: fixedNow,
+          clock: () => 0,
+        })
+      ).rejects.toThrow(/does not match the frozen sample/)
+      expect(called).toBe(false)
+    } finally {
+      repo.cleanup()
+    }
+  })
+
+  it('names the git restore step when a committed page is missing', async () => {
+    const repo = makeRepo()
+    try {
+      const page = repo.samples.pages[0]!
+      unlinkSync(path.join(repo.root, ...page.path.split('/')))
+      const client: VisionClient = {
+        chat: () =>
+          Effect.fail(new OpenRouterError({ message: 'must not be called', retryable: false })),
+      }
+      await expect(
+        runVision({
+          root: repo.root,
+          model: MODEL,
+          pagesDir: null,
+          client,
+          now: fixedNow,
+          clock: () => 0,
+        })
+      ).rejects.toThrow(/restore it from git \(git checkout -- benchmarks\/samples\/vision/)
     } finally {
       repo.cleanup()
     }

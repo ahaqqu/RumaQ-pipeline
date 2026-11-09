@@ -24,6 +24,20 @@ echo "=== CI: bench sample integrity ==="
 # run store is readable. `run` itself stays a deliberate owner action.
 "$ROOT_DIR/scripts/bench.sh" status
 
+echo "=== CI: bench fresh-clone proof (empty TMPDIR, no key) ==="
+# The vision pages are committed, so a clean checkout can verify and plan a run
+# with no lab fetch. TMPDIR is an empty throwaway dir and the key is unset:
+# a reintroduced fetch or key probe fails here. The directory must stay empty.
+BENCH_FRESH_TMP="$(mktemp -d)"
+trap 'rm -rf "$BENCH_FRESH_TMP"' EXIT
+env -u OPEN_ROUTER_KEY TMPDIR="$BENCH_FRESH_TMP" bash "$ROOT_DIR/scripts/bench.sh" status
+env -u OPEN_ROUTER_KEY TMPDIR="$BENCH_FRESH_TMP" \
+  bash "$ROOT_DIR/scripts/bench.sh" run --task vision --model google/gemini-3.8-flash --dry-run
+if [ -n "$(ls -A "$BENCH_FRESH_TMP")" ]; then
+  echo "bench fresh-clone proof: the dry run wrote into TMPDIR ($BENCH_FRESH_TMP)" >&2
+  exit 1
+fi
+
 echo "=== CI: VPS deploy artifact ==="
 # Builds the exact archive deploy/groceries-vps.sh uploads and drives its
 # verifier with handcrafted bad tars (symlinks, browsers/, missing bundles,

@@ -7,7 +7,14 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import os from 'node:os'
 import path from 'node:path'
 
-import { loadSamples, sha256, stableJson, writeJsonAtomic, writeTextAtomic } from './store.js'
+import {
+  loadSamples,
+  sha256,
+  stableJson,
+  visionPagePath,
+  writeJsonAtomic,
+  writeTextAtomic,
+} from './store.js'
 import type {
   EmbeddingItemRun,
   EmbeddingRun,
@@ -28,7 +35,7 @@ export interface PageFixture {
   store: string
   period: string
   filename: string
-  /** Exact bytes written to the local pages dir (its sha256 becomes the sample). */
+  /** Exact bytes written to the local pages dir AND the committed sample dir. */
   bytes: Uint8Array
 }
 
@@ -98,15 +105,23 @@ export function makeRepo(options: MakeRepoOptions = {}): RepoFixture {
   const items = options.items ?? DEFAULT_ITEMS
   const entries = options.entries ?? DEFAULT_ENTRIES
 
+  const version = options.version ?? 1
   const pageSamples = pages.map((page, index) => {
-    const filePath = path.join(pagesDir, page.store, 'images', page.period, page.filename)
-    mkdirSync(path.dirname(filePath), { recursive: true })
-    writeFileSync(filePath, page.bytes)
+    // Two copies of the same bytes: the lab layout a `--pages-dir` override
+    // reads, and the committed layout a default run reads.
+    const labPath = path.join(pagesDir, page.store, 'images', page.period, page.filename)
+    const committedPath = path.join(root, ...visionPagePath(version, page).split('/'))
+    mkdirSync(path.dirname(labPath), { recursive: true })
+    writeFileSync(labPath, page.bytes)
+    mkdirSync(path.dirname(committedPath), { recursive: true })
+    writeFileSync(committedPath, page.bytes)
     return {
       id: page.id ?? `p${String(index + 1).padStart(2, '0')}`,
       store: page.store,
       period: page.period,
       filename: page.filename,
+      path: visionPagePath(version, page),
+      bytes: page.bytes.byteLength,
       sha256: sha256(page.bytes),
     }
   })
@@ -135,7 +150,7 @@ export function makeRepo(options: MakeRepoOptions = {}): RepoFixture {
     hashes[key] = `sha256:${sha256(text)}`
   }
   const versionFile: SamplesVersionFile = {
-    version: options.version ?? 1,
+    version,
     tasks: ['vision', 'embedding'],
     hashes,
     counts,
@@ -196,6 +211,8 @@ export function visionPage(overrides: Partial<VisionPageRun> & { id: string }): 
 export interface VisionRunInput {
   model: string
   version?: number
+  /** Defaults to 1: the pre-capture shape the committed runs use. */
+  schema?: 1 | 2
   pages?: VisionPageRun[]
   totals?: Partial<VisionTotals>
   startedAt?: string
@@ -210,7 +227,7 @@ export function visionRunFixture(input: VisionRunInput): VisionRun {
     rejects.other += page.rejects.other
   }
   return {
-    schema: 1,
+    schema: input.schema ?? 1,
     task: 'vision',
     model: input.model,
     modelSlug: slugOf(input.model),

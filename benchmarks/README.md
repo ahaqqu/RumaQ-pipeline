@@ -1,14 +1,20 @@
 # Model benchmark — vision + embedding (append-only)
 
-**Status: framework + frozen v1 samples + the first 5 vision and 5 embedding
-runs committed.** Building the framework made no live model call; the runs were
-executed afterwards (by the owner, with the exported key) and are committed as
-the evidence. Every test in the suite uses a fake client/fetch, and `status`
-makes no request.
+**Status: framework + frozen v1 samples + the 10 committed page images + the
+first 5 vision and 5 embedding runs committed.** Building the framework and
+committing the pages made no live model call; the runs were executed afterwards
+(by the owner, with the exported key) and are committed as the evidence. Every
+test in the suite uses a fake client/fetch, and `status` makes no request.
 
 The point of the design is **additive runs**: adding a model later costs exactly
 one run plus one re-report. Old models' run files are never rewritten, and the
 report is derived offline from the committed files.
+
+The vision sample's 10 page images are **committed bytes** under
+`benchmarks/samples/vision/` — they are the sample itself, not a cache — so a
+fresh clone verifies and replays the benchmark with no lab fetch, no network
+and no `$TMPDIR`. See [Reproducibility contract](#reproducibility-contract) for
+why, and for the growth policy that keeps this honest.
 
 ## What is measured
 
@@ -28,8 +34,10 @@ report is derived offline from the committed files.
   turns into the cosine-cutoff sweep that justifies the production threshold.
 
 Run files keep the validator's **valid name + price pairs** per page so the
-report can compute name/price agreement offline when a baseline is added later
-(never the raw model reply, never image bytes, never vectors).
+report can compute name/price agreement offline when a baseline is added later,
+and (vision schema 2) the **raw reply text** of every page, so a parser or
+prompt change can be re-scored offline instead of re-spent. Run files never
+contain image bytes, embedding vectors or a key.
 
 ## Layout
 
@@ -37,7 +45,9 @@ report can compute name/price agreement offline when a baseline is added later
 benchmarks/
   README.md                    this file
   samples/version.json         manifest: version, counts, file hashes, created, sources
-  samples/vision-pages.json    10 pages {id, store, period, filename, sha256}
+  samples/vision-pages.json    10 pages {id, store, period, filename, path, bytes, sha256}
+  samples/vision/<store>/<period>/<filename>
+                               the 10 committed page images — the sample bytes
   samples/embedding-items.json 82 real variants {id, text, entryId, hard}
   samples/embedding-entries.json 2,032 canonical products {id, name}
   runs/vision/<model-slug>.json   one committed file per model run
@@ -75,22 +85,26 @@ collapsed to a dash: `google/gemini-3.8-flash` →
 5. **One attempt per call.** The bench client is built with `retries: 0`; a
    call count equals a page/batch count. A transient failure is evidence (a
    failed page/call), not something the bench retries silently.
-6. **No secrets, images or vectors in the repo.** The run reads
-   `OPEN_ROUTER_KEY` from the caller's exported environment only (the wrapper
-   runs Bun with `--no-env-file`), never prints it, and records neither API keys
-   nor image bytes nor embedding vectors.
+6. **No secrets or vectors in a run file; the page bytes are the sample.** The
+   run reads `OPEN_ROUTER_KEY` from the caller's exported environment only (the
+   wrapper runs Bun with `--no-env-file`), never prints it, and records neither
+   API keys nor embedding vectors. The vision page images ARE the frozen sample
+   and are committed byte-for-byte under `benchmarks/samples/vision/`; a run
+   verifies their size and SHA-256 against `vision-pages.json` before the first
+   call. A run file records the raw reply text (schema 2), never image bytes.
 7. **The report is derived.** `report.md` is generated from
    `benchmarks/runs/**`; hand edits are lost on the next `report` and are not
    part of the evidence.
 
 ## Samples: what is frozen, and the honest shortfall
 
-| File                             |   Bytes | Content                                                                   |
-| -------------------------------- | ------: | ------------------------------------------------------------------------- |
-| `samples/vision-pages.json`      |   2,103 | 10 pages across 4 stores (hypermart 3, indomaret 2, superindo 2, yogya 3) |
-| `samples/embedding-items.json`   |  13,499 | 82 real variants; 26 marked `hard`                                        |
-| `samples/embedding-entries.json` | 205,762 | 2,032 canonical products `{id, name}`                                     |
-| `samples/version.json`           |     682 | v1 manifest + hashes + source snapshot provenance                         |
+| File                             |      Bytes | Content                                                                   |
+| -------------------------------- | ---------: | ------------------------------------------------------------------------- |
+| `samples/vision-pages.json`      |      3,237 | 10 pages across 4 stores (hypermart 3, indomaret 2, superindo 2, yogya 3) |
+| `samples/vision/**` (10 images)  | 18,868,172 | the committed brochure pages; the vision sample bytes themselves          |
+| `samples/embedding-items.json`   |     13,499 | 82 real variants; 26 marked `hard`                                        |
+| `samples/embedding-entries.json` |    205,762 | 2,032 canonical products `{id, name}`                                     |
+| `samples/version.json`           |        682 | v1 manifest + hashes + source snapshot provenance                         |
 
 `embedding-entries.json` is **~201 KB**, above the ~150 KB target. It is one
 `{id,name}` object per line so it stays reviewable in git, and it cannot shrink
@@ -120,23 +134,94 @@ Both gaps are addressed by design: when aliases accumulate, regenerate a v2 (see
 [Upgrading the samples](#upgrading-the-samples-v2)) and re-run every model. Do
 not pad the current version.
 
+## Reproducibility contract
+
+The benchmark is only evidence if the exact inputs can be recovered. For the
+vision task the inputs are image bytes, and image bytes do not survive a URL:
+a publisher can rotate a brochure, recompress a JPEG, or let a signed URL
+expire, and `sha256` then describes a file nobody can obtain. This repository
+therefore commits the pages.
+
+**What is committed.** The 10 page images of v1, byte-for-byte, at
+`benchmarks/samples/vision/<store>/<period>/<filename>` (18,868,172 bytes /
+18.0 MiB), plus their identity in `samples/vision-pages.json`: the four plan
+fields, the repo-relative `path`, the byte size, and the SHA-256. `version.json`
+hashes that manifest like every other sample file. No re-encode, resize or
+metadata strip happened on the way in — the committed bytes are the fetched
+bytes.
+
+**Why the bytes are the sample.** Every run verifies each page's size and
+SHA-256 against the manifest before the first paid call, so a run either used
+the committed bytes or did not run. `./scripts/bench.sh status` and
+`run --task vision --dry-run` perform the same verification offline, which is
+what a reviewer or a fresh clone can check without a key. The default pages
+root is the repository (`page.path`); `--pages-dir <dir>` still overrides it
+with an OCR-lab checkout (`<dir>/<store>/images/<period>/<filename>`) so the lab
+flow keeps working. A mismatch fails loudly with the expected and actual
+digests; it never falls back to a fetch.
+
+**v1 was amended in place, not renumbered.** Adding `path`/`bytes` changes the
+manifest bytes but not the sample identity: the same 10 pages, the same
+SHA-256s, the same 82 items and 2,032 entries. `version.json` therefore stays at
+**1** and its `hashes.visionPages` was re-sealed. A v2 would have made the run
+store refuse all 10 committed v1 runs (and required re-spending to rebuild it)
+for a change that scores exactly the same inputs. The `samples.manifestHash`
+recorded in those runs is the pre-amendment manifest, which is honest
+provenance and remains in git history at the commit that produced the runs.
+Schema-1 run files still parse; see [Raw reply capture](#raw-reply-capture-run-schema-2).
+
+**Growth policy and size.** v1 adds 18,868,172 bytes of images. A fresh clone's
+pack grows from 4.8 MiB to ~21 MiB (the images are already compressed, so almost
+all of it is the sample; the earlier ~24 MB estimate was an upper bound). That is acceptable for one frozen 10-page sample, and it is the
+reason the pages are committed rather than fetched. **Revisit the decision when the sample set grows
+much larger** (for example hundreds of pages, many sample versions, or
+~100 MB+ of images): the alternatives then are a content-addressed archive
+outside git or Git LFS, decided in a PR that states the new trade-off — not a
+silent switch back to fetching. Per-version page sets never grow inside a
+committed version: a new version gets a new directory (see
+[Adding pages to a future version](#adding-pages-to-a-future-version)).
+
+## Raw reply capture (run schema 2)
+
+A vision run file now records `pages[].rawReply`: the provider's reply text
+exactly as returned, ≈20 KB per page (≈200 KB per 10-page run). `null` means no
+reply text arrived (the call failed); `""` means a paid empty reply, which
+production counts as a failed call. The field is additive and versioned: new
+runs declare `schema: 2`, and the parser still accepts `schema: 1` files, which
+must not carry the field. The report ignores it.
+
+This exists so a future parser, validator or prompt change can be re-scored
+against the same replies offline — `pages[].rawReply` goes back through
+`parseOcrJson` / `validateProduct` with no model call and no spend. It is
+**not** a substitute for re-running when the _prompt_ changes: the reply is what
+the old prompt produced, which is exactly what makes the comparison honest.
+
+**Existing runs predate it and cannot be backfilled.** The runs committed
+before this change — 10 when this was written, 15 once the five vision runs
+landing in the companion store PR are counted — are schema 1. Their replies were
+never written down; reconstructing them would mean re-spending those calls,
+which this PR deliberately does not do. They remain valid, comparable evidence
+with a permanent gap: their parser/prompt results cannot be re-scored offline.
+
 ## Running the benchmark later (exact sequence)
 
-Prerequisite: `OPEN_ROUTER_KEY` exported in the calling shell — the scripts
-never read a `.env` file and never print the key. The image fetch is a read-only
-copy off the box; images are never committed.
+Prerequisite for a live run: `OPEN_ROUTER_KEY` exported in the calling shell —
+the scripts never read a `.env` file and never print the key. Nothing else is
+fetched: the vision pages are in the repository.
 
 ```bash
-# 0 calls: verify the frozen samples + the run store (no key needed)
+# 0 calls, 0 network: verify the sample bytes + the run store (no key needed)
 ./scripts/bench.sh status
 
-# 0 calls: fetch the 10 pages the vision runs read (read-only ssh/scp)
-./scripts/ocr-lab.sh fetch --dest /tmp/ocr-pages --pages 10
-
-# 0 calls: print the plan before spending (call counts, output path, no key read)
+# 0 calls, 0 network: verify every page and print the plan before spending
 ./scripts/bench.sh run --task vision --model google/gemini-3.8-flash --dry-run
 ./scripts/bench.sh run --task embedding --model qwen/qwen3-embedding-8b --dry-run
 ```
+
+`status` and the vision dry run verify all 10 committed pages (size + sha256)
+against `vision-pages.json`; either fails loudly if a byte changed or a file is
+missing. To use a lab checkout instead, add `--pages-dir /tmp/ocr-pages` (the
+same hash check applies).
 
 ### Vision — 5 models × 10 pages = 50 calls
 
@@ -323,9 +408,9 @@ auto band.
 When aliases accumulate, or the vision page set changes, regenerate deliberately:
 
 ```bash
-# Read-only copies of the box's catalogue state (no secrets).
-scp rumaq-vps:/var/lib/rumaq-scraper/catalog.json /tmp/catalog.json
-scp rumaq-vps:/var/lib/rumaq-scraper/canonical-index.json /tmp/canonical-index.json
+# Read-only copies of the box's catalogue state (in the private repo's checkout;
+# never commit them and never point a script at a .env file).
+#   catalog.json and canonical-index.json from the box's scraper state dir
 
 # 0 calls: the same deterministic 10-page lab plan, images fetched locally.
 ./scripts/ocr-lab.sh fetch --dest /tmp/ocr-pages --pages 10
@@ -338,25 +423,61 @@ scp rumaq-vps:/var/lib/rumaq-scraper/canonical-index.json /tmp/canonical-index.j
 ```
 
 `bench.sh samples` refuses to regenerate an existing version number: an
-append-only store cannot have v1 mean two sample sets. After a v2:
+append-only store cannot have v1 mean two sample sets. A v2 must also be a
+**new page directory**, never an edit of v1 (see the next section). After a v2:
 
 1. Archive the v1 run files in the PR that ships v2 (`git rm`), because they
    are not comparable with v2 and the store refuses a mixed set. They remain in
-   git history at the commit that added them.
+   git history at the commit that added them. The v1 page bytes stay in the
+   tree so those archived runs can still be inspected.
 2. Re-run every model at v2 (one run each), then `report`.
 3. Do not mix v1 and v2 runs in one report — the report refuses.
+
+### Adding pages to a future version
+
+The page set is frozen **per `version.json` version**. Adding or replacing a
+page means a new samples version, a new manifest, and a new page directory —
+never editing v1 in place, which would silently change bytes a committed run
+already recorded.
+
+1. Fetch the new 10-page set: `./scripts/ocr-lab.sh fetch --dest /tmp/ocr-pages-v2 --pages 10`.
+2. Generate the v2 manifest with `./scripts/bench.sh samples --version 2 …` as
+   above. Every page's `path` is written as
+   `benchmarks/samples/vision/v2/<store>/<period>/<filename>`, so v1's paths are
+   untouched.
+3. Copy the images byte-for-byte to those exact paths (no re-encode, resize or
+   metadata strip):
+   ```bash
+   jq -r '.[] | "\(.path)\t\(.store)/images/\(.period)/\(.filename)"' \
+     benchmarks/samples/vision-pages.json |
+   while IFS=$'\t' read -r path source; do
+     mkdir -p "benchmarks/samples/vision/$(dirname "${path#benchmarks/samples/vision/}")"
+     cp "/tmp/ocr-pages-v2/$source" "$path"
+   done
+   ```
+4. `./scripts/bench.sh status` must print `10/10 verified` for the new
+   version, and the committed-samples test recomputes every size and SHA-256
+   from the files. Commit the images, the samples and the archived runs in one
+   PR.
+5. The generator refuses `--version 1` forever: v1 is sealed. If a new page is
+   needed _without_ changing the scored set, it belongs in a later version, not
+   in v1.
 
 ## Tests and gates
 
 ```bash
-./scripts/test.sh bench          # 120 offline tests, fake clients only
+./scripts/test.sh bench          # offline tests, fake clients only
 ./scripts/bench.sh status        # samples integrity + store inventory, no key
 ./scripts/style.sh --check       # formatting, lint, type-check
 ./scripts/github/ci.sh           # the full CI sequence, offline model-wise
 ```
 
-CI runs the bench tests and `status`; it never runs a model. `run` is a
-deliberate owner action.
+CI runs the bench tests, `status`, and a **fresh-clone proof** that repeats
+`status` + `run --task vision --dry-run` with an empty `$TMPDIR` and
+`OPEN_ROUTER_KEY` unset, then asserts the temp dir stayed empty. It never runs a
+model; `run` is a deliberate owner action. The unit suite includes
+`fresh-clone.test.ts`, which runs the same two commands against the real
+committed sample set with the key probe set to throw.
 
 ## Caveats
 
@@ -371,10 +492,15 @@ deliberate owner action.
 - **The sample is small and alias-shaped** — 82 aliases (26 hard) on 2,032
   canonical names, 10 pages on 4 stores. Treat differences under a few points
   as noise, not a ranking.
-- **The vision run needs the local pages.** Images are fetched at run time with
-  `./scripts/ocr-lab.sh fetch --dest /tmp/ocr-pages --pages 10` (never
-  committed); each image's SHA-256 is checked against the frozen sample before
-  it is sent, so a stale copy fails instead of silently changing the benchmark.
+- **The vision pages are committed, and that is deliberate.** The 10 images
+  (~18 MiB) live under `benchmarks/samples/vision/` and are verified by size and
+  SHA-256 before the first paid call, so a stale or edited copy fails instead of
+  silently changing the benchmark. `--pages-dir` still reads an OCR-lab
+  checkout. See [Reproducibility contract](#reproducibility-contract) for the
+  growth policy (revisit when the set grows much larger).
+- **Raw replies only start at schema 2.** Runs committed before the capture
+  existed have no `pages[].rawReply` and cannot be re-scored offline without
+  re-spending; new runs carry it. The report does not depend on it.
 - **Costs move.** Values are the provider's `usage.cost` at run time, not list
   prices; re-running later can change them. The embedding cost includes the
   canonical side and is dominated by it.
