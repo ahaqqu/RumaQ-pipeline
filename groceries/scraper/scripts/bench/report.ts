@@ -4,15 +4,20 @@
 // clock — the same run files always render the same bytes.
 //
 // Agreement is NOT accuracy:
-//   - vision name Jaccard / price agreement say whether two models read the
+//   - vision row coverage / price agreement say whether two models read the
 //     same page the same way, not whether either read it right;
 //   - embedding recall@1 uses the frozen variant→canonical pairing as its only
 //     label, so it measures ranking against that label, not human judgment.
 // The report says so in its caveats section; benchmarks/README.md repeats it.
+//
+// Vision rows are paired on NORMALISED names (NFKD, lower-case, punctuation to
+// space) with difflib's string ratio, not on raw-name equality. Raw names score
+// 0.16–0.29 on models that are near-identical; the fuzzy pairing scores 87/140
+// baseline rows matched at 98.9% price agreement on the same evidence.
 
 import { REJECT_REASONS, type RejectHistogram, type RejectReason } from '../../src/ocr/parse.js'
 import { BenchError, listRuns, loadSamples } from './store.js'
-import { nameKey } from './text.js'
+import { normalizeAgreementName, stringSimilarity } from './text.js'
 import type { BenchRun, EmbeddingRun, Samples, SamplesCounts, VisionRun } from './types.js'
 
 const REJECT_COLUMNS: readonly (RejectReason | 'other')[] = [...REJECT_REASONS, 'other']
@@ -53,16 +58,38 @@ export interface EmbeddingModelSummary {
   p50LatencyMs: number | null
 }
 
+/** Normalised-string similarity at or above which two rows are the same product. */
+export const VISION_MATCH_THRESHOLD = 0.85
+
+/** One paired row: a baseline row and the model row it matched on one page. */
+export interface VisionRowPair {
+  /** Index into the page's baseline `validItems`. */
+  baselineIndex: number
+  /** Index into the page's model `validItems`. */
+  candidateIndex: number
+  /** Similarity of the two normalised names (≥ the threshold). */
+  similarity: number
+}
+
 export interface VisionAgreement {
   baseline: string
   model: string
   /** Pages where both runs produced a parseable reply (compared set). */
   pagesCompared: number
-  /** Micro Jaccard over valid-row name sets, per compared page. */
-  nameJaccard: number | null
-  /** Names (lower-cased, whitespace-collapsed) both models emitted with a price. */
-  matchedNames: number
+  /** Baseline valid rows on the compared pages (the coverage denominator). */
+  baselineRows: number
+  /** Baseline rows paired with a model row on the same page. */
+  matchedRows: number
+  /** `matchedRows / baselineRows`; null when the compared pages have no baseline rows. */
+  coverage: number | null
+  /** Matched pairs whose validated price is equal. */
+  priceMatches: number
+  /** `priceMatches / matchedRows`; null when nothing matched. */
   priceAgreement: number | null
+  /** Model valid rows on the compared pages. */
+  modelRows: number
+  /** Model rows left without a baseline counterpart. */
+  extraRows: number
 }
 
 export interface EmbeddingAgreement {
@@ -148,48 +175,95 @@ function embeddingSummary(run: EmbeddingRun): EmbeddingModelSummary {
   }
 }
 
-/** Per-page name→price map; the first valid row for a name wins. */
-function priceMap(page: VisionRun['pages'][number]): Map<string, number> {
-  const map = new Map<string, number>()
-  for (const item of page.validItems) {
-    const key = nameKey(item.name)
-    if (key.length > 0 && !map.has(key)) map.set(key, item.price)
+/**
+ * Pair each baseline row with at most one model row on the same page.
+ *
+ * Similarity is `stringSimilarity` on `normalizeAgreementName` output,
+ * thresholded at `VISION_MATCH_THRESHOLD`; it is the ratio the manual analysis
+ * used, so a one-character OCR difference (`AUTAN Borol` vs `AUTAN Botol`,
+ * 0.909) still pairs while different products (`Beras` vs `Beras Pandan`, 0.588)
+ * do not. A bare `serah` vs `sereh` is 0.800: a single-letter slip survives only
+ * when the rest of the name is long enough to absorb it. Pairing is best-first
+ * greedy over all threshold-passing pairs (similarity DESC, baseline row ASC,
+ * candidate row ASC), so the result is deterministic and independent of any
+ * Map/Set iteration order:
+ * the strongest pairs win, and an exact tie always favours the earlier row on
+ * each side. Rows with an empty normalised name are never paired, though they
+ * still count in the coverage denominator (the validator's 3-char floor makes
+ * them unreachable in practice). Duplicate names on a page remain distinct
+ * rows, exactly as the validator emitted them.
+ */
+export function pairVisionRows(
+  baseline: readonly { name: string }[],
+  candidates: readonly { name: string }[]
+): VisionRowPair[] {
+  const left = baseline.map((row) => normalizeAgreementName(row.name))
+  const right = candidates.map((row) => normalizeAgreementName(row.name))
+  const scored: VisionRowPair[] = []
+  for (let i = 0; i < left.length; i++) {
+    if (left[i]!.length === 0) continue
+    for (let j = 0; j < right.length; j++) {
+      if (right[j]!.length === 0) continue
+      const similarity = stringSimilarity(left[i]!, right[j]!)
+      if (similarity >= VISION_MATCH_THRESHOLD) {
+        scored.push({ baselineIndex: i, candidateIndex: j, similarity })
+      }
+    }
   }
-  return map
+  scored.sort(
+    (a, b) =>
+      b.similarity - a.similarity ||
+      a.baselineIndex - b.baselineIndex ||
+      a.candidateIndex - b.candidateIndex
+  )
+  const usedBaseline = new Set<number>()
+  const usedCandidate = new Set<number>()
+  const pairs: VisionRowPair[] = []
+  for (const pair of scored) {
+    if (usedBaseline.has(pair.baselineIndex) || usedCandidate.has(pair.candidateIndex)) continue
+    usedBaseline.add(pair.baselineIndex)
+    usedCandidate.add(pair.candidateIndex)
+    pairs.push(pair)
+  }
+  return pairs
 }
 
 export function visionAgreement(baseline: VisionRun, run: VisionRun): VisionAgreement {
   const baselinePages = new Map(baseline.pages.map((page) => [page.id, page]))
-  let intersection = 0
-  let union = 0
-  let matchedNames = 0
-  let priceAgree = 0
   let pagesCompared = 0
+  let baselineRows = 0
+  let matchedRows = 0
+  let priceMatches = 0
+  let modelRows = 0
+  let extraRows = 0
   for (const page of run.pages) {
     const other = baselinePages.get(page.id)
     // A failed call or an unparseable reply has no rows to compare; it is not
     // a disagreement, it is a missing observation (reported in the model table).
     if (!other || !page.ok || !other.ok || page.invalidJson || other.invalidJson) continue
     pagesCompared += 1
-    const left = priceMap(other)
-    const right = priceMap(page)
-    let pageIntersection = 0
-    for (const key of right.keys()) if (left.has(key)) pageIntersection += 1
-    intersection += pageIntersection
-    union += left.size + right.size - pageIntersection
-    for (const [key, price] of right) {
-      if (!left.has(key)) continue
-      matchedNames += 1
-      if (left.get(key) === price) priceAgree += 1
+    baselineRows += other.validItems.length
+    modelRows += page.validItems.length
+    const pairs = pairVisionRows(other.validItems, page.validItems)
+    matchedRows += pairs.length
+    for (const pair of pairs) {
+      const baselinePrice = other.validItems[pair.baselineIndex]!.price
+      const modelPrice = page.validItems[pair.candidateIndex]!.price
+      if (baselinePrice === modelPrice) priceMatches += 1
     }
+    extraRows += page.validItems.length - pairs.length
   }
   return {
     baseline: baseline.model,
     model: run.model,
     pagesCompared,
-    nameJaccard: union === 0 ? (pagesCompared === 0 ? null : 1) : intersection / union,
-    matchedNames,
-    priceAgreement: matchedNames === 0 ? null : priceAgree / matchedNames,
+    baselineRows,
+    matchedRows,
+    coverage: baselineRows === 0 ? null : matchedRows / baselineRows,
+    priceMatches,
+    priceAgreement: matchedRows === 0 ? null : priceMatches / matchedRows,
+    modelRows,
+    extraRows,
   }
 }
 
@@ -318,8 +392,14 @@ function pct(value: number | null): string {
   return value === null ? '—' : `${(value * 100).toFixed(1)}%`
 }
 
-function ratio(value: number | null): string {
-  return value === null ? '—' : value.toFixed(4)
+/** `87/140 (62.1%)` — the count first, the share second. */
+function covered(matched: number, total: number): string {
+  return `${matched}/${total} (${pct(total === 0 ? null : matched / total)})`
+}
+
+/** `98.9% (86/87)` — the share first, the denominator visible. */
+function agreement(agree: number, total: number): string {
+  return `${pct(total === 0 ? null : agree / total)} (${agree}/${total})`
 }
 
 function ms(value: number | null): string {
@@ -462,14 +542,28 @@ export function renderReport(report: BenchReport): string {
       lines.push('Only the baseline has run.')
     } else {
       lines.push(
+        'Rows are paired on the same page after normalising the name (NFKD, lower-case, ' +
+          'every non-alphanumeric run → a space, whitespace collapsed): a baseline row takes the ' +
+          'model row with the highest normalised-string similarity (Ratcliff/Obershelp, the ' +
+          '`difflib.SequenceMatcher.ratio()` rule) at or above ' +
+          `**${VISION_MATCH_THRESHOLD.toFixed(2)}**; pairing is one-to-one, best similarity first, ` +
+          'ties broken by row order. `Baseline rows covered` is matched baseline rows over the ' +
+          'baseline rows on the compared pages. `Price agreement` is the share of matched pairs ' +
+          'whose validated price is equal — the denominator is matched pairs, never all rows. ' +
+          '`Extra rows` are model rows with no baseline counterpart. A page a model failed or left ' +
+          'unparseable is a missing observation, not a miss: it is excluded here and shown in the ' +
+          'model table above.'
+      )
+      lines.push('')
+      lines.push(
         table(
-          ['Model', 'Pages compared', 'Name Jaccard', 'Matched names', 'Price agreement'],
+          ['Model', 'Pages compared', 'Baseline rows covered', 'Price agreement', 'Extra rows'],
           report.visionAgreements.map((pair) => [
             `\`${pair.model}\``,
             String(pair.pagesCompared),
-            ratio(pair.nameJaccard),
-            String(pair.matchedNames),
-            pct(pair.priceAgreement),
+            covered(pair.matchedRows, pair.baselineRows),
+            agreement(pair.priceMatches, pair.matchedRows),
+            String(pair.extraRows),
           ])
         )
       )
@@ -516,7 +610,10 @@ export function renderReport(report: BenchReport): string {
   lines.push('')
   lines.push(
     '- **Agreement is not truth.** Two models can agree and both be wrong; ' +
-      'the numbers compare models with each other, not against the brochure.'
+      'the numbers compare models with each other, not against the brochure. ' +
+      'Vision pairing erases spelling, punctuation and accent differences by design, so a ' +
+      'shared OCR error reads as agreement — coverage (how much the model returned) is the ' +
+      'check that keeps a short reply from looking good.'
   )
   lines.push(
     '- **No human labels.** Vision rows are scored by the production validator ' +

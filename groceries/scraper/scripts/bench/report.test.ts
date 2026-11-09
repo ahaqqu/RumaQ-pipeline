@@ -1,6 +1,7 @@
 // Report math on tiny fixtures: per-model tables, reject breakdown, cost
-// normalisation, p50, agreement (name Jaccard + price, top-1), baseline
-// selection, version mixing and byte-for-byte determinism. No network.
+// normalisation, p50, agreement (normalised-name row coverage + price,
+// top-1), baseline selection, version mixing and byte-for-byte determinism.
+// No network.
 
 import { describe, expect, it } from 'vite-plus/test'
 
@@ -118,12 +119,12 @@ describe('buildReport', () => {
     }
   })
 
-  it('computes vision name Jaccard and price agreement on matched names', () => {
+  it('covers baseline rows by normalised pairing and prices only matched pairs', () => {
     const repo = makeRepo()
     try {
       writeRunFixture(repo.root, 'vision', visionFixture(MODEL_A))
       const modelB = visionFixture(MODEL_B)
-      // Same p01; p02 names a different product → one disagreement.
+      // Same p01; p02 names a different product → below the pairing threshold.
       modelB.pages[1] = visionPage({
         id: 'p02',
         validItems: [{ name: 'Beras Pandan', price: 10000 }],
@@ -135,10 +136,18 @@ describe('buildReport', () => {
       const pair = report.visionAgreements[0]!
       expect(pair.model).toBe(MODEL_B)
       expect(pair.pagesCompared).toBe(2)
-      // p01: |∩| 2, |∪| 2. p02: |∩| 0, |∪| 2. Micro Jaccard = 2/4.
-      expect(pair.nameJaccard).toBe(0.5)
-      expect(pair.matchedNames).toBe(2)
+      // Baseline rows on the compared pages: 2 on p01 (both paired) + 1 on
+      // p02 (`Beras` vs `Beras Pandan` = 0.59, below 0.85 → unmatched).
+      expect(pair.baselineRows).toBe(3)
+      expect(pair.matchedRows).toBe(2)
+      expect(pair.coverage).toBeCloseTo(2 / 3, 12)
+      // The denominator is the matched pairs, not the baseline rows or the
+      // union: both matched names carry the same price.
+      expect(pair.priceMatches).toBe(2)
       expect(pair.priceAgreement).toBe(1)
+      // B's `Beras Pandan` row has no baseline counterpart.
+      expect(pair.modelRows).toBe(3)
+      expect(pair.extraRows).toBe(1)
     } finally {
       repo.cleanup()
     }
@@ -162,8 +171,12 @@ describe('buildReport', () => {
       const report = buildReport({ root: repo.root, baselineIds: [MODEL_A] })
       const pair = report.visionAgreements[0]!
       expect(pair.pagesCompared).toBe(1)
-      expect(pair.matchedNames).toBe(2)
+      // Only p01 exists in B's run, so only its two baseline rows count.
+      expect(pair.baselineRows).toBe(2)
+      expect(pair.matchedRows).toBe(2)
+      expect(pair.priceMatches).toBe(1)
       expect(pair.priceAgreement).toBe(0.5)
+      expect(pair.extraRows).toBe(0)
     } finally {
       repo.cleanup()
     }
@@ -205,11 +218,13 @@ describe('buildReport', () => {
       const report = buildReport({ root: repo.root, baselineIds: [MODEL_A] })
       const pair = report.visionAgreements[0]!
       // Only p01 is comparable: the failure and the unparseable reply are
-      // missing observations, so they must not enter the denominator.
+      // missing observations, so they must not enter the coverage denominator.
       expect(pair.pagesCompared).toBe(1)
-      expect(pair.nameJaccard).toBe(1)
-      expect(pair.matchedNames).toBe(2)
+      expect(pair.baselineRows).toBe(2)
+      expect(pair.matchedRows).toBe(2)
+      expect(pair.coverage).toBe(1)
       expect(pair.priceAgreement).toBe(1)
+      expect(pair.extraRows).toBe(0)
       // ...they are reported in the model table instead, where they belong.
       expect(report.vision[1]!.callsOk).toBe(2)
       expect(report.vision[1]!.invalidJson).toBe(1)

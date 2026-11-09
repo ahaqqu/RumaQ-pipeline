@@ -1,0 +1,480 @@
+{
+  "finishedAt": "2026-11-09T02:36:47.219Z",
+  "generation": {
+    "seed": 42,
+    "temperature": 0
+  },
+  "model": "openai/gpt-5-nano",
+  "modelSlug": "openai-gpt-5-nano",
+  "pages": [
+    {
+      "error": null,
+      "filename": "JAWA-10_e54cbfd8.jpg",
+      "id": "p01",
+      "invalidJson": false,
+      "latencyMs": 14927,
+      "ok": true,
+      "parsedRows": 0,
+      "period": "20261106",
+      "rejects": {
+        "banner_like": 0,
+        "name_too_short": 0,
+        "other": 0,
+        "price_invalid": 0,
+        "price_missing": 0,
+        "price_text_mismatch": 0
+      },
+      "sha256": "9f366a5d17a2f9e4be7fe5696aea316343521b53d165db8d971e487de6f99500",
+      "store": "hypermart",
+      "usage": {
+        "completionTokens": 926,
+        "cost": 0.0006201,
+        "promptTokens": 4994
+      },
+      "validItems": [],
+      "validRows": 0
+    },
+    {
+      "error": null,
+      "filename": "JAWA-6_43ba6aaa.jpg",
+      "id": "p02",
+      "invalidJson": false,
+      "latencyMs": 41674,
+      "ok": true,
+      "parsedRows": 10,
+      "period": "20261106",
+      "rejects": {
+        "banner_like": 0,
+        "name_too_short": 0,
+        "other": 0,
+        "price_invalid": 0,
+        "price_missing": 0,
+        "price_text_mismatch": 0
+      },
+      "sha256": "eca77e5e58c5d64b163ce0a189226b1c30d9a4852e067e0c8ce32c108ad553bb",
+      "store": "hypermart",
+      "usage": {
+        "completionTokens": 6785,
+        "cost": 0.0029637,
+        "promptTokens": 4994
+      },
+      "validItems": [
+        {
+          "name": "Gurame frozen Ekor",
+          "price": 21950
+        },
+        {
+          "name": "Mangga harum manis super 100gr",
+          "price": 1890
+        },
+        {
+          "name": "Mangga indramayu 100gr",
+          "price": 1990
+        },
+        {
+          "name": "Delima RRC 100gr",
+          "price": 2990
+        },
+        {
+          "name": "Century pear 100gr",
+          "price": 2690
+        },
+        {
+          "name": "Lemon import 100gr",
+          "price": 3990
+        },
+        {
+          "name": "Jeruk baby aforer 100gr",
+          "price": 6490
+        },
+        {
+          "name": "Apel Fuji RRC 100gr",
+          "price": 3990
+        },
+        {
+          "name": "Kiwi gold zespri Pcs",
+          "price": 14500
+        },
+        {
+          "name": "Blueberry import Pack",
+          "price": 39900
+        }
+      ],
+      "validRows": 10
+    },
+    {
+      "error": null,
+      "filename": "JAWA-9_d1b3e86b.jpg",
+      "id": "p03",
+      "invalidJson": false,
+      "latencyMs": 13306,
+      "ok": true,
+      "parsedRows": 0,
+      "period": "20261106",
+      "rejects": {
+        "banner_like": 0,
+        "name_too_short": 0,
+        "other": 0,
+        "price_invalid": 0,
+        "price_missing": 0,
+        "price_text_mismatch": 0
+      },
+      "sha256": "1678d36473c73b4a660373b6bc6dd9df206ad0280cd1b3265e06eba049490917",
+      "store": "hypermart",
+      "usage": {
+        "completionTokens": 862,
+        "cost": 0.0005945,
+        "promptTokens": 4994
+      },
+      "validItems": [],
+      "validRows": 0
+    },
+    {
+      "error": null,
+      "filename": "HMI-5Nov-page-02_2ecce203.png",
+      "id": "p04",
+      "invalidJson": false,
+      "latencyMs": 44131,
+      "ok": true,
+      "parsedRows": 13,
+      "period": "20261106",
+      "rejects": {
+        "banner_like": 0,
+        "name_too_short": 0,
+        "other": 0,
+        "price_invalid": 0,
+        "price_missing": 0,
+        "price_text_mismatch": 0
+      },
+      "sha256": "2495827a1194f42d6642dfcff623c129d2e58c98794f4e5cfae8df02314c6570",
+      "store": "indomaret",
+      "usage": {
+        "completionTokens": 7390,
+        "cost": 0.00323455,
+        "promptTokens": 5571
+      },
+      "validItems": [
+        {
+          "name": "Rin-Bee Snack Stick Keju/ Kraker Snack Udang Pedas/ Poppy Pop Snack Jagung Bakar 130g/Tater Thins Potato Snack Truffle/ Seaweed 100g pck",
+          "price": 11500
+        },
+        {
+          "name": "Lariss Choco Egg 20g pcs",
+          "price": 10500
+        },
+        {
+          "name": "Snack Tortilla Chips Merah/Hot Chili 140g pck",
+          "price": 9500
+        },
+        {
+          "name": "Instant Black Coffee Super 10x22g pck",
+          "price": 10900
+        },
+        {
+          "name": "JRG Obat Masuk Angin Sirup/Ginger Mint/Habbatussauda 5x15ml box",
+          "price": 16900
+        },
+        {
+          "name": "Mitu Baby Wipes 2x40/50's pack",
+          "price": 13900
+        },
+        {
+          "name": "Rexona Men Deodorant Roll On Men Ice Cool/Invisible Dry/Sport Defence/Ultra Recharge 45ml",
+          "price": 18900
+        },
+        {
+          "name": "Ellips Hair Vitamin 6x1ml pck",
+          "price": 9900
+        },
+        {
+          "name": "Pepsodent Pasta Gigi Fresh Cool Mint 190g tub",
+          "price": 15500
+        },
+        {
+          "name": "Kojiesan Skin Lightening Soap/Dream White Anti-Aging Soap/ Hyd improvisation 65g bar",
+          "price": 13900
+        },
+        {
+          "name": "CLEAR/CLEAR MEN Shampoo 160ml",
+          "price": 22900
+        },
+        {
+          "name": "Sunlight Pencuci Piring 650/600g",
+          "price": 9900
+        },
+        {
+          "name": "Gentle Gen Deterjen Cair 700g",
+          "price": 13900
+        }
+      ],
+      "validRows": 13
+    },
+    {
+      "error": null,
+      "filename": "PalingMurah-5Nov-page-02_04ead9b0.png",
+      "id": "p05",
+      "invalidJson": false,
+      "latencyMs": 30476,
+      "ok": true,
+      "parsedRows": 3,
+      "period": "20261106",
+      "rejects": {
+        "banner_like": 0,
+        "name_too_short": 0,
+        "other": 0,
+        "price_invalid": 0,
+        "price_missing": 0,
+        "price_text_mismatch": 0
+      },
+      "sha256": "e3e335592fa3a447057f2b60114d68742aecf568fa17edb13e79b937ece48cae",
+      "store": "indomaret",
+      "usage": {
+        "completionTokens": 3263,
+        "cost": 0.00158375,
+        "promptTokens": 5571
+      },
+      "validItems": [
+        {
+          "name": "Mie Goreng Isi 5x90g pck",
+          "price": 13400
+        },
+        {
+          "name": "Mie Sedaap Soto Isi 5x75g/ Ayam Bawang 5x71g pck",
+          "price": 13000
+        },
+        {
+          "name": "Rumput Laut Panggang (Nori) 2x4.5g pck semua varian",
+          "price": 11500
+        }
+      ],
+      "validRows": 3
+    },
+    {
+      "error": null,
+      "filename": "6ae9903629364HEMAT_E_45_(1)_DKI_da427fab.jpg",
+      "id": "p06",
+      "invalidJson": false,
+      "latencyMs": 15729,
+      "ok": true,
+      "parsedRows": 0,
+      "period": "20261106",
+      "rejects": {
+        "banner_like": 0,
+        "name_too_short": 0,
+        "other": 0,
+        "price_invalid": 0,
+        "price_missing": 0,
+        "price_text_mismatch": 0
+      },
+      "sha256": "9020a12f764eef0b51fd0d36ff9e990f4cf68031ba61b13d76f9ff866508a105",
+      "store": "superindo",
+      "usage": {
+        "completionTokens": 1163,
+        "cost": 0.0005616,
+        "promptTokens": 1928
+      },
+      "validItems": [],
+      "validRows": 0
+    },
+    {
+      "error": null,
+      "filename": "6ae990362e08fHEMAT_E_45_(7)_DKI_acb49498.jpg",
+      "id": "p07",
+      "invalidJson": false,
+      "latencyMs": 15982,
+      "ok": true,
+      "parsedRows": 0,
+      "period": "20261106",
+      "rejects": {
+        "banner_like": 0,
+        "name_too_short": 0,
+        "other": 0,
+        "price_invalid": 0,
+        "price_missing": 0,
+        "price_text_mismatch": 0
+      },
+      "sha256": "8867fba56f529accf8f967c217cdb0af94769252b1b9258ea1f51f0c95c00885",
+      "store": "superindo",
+      "usage": {
+        "completionTokens": 2164,
+        "cost": 0.000962,
+        "promptTokens": 1928
+      },
+      "validItems": [],
+      "validRows": 0
+    },
+    {
+      "error": null,
+      "filename": "Harher_IGs-01_cefd87e8.jpg",
+      "id": "p08",
+      "invalidJson": false,
+      "latencyMs": 12187,
+      "ok": true,
+      "parsedRows": 0,
+      "period": "20261107",
+      "rejects": {
+        "banner_like": 0,
+        "name_too_short": 0,
+        "other": 0,
+        "price_invalid": 0,
+        "price_missing": 0,
+        "price_text_mismatch": 0
+      },
+      "sha256": "7863527e1f486dd558186836debc5a46071991f6ec13a9de2a71affbc3b41891",
+      "store": "yogya",
+      "usage": {
+        "completionTokens": 517,
+        "cost": 0.0004085,
+        "promptTokens": 4034
+      },
+      "validItems": [],
+      "validRows": 0
+    },
+    {
+      "error": null,
+      "filename": "Harher_IGs-10_fff7ecac.jpg",
+      "id": "p09",
+      "invalidJson": false,
+      "latencyMs": 37632,
+      "ok": true,
+      "parsedRows": 9,
+      "period": "20261107",
+      "rejects": {
+        "banner_like": 2,
+        "name_too_short": 0,
+        "other": 0,
+        "price_invalid": 0,
+        "price_missing": 0,
+        "price_text_mismatch": 0
+      },
+      "sha256": "0163340e99c8d514a0050f390772fcda441f9090cb0888c4dc7b06a4e9c3aaa5",
+      "store": "yogya",
+      "usage": {
+        "completionTokens": 5782,
+        "cost": 0.0025145,
+        "promptTokens": 4034
+      },
+      "validItems": [
+        {
+          "name": "Royale Sweet Floral, Sunny Day, Lavender Vanilla, Matcha Blossom Ref 600ml",
+          "price": 12900
+        },
+        {
+          "name": "SUPER PELL Pl Green Pch 1600gr",
+          "price": 19900
+        },
+        {
+          "name": "VAPE Aerosol Orange, Candy Flower 600ml",
+          "price": 33900
+        },
+        {
+          "name": "Yuri Stockpot 24cm Creamy, Green Mint, Rosegold",
+          "price": 229000
+        },
+        {
+          "name": "Celeste Knife Set 2pcs",
+          "price": 129900
+        },
+        {
+          "name": "PHILIPS Blender Hr2042",
+          "price": 519900
+        },
+        {
+          "name": "TERRY PALMER Solitaire 70x135",
+          "price": 69900
+        }
+      ],
+      "validRows": 7
+    },
+    {
+      "error": null,
+      "filename": "SET-PDF_Template-AI-EDISI-23_2026-NASIONAL-27_f22ecc09.jpg",
+      "id": "p10",
+      "invalidJson": false,
+      "latencyMs": 21471,
+      "ok": true,
+      "parsedRows": 6,
+      "period": "20261107",
+      "rejects": {
+        "banner_like": 0,
+        "name_too_short": 0,
+        "other": 0,
+        "price_invalid": 0,
+        "price_missing": 0,
+        "price_text_mismatch": 0
+      },
+      "sha256": "1da0492da587761007c79568fc5b1e7b71b9f6310d22053375985f98177c18e8",
+      "store": "yogya",
+      "usage": {
+        "completionTokens": 3649,
+        "cost": 0.0016109,
+        "promptTokens": 3026
+      },
+      "validItems": [
+        {
+          "name": "UDANG Kupas Masak Frozen",
+          "price": 14250
+        },
+        {
+          "name": "IKAN Tongkol",
+          "price": 5350
+        },
+        {
+          "name": "IKAN Teri Nasi",
+          "price": 8600
+        },
+        {
+          "name": "IKAN Bandeng",
+          "price": 5350
+        },
+        {
+          "name": "UNAGI Kabayaki 150g",
+          "price": 11950
+        },
+        {
+          "name": "SEAFOOD Cumi Sero",
+          "price": 12000
+        }
+      ],
+      "validRows": 6
+    }
+  ],
+  "pagesDir": "/tmp/ocr-pages",
+  "prompt": {
+    "hash": "sha256:d523de71aca2bedc",
+    "id": "ocr-brochure-v1"
+  },
+  "samples": {
+    "manifestHash": "6b1695aa0bc7635338bc214424c8e4e3470b7fe8ab5eae06134a6e618992b026",
+    "version": 1
+  },
+  "schema": 1,
+  "startedAt": "2026-11-09T02:32:39.635Z",
+  "task": "vision",
+  "totals": {
+    "bannerRows": 2,
+    "invalidJson": 0,
+    "latencyMs": {
+      "max": 44131,
+      "p50": 15982
+    },
+    "pages": 10,
+    "pagesOk": 10,
+    "parsedRows": 41,
+    "rejects": {
+      "banner_like": 2,
+      "name_too_short": 0,
+      "other": 0,
+      "price_invalid": 0,
+      "price_missing": 0,
+      "price_text_mismatch": 0
+    },
+    "usage": {
+      "completionTokens": 32501,
+      "cost": 0.015054099999999999,
+      "costMissing": 0,
+      "promptTokens": 41074
+    },
+    "validRows": 39
+  }
+}

@@ -1,0 +1,888 @@
+{
+  "finishedAt": "2026-11-09T02:40:30.364Z",
+  "generation": {
+    "seed": 42,
+    "temperature": 0
+  },
+  "model": "bytedance-seed/seed-1.6-flash",
+  "modelSlug": "bytedance-seed-seed-1-6-flash",
+  "pages": [
+    {
+      "error": null,
+      "filename": "JAWA-10_e54cbfd8.jpg",
+      "id": "p01",
+      "invalidJson": false,
+      "latencyMs": 36057,
+      "ok": true,
+      "parsedRows": 12,
+      "period": "20261106",
+      "rejects": {
+        "banner_like": 0,
+        "name_too_short": 0,
+        "other": 0,
+        "price_invalid": 0,
+        "price_missing": 0,
+        "price_text_mismatch": 0
+      },
+      "sha256": "9f366a5d17a2f9e4be7fe5696aea316343521b53d165db8d971e487de6f99500",
+      "store": "hypermart",
+      "usage": {
+        "completionTokens": 6570,
+        "cost": 0.00212205,
+        "promptTokens": 2014
+      },
+      "validItems": [
+        {
+          "name": "SOKLIN Lantai pouch citrus garden/eucalyptus mint 700ml",
+          "price": 9900
+        },
+        {
+          "name": "ROYALE Pouch 600ml",
+          "price": 13900
+        },
+        {
+          "name": "SOSOFT Detergent liquid pouch 1.5L",
+          "price": 24900
+        },
+        {
+          "name": "EKONOMI Dishwash pouch siwak lime/serah jeruk 600ml",
+          "price": 7500
+        },
+        {
+          "name": "DAHLIA Matic refill",
+          "price": 35000
+        },
+        {
+          "name": "AUTAN Borol spray 50ml/100ml",
+          "price": 9900
+        },
+        {
+          "name": "HYPERMART Facial tissue Mini 250's",
+          "price": 34900
+        },
+        {
+          "name": "HYPERMART Fresh lock",
+          "price": 15900
+        },
+        {
+          "name": "VAPE Aerosol double jet milk tea/night blossom 600ml",
+          "price": 31900
+        },
+        {
+          "name": "HIT Electric set ref/ refill",
+          "price": 9900
+        },
+        {
+          "name": "DAHLIA Toilet ball aromatic green/fresh fruity 5's",
+          "price": 21000
+        },
+        {
+          "name": "FRESHLY Aircare matic set/refill",
+          "price": 15900
+        }
+      ],
+      "validRows": 12
+    },
+    {
+      "error": null,
+      "filename": "JAWA-6_43ba6aaa.jpg",
+      "id": "p02",
+      "invalidJson": false,
+      "latencyMs": 31884,
+      "ok": true,
+      "parsedRows": 24,
+      "period": "20261106",
+      "rejects": {
+        "banner_like": 0,
+        "name_too_short": 0,
+        "other": 0,
+        "price_invalid": 0,
+        "price_missing": 0,
+        "price_text_mismatch": 0
+      },
+      "sha256": "eca77e5e58c5d64b163ce0a189226b1c30d9a4852e067e0c8ce32c108ad553bb",
+      "store": "hypermart",
+      "usage": {
+        "completionTokens": 6127,
+        "cost": 0.00198915,
+        "promptTokens": 2014
+      },
+      "validItems": [
+        {
+          "name": "Gurame frozen Ekor",
+          "price": 21950
+        },
+        {
+          "name": "Mangga harum manis super 100gr",
+          "price": 1890
+        },
+        {
+          "name": "Mangga indramayu 100gr",
+          "price": 1990
+        },
+        {
+          "name": "Delima RRC 100gr",
+          "price": 2990
+        },
+        {
+          "name": "Century pear 100gr",
+          "price": 2690
+        },
+        {
+          "name": "Lemon import 100gr",
+          "price": 3990
+        },
+        {
+          "name": "Jeruk baby aforer 100gr",
+          "price": 6490
+        },
+        {
+          "name": "Apel Fuji RRC 100gr",
+          "price": 3990
+        },
+        {
+          "name": "Kiwi gold zespri Pcs",
+          "price": 14500
+        },
+        {
+          "name": "Anggur hijau Pack",
+          "price": 29900
+        },
+        {
+          "name": "Buah naga merah 100gr",
+          "price": 1990
+        },
+        {
+          "name": "Blueberry import Pack",
+          "price": 39900
+        },
+        {
+          "name": "Alpukat 100gr",
+          "price": 2990
+        },
+        {
+          "name": "Kentang granola 100gr",
+          "price": 2390
+        },
+        {
+          "name": "Bawang merah 100gr",
+          "price": 3490
+        },
+        {
+          "name": "Beet root Pack",
+          "price": 29900
+        },
+        {
+          "name": "Ayam broiler uk 0,8-0,9kg ekor",
+          "price": 32900
+        },
+        {
+          "name": "Aneka bakso seafood 100gr",
+          "price": 7290
+        },
+        {
+          "name": "Lumpia ikan 100gr",
+          "price": 7690
+        },
+        {
+          "name": "White & brown shimeji, snow white, king oyster mushroom Pack",
+          "price": 12500
+        },
+        {
+          "name": "Beef komagire brisket sukiyaki, yakiniku 300gr",
+          "price": 69900
+        },
+        {
+          "name": "Rendang special 100gr",
+          "price": 14990
+        },
+        {
+          "name": "Ikan salmon fillet 100gr",
+          "price": 39990
+        },
+        {
+          "name": "Beef saikoro 100gr",
+          "price": 13990
+        }
+      ],
+      "validRows": 24
+    },
+    {
+      "error": null,
+      "filename": "JAWA-9_d1b3e86b.jpg",
+      "id": "p03",
+      "invalidJson": false,
+      "latencyMs": 33321,
+      "ok": true,
+      "parsedRows": 39,
+      "period": "20261106",
+      "rejects": {
+        "banner_like": 7,
+        "name_too_short": 0,
+        "other": 0,
+        "price_invalid": 0,
+        "price_missing": 0,
+        "price_text_mismatch": 3
+      },
+      "sha256": "1678d36473c73b4a660373b6bc6dd9df206ad0280cd1b3265e06eba049490917",
+      "store": "hypermart",
+      "usage": {
+        "completionTokens": 6061,
+        "cost": 0.00196935,
+        "promptTokens": 2014
+      },
+      "validItems": [
+        {
+          "name": "KONICARE Minyak tele plus 125 ml",
+          "price": 5000
+        },
+        {
+          "name": "HEALTHYWAY Kid's 3+ 1 x 725 gr Vanila, Madu",
+          "price": 5000
+        },
+        {
+          "name": "KINDER Cream 19 gr",
+          "price": 5000
+        },
+        {
+          "name": "DUA BELIBIS Sambal 135 ml",
+          "price": 8500
+        },
+        {
+          "name": "MAX Bio-dew perap nipis 650 ml",
+          "price": 8790
+        },
+        {
+          "name": "ROMA Maltisa pouch 8 x 21 gr",
+          "price": 9900
+        },
+        {
+          "name": "WIPOL Karbol pow 720 gr cemoro, lemon, rebu 6 pcs",
+          "price": 14900
+        },
+        {
+          "name": "MTU baby gonti popok pink, purple, blue 50s",
+          "price": 12490
+        },
+        {
+          "name": "BAGUS Sampoo refill 450 ml",
+          "price": 12900
+        },
+        {
+          "name": "SEDAP Mi goreng 5pcs 90gr",
+          "price": 13300
+        },
+        {
+          "name": "DARLIE Toothpaste Fresh n bright 140 gr",
+          "price": 13900
+        },
+        {
+          "name": "ANTANGIN JRG syrup 15 ml x5",
+          "price": 15900
+        },
+        {
+          "name": "SAMYANG Hot chicken ramen 140 gr",
+          "price": 15500
+        },
+        {
+          "name": "MOLTO Perfume protect 250 ml pink, blue",
+          "price": 16490
+        },
+        {
+          "name": "DELI Crab rice seaweed 11gr, potato cheese 100gr",
+          "price": 17000
+        },
+        {
+          "name": "ABC Kecap manis 275 ml",
+          "price": 17900
+        },
+        {
+          "name": "POCARI Sweat 200ml",
+          "price": 19500
+        },
+        {
+          "name": "GOODDAY Cappuccino 10 x 25g",
+          "price": 19900
+        },
+        {
+          "name": "SYSTEMA power clean repl/big 3s, 9 degree sensitive 3s",
+          "price": 23500
+        },
+        {
+          "name": "BAGUS Toilet ball 5pcs 340 gr",
+          "price": 28900
+        },
+        {
+          "name": "VAPE Bubble jet 600 ml (Orange/powder, Floral/bubble/candy/flower)",
+          "price": 31900
+        },
+        {
+          "name": "LISTERINE Oral care solution, zero antiseptic 500 ml",
+          "price": 31000
+        },
+        {
+          "name": "PASEO Cooking towel 6roll 4ply",
+          "price": 36900
+        },
+        {
+          "name": "SIMBA Cheese chips 850 gr",
+          "price": 39900
+        },
+        {
+          "name": "VASELINE Intensive care, flawless vct serum 200ml",
+          "price": 44900
+        },
+        {
+          "name": "MAMY POKO Pants standar 52, 56, 26, xl",
+          "price": 54900
+        },
+        {
+          "name": "SUNSLIK Cooking oil 1liter, glossy, allsmooth 650ml",
+          "price": 64900
+        },
+        {
+          "name": "PRISIAN FLAG Off nutrition 16x18 ml x10",
+          "price": 98500
+        },
+        {
+          "name": "NUTELLA Spread 480 gr",
+          "price": 115900
+        }
+      ],
+      "validRows": 29
+    },
+    {
+      "error": null,
+      "filename": "HMI-5Nov-page-02_2ecce203.png",
+      "id": "p04",
+      "invalidJson": false,
+      "latencyMs": 14717,
+      "ok": true,
+      "parsedRows": 13,
+      "period": "20261106",
+      "rejects": {
+        "banner_like": 0,
+        "name_too_short": 0,
+        "other": 0,
+        "price_invalid": 0,
+        "price_missing": 0,
+        "price_text_mismatch": 0
+      },
+      "sha256": "2495827a1194f42d6642dfcff623c129d2e58c98794f4e5cfae8df02314c6570",
+      "store": "indomaret",
+      "usage": {
+        "completionTokens": 2490,
+        "cost": 0.000898125,
+        "promptTokens": 2015
+      },
+      "validItems": [
+        {
+          "name": "OISHI Rin-Bee Snack Stick Keju/ Rin Snack Pedas/ Poppy Pop Unyil Jagung Bakar 130g/Tater Tohins Potato Snack Truffle Seaweed 100g pck",
+          "price": 11500
+        },
+        {
+          "name": "LARISST Choco Egg 20g pcs",
+          "price": 10500
+        },
+        {
+          "name": "HAPPYTOs Snack Tortilla Chips Merah/Hot Chili 140g pck",
+          "price": 9500
+        },
+        {
+          "name": "KAPAL API Instant Black Coffee Super 10x22g pck",
+          "price": 10900
+        },
+        {
+          "name": "ANTANGIN Jrg Obat Masuk Angin Sirup/Invisible Mint / Habbatusauda 5x15ml box",
+          "price": 16900
+        },
+        {
+          "name": "MITU Baby Wipes 2x40/50's pck semua varian",
+          "price": 13900
+        },
+        {
+          "name": "REXONA MEN Deodorant Roll On Men Ice Cool/Invisible Dry/ Sport Defence/Ultra Recharge 8/45ml btl semua varian",
+          "price": 18900
+        },
+        {
+          "name": "ELLIPS Hair Vitamin 6x1ml pck",
+          "price": 11900
+        },
+        {
+          "name": "PEPSODENT Pasta Gigi Fresh Cool Mint 190g tub",
+          "price": 15500
+        },
+        {
+          "name": "KOJIESAN Skin Lightening Soap/ Dream White Anti-Aging Soap/Lightening Soap With Hydromoiist 65g bar",
+          "price": 18500
+        },
+        {
+          "name": "CLEAR/CLEAR MEN Shampoo 160ml semua varian",
+          "price": 22900
+        },
+        {
+          "name": "SUNLIGHT Pencuci Piring 650/600g pch semua varian",
+          "price": 9900
+        },
+        {
+          "name": "GENTLE GEN Deterjen Cair 700g btl",
+          "price": 13900
+        }
+      ],
+      "validRows": 13
+    },
+    {
+      "error": null,
+      "filename": "PalingMurah-5Nov-page-02_04ead9b0.png",
+      "id": "p05",
+      "invalidJson": false,
+      "latencyMs": 15291,
+      "ok": true,
+      "parsedRows": 8,
+      "period": "20261106",
+      "rejects": {
+        "banner_like": 0,
+        "name_too_short": 0,
+        "other": 0,
+        "price_invalid": 0,
+        "price_missing": 0,
+        "price_text_mismatch": 0
+      },
+      "sha256": "e3e335592fa3a447057f2b60114d68742aecf568fa17edb13e79b937ece48cae",
+      "store": "indomaret",
+      "usage": {
+        "completionTokens": 2626,
+        "cost": 0.000938925,
+        "promptTokens": 2015
+      },
+      "validItems": [
+        {
+          "name": "SEDAAP Mie Goreng Isi 5x90g pck",
+          "price": 13400
+        },
+        {
+          "name": "SEDAAP Soto Isi 5x75g/Ayam Bawang 5x71g pck",
+          "price": 13000
+        },
+        {
+          "name": "MAMASUKA Rumput Laut Panggang (Nori) 2x4.5g pck semua varian",
+          "price": 11500
+        },
+        {
+          "name": "FIESTA Sausage/Bakso Ready To Go Lava Series 55/60g semua varian",
+          "price": 15000
+        },
+        {
+          "name": "FIESTA Sausage/Bakso/ Siomay Ready To Go 54/60/65g semua varian",
+          "price": 15000
+        },
+        {
+          "name": "NICE Facial Tissue Non Perfumed 250's pck",
+          "price": 12500
+        },
+        {
+          "name": "CIPTADENT Pasta Gigi Maxi Plus Jumbo Fresh Mint/Cool Mint 225g tub",
+          "price": 10900
+        },
+        {
+          "name": "BAYGON Insektisida Spray 600/600+75ml klg semua varian",
+          "price": 33900
+        }
+      ],
+      "validRows": 8
+    },
+    {
+      "error": null,
+      "filename": "6ae9903629364HEMAT_E_45_(1)_DKI_da427fab.jpg",
+      "id": "p06",
+      "invalidJson": false,
+      "latencyMs": 30462,
+      "ok": true,
+      "parsedRows": 18,
+      "period": "20261106",
+      "rejects": {
+        "banner_like": 0,
+        "name_too_short": 0,
+        "other": 0,
+        "price_invalid": 0,
+        "price_missing": 0,
+        "price_text_mismatch": 0
+      },
+      "sha256": "9020a12f764eef0b51fd0d36ff9e990f4cf68031ba61b13d76f9ff866508a105",
+      "store": "superindo",
+      "usage": {
+        "completionTokens": 5457,
+        "cost": 0.00177735,
+        "promptTokens": 1870
+      },
+      "validItems": [
+        {
+          "name": "IKAN GURAME",
+          "price": 6790
+        },
+        {
+          "name": "DAGING GILING SPESIAL",
+          "price": 15990
+        },
+        {
+          "name": "SUNLIGHT CAIRAN PENICILCI PIRING JERUK NIPIS PCH 1500GR",
+          "price": 18900
+        },
+        {
+          "name": "GOOD TIME COOKIES CHOCOCHIPS PCK 72GR",
+          "price": 6800
+        },
+        {
+          "name": "NATURALLY FRESH NANAS KELUD PCS",
+          "price": 15000
+        },
+        {
+          "name": "SALAK PONDOH",
+          "price": 1490
+        },
+        {
+          "name": "KENTANG",
+          "price": 2390
+        },
+        {
+          "name": "CIMORY YOGURT SQUEEZE PCH 120GR",
+          "price": 14900
+        },
+        {
+          "name": "MILO 3 IN 1 MINUMAN SEBUK COKLAT PCH 183GR",
+          "price": 57900
+        },
+        {
+          "name": "INDOMILK RENDAH LAKTOS PLAIN SWISS CHOCO PCH 335GR",
+          "price": 14900
+        },
+        {
+          "name": "LAY'S POTATO CHIPS PICK 105GR",
+          "price": 12900
+        },
+        {
+          "name": "SKIPPY JAM CREAM PEANUT BUTTER SUPER CHUNK PCH 340GR",
+          "price": 34900
+        },
+        {
+          "name": "LEE KUM KEE PREE SESAME OIL BT 115ML",
+          "price": 36900
+        },
+        {
+          "name": "RINSO DETERGEN BUBUK ANTI NODA PCH 1295GR",
+          "price": 26900
+        },
+        {
+          "name": "MERRIES BABY DIAPERS PANTS S M L XL 4Pcs",
+          "price": 84900
+        },
+        {
+          "name": "CLOSE UP PASTA TIGA GIGI 100GR",
+          "price": 13790
+        },
+        {
+          "name": "50 KLIN SOFTENER LIQUID PCH 1.45KG",
+          "price": 26900
+        },
+        {
+          "name": "365 FACIAL TISSUE BAG 1000GR, 4pcs",
+          "price": 29900
+        }
+      ],
+      "validRows": 18
+    },
+    {
+      "error": null,
+      "filename": "6ae990362e08fHEMAT_E_45_(7)_DKI_acb49498.jpg",
+      "id": "p07",
+      "invalidJson": false,
+      "latencyMs": 26816,
+      "ok": true,
+      "parsedRows": 23,
+      "period": "20261106",
+      "rejects": {
+        "banner_like": 0,
+        "name_too_short": 0,
+        "other": 0,
+        "price_invalid": 0,
+        "price_missing": 0,
+        "price_text_mismatch": 0
+      },
+      "sha256": "8867fba56f529accf8f967c217cdb0af94769252b1b9258ea1f51f0c95c00885",
+      "store": "superindo",
+      "usage": {
+        "completionTokens": 4994,
+        "cost": 0.0016374,
+        "promptTokens": 1856
+      },
+      "validItems": [
+        {
+          "name": "HIT APRES KEMASAN BARU ELEKTRIK RECHARGEABLE",
+          "price": 14990
+        },
+        {
+          "name": "VAPE JARIAN MINYAK SPRAY FORMULA ORANGE 60ML",
+          "price": 33490
+        },
+        {
+          "name": "BAGUS PENGHILANG BAU LEMBAR 200GR",
+          "price": 10200
+        },
+        {
+          "name": "YURI TAF CREAM CLEANSER LEMON & LIME BTL 500ML",
+          "price": 19900
+        },
+        {
+          "name": "HARPIC POWER PLUS CITRUS RICA BTL 450ML",
+          "price": 25990
+        },
+        {
+          "name": "SWALLOW TOTEL COLOUR BALL 5-10P 5X1 PCK",
+          "price": 21490
+        },
+        {
+          "name": "SWALLOW 5-11 PUTIH KAMPER DICODORIZER BALL 5-105",
+          "price": 21490
+        },
+        {
+          "name": "365 KAPROL WANGI PANG LEMON PCH 750ML",
+          "price": 12900
+        },
+        {
+          "name": "365 PEMBERSIH KACA PCH 425ML",
+          "price": 3650
+        },
+        {
+          "name": "365 HAND WASH WHITE ANTIB PENG PCH 375ML",
+          "price": 15890
+        },
+        {
+          "name": "365 SEBELUM KOKON BESAR PES AWAN CAP LEMON PCH 15X5",
+          "price": 11900
+        },
+        {
+          "name": "PASEO FACIAL TISSUE 100 ULTRA SOFT PCK",
+          "price": 15490
+        },
+        {
+          "name": "TRENDY FACIAL TISSUE NON PERFUME PCK 800GR",
+          "price": 25190
+        },
+        {
+          "name": "365 BATHROOM TISSUE PCK 2X200S",
+          "price": 6900
+        },
+        {
+          "name": "365 PREMIUM TOWEL TIXTIL COTTON CM",
+          "price": 109900
+        },
+        {
+          "name": "CHARM PEMBALUT SAFE NIGHT DAUN SIRIH PCK 7.5 ZICRA",
+          "price": 17490
+        },
+        {
+          "name": "PANTY-O UNDERWEAR DISPOSABLE IN 1L 1L PCS",
+          "price": 32500
+        },
+        {
+          "name": "365 CHAMOIS CANTIK WANGI UNTUK MOBIL 12 X 12",
+          "price": 9900
+        },
+        {
+          "name": "KIT BLACK MAGIC REFILL THE GEL PCH 10ML",
+          "price": 13500
+        },
+        {
+          "name": "CHARM PEMBALUT 24'S DAUN SIRIH MIAU ZICRA PCK",
+          "price": 21190
+        },
+        {
+          "name": "ABC BATTERY ALKALINE AA 8'S PCK",
+          "price": 48900
+        },
+        {
+          "name": "MATCHBOX BASS CARS ASSORTED HOT WHEELS COLOUR SHIFTERS PCK",
+          "price": 35500
+        },
+        {
+          "name": "365 KANTONG SAMPAH 2X15 WANGI PCK 80X60",
+          "price": 14790
+        }
+      ],
+      "validRows": 23
+    },
+    {
+      "error": null,
+      "filename": "Harher_IGs-01_cefd87e8.jpg",
+      "id": "p08",
+      "invalidJson": false,
+      "latencyMs": 12983,
+      "ok": true,
+      "parsedRows": 10,
+      "period": "20261107",
+      "rejects": {
+        "banner_like": 0,
+        "name_too_short": 0,
+        "other": 0,
+        "price_invalid": 0,
+        "price_missing": 10,
+        "price_text_mismatch": 0
+      },
+      "sha256": "7863527e1f486dd558186836debc5a46071991f6ec13a9de2a71affbc3b41891",
+      "store": "yogya",
+      "usage": {
+        "completionTokens": 2233,
+        "cost": 0.00082095,
+        "promptTokens": 2014
+      },
+      "validItems": [],
+      "validRows": 0
+    },
+    {
+      "error": null,
+      "filename": "Harher_IGs-10_fff7ecac.jpg",
+      "id": "p09",
+      "invalidJson": false,
+      "latencyMs": 12308,
+      "ok": true,
+      "parsedRows": 9,
+      "period": "20261107",
+      "rejects": {
+        "banner_like": 2,
+        "name_too_short": 0,
+        "other": 0,
+        "price_invalid": 0,
+        "price_missing": 0,
+        "price_text_mismatch": 0
+      },
+      "sha256": "0163340e99c8d514a0050f390772fcda441f9090cb0888c4dc7b06a4e9c3aaa5",
+      "store": "yogya",
+      "usage": {
+        "completionTokens": 2408,
+        "cost": 0.00087345,
+        "promptTokens": 2014
+      },
+      "validItems": [
+        {
+          "name": "Sweet Floral, Sunny Day Lavender Vanilla, Matcha Blossom Ref 600ml",
+          "price": 12900
+        },
+        {
+          "name": "PI Green Pch 1600gr",
+          "price": 19900
+        },
+        {
+          "name": "Aerosol Orange, Candy Flower 600ml",
+          "price": 33900
+        },
+        {
+          "name": "Hdk Polos Solitaire 70x135",
+          "price": 69900
+        },
+        {
+          "name": "Yuri Stockpot 24cm Creamy, Green Mint, Rosegold",
+          "price": 229000
+        },
+        {
+          "name": "Celeste Knife Set 2pcs",
+          "price": 129900
+        },
+        {
+          "name": "Blender HR2042",
+          "price": 519900
+        }
+      ],
+      "validRows": 7
+    },
+    {
+      "error": null,
+      "filename": "SET-PDF_Template-AI-EDISI-23_2026-NASIONAL-27_f22ecc09.jpg",
+      "id": "p10",
+      "invalidJson": false,
+      "latencyMs": 9065,
+      "ok": true,
+      "parsedRows": 6,
+      "period": "20261107",
+      "rejects": {
+        "banner_like": 0,
+        "name_too_short": 0,
+        "other": 0,
+        "price_invalid": 0,
+        "price_missing": 0,
+        "price_text_mismatch": 0
+      },
+      "sha256": "1da0492da587761007c79568fc5b1e7b71b9f6310d22053375985f98177c18e8",
+      "store": "yogya",
+      "usage": {
+        "completionTokens": 1910,
+        "cost": 0.00072405,
+        "promptTokens": 2014
+      },
+      "validItems": [
+        {
+          "name": "UDANG Kupas Masak Frozen",
+          "price": 14250
+        },
+        {
+          "name": "IKAN Tongkol",
+          "price": 5350
+        },
+        {
+          "name": "IKAN Teri Nasi",
+          "price": 8600
+        },
+        {
+          "name": "IKAN Bandeng",
+          "price": 5350
+        },
+        {
+          "name": "UNAGI kabayaki 150g",
+          "price": 11950
+        },
+        {
+          "name": "SEAFOOD Cumi Sero",
+          "price": 12000
+        }
+      ],
+      "validRows": 6
+    }
+  ],
+  "pagesDir": "/tmp/ocr-pages",
+  "prompt": {
+    "hash": "sha256:d523de71aca2bedc",
+    "id": "ocr-brochure-v1"
+  },
+  "samples": {
+    "manifestHash": "6b1695aa0bc7635338bc214424c8e4e3470b7fe8ab5eae06134a6e618992b026",
+    "version": 1
+  },
+  "schema": 1,
+  "startedAt": "2026-11-09T02:36:47.383Z",
+  "task": "vision",
+  "totals": {
+    "bannerRows": 9,
+    "invalidJson": 0,
+    "latencyMs": {
+      "max": 36057,
+      "p50": 15291
+    },
+    "pages": 10,
+    "pagesOk": 10,
+    "parsedRows": 162,
+    "rejects": {
+      "banner_like": 9,
+      "name_too_short": 0,
+      "other": 0,
+      "price_invalid": 0,
+      "price_missing": 10,
+      "price_text_mismatch": 3
+    },
+    "usage": {
+      "completionTokens": 40876,
+      "cost": 0.013750800000000002,
+      "costMissing": 0,
+      "promptTokens": 19840
+    },
+    "validRows": 140
+  }
+}

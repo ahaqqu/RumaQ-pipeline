@@ -3,29 +3,71 @@
 Derived offline from the committed run files in `benchmarks/runs/**` — never hand-edited. `report` makes no model call. Agreement between models is a consistency signal, not truth: there are no human labels here.
 
 - Samples: **v1** — 10 vision pages, 82 embedding items (26 hard), 2,032 canonical entries.
-- Runs: **0 vision**, **0 embedding** (none committed yet).
+- Runs: **5 vision**, **5 embedding** (samples v1).
 
 ## Vision
 
-No vision runs committed yet.
+| Model | Run file | Calls ok | Valid rows | Rejects | Banner rows | Invalid JSON | Cost / page | Cost / 1,000 rows | p50 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `bytedance-seed/seed-1.6-flash` | vision/bytedance-seed-seed-1-6-flash.json | 10/10 | 140 | 22 | 9 | 0 | $0.001375 | $0.098220 | 15291 ms |
+| `google/gemini-3.8-flash` | vision/google-gemini-3-8-flash.json | 10/10 | 140 | 8 | 8 | 0 | $0.020345 | $1.453211 | 27244 ms |
+| `openai/gpt-5-nano` | vision/openai-gpt-5-nano.json | 10/10 | 39 | 2 | 2 | 0 | $0.001505 | $0.386003 | 15982 ms |
+| `qwen/qwen3.7-flash` | vision/qwen-qwen3-7-flash.json | 10/10 | 135 | 13 | 8 | 0 | $0.001237 | $0.091620 | 58533 ms |
+| `z-ai/glm-5.3-flash` | vision/z-ai-glm-5-3-flash.json | 9/10 | 89 | 70 | 8 | 0 | $0.002582 | $0.261074 | 19911 ms |
+
+Rejects by reason:
+
+| Model | name_too_short | price_missing | price_invalid | banner_like | price_text_mismatch | other |
+| --- | --- | --- | --- | --- | --- | --- |
+| `bytedance-seed/seed-1.6-flash` | 0 | 10 | 0 | 9 | 3 | 0 |
+| `google/gemini-3.8-flash` | 0 | 0 | 0 | 8 | 0 | 0 |
+| `openai/gpt-5-nano` | 0 | 0 | 0 | 2 | 0 | 0 |
+| `qwen/qwen3.7-flash` | 0 | 0 | 0 | 8 | 5 | 0 |
+| `z-ai/glm-5.3-flash` | 23 | 21 | 0 | 8 | 18 | 0 |
 
 ## Embedding
 
-No embedding runs committed yet.
+| Model | Run file | Calls ok | Recall@1 | Recall@1 (hard) | Correct | Hard correct | Cost | Cost / 1,000 items | p50 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `baai/bge-m3` | embedding/baai-bge-m3.json | 22/22 | 76.8% | 65.4% | 63/82 | 17/26 | $0.000322 | $0.003932 | 2031 ms |
+| `google/gemini-embedding-001` | embedding/google-gemini-embedding-001.json | 22/22 | 76.8% | 80.8% | 63/82 | 21/26 | $0.004505 | $0.054942 | 7948 ms |
+| `intfloat/multilingual-e5-large` | embedding/intfloat-multilingual-e5-large.json | 22/22 | 76.8% | 65.4% | 63/82 | 17/26 | $0.000322 | $0.003932 | 3039 ms |
+| `openai/text-embedding-3-small` | embedding/openai-text-embedding-3-small.json | 22/22 | 93.9% | 96.2% | 77/82 | 25/26 | $0.000634 | $0.007726 | 2919 ms |
+| `qwen/qwen3-embedding-8b` | embedding/qwen-qwen3-embedding-8b.json | 22/22 | 97.6% | 96.2% | 80/82 | 25/26 | $0.000365 | $0.004450 | 9657 ms |
+
+`Cost / 1,000 items` includes embedding the full canonical side (2,032 entries); it is the cost of scoring, not a marginal per-item price.
 
 ## Agreement
 
 ### Vision
 
-No vision runs committed yet.
+Baseline: `google/gemini-3.8-flash`.
+
+Rows are paired on the same page after normalising the name (NFKD, lower-case, every non-alphanumeric run → a space, whitespace collapsed): a baseline row takes the model row with the highest normalised-string similarity (Ratcliff/Obershelp, the `difflib.SequenceMatcher.ratio()` rule) at or above **0.85**; pairing is one-to-one, best similarity first, ties broken by row order. `Baseline rows covered` is matched baseline rows over the baseline rows on the compared pages. `Price agreement` is the share of matched pairs whose validated price is equal — the denominator is matched pairs, never all rows. `Extra rows` are model rows with no baseline counterpart. A page a model failed or left unparseable is a missing observation, not a miss: it is excluded here and shown in the model table above.
+
+| Model | Pages compared | Baseline rows covered | Price agreement | Extra rows |
+| --- | --- | --- | --- | --- |
+| `bytedance-seed/seed-1.6-flash` | 10 | 87/140 (62.1%) | 98.9% (86/87) | 53 |
+| `openai/gpt-5-nano` | 10 | 27/140 (19.3%) | 100.0% (27/27) | 12 |
+| `qwen/qwen3.7-flash` | 10 | 117/140 (83.6%) | 99.1% (116/117) | 18 |
+| `z-ai/glm-5.3-flash` | 9 | 76/117 (65.0%) | 97.4% (74/76) | 13 |
 
 ### Embedding
 
-No embedding runs committed yet.
+Baseline: `google/gemini-embedding-001`.
+
+| Model | Items compared | Top-1 agreement |
+| --- | --- | --- |
+| `baai/bge-m3` | 82 | 85.4% |
+| `intfloat/multilingual-e5-large` | 82 | 85.4% |
+| `openai/text-embedding-3-small` | 82 | 76.8% |
+| `qwen/qwen3-embedding-8b` | 82 | 74.4% |
+
+> 1 call(s) carried no `usage.cost`; cost totals exclude them — never estimated.
 
 ## Caveats
 
-- **Agreement is not truth.** Two models can agree and both be wrong; the numbers compare models with each other, not against the brochure.
+- **Agreement is not truth.** Two models can agree and both be wrong; the numbers compare models with each other, not against the brochure. Vision pairing erases spelling, punctuation and accent differences by design, so a shared OCR error reads as agreement — coverage (how much the model returned) is the check that keeps a short reply from looking good.
 - **No human labels.** Vision rows are scored by the production validator (rejects, banner guard, price/quote consistency); embedding recall uses the frozen variant→canonical pairing as its only label.
 - **Images are not committed.** Vision runs read the 10 pages fetched at run time with `./scripts/ocr-lab.sh fetch --dest /tmp/ocr-pages --pages 10`; each image is checked against its frozen sha256 before it is sent.
 - **Costs are provider-reported** (`usage.cost`), measured when the run executed; a re-run on another day can move them. The embedding cost includes the canonical side.
