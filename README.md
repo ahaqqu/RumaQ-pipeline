@@ -113,6 +113,9 @@ groceries/scraper/  rumaq-scraper — the grocery price pipeline (moved
                     alfamart, astro, tip-top, hari-hari, yogya)
 scripts/            shared deploy/test/style/CI entrypoints, plus the
                     decision-bench measurement harness
+benchmarks/         append-only vision + embedding model benchmark: frozen
+                    samples, committed run files, generated report (README
+                    inside)
 docs/               ARCHITECTURE.md (system architecture), DEPLOY.md (runbook),
                     DECISION-BENCH.md (Jev vs Perplexity measurements),
                     plan/ (moved plans)
@@ -131,6 +134,7 @@ bun install
 ./scripts/test.sh deploy-artifact          # artifact-invariant test
 ./scripts/test.sh contract-sync            # vendored-contract sync/gate tests
 ./scripts/test.sh decision-bench           # offline decision-bench harness tests
+./scripts/test.sh bench                    # offline model-benchmark tests
 ./scripts/style.sh                         # vp check --fix
 ./scripts/style.sh --check                 # CI-style check
 ./scripts/deploy.sh groceries vps --dry-run # build + verify the artifact only
@@ -140,6 +144,12 @@ bun install
 The live decision benchmark (`./scripts/decision-bench.sh run --names <file>`)
 meters every call and writes its raw JSONL under `.decision-bench/` (gitignored);
 the measured verdict lives in `docs/DECISION-BENCH.md`.
+
+The model benchmark is append-only: `./scripts/bench.sh run --task vision|embedding
+--model <id>` writes one committed run file under `benchmarks/runs/`, and
+`./scripts/bench.sh report` derives the Markdown tables offline from those files.
+Adding a model is one run + one re-report; old runs are never rewritten. Frozen
+samples, invariants and the later run sequence live in `benchmarks/README.md`.
 
 ## Deploy
 

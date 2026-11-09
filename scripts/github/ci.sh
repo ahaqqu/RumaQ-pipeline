@@ -14,6 +14,16 @@ echo "=== CI: decision bench tests ==="
 # fake fetch. The bench itself is a manual live run (docs/DECISION-BENCH.md).
 "$ROOT_DIR/scripts/test.sh" decision-bench
 
+echo "=== CI: bench tests ==="
+# Offline: append-only store guards, CLI parsing, vision request shape/parser
+# reuse, embedding batching/top-1 math and report math. Fake clients only.
+"$ROOT_DIR/scripts/test.sh" bench
+
+echo "=== CI: bench sample integrity ==="
+# Zero network, no key: proves the committed samples match version.json and the
+# run store is readable. `run` itself stays a deliberate owner action.
+"$ROOT_DIR/scripts/bench.sh" status
+
 echo "=== CI: VPS deploy artifact ==="
 # Builds the exact archive deploy/groceries-vps.sh uploads and drives its
 # verifier with handcrafted bad tars (symlinks, browsers/, missing bundles,

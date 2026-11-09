@@ -19,6 +19,12 @@ case "$SUITE" in
     # calls, no key required.
     cd "$ROOT_DIR" && exec bunx vp test --project decision-bench "$@"
     ;;
+  bench)
+    # Offline unit tests for groceries/scraper/scripts/bench/: the append-only store guards, CLI
+    # parsing, vision request shape/parser reuse, embedding math and the report
+    # math. Fake clients only — no live calls, no key required.
+    cd "$ROOT_DIR" && exec bunx vp test --project bench "$@"
+    ;;
   deploy-artifact)
     # Builds the exact archive deploy/groceries-vps.sh uploads and drives its
     # verifier with handcrafted bad tars (symlinks, browsers/, missing
@@ -33,7 +39,7 @@ case "$SUITE" in
     exec bash "$ROOT_DIR/scripts/test/contract-sync.sh" "$@"
     ;;
   *)
-    echo "Usage: $0 [unit [groceries-scraper]|decision-bench|deploy-artifact|contract-sync]"
+    echo "Usage: $0 [unit [groceries-scraper]|decision-bench|bench|deploy-artifact|contract-sync]"
     exit 1
     ;;
 esac

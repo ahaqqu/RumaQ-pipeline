@@ -1,6 +1,7 @@
 # Ensure shell scripts are checked out with the executable bit set.
 *.sh text eol=lf
 scripts/*.sh text eol=lf mode=755
+scripts/bench.sh text eol=lf mode=755
 scripts/**/*.sh text eol=lf mode=755
 groceries/scraper/scripts/*.sh text eol=lf mode=755
 scripts/ci/*.mjs text eol=lf mode=755
