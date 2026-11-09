@@ -727,7 +727,8 @@ A successful post is what triggers the ack: if the Worker refused the finish,
 the run retries on its own. A run with no log file (a direct CLI run, the
 nightly) never waits: nothing is tailing it.
 
-The agent's hard timeout (60 min) is unchanged and authoritative: a timed-out
+The agent's hard timeout (`RUN_DEADLINE_MS` + 30 min of publish headroom, 120
+min with the shipped defaults) is unchanged and authoritative: a timed-out
 run is `failed` / exit 1 even if its own report races the deadline. The
 handshake is bounded on both sides; a run that hangs after its report is killed
 after a 30 s grace, so a wedged run can never wedge the agent's poll loop.

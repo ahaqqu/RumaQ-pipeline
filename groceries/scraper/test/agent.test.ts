@@ -9,6 +9,7 @@
 // finish), and the run.lock invariant that two runs still cannot overlap.
 
 import { spawn, spawnSync } from 'node:child_process'
+import { existsSync, writeFileSync } from 'node:fs'
 import { appendFile, mkdir, readFile, readdir, rm, utimes, writeFile } from 'node:fs/promises'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
@@ -1047,4 +1048,127 @@ describe('deploy safety (issue #56)', () => {
       'the run to release run.lock'
     )
   }, 15_000)
+})
+
+describe('the handshake guards around a run (issue #56 review)', () => {
+  /** A private state dir with this command's log, and optionally a stale pair. */
+  async function seededRunLog(
+    commandId: string,
+    options: { staleMarkers?: boolean } = {}
+  ): Promise<{ logPath: string; config: AgentConfig }> {
+    const dir = await tempStateDir('rumaq-agent-handshake')
+    const logPath = runLogPath(dir, commandId)
+    await mkdir(path.dirname(logPath), { recursive: true })
+    await writeFile(logPath, 'old run\n')
+    if (options.staleMarkers) {
+      await writeFile(`${logPath}.end`, '{"status":"failed","exitCode":1,"error":"stale"}')
+      await writeFile(`${logPath}.drained`, '')
+    }
+    return {
+      logPath,
+      config: { ...baseConfig, stateDir: dir, lockPath: path.join(dir, 'run.lock') },
+    }
+  }
+
+  /** A child that streams nothing and has already exited (or is killed on cue). */
+  function silentChild(
+    exitCode: number | null | 'never' = 0,
+    onKill?: () => void
+  ): { child: AgentChild; release: (code: number | null) => void } {
+    let release: (code: number | null) => void = () => {}
+    const exited =
+      exitCode === 'never'
+        ? new Promise<number | null>((resolve) => (release = resolve))
+        : Promise.resolve(exitCode)
+    return {
+      release,
+      child: {
+        stdout: textStream([]),
+        stderr: textStream([]),
+        exited,
+        kill: () => onKill?.(),
+      },
+    }
+  }
+
+  // A1's handshake is only sound if a marker can only ever mean THIS run: the
+  // tailer stops at the first `.end` it sees (a stale one eats the new log),
+  // and `handOff` trusts any `.drained` (a stale one lets the run skip its
+  // own report and strand the row when no agent is left).
+  it('clears both markers before spawning, so a stale pair cannot spoof the run', async () => {
+    const { logPath, config } = await seededRunLog('stale-cmd', { staleMarkers: true })
+    const api = fakeApi()
+    let seen: boolean[] = []
+    await runCommand(
+      { id: 'stale-cmd', stores: ['superindo'], createdAt: '2026-11-09T01:00:00Z' },
+      config,
+      {
+        fetch: api.fetch,
+        spawn: () => {
+          seen = [existsSync(`${logPath}.end`), existsSync(`${logPath}.drained`)]
+          return silentChild(0).child
+        },
+        log: () => {},
+      }
+    )
+    expect(seen).toEqual([false, false])
+  })
+
+  // The other half of the contract: the ack is what tells the run NOT to post,
+  // so it may only be written after the agent's own finish landed. Without the
+  // guard a refused finish leaves the row `running` for the Worker's 2 h sweep
+  // — the exact stuck command #56 removes.
+  it('does not ack when its own finish post was refused (the run must retry)', async () => {
+    const { logPath, config } = await seededRunLog('noack-cmd')
+    const api = fakeApi()
+    const fetch = ((url: string, init?: RequestInit) =>
+      String(url).endsWith('/finish')
+        ? Promise.resolve(new Response('{"error":"refused"}', { status: 400 }))
+        : api.fetch(url, init)) as typeof globalThis.fetch
+    await runCommand(
+      { id: 'noack-cmd', stores: ['superindo'], createdAt: '2026-11-09T02:00:00Z' },
+      { ...config, postReportGraceMs: 40 },
+      {
+        fetch,
+        spawn: () => {
+          // The run's own reporter announces the outcome inside the run.
+          writeFileSync(`${logPath}.end`, '{"status":"success","exitCode":0,"error":null}')
+          return silentChild(0).child
+        },
+        log: () => {},
+      }
+    )
+    expect(api.finishes).toHaveLength(0)
+    expect(existsSync(`${logPath}.drained`)).toBe(false)
+  })
+
+  // "A run that hangs after its report is killed" (docs/DEPLOY.md) had no
+  // test: deleting the kill left the whole suite green, and a wedged run
+  // would then hold the agent's poll loop for as long as it liked.
+  it('kills a run that hangs after its report, at the grace bound', async () => {
+    const { logPath, config } = await seededRunLog('hang-cmd')
+    const api = fakeApi()
+    let killed = 0
+    const started = Date.now()
+    const { child, release } = silentChild('never', () => {
+      killed += 1
+      release(null)
+    })
+    await runCommand(
+      { id: 'hang-cmd', stores: ['superindo'], createdAt: '2026-11-09T03:00:00Z' },
+      { ...config, postReportGraceMs: 40 },
+      {
+        fetch: api.fetch,
+        spawn: () => {
+          writeFileSync(`${logPath}.end`, '{"status":"success","exitCode":0,"error":null}')
+          return child
+        },
+        log: () => {},
+      }
+    )
+    expect(killed).toBe(1)
+    expect(Date.now() - started).toBeGreaterThanOrEqual(35)
+    expect(api.finishes).toHaveLength(1)
+    expect(existsSync(`${logPath}.drained`)).toBe(true)
+  })
 })

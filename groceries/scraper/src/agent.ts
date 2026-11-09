@@ -71,6 +71,7 @@ import { SCRAPE_STORE_SLUGS } from '@rumaq/contract'
 import {
   clampScrapeError,
   clampScrapeExitCode,
+  clearRunHandshake,
   deriveScrapeBase,
   readRunEnd,
   RUN_LOG_DRAINED_SUFFIX,
@@ -113,6 +114,12 @@ export type AgentConfig = {
    * the backstop for a process that ignores its own deadlines).
    */
   childTimeoutMs: number
+  /**
+   * How long a run that already reported may take to exit after the drain ack
+   * before the agent kills it. Defaults to `RUN_EXIT_GRACE_MS`; the seam exists
+   * so the kill can be tested without a 30 s test.
+   */
+  postReportGraceMs?: number
   /** Ring-buffer caps for unposted events (head is dropped, tail kept). */
   maxBufferBytes: number
   maxBufferEvents: number
@@ -527,6 +534,12 @@ export async function runCommand(
   // loses the live log, and its own finish report still lands.
   const logPath = runLogPath(config.stateDir, command.id)
   const logDirReady = await ensureRunLogDir(logPath)
+  // A new run starts with no handshake markers (issue #56 review). The tailer
+  // trusts `.end` and the run trusts `.drained`, so a leftover pair — a reused
+  // command id, a restored state dir — would either truncate this run's tail
+  // (the tailer stops at its first EOF) or let the run skip its own report.
+  // The lock serialises runs, so nothing here can belong to a live one.
+  await clearRunHandshake(runLogPathsFor(logPath))
 
   // flock wraps the CHILD, not the agent: the lock is held exactly as long
   // as the scrape runs and released when it exits. The nightly unit holds
@@ -690,9 +703,10 @@ export async function runCommand(
     // The run exits as soon as it sees the ack (or after its own bounded
     // drain wait). Never wait forever: a run that hangs after its report must
     // not wedge the agent's poll loop.
+    const graceMs = config.postReportGraceMs ?? RUN_EXIT_GRACE_MS
     const exitedInTime = await Promise.race([
       child.exited.then(() => true),
-      new Promise<false>((resolve) => setTimeout(() => resolve(false), RUN_EXIT_GRACE_MS)),
+      new Promise<false>((resolve) => setTimeout(() => resolve(false), graceMs)),
     ])
     if (exitedInTime) {
       exitCode = await child.exited
@@ -701,7 +715,7 @@ export async function runCommand(
       child.kill()
       await Promise.race([
         child.exited,
-        new Promise((resolve) => setTimeout(() => resolve(null), RUN_EXIT_GRACE_MS)),
+        new Promise((resolve) => setTimeout(() => resolve(null), graceMs)),
       ])
     }
   } finally {

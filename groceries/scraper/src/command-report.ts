@@ -211,6 +211,25 @@ export async function writeRunDrained(paths: RunLogPaths): Promise<boolean> {
   }
 }
 
+/**
+ * Remove both handshake markers. One command id owns one run log and the lock
+ * serialises runs, so a marker present before a spawn belongs to a finished or
+ * abandoned run: a stale `.end` would stop the new tailer at its first EOF, and
+ * a stale `.drained` would let the new run skip its own report. Best effort —
+ * a state dir we cannot clean still runs.
+ */
+export async function clearRunHandshake(paths: RunLogPaths): Promise<boolean> {
+  let cleared = true
+  for (const marker of [paths.endPath, paths.drainedPath]) {
+    try {
+      await rm(marker, { force: true })
+    } catch {
+      cleared = false
+    }
+  }
+  return cleared
+}
+
 /** Wait (bounded) for the agent's ack. */
 export async function waitForRunDrained(
   paths: RunLogPaths,
