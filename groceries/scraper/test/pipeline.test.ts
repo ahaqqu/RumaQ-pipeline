@@ -3036,7 +3036,7 @@ describe('AI usage accounting in status.json (owner decision 2026-11-08)', () =>
 // ERR_PROXY_CONNECTION_FAILED night) while the run lock stayed held for 12 h.
 // The assertions are on status.json + the payload file because those are the
 // durable surfaces the monitor and the freshness gate read.
-describe('run deadlines (issue #54)', () => {
+describe('run deadlines (issues #54, #64)', () => {
   async function readStatus(stateDir: string): Promise<PipelineStatus> {
     return JSON.parse(await readFile(path.join(stateDir, 'status.json'), 'utf8')) as PipelineStatus
   }
@@ -3057,13 +3057,20 @@ describe('run deadlines (issue #54)', () => {
     const previousProxy = process.env.LOTTE_PROXY_URL
     delete process.env.LOTTE_PROXY_URL
     let browserClosed = false
+    // Issue #64: the per-store budget is measured on the run clock, so a fake
+    // clock stepping past the 40 ms budget while the navigation hangs is what
+    // a real hung fetch looks like to the store loop.
+    let atNow = Date.parse('2026-10-24T23:00:05Z')
     // A navigation that never settles: the pre-#54 shape of the incident.
     const hangingLauncher = {
       async launch() {
         return {
           async newPage() {
             return {
-              goto: () => new Promise<void>(() => {}),
+              goto: () => {
+                atNow += 1_000
+                return new Promise<void>(() => {})
+              },
               waitFor: () => new Promise<void>(() => {}),
               content: async () => '',
               close: async () => {},
@@ -3088,38 +3095,105 @@ describe('run deadlines (issue #54)', () => {
             launcher: hangingLauncher,
             fetch: fetchMock,
             publishFetch: capture.publishFetch,
+            now: () => new Date(atNow),
             deadlines: { storeFetchTimeoutMs: 40, runDeadlineMs: 60_000 },
           })
         )
       )
-      // The run is red because one store timed out, but the healthy store's
-      // snapshot was published first (the per-store isolation rule).
+      // The run is red because one store's fetch timed out, but the healthy
+      // store's snapshot was published first (the per-store isolation rule).
       const failure = exitError(exit)
-      expect(String(failure)).toContain('store timed out')
+      expect(String(failure)).toContain('fetch timed out')
       const status = await readStatus(stateDir)
       expect(status.stage).toBe('publish')
       expect(status.deadlines!.hitAt).toBeUndefined()
+      // Issue #64: a fetch timeout is its own outcome, not a deadline skip.
       expect(status.deadlines!.skippedStores).toEqual([])
-      expect(status.stores['lotte-mart']!.failureClass).toBe('store timed out')
-      expect(status.stores['lotte-mart']!.error).toMatch(/^store timed out:/)
+      expect(status.deadlines!.fetchTimedOutStores).toEqual(['lotte-mart'])
+      expect(status.stores['lotte-mart']!.failureClass).toBe('fetch timed out')
+      expect(status.stores['lotte-mart']!.error).toMatch(/^fetch timed out:/)
+      // The store died in its fetch leg: no OCR time was spent before the
+      // budget aborted it (a busy OCR store would show ocrMs instead).
       expect(status.stores['lotte-mart']!.timing).toBeDefined()
+      expect(status.stores['lotte-mart']!.timing!.ocrMs).toBe(0)
       expect(browserClosed).toBe(true)
       // The next store ran after the timeout.
       expect(status.stores['astro']!.failureClass).toBeUndefined()
       expect(status.stores['astro']!.itemsExtracted).toBe(3)
-      expect(status.monitoring!.stores['lotte-mart']!.failureClass).toBe('store timed out')
+      expect(status.monitoring!.stores['lotte-mart']!.failureClass).toBe('fetch timed out')
       // The strict run-report contract has no typed failure class, so the
       // class must ride the free-text error — and the report must still
       // validate (makeReportCapture parses runReportSchema on every POST).
       expect(capture.reported).toHaveLength(1)
       expect(capture.reported[0]!.status).toBe('failed')
       expect(capture.reported[0]!.stage).toBe('publish')
-      expect(capture.reported[0]!.error).toContain('store timed out')
-      expect(capture.reported[0]!.perStore['lotte-mart']!.error).toMatch(/^store timed out:/)
+      expect(capture.reported[0]!.error).toContain('store fetch(es) timed out')
+      expect(capture.reported[0]!.perStore['lotte-mart']!.error).toMatch(/^fetch timed out:/)
       expect(capture.posted[0]!.items.filter((item) => item.storeSlug === 'astro')).toHaveLength(3)
     } finally {
       if (previousProxy === undefined) delete process.env.LOTTE_PROXY_URL
       else process.env.LOTTE_PROXY_URL = previousProxy
+      await rm(stateDir, { recursive: true, force: true })
+    }
+  })
+
+  it('does not trip the fetch budget on a slow OCR leg — a busy store finishes (issue #64)', async () => {
+    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const katalogHtml = await readFile(
+      path.join(__dirname, 'fixtures/superindo/katalog-super-hemat.html'),
+      'utf8'
+    )
+    const koranHtml = await readFile(
+      path.join(__dirname, 'fixtures/superindo/promo-koran.html'),
+      'utf8'
+    )
+    const baseFetch = makeFetchMock(katalogHtml, koranHtml, fakeJpegBytes())
+    const startedAt = Date.parse('2026-10-24T23:00:05Z')
+    let atNow = startedAt
+    let fetchAdvanced = false
+    // The fetch leg spends 60 s of run clock (inside the 5-minute budget); the
+    // OCR leg then spends 20 minutes — the yogya shape from #64: 21 fresh
+    // pages at ~45-50 s/page, i.e. a healthy store that used to be aborted as
+    // "hung" by a budget that raced the whole scrape leg.
+    const fetchMock = async (url: string, init?: RequestInit): Promise<Response> => {
+      if (!fetchAdvanced) {
+        fetchAdvanced = true
+        atNow += 60_000
+      }
+      return baseFetch(url, init)
+    }
+    const slowOcr = fakeChatClient(async () => {
+      atNow += 20 * 60 * 1000
+      // Hold the OCR call open past the budget poll interval: if the store loop
+      // still raced the whole store, the budget (which reads the run clock)
+      // would abort the store here instead of letting it finish.
+      await new Promise<void>((resolve) => setTimeout(resolve, 500))
+      return JSON.stringify(ocrItems)
+    })
+    try {
+      const status = await Effect.runPromise(
+        runPipeline(
+          scopedOptions(stateDir, ['superindo'], {
+            dryRun: true,
+            fetch: fetchMock,
+            ocrClient: slowOcr,
+            now: () => new Date(atNow),
+            deadlines: { storeFetchTimeoutMs: 5 * 60 * 1000, runDeadlineMs: 90 * 60 * 1000 },
+          })
+        )
+      )
+      expect(status.stage).toBe('done')
+      const entry = status.stores['superindo']!
+      // Busy, not broken: the store completed, kept its items, and recorded the
+      // OCR time that the per-store budget must no longer mistake for a hang.
+      expect(entry.failureClass).toBeUndefined()
+      expect(entry.itemsExtracted).toBeGreaterThanOrEqual(1)
+      expect(entry.timing!.ocrMs).toBeGreaterThanOrEqual(20 * 60 * 1000)
+      expect(entry.timing!.fetchMs).toBeGreaterThanOrEqual(60_000)
+      // Nothing was treated as a fetch timeout or a deadline skip.
+      expect(status.deadlines!.fetchTimedOutStores).toEqual([])
+      expect(status.deadlines!.skippedStores).toEqual([])
+    } finally {
       await rm(stateDir, { recursive: true, force: true })
     }
   })
@@ -3188,6 +3262,9 @@ describe('run deadlines (issue #54)', () => {
       expect(status.deadlines!.hitAt).toBeDefined()
       expect(status.deadlines!.skippedStores).toEqual(['astro'])
       expect(status.deadlines!.interruptedStore).toBeUndefined()
+      // Issue #64: a deadline skip is not a fetch timeout — the two stay
+      // distinguishable in status.json.
+      expect(status.deadlines!.fetchTimedOutStores).toEqual([])
       // The post-deadline phase extended the lease for the matching/publishing
       // window (see the sidecar's leaseUntilMs doc).
       const lock = await readRunLockMetadata(lockPath)
@@ -3197,6 +3274,57 @@ describe('run deadlines (issue #54)', () => {
         0
       )
       expect(payload.items.filter((item) => item.storeSlug === 'astro')).toHaveLength(0)
+    } finally {
+      await rm(stateDir, { recursive: true, force: true })
+    }
+  })
+
+  it("keeps the run deadline as OCR's global bound — an in-flight OCR leg is interrupted (issue #64)", async () => {
+    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const katalogHtml = await readFile(
+      path.join(__dirname, 'fixtures/superindo/katalog-super-hemat.html'),
+      'utf8'
+    )
+    const koranHtml = await readFile(
+      path.join(__dirname, 'fixtures/superindo/promo-koran.html'),
+      'utf8'
+    )
+    const fetchMock = makeFetchMock(katalogHtml, koranHtml, fakeJpegBytes())
+    const startedAt = Date.parse('2026-10-24T23:00:05Z')
+    let atNow = startedAt
+    // The fetch leg finishes inside its (disarmed) budget, then OCR spends an
+    // hour and never returns. Only the run deadline can end this store — which
+    // is exactly the remaining bound OCR owns after issue #64.
+    const hangingOcr = fakeChatClient(async () => {
+      atNow += 60 * 60 * 1000
+      await new Promise<void>(() => {})
+      return JSON.stringify(ocrItems)
+    })
+    try {
+      const exit = await Effect.runPromiseExit(
+        runPipeline(
+          scopedOptions(stateDir, ['superindo'], {
+            dryRun: true,
+            fetch: fetchMock,
+            ocrClient: hangingOcr,
+            now: () => new Date(atNow),
+            // 100 ms of REAL run clock: the store loop's global race is the
+            // real-time backstop, so a short one exercises it without waiting.
+            deadlines: { storeFetchTimeoutMs: 5 * 60 * 1000, runDeadlineMs: 100 },
+          })
+        )
+      )
+      expect(exitError(exit)).not.toBeNull()
+      const status = await readStatus(stateDir)
+      // The run still reached publish on what was staged (empty here) and
+      // recorded the global cut-off, not a fetch timeout.
+      expect(status.stage).toBe('publish')
+      expect(status.deadlines!.hitAt).toBeDefined()
+      expect(status.deadlines!.interruptedStore).toBe('superindo')
+      expect(status.deadlines!.fetchTimedOutStores).toEqual([])
+      expect(status.deadlines!.skippedStores).toEqual([])
+      expect(status.stores['superindo']!.failureClass).toBe('deadline')
+      expect(status.stores['superindo']!.error).toMatch(/^deadline:/)
     } finally {
       await rm(stateDir, { recursive: true, force: true })
     }
@@ -3288,6 +3416,7 @@ describe('run deadlines (issue #54)', () => {
         storeFetchTimeoutMs: 5_000,
         runDeadlineMs: 60_000,
         skippedStores: [],
+        fetchTimedOutStores: [],
       })
       expect(status.deadlines!.hitAt).toBeUndefined()
     } finally {

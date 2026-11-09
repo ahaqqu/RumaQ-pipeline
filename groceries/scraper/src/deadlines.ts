@@ -1,5 +1,6 @@
-// Run and per-store fetch budgets (issue #54) — the two wall-clock knobs that
-// keep one hung store (or one wedged run) from holding the run lock for hours.
+// Run and per-store FETCH budgets (issues #54, #64) — the two wall-clock knobs
+// that keep one hung store (or one wedged run) from holding the run lock for
+// hours.
 //
 // They live in their own dependency-free module because three entry points
 // need the same values and defaults: the pipeline (its store loop), the
@@ -9,21 +10,30 @@
 // exists to end.
 //
 // Semantics:
-// - STORE_FETCH_TIMEOUT_MS bounds ONE store's whole scrape leg. A store that
-//   exceeds it is interrupted (its browser closed, its fetch aborted),
-//   recorded as `store timed out` and skipped; the run continues with the
-//   remaining stores.
-// - RUN_DEADLINE_MS bounds FETCHING for the whole run. Once it is reached,
-//   no further store starts; the stores not fetched are recorded as
-//   `deadline` skips. Match and publish still run over what is already
-//   staged — a partial publish is better than a silent zero (the documented
-//   trade-off; see docs/DEPLOY.md).
+// - STORE_FETCH_TIMEOUT_MS bounds ONE store's FETCH leg: browser navigation,
+//   the listing scrape, PDF page renders and the candidate-image downloads
+//   the novelty pass makes. A fetch that exceeds it is interrupted (its
+//   browser closed, its fetch aborted), recorded as `fetch timed out` and
+//   skipped; the run continues with the remaining stores.
+//   Issue #64: OCR is deliberately OUTSIDE this budget. OCR time scales with
+//   the number of new pages, so a store that is busy reading 21 fresh pages
+//   is not a hung store — racing the whole scrape leg aborted healthy yogya
+//   runs. OCR is bounded by the provider client's per-call timeout and by
+//   RUN_DEADLINE_MS instead; the store loop disarms this budget the moment
+//   the fetch leg reports done.
+// - RUN_DEADLINE_MS bounds FETCHING for the whole run, and is the only
+//   wall-clock bound on OCR: an in-flight store is interrupted when it is
+//   reached, OCR leg included. Once it is reached, no further store starts;
+//   the stores not fetched are recorded as `deadline` skips. Match and
+//   publish still run over what is already staged — a partial publish is
+//   better than a silent zero (the documented trade-off; see
+//   docs/DEPLOY.md).
 //
 // Both are positive integers in milliseconds. Unset, garbage and ≤0 mean
 // "not configured": the shipped default applies. There is deliberately no env
 // path to an unlimited budget — an unbounded run is the incident.
 
-/** One store's whole-scrape budget (10 min): a hung navigation/OCR leg dies here. */
+/** One store's FETCH-leg budget (10 min): a hung navigation/image download dies here. */
 export const DEFAULT_STORE_FETCH_TIMEOUT_MS = 10 * 60 * 1000
 
 /** Whole-run fetching budget (90 min): matching and publishing still follow. */

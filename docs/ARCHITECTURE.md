@@ -61,10 +61,13 @@ matching. Host configuration is operator-managed in
   which keeps a missing credential distinguishable from a model outage (a
   present-but-rejected key still fails later; only the deploy self-check
   proves acceptance). Deadline
-  outcomes are first-class: a store cut off by its budget is `store timed out`,
-  a store skipped or interrupted by the run deadline is `deadline`, and
+  outcomes are first-class: a store cut off in its **fetch leg** by its budget
+  is `fetch timed out` (issue #64: OCR is outside that budget, so a store that
+  is merely busy reading many pages finishes), a store skipped or interrupted
+  by the run deadline is `deadline`, and
   status.json always carries the budgets plus
-  `hitAt`/`skippedStores`/`interruptedStore`.
+  `hitAt`/`skippedStores`/`interruptedStore`/`fetchTimedOutStores` — so a
+  deadline skip and a broken fetch stay distinguishable.
   status.json also carries the effective AI config (`ai`) and a per-store
   `monitoring` block — pages, the full reject histogram, quality counters,
   audit health and the failure class — so the extraction-quality questions are
@@ -370,12 +373,17 @@ page whose scrolling is slow loses the warm-up, never every crop.
   its lease (its deadline, extended once when fetching ends so the
   publish phase is not mistaken for a hang) is signalled and the lock retried. A colliding nightly skips only when the
   holder is genuinely alive and inside its lease.
-- One store's whole scrape leg is bounded by `STORE_FETCH_TIMEOUT_MS` and the
-  run's fetching phase by `RUN_DEADLINE_MS`; a store past its budget is
-  aborted (browser closed, fetch signalled) and recorded as `store timed out`,
+- One store's **fetch leg** is bounded by `STORE_FETCH_TIMEOUT_MS` and the
+  run's fetching phase by `RUN_DEADLINE_MS`; a store past its fetch budget is
+  aborted (browser closed, fetch signalled) and recorded as `fetch timed out`,
   and once the run deadline is reached the remaining stores are recorded as
   `deadline` skips while matching and publishing still run over what is
-  staged. A partial publish is deliberately better than a silent zero.
+  staged. OCR is deliberately outside the per-store budget (issue #64 — OCR
+  time scales with page count, so a busy store is not a hung one) and is
+  bounded by its own per-call timeout plus the run deadline. The ordering is
+  per-store fetch (10 min) < run deadline (90 min) < the unit's systemd
+  `TimeoutStartSec` (150 min, host configuration). A partial publish is
+  deliberately better than a silent zero.
 - The deployable artifact contains the CLI, the agent and the browser runtime.
   It is built, verified, uploaded and swapped as one unit.
 - A deploy proves the new tree runs before it is considered successful and is

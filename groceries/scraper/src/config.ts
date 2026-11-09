@@ -103,10 +103,11 @@ export interface ScraperConfig {
   }
   /**
    * Issue #54: the two wall-clock budgets that bound a run — one store's
-   * whole scrape leg (STORE_FETCH_TIMEOUT_MS) and the run's fetching phase
-   * (RUN_DEADLINE_MS). Consumed by the pipeline's store loop; the same
-   * runDeadlineMs is the stale-lock threshold the agent uses. Resolved in
-   * deadlines.ts so the CLI, the agent and the pipeline cannot drift.
+   * FETCH leg (STORE_FETCH_TIMEOUT_MS, issue #64: OCR is outside it) and the
+   * run's fetching phase (RUN_DEADLINE_MS). Consumed by the pipeline's store
+   * loop; the same runDeadlineMs is the stale-lock threshold the agent uses.
+   * Resolved in deadlines.ts so the CLI, the agent and the pipeline cannot
+   * drift.
    */
   deadlines: RunDeadlines
   stores: StoreConfig[]
