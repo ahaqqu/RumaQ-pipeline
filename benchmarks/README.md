@@ -295,8 +295,30 @@ request's `reasoning` field, which OpenRouter normalises across providers:
 Each setting is its OWN run file (see [Layout](#layout)); the report lists every
 setting as a row and compares each against the default run. Nothing about the
 prompt, the parser or the validator changes, so the rows are directly
-comparable: a cheaper budget that returns fewer valid rows is visible as
-coverage dropping, not hidden behind a cheaper price.
+comparable: a cheaper budget that mangles the output is visible as coverage
+dropping, not hidden behind a cheaper price.
+
+**What the measured budgets actually do** — the three committed 3.8-flash runs:
+
+- **`low`** — $0.007710/page (**−62.1%**) and the same 140 valid rows, but the
+  product **names** lose the brand and the pack size: `PRISTINE Water 400 ml` →
+  `Water`, `NUTELLA Spread 680 gr` → `Spread`, `ROMA Malkist abon, cracker 126
+  gr` → `Malkist abon, cracker`. All 30 of the default's rows that the report's
+  0.85 name pairing drops have a `low` row on the same page **with the same
+  price** whose words are a subset of the default's. So `78.6% covered` is name
+  fidelity, not 30 missed promotions — and brand + pack size is exactly what the
+  product matcher keys on, which is what makes the saving not free. The same 10
+  pages also carry 11 `price_missing` rejects against the default's 0.
+- **`medium`** — $0.020611/page (**+1.3%**) and the same rows at the same prices
+  (the price set is identical on all 10 pages; the names differ only in
+  spacing). That +1.3% hides per-page completion-token swings from −33% to
+  +86%, so it is request-to-request noise, not a price difference: on this model
+  the default budget already behaves like `medium`, so `medium` changes nothing
+  and cannot save anything.
+- **`off`** — no run file exists: the provider refuses it (below).
+
+Read together: the only budget that changes the answer is `low`, it buys its
+62% with the product names, and the report's coverage column is what shows it.
 
 `off` is **refused by the provider for this model**: probed live on
 `google/gemini-3.8-flash` (2026-11-09), `reasoning: { max_tokens: 0 }` answers

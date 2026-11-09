@@ -18,10 +18,9 @@ import {
   createOpenRouterClient,
   resolveOpenRouterKey,
   type ChatClient,
-  type ChatReasoning,
   type EmbeddingsClient,
 } from '../../src/util/openrouter.js'
-import { parseCommand, USAGE } from './args.js'
+import { parseCommand, USAGE, type RunCommand } from './args.js'
 import { EMBEDDING_BATCH_SIZE, planTexts, plannedBatchCount, runEmbedding } from './embedding.js'
 import { buildReport, renderReport } from './report.js'
 import { generateSamples } from './samples.js'
@@ -36,6 +35,7 @@ import {
   UsageError,
   writeRun,
   writeTextAtomic,
+  type AppendableTarget,
 } from './store.js'
 import type { EmbeddingRun, Samples, Task, VisionRun } from './types.js'
 import { runVision, verifyVisionPages, VISION_ATTEMPTS_PER_PAGE } from './vision.js'
@@ -143,29 +143,25 @@ function printStatus(root: string, stdout: (line: string) => void): void {
 
 function dryRun(
   root: string,
-  task: Task,
-  model: string,
+  cmd: RunCommand,
   samples: Samples,
-  target: string,
-  overwritten: boolean,
-  pagesDir: string | null,
-  stdout: (line: string) => void,
-  reasoning?: ChatReasoning
+  target: AppendableTarget,
+  stdout: (line: string) => void
 ): void {
-  const plan = planCounts(task, samples)
-  stdout(`plan: ${task} · ${model}`)
+  const plan = planCounts(cmd.task, samples)
+  stdout(`plan: ${cmd.task} · ${cmd.model}`)
   stdout(`samples: v${samples.version}`)
-  if (task === 'vision') {
-    const pages = verifyVisionPages(root, pagesDir, samples.pages)
+  if (cmd.task === 'vision') {
+    const pages = verifyVisionPages(root, cmd.pagesDir, samples.pages)
     stdout(
       `pages: ${pages.pages}/${samples.counts.visionPages} verified · ${mib(pages.bytes)} · ` +
         `${pages.source}/`
     )
   }
-  stdout(`reasoning: ${reasoningLabel(reasoning)}`)
+  stdout(`reasoning: ${reasoningLabel(cmd.reasoning ?? undefined)}`)
   stdout(
-    `output: ${relative(root, target)} ` +
-      `(${overwritten ? 'exists; --force would overwrite it' : 'new'})`
+    `output: ${relative(root, target.filePath)} ` +
+      `(${target.overwritten ? 'exists; --force would overwrite it' : 'new'})`
   )
   stdout(plan.detail)
   stdout(`calls: ${plan.calls} (no retries)`)
@@ -204,10 +200,7 @@ function embeddingSummary(run: EmbeddingRun): string[] {
   ]
 }
 
-async function runCommand(
-  cmd: Extract<ReturnType<typeof parseCommand>, { kind: 'run' }>,
-  deps: CliDeps
-): Promise<number> {
+async function runCommand(cmd: RunCommand, deps: CliDeps): Promise<number> {
   const stdout = deps.stdout ?? ((line: string) => process.stdout.write(`${line}\n`))
   const stderr = deps.stderr ?? ((line: string) => process.stderr.write(`${line}\n`))
   const samples = loadSamples(deps.root)
@@ -218,17 +211,7 @@ async function runCommand(
     ...(reasoning === undefined ? {} : { reasoning }),
   })
   if (cmd.dryRun) {
-    dryRun(
-      deps.root,
-      cmd.task,
-      cmd.model,
-      samples,
-      target.filePath,
-      target.overwritten,
-      cmd.task === 'vision' ? cmd.pagesDir : null,
-      stdout,
-      reasoning
-    )
+    dryRun(deps.root, cmd, samples, target, stdout)
     return 0
   }
   // The one destructive path in the store. It must SAY SO: an append-only store

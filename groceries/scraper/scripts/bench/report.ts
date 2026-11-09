@@ -16,7 +16,14 @@
 // baseline rows matched at 98.9% price agreement on the same evidence.
 
 import { REJECT_REASONS, type RejectHistogram, type RejectReason } from '../../src/ocr/parse.js'
-import { BenchError, listRuns, loadSamples, modelSlug, reasoningLabel } from './store.js'
+import {
+  BenchError,
+  listRuns,
+  loadSamples,
+  modelSlug,
+  reasoningLabel,
+  reasoningOf,
+} from './store.js'
 import { normalizeAgreementName, percentile, stringSimilarity } from './text.js'
 import type {
   BenchRun,
@@ -219,6 +226,18 @@ export function embeddingCalibration(run: EmbeddingRun): EmbeddingCalibration | 
   }
 }
 
+/**
+ * The run a task's agreement table is measured against. One model can be
+ * committed at several reasoning budgets, so the model id alone no longer
+ * identifies the baseline: the run file (slug) and the budget it sent travel
+ * with it, and the report prints all three.
+ */
+export interface BaselineRun {
+  model: string
+  slug: string
+  reasoning: ReasoningLabel
+}
+
 export interface BenchReport {
   samplesVersion: number
   samplesCounts: SamplesCounts
@@ -229,7 +248,7 @@ export interface BenchReport {
   embedding: EmbeddingModelSummary[]
   /** Runs that carry the per-item calibration block, in file-name order. */
   embeddingCalibrations: EmbeddingCalibration[]
-  visionBaseline: string | null
+  visionBaseline: BaselineRun | null
   embeddingBaseline: string | null
   visionAgreements: VisionAgreement[]
   embeddingAgreements: EmbeddingAgreement[]
@@ -429,6 +448,17 @@ function chooseBaseline<T extends BenchRun>(runs: readonly T[], ids: readonly st
     const byModel = runs.filter((run) => run.model === id)
     if (byModel.length > 0) {
       const canonical = byModel.find((run) => run.modelSlug === modelSlug(run.model))
+      // Several budgets committed, none of them the default: there is no honest
+      // pick. Falling through to a variant would move the baseline off the
+      // production configuration without saying so.
+      if (canonical === undefined && byModel.length > 1) {
+        throw new BenchError(
+          `--baseline "${id}" names ${byModel.length} runs (${byModel
+            .map((run) => run.modelSlug)
+            .join(', ')}) and none is the default-budget run; pass one of those run slugs ` +
+            'to pick the baseline explicitly.'
+        )
+      }
       return canonical ?? byModel[0]!
     }
   }
@@ -482,7 +512,14 @@ export function buildReport(options: ReportOptions): BenchReport {
     embeddingCalibrations: embeddingRuns
       .map(embeddingCalibration)
       .filter((calibration): calibration is EmbeddingCalibration => calibration !== null),
-    visionBaseline: visionBaseline?.model ?? null,
+    visionBaseline:
+      visionBaseline === null
+        ? null
+        : {
+            model: visionBaseline.model,
+            slug: visionBaseline.modelSlug,
+            reasoning: reasoningLabel(reasoningOf(visionBaseline)),
+          },
     embeddingBaseline: embeddingBaseline?.model ?? null,
     visionAgreements:
       visionBaseline === null
@@ -740,7 +777,11 @@ export function renderReport(report: BenchReport): string {
   if (report.visionBaseline === null) {
     lines.push('No vision runs committed yet.')
   } else {
-    lines.push(`Baseline: \`${report.visionBaseline}\`.`)
+    lines.push(
+      `Baseline: \`${report.visionBaseline.model}\` — run ` +
+        `\`vision/${report.visionBaseline.slug}.json\`, reasoning ` +
+        `\`${report.visionBaseline.reasoning}\`.`
+    )
     lines.push('')
     if (report.visionAgreements.length === 0) {
       lines.push('Only the baseline has run.')
@@ -756,7 +797,10 @@ export function renderReport(report: BenchReport): string {
           'whose validated price is equal — the denominator is matched pairs, never all rows. ' +
           '`Extra rows` are model rows with no baseline counterpart. A page a model failed or left ' +
           'unparseable is a missing observation, not a miss: it is excluded here and shown in the ' +
-          'model table above.'
+          'model table above. **`Baseline rows covered` is name agreement, not provenance**: a run ' +
+          'that drops the brand or the pack size from a product name scores as uncovered even when ' +
+          'it returns the same promotion at the same price, so read it as name fidelity next to the ' +
+          'price column, never as a count of missed promotions.'
       )
       lines.push('')
       lines.push(

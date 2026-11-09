@@ -148,7 +148,8 @@ describe('runVision request shape', () => {
   it('pins the default page body to the pre-reasoning bytes', async () => {
     // The vision run replays the production OCR path: its request body must be
     // exactly what the transport sent before `reasoning` existed. The digest is
-    // the one openrouter.test.ts pins for the same request.
+    // this fixture's own image, so it is not the openrouter.test.ts one; that
+    // suite diffs the base-vs-head bytes for the shared shapes.
     const repo = makeRepo({
       pages: [DEFAULT_PAGES[0]!],
       entries: DEFAULT_ENTRIES,

@@ -141,7 +141,7 @@ describe('buildReport', () => {
       writeRunFixture(repo.root, 'vision', modelB)
 
       const report = buildReport({ root: repo.root, baselineIds: [MODEL_A] })
-      expect(report.visionBaseline).toBe(MODEL_A)
+      expect(report.visionBaseline?.model).toBe(MODEL_A)
       const pair = report.visionAgreements[0]!
       expect(pair.model).toBe(MODEL_B)
       expect(pair.pagesCompared).toBe(2)
@@ -317,7 +317,7 @@ describe('buildReport', () => {
       writeRunFixture(repo.root, 'vision', visionFixture(MODEL_B))
       writeRunFixture(repo.root, 'vision', visionFixture(MODEL_A))
       const report = buildReport({ root: repo.root })
-      expect(report.visionBaseline).toBe(MODEL_A)
+      expect(report.visionBaseline?.model).toBe(MODEL_A)
       expect(report.visionAgreements.map((pair) => pair.model)).toEqual([MODEL_B])
     } finally {
       repo.cleanup()
@@ -335,7 +335,7 @@ describe('buildReport', () => {
         root: repo.root,
         baselineIds: [MODEL_B, EMB_B],
       })
-      expect(report.visionBaseline).toBe(MODEL_B)
+      expect(report.visionBaseline?.model).toBe(MODEL_B)
       expect(report.embeddingBaseline).toBe(EMB_B)
     } finally {
       repo.cleanup()
@@ -358,7 +358,11 @@ describe('buildReport', () => {
       ])
       // The model id names the DEFAULT run even though the variant file sorts
       // first: `off`/`low` are the variants, the default is the reference.
-      expect(report.visionBaseline).toBe(MODEL_A)
+      expect(report.visionBaseline).toEqual({
+        model: MODEL_A,
+        slug: 'alpha-vision-model',
+        reasoning: 'default',
+      })
       expect(report.visionAgreements.map((pair) => pair.reasoning)).toEqual(['low', 'off'])
 
       const markdown = renderReport(report)
@@ -375,6 +379,36 @@ describe('buildReport', () => {
       // The reject histogram is attributable to a budget too: without the
       // label its rows are anonymous (two budgets can share a histogram).
       expect(markdown).toContain('| `alpha/vision-model` | low | 0 | 2 | 0 | 1 | 0 | 0 |')
+      // Three rows share one model id, so naming the model is not enough: the
+      // header names the run file and the budget it sent.
+      expect(markdown).toContain(
+        'Baseline: `alpha/vision-model` — run `vision/alpha-vision-model.json`, ' +
+          'reasoning `default`.'
+      )
+    } finally {
+      repo.cleanup()
+    }
+  })
+
+  it('refuses a model id naming several runs when none is the default', () => {
+    const repo = makeRepo()
+    try {
+      writeRunFixture(repo.root, 'vision', visionFixture(MODEL_A, { reasoning: { effort: 'low' } }))
+      writeRunFixture(
+        repo.root,
+        'vision',
+        visionFixture(MODEL_A, { reasoning: { effort: 'medium' } })
+      )
+      // Picking a variant here would silently move the baseline off the
+      // production configuration; the fix is to say which run is wanted.
+      expect(() => buildReport({ root: repo.root, baselineIds: [MODEL_A] })).toThrow(
+        /none is the default-budget run/
+      )
+      // Naming one run slug is always allowed, variants included.
+      expect(
+        buildReport({ root: repo.root, baselineIds: ['alpha-vision-model-reasoning-low'] })
+          .visionBaseline?.reasoning
+      ).toBe('low')
     } finally {
       repo.cleanup()
     }
@@ -389,7 +423,7 @@ describe('buildReport', () => {
         root: repo.root,
         baselineIds: ['alpha-vision-model-reasoning-off'],
       })
-      expect(report.visionBaseline).toBe(MODEL_A)
+      expect(report.visionBaseline?.reasoning).toBe('off')
       // The default run is now a candidate, not the baseline.
       expect(report.visionAgreements.map((pair) => pair.reasoning)).toEqual(['default'])
     } finally {

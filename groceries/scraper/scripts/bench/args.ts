@@ -40,6 +40,9 @@ export type Command =
     }
   | { kind: 'help' }
 
+/** The `run` command, named so a helper can take the parsed command whole. */
+export type RunCommand = Extract<Command, { kind: 'run' }>
+
 /** Default local pages root written by `scripts/ocr-lab.sh fetch --dest` (samples maintainer path). */
 export const DEFAULT_PAGES_DIR = '/tmp/ocr-pages'
 /** Default samples output directory, relative to the repo root. */

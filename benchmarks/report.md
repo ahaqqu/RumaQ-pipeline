@@ -73,9 +73,9 @@ Production matches on a cosine **cutoff**, not on the argmax recall is scored ag
 
 ### Vision
 
-Baseline: `google/gemini-3.8-flash`.
+Baseline: `google/gemini-3.8-flash` — run `vision/google-gemini-3-8-flash.json`, reasoning `default`.
 
-Rows are paired on the same page after normalising the name (NFKD, lower-case, every non-alphanumeric run → a space, whitespace collapsed): a baseline row takes the model row with the highest normalised-string similarity (Ratcliff/Obershelp, the `difflib.SequenceMatcher.ratio()` rule) at or above **0.85**; pairing is one-to-one, best similarity first, ties broken by row order. `Baseline rows covered` is matched baseline rows over the baseline rows on the compared pages. `Price agreement` is the share of matched pairs whose validated price is equal — the denominator is matched pairs, never all rows. `Extra rows` are model rows with no baseline counterpart. A page a model failed or left unparseable is a missing observation, not a miss: it is excluded here and shown in the model table above.
+Rows are paired on the same page after normalising the name (NFKD, lower-case, every non-alphanumeric run → a space, whitespace collapsed): a baseline row takes the model row with the highest normalised-string similarity (Ratcliff/Obershelp, the `difflib.SequenceMatcher.ratio()` rule) at or above **0.85**; pairing is one-to-one, best similarity first, ties broken by row order. `Baseline rows covered` is matched baseline rows over the baseline rows on the compared pages. `Price agreement` is the share of matched pairs whose validated price is equal — the denominator is matched pairs, never all rows. `Extra rows` are model rows with no baseline counterpart. A page a model failed or left unparseable is a missing observation, not a miss: it is excluded here and shown in the model table above. **`Baseline rows covered` is name agreement, not provenance**: a run that drops the brand or the pack size from a product name scores as uncovered even when it returns the same promotion at the same price, so read it as name fidelity next to the price column, never as a count of missed promotions.
 
 | Model | Reasoning | Pages compared | Baseline rows covered | Price agreement | Extra rows |
 | --- | --- | --- | --- | --- | --- |
