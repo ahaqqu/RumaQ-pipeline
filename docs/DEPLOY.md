@@ -261,10 +261,110 @@ receipt` (malformed 200),
 `ingest receipt reported skipped=…` (backend bug — the run deliberately does
 not trust the IDs), `ingest receipt does not map the payload's productKeys`
 (a valid-shaped receipt that omits or invents a key — the run keeps the
-staged items), and `backend indexVersion regressed between chunks` (the
-canonical index moved backwards mid-run; the same posture as §6.3). A fatal
-4xx also carries the backend's own `{error, issues}` excerpt (≤400 chars), so
-the journal names the failing field path instead of only the status code.
+staged items), `backend indexVersion regressed between chunks` (the canonical
+index moved backwards mid-run; the same posture as §6.3), and `store timed
+out:` / `deadline:` (a store or the run hit its wall-clock budget; see the
+#54 section below). A fatal 4xx also carries the backend's own `{error,
+issues}` excerpt (≤400 chars), so the journal names the failing field path
+instead of only the status code.
+
+## Run deadlines and the stale-lock breaker (issue #54)
+
+The 2026-11-08 13:00Z nightly never finished: it looped on the Alfamart
+browser fetch (`ERR_PROXY_CONNECTION_FAILED` → retry → repeat) for **12 h**,
+holding `/var/lib/rumaq-scraper/run.lock`. The on-demand run (`flock -w 1800`)
+waited 30 min and failed; the next nightly (`flock -n`) exited immediately —
+no store scraped, no failure recorded, nothing alerted. Two wall-clock budgets
+plus a lock owner now make that shape impossible.
+
+| env var                  | default            | meaning                                                                         |
+| ------------------------ | ------------------ | ------------------------------------------------------------------------------- |
+| `STORE_FETCH_TIMEOUT_MS` | `600000` (10 min)  | one store's whole scrape leg, abort + `store timed out` + continue              |
+| `RUN_DEADLINE_MS`        | `5400000` (90 min) | the run's fetching budget; stop fetching, `deadline` skips, still match/publish |
+
+Both are positive integers; unset, garbage and `<= 0` fall back to the shipped
+default. There is deliberately no env path to an unlimited budget — an
+unbounded run is the incident. The values are resolved in
+`groceries/scraper/src/deadlines.ts` so the pipeline, the CLI and the agent
+cannot drift.
+
+**Per-store budget.** A store that exceeds `STORE_FETCH_TIMEOUT_MS` is
+interrupted: the store fiber is interrupted (its browser session closes, its
+fetch signal aborts), `status.stores.<slug>.failureClass` is `store timed out`,
+its `error` opens `store timed out:`, and the run continues with the next
+store. The healthy stores' snapshot still publishes; the run exits 1 after
+publish, exactly like any other failed store.
+
+**Run deadline and the partial-publish decision.** Once
+`RUN_DEADLINE_MS` is reached, no further store starts. The stores not fetched
+are recorded with `failureClass: "deadline"` and a `deadline:` error prefix
+(including the one whose in-flight leg was interrupted). Matching, taxonomy
+and publishing then run over whatever is already staged — including the
+outbox replay loaded at run start. **A partial publish is better than a silent
+zero:** the freshness gate and the monitor see a red/degraded night, the
+already-validated rows land, and the stores that were skipped are explicit
+rather than absent. The cost is that a deadline night can publish less than a
+complete run; ingest is idempotent, so the next run's replay/refresh repairs
+coverage. The run deliberately exits 1 (not 0) even though some rows
+published, so the deadline can never be mistaken for a healthy night.
+
+**Where it is visible.** `status.json` always carries a `deadlines` block
+(`storeFetchTimeoutMs`, `runDeadlineMs`, `hitAt`, `skippedStores`,
+`interruptedStore`) and the per-store `failureClass`; the monitoring block
+mirrors the class per store. The strict run-report schema has no typed failure
+or deadline field, so the report carries the classes as free text: the
+per-store `error` (e.g. `store timed out: …`) and the run-level `error`
+(`Store failure(s) (N store(s) timed out; M skipped at the run deadline): …`)
+next to `stage`/`exitCode`. A typed report field is a **RumaQ-first contract
+follow-up** (add the field there, then re-vendor); this PR does not touch the
+contract.
+
+**The stale-lock breaker.** The pipeline now writes its owner beside the
+flock: `<stateDir>/run.lock.json` carries `{ pid, startedAt, startedAtMs,
+runDeadlineMs, leaseUntilMs, mode, host }` and is removed on a clean exit
+(signal handlers clean it on SIGTERM/SIGINT; SIGKILL leaves it for the next
+sweep). `leaseUntilMs` starts at `startedAtMs + RUN_DEADLINE_MS`; when
+fetching ends — the run deadline, or simply the last store finishing — the
+pipeline extends it by 30 min, monotonically, so a legitimate match/publish
+phase is never mistaken for a hung holder (a wedged publish is still reaped
+then; an early finish never shortens the lease). The CLI only writes the
+sidecar when it can prove it inherited the flock fd (a run whose fds cannot be
+inspected at all still writes best-effort — it names its own pid, which the
+breaker identifies from `/proc` like any other holder), so a direct run that
+bypassed the wrapper does not clobber the real holder's metadata. The acquire-path check
+(`breakStaleRunLock` in `groceries/scraper/src/run-lock.ts`) probes the kernel
+lock first:
+
+- **live and inside its lease (`RUN_DEADLINE_MS`)** → unchanged: the holder
+  blocks and `flock -w`/`flock -n` behave exactly as before;
+- **kernel lock free** → any sidecar is cleared (no process is signalled);
+- **live but past its lease (older than `RUN_DEADLINE_MS`, plus the 30 min
+  post-deadline headroom once the run reached the publish phase)** → SIGTERM,
+  a grace window, SIGKILL if needed, then the lock is re-probed until
+  `flock -n` succeeds — the takeover;
+- **no sidecar (a pre-#54 holder) or a dead owner whose lock is still held** →
+  the fd owner is identified from `/proc/<pid>/fd` and its start time from
+  `/proc/<pid>/stat`; it is signalled only when it is past the deadline. It
+  must also be the kernel's flock owner (`/proc/locks`) or the process that
+  flock exec'd — a process that merely opened the lock file is a bystander and
+  is never signalled. A sidecar pid is only signalled after its start time
+  matches the recorded one, so a recycled pid is never signalled. An
+  unidentifiable or unverifiable holder is logged and **never** signalled.
+
+The Scrape Now agent runs that check on every poll (15 s) and immediately
+before spawning an on-demand run. That is what keeps the nightly's outer
+`flock -n` from skipping silently on a stale holder: by the next schedule the
+stale holder is gone (fetching stops at `RUN_DEADLINE_MS`, so a new-code
+holder's lease only runs out once it is genuinely wedged past the publish
+headroom). The nightly unit
+itself is host configuration in [ahaqqu/vps](https://github.com/ahaqqu/vps)
+and is unchanged. **Residual coupling:** if the agent service is down, nothing
+sweeps the sidecar; a new-code holder still stops fetching at
+`RUN_DEADLINE_MS` and exits once match/publish finish, but a holder wedged
+_past_ its lease (and a pre-#54 holder) survives until the agent returns. An
+operator can kill the pid named in `run.lock.json` (or the lock's `/proc` fd
+owner). Moving lock acquisition into the CLI is the clean follow-up and
+belongs in the same host-config change that can drop the outer `flock`.
 
 ## Shadow-OCR audit (opt-in — enabling it is a HOST change)
 

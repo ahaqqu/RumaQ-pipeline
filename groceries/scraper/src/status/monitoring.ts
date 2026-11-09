@@ -252,6 +252,12 @@ export interface StoreMonitoring {
   audit: AuditHealth
   /** The store's failure, when it had one (mirrors status.stores[slug].error). */
   error?: string
+  /**
+   * Issue #54: `store timed out` / `deadline` when a budget (not a scrape
+   * error) decided this store's outcome. Mirrors the top-level store entry;
+   * status.json only (the run-report contract has no field for it).
+   */
+  failureClass?: string
 }
 
 export interface RunMonitoring {
@@ -289,6 +295,8 @@ export interface MonitoringStoreInput {
   /** Shadow-audit health accumulated during the store run. */
   auditHealth?: AuditHealth
   error?: string
+  /** Issue #54: the deadline failure class, when one applies. */
+  failureClass?: string
 }
 
 export interface MonitoringInput {
@@ -355,6 +363,7 @@ export function buildMonitoring(input: MonitoringInput): RunMonitoring {
       publishable: products.length,
       audit,
       ...(entry.error === undefined ? {} : { error: entry.error }),
+      ...(entry.failureClass === undefined ? {} : { failureClass: entry.failureClass }),
     }
   }
   const accepted = input.publish?.accepted ?? null

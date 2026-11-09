@@ -55,11 +55,15 @@ matching. Host configuration is operator-managed in
   report; failures are visible without reading logs first. A failed run records
   its stage and a stable reason (`embedding_quota`, `embedding_unavailable`, or
   the generic message) in status.json; the run report carries the same reason
-  as its `error` prefix next to the exit code and stage. status.json also
-  carries the effective AI config (`ai`) and a per-store `monitoring` block —
-  pages, the full reject histogram, quality counters and audit health — so the
-  extraction-quality questions are answerable from one file. Both are
-  pipeline-private: the run-report contract is unchanged.
+  as its `error` prefix next to the exit code and stage. Deadline outcomes are
+  first-class: a store cut off by its budget is `store timed out`, a store
+  skipped or interrupted by the run deadline is `deadline`, and status.json
+  always carries the budgets plus `hitAt`/`skippedStores`/`interruptedStore`.
+  status.json also carries the effective AI config (`ai`) and a per-store
+  `monitoring` block — pages, the full reject histogram, quality counters,
+  audit health and the failure class — so the extraction-quality questions are
+  answerable from one file. Both are pipeline-private: the run-report contract
+  is unchanged (the classes ride the report's free-text `error`).
 
 ## Components
 
@@ -351,8 +355,19 @@ page whose scrolling is slow loses the warm-up, never every crop.
 
 - The pipeline runs on a VPS as a systemd one-shot with a nightly timer. A
   long-running agent handles on-demand commands.
-- A shared lock ensures the nightly run and an on-demand run never overlap; a
-  colliding nightly skips and retries at the next schedule.
+- A shared lock ensures the nightly run and an on-demand run never overlap. The
+  holder writes its pid, start time and own deadline beside the lock, and the
+  on-demand agent sweeps that sidecar (and, when it is missing, the lock's fd
+  owner) on every poll: a live, young holder still blocks, while a holder past
+  its lease (its deadline, extended once when fetching ends so the
+  publish phase is not mistaken for a hang) is signalled and the lock retried. A colliding nightly skips only when the
+  holder is genuinely alive and inside its lease.
+- One store's whole scrape leg is bounded by `STORE_FETCH_TIMEOUT_MS` and the
+  run's fetching phase by `RUN_DEADLINE_MS`; a store past its budget is
+  aborted (browser closed, fetch signalled) and recorded as `store timed out`,
+  and once the run deadline is reached the remaining stores are recorded as
+  `deadline` skips while matching and publishing still run over what is
+  staged. A partial publish is deliberately better than a silent zero.
 - The deployable artifact contains the CLI, the agent and the browser runtime.
   It is built, verified, uploaded and swapped as one unit.
 - A deploy proves the new tree runs before it is considered successful and is

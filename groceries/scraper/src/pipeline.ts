@@ -11,6 +11,7 @@ import path from 'node:path'
 import { Data, Effect } from 'effect'
 
 import { loadConfig, storeProxyUrl, type ScraperConfig, type StoreConfig } from './config.js'
+import { POST_DEADLINE_HEADROOM_MS, type RunDeadlines } from './deadlines.js'
 import {
   loadCatalog,
   loadEmbeddingCache,
@@ -124,6 +125,7 @@ import {
   type HybridStorePlugin,
   type StorePlugin,
 } from './stores/types.js'
+import { extendRunLockLease } from './run-lock.js'
 import { wrapIo } from './util/io.js'
 import { createLog, logRejectedItem, type LogFn } from './util/log.js'
 import { createModelChain, type ModelChainState, type RungDeath } from './util/model-chain.js'
@@ -158,6 +160,44 @@ export class PipelineFailure extends Data.TaggedError('PipelineFailure')<{
 export type PipelineFailureCode = 'embedding_quota' | 'embedding_unavailable'
 
 export type PipelineStage = 'scrape' | 'match' | 'publish' | 'done'
+
+/**
+ * Issue #54: the NEW store-outcome classes the deadline machinery records.
+ * A store entry without a failureClass failed with the legacy scrape-error
+ * semantics (`entry.error` set by the per-store catch); these two are
+ * deliberately distinct so the monitor can tell "the store was cut off on
+ * time" from "the store's scrape raised".
+ *
+ * - `store timed out`: STORE_FETCH_TIMEOUT_MS elapsed mid-store. Its browser
+ *   was closed / fetch aborted, the store was skipped, the run continued.
+ * - `deadline`: RUN_DEADLINE_MS elapsed before the store started, or while it
+ *   was in flight. Fetching stopped; matching/publishing ran on what was
+ *   already staged.
+ *
+ * status.json only: the strict run-report store schema has no failure-class
+ * field, so the report carries the class as the prefix of `error` (and the
+ * run-level error string); a typed field is a RumaQ-first contract follow-up
+ * (documented in docs/DEPLOY.md).
+ */
+export type StoreFailureClass = 'store timed out' | 'deadline'
+
+/**
+ * Issue #54: the run's wall-clock budgets and what they did. Always present on
+ * a status.json so one file shows the configured limits and any deadline hit
+ * without reading the journal.
+ */
+export interface RunDeadlineStatus {
+  /** STORE_FETCH_TIMEOUT_MS: one store's whole-scrape budget. */
+  storeFetchTimeoutMs: number
+  /** RUN_DEADLINE_MS: the run's fetching budget (match/publish follow). */
+  runDeadlineMs: number
+  /** ISO time the global deadline stopped fetching; unset when it never hit. */
+  hitAt?: string
+  /** Stores skipped entirely because the deadline was already reached. */
+  skippedStores: string[]
+  /** Store whose in-flight leg the global deadline interrupted, if any. */
+  interruptedStore?: string
+}
 
 /**
  * Issue #294: at most this many review pairs ride one run report. Matches
@@ -254,6 +294,13 @@ export interface PipelineStatus {
    */
   timing?: RunTiming
   /**
+   * Issue #54: the run's wall-clock budgets and the deadline effects (skipped
+   * stores, the interrupted store, when the deadline hit). status.json only;
+   * the strict run-report schema has no deadline block, so the report carries
+   * the classes through `stage` + the `error` text (contract follow-up).
+   */
+  deadlines?: RunDeadlineStatus
+  /**
    * Issue #373 review item 1: the effective generation config of every AI
    * stage (model + chain, temperature, seed, prompt id/hash, whether a
    * response schema was sent, retries). Set once from the SAME builders the
@@ -313,6 +360,14 @@ export interface PipelineStatus {
       auditHealth?: AuditHealth
       /** Set when this store's run failed — the run still publishes the rest. */
       error?: string
+      /**
+       * Issue #54: the deadline class when the store was cut off by a budget
+       * (`store timed out`) or skipped because the run deadline was reached
+       * (`deadline`). Absent for a legacy scrape error, which keeps the
+       * pre-#54 `error`-only shape. status.json only; the report strips it
+       * and carries the class as the `error` prefix.
+       */
+      failureClass?: StoreFailureClass
       /**
        * By-design skip (§2): a Tier-2 store the browser tier cannot reach
        * while its per-store proxy env var is unset. Expected, so the run
@@ -440,6 +495,21 @@ export interface PipelineOptions {
    * store (the nightly). An empty filtered list is a typed failure.
    */
   stores?: string[]
+  /**
+   * Issue #54: programmatic deadline overrides (tests, embedded runs). Unset
+   * fields fall back to the env-driven config (`STORE_FETCH_TIMEOUT_MS` /
+   * `RUN_DEADLINE_MS`). Production never sets these — config.ts is the one
+   * operator surface.
+   */
+  deadlines?: Partial<RunDeadlines>
+  /**
+   * Issue #54: the current store's abort signal, threaded by the store loop
+   * into the fetch ladder. Tests may also supply one; it is aborted when the
+   * store's budget (or the run deadline) fires so an in-flight plain fetch or
+   * browser session stops instead of lingering until its own per-attempt
+   * timeout.
+   */
+  abortSignal?: AbortSignal
 }
 
 // Shared fs-IO wrapper (util/io.ts) — same tagged-error mapping as the
@@ -501,6 +571,9 @@ function processStore(
     log,
     sleep: options.sleep,
     launcher: options.launcher,
+    // Issue #54: the store's budget aborts in-flight work (browser close /
+    // plain-fetch signal); the store-loop timer is the authoritative cut-off.
+    signal: options.abortSignal,
   })
 
   return Effect.gen(function* () {
@@ -1072,6 +1145,8 @@ function processCatalogStore(
     // §2.1/D5): the first catalog+browser store would otherwise boot real
     // Playwright inside tests and bypass every injected fake.
     launcher: options.launcher,
+    // Issue #54: see processStore — the store budget aborts in-flight work.
+    signal: options.abortSignal,
   })
 
   // Compact scrape date — the R2 key's age segment for item evidence, the
@@ -1501,6 +1576,9 @@ function processHybridStore(
     log,
     sleep: options.sleep,
     launcher: options.launcher,
+    // Issue #54: the store's budget aborts in-flight work (browser close /
+    // plain-fetch signal); the store-loop timer is the authoritative cut-off.
+    signal: options.abortSignal,
   })
 
   return Effect.gen(function* () {
@@ -1789,6 +1867,52 @@ export function runPipeline(
         `(≥${audit.share}/store, re-derived per store), shadow model ${audit.shadowModel}`
     )
   }
+  // Issue #54: the two wall-clock budgets. Programmatic overrides (tests /
+  // embedded runs) win; production reads STORE_FETCH_TIMEOUT_MS and
+  // RUN_DEADLINE_MS through config.ts. The run's deadline clock is anchored on
+  // the SAME scrapedAt the run reports, so status.json/report/limits agree.
+  const deadlines: RunDeadlines = {
+    storeFetchTimeoutMs:
+      options.deadlines?.storeFetchTimeoutMs ?? config.deadlines.storeFetchTimeoutMs,
+    runDeadlineMs: options.deadlines?.runDeadlineMs ?? config.deadlines.runDeadlineMs,
+  }
+  const runStartedAtMs = Date.parse(scrapedAt)
+  const runDeadlineAtMs = runStartedAtMs + deadlines.runDeadlineMs
+  log(
+    `[deadline] store fetch budget ${deadlines.storeFetchTimeoutMs}ms, ` +
+      `run fetch deadline ${deadlines.runDeadlineMs}ms (match/publish follow the deadline)`
+  )
+  const deadlineStatus: RunDeadlineStatus = {
+    storeFetchTimeoutMs: deadlines.storeFetchTimeoutMs,
+    runDeadlineMs: deadlines.runDeadlineMs,
+    skippedStores: [],
+  }
+  const markDeadlineHit = (at: string): void => {
+    if (deadlineStatus.hitAt === undefined) deadlineStatus.hitAt = at
+  }
+  // The post-fetch phase (match/taxonomy/publish/report) legitimately runs
+  // past the fetching budget. Extend the lock lease once when fetching ends —
+  // however it ends: every store done, a store timed out, or the run deadline
+  // stopping the loop — so the agent's stale-lock sweep does not kill a run
+  // that is publishing; a wedged publish is still reaped after the headroom.
+  // It is monotonic (see extendRunLockLease), so an early finish never
+  // shortens the start+deadline lease. No-op outside the lock (tests, direct
+  // runs): the sidecar either does not exist or names another pid.
+  let leaseExtended = false
+  const extendLeaseForPostFetch = Effect.suspend(() => {
+    if (leaseExtended) return Effect.void
+    leaseExtended = true
+    return Effect.promise(() =>
+      extendRunLockLease(
+        path.join(options.stateDir, 'run.lock'),
+        process.pid,
+        POST_DEADLINE_HEADROOM_MS,
+        // The run's own clock, so an embedded/faked run's lease arithmetic
+        // matches the status it records (production `now` is Date.now).
+        () => now().getTime()
+      )
+    ).pipe(Effect.ignore)
+  })
   const status: PipelineStatus = {
     runStartedAt: scrapedAt,
     stage: 'scrape',
@@ -1799,6 +1923,9 @@ export function runPipeline(
       ocrRetries: config.ocr.maxRetries,
       verifierRetries: config.consolidation.verifierRetries,
     }),
+    // Issue #54: budgets + deadline effects are always in status.json, even
+    // when nothing hit, so an operator can answer "what bounded this run".
+    deadlines: deadlineStatus,
     stores: Object.fromEntries(runs.map(({ plugin, entry }) => [plugin.config.slug, entry])),
   }
   /**
@@ -1844,6 +1971,28 @@ export function runPipeline(
       }
 
       for (const { plugin, entry } of runs) {
+        const slug = plugin.config.slug
+        // Issue #54: the global deadline gate. Once fetching is over, every
+        // remaining store is recorded as a `deadline` skip — the run then
+        // proceeds to match/publish what is already staged (a partial publish
+        // is better than a silent zero; trade-off documented in DEPLOY.md).
+        if (deadlineStatus.hitAt !== undefined || now().getTime() >= runDeadlineAtMs) {
+          const at = deadlineStatus.hitAt ?? now().toISOString()
+          markDeadlineHit(at)
+          entry.failureClass = 'deadline'
+          entry.error =
+            `deadline: the run fetch deadline (${deadlines.runDeadlineMs}ms) was reached ` +
+            `before ${slug} started — store skipped; matching/publishing continued on the ` +
+            'already-staged data (issue #54)'
+          deadlineStatus.skippedStores.push(slug)
+          log(
+            `[deadline] run fetch deadline reached — skipping ${slug} ` +
+              `(${deadlineStatus.skippedStores.length} store(s) skipped so far); ` +
+              'continuing to match/publish on staged data'
+          )
+          continue
+        }
+
         // Per-store isolation: one store's fatal failure (a persistent
         // Incapsula challenge, a dead listing route, a missing chromium, a
         // fully-dead model chain — ChainExhaustedError) must not block the
@@ -1862,14 +2011,28 @@ export function runPipeline(
         // component call sites. Spans of the same label are sequential, and
         // stores run sequentially, so the run-level sums stay exact.
         const storeClock = new StageClock(() => now().getTime())
+        // Issue #54: the store's own abort channel. The budget race interrupts
+        // the store fiber (running every Effect finalizer, including the
+        // browser close); aborting the controller stops an in-flight plain
+        // fetch/browser session immediately instead of waiting out the fetch
+        // ladder's per-attempt timeout.
+        const storeAbort = new AbortController()
         const storeOptions: PipelineOptions = {
           ...options,
           sleep: timedSleep([storeClock, runClock], options.sleep),
           // OCR (and its shadow audit) report into the run's accumulator.
           onUsage: recordUsage,
+          abortSignal: storeAbort.signal,
         }
         const storeStartedAtMs = now().getTime()
-        const imageProducts = yield* (
+        // The effective store budget is the smaller of its own budget and
+        // what is left of the run deadline; whichever runs out first decides
+        // the failure class the store is recorded under.
+        const remainingRunMs = Math.max(0, runDeadlineAtMs - storeStartedAtMs)
+        const storeBudgetMs = Math.max(1, Math.min(deadlines.storeFetchTimeoutMs, remainingRunMs))
+        const budgetClass: StoreFailureClass =
+          remainingRunMs <= deadlines.storeFetchTimeoutMs ? 'deadline' : 'store timed out'
+        const storeWork = (
           isHybridPlugin(plugin)
             ? processHybridStore(
                 plugin,
@@ -1917,13 +2080,13 @@ export function runPipeline(
                     `Tier-3 proxy required but ${envVar} is not configured — ` +
                     'skipped by design (docs/plan/haqita-integration.md §2)'
                   log(
-                    `[pipeline] store ${plugin.config.slug} needs a Tier-3 proxy ` +
+                    `[pipeline] store ${slug} needs a Tier-3 proxy ` +
                       `(${envVar} unset) — skipping by design, run stays green`
                   )
                   return [] as ImageProducts[]
                 }
                 log(
-                  `[pipeline] store ${plugin.config.slug} failed — continuing with the remaining stores: ${String(error)}`
+                  `[pipeline] store ${slug} failed — continuing with the remaining stores: ${String(error)}`
                 )
                 entry.error = String(error)
                 return [] as ImageProducts[]
@@ -1943,8 +2106,46 @@ export function runPipeline(
             })
           )
         )
-        allImageProducts.push(...imageProducts)
+        // Issue #54: race the store against its budget. The loser is
+        // interrupted by Effect, so the browser session is closed and the
+        // store's finalizers run; the run itself keeps going.
+        const raced = yield* Effect.raceFirst(
+          storeWork.pipe(Effect.map((batches) => ({ kind: 'done' as const, batches }))),
+          Effect.sleep(storeBudgetMs).pipe(Effect.as({ kind: 'timeout' as const }))
+        )
+        if (raced.kind === 'done') {
+          allImageProducts.push(...raced.batches)
+          continue
+        }
+
+        // The budget won: abort what is still in flight (a no-op when the
+        // interruption already closed it) and record the class on the store.
+        storeAbort.abort()
+        const limitMs =
+          budgetClass === 'deadline' ? deadlines.runDeadlineMs : deadlines.storeFetchTimeoutMs
+        entry.failureClass = budgetClass
+        entry.error =
+          `${budgetClass}: the ${budgetClass === 'deadline' ? 'run fetch deadline' : 'store fetch budget'} ` +
+          `(${limitMs}ms) was exceeded for ${slug} — the store was aborted and skipped; ` +
+          'the run continued with the remaining stores (issue #54)'
+        log(
+          `[deadline] ${slug} ${budgetClass === 'deadline' ? 'hit the run deadline' : 'timed out'} ` +
+            `after ${limitMs}ms — aborting the store and continuing` +
+            (budgetClass === 'deadline' ? ' (no further store will be fetched)' : '')
+        )
+        if (budgetClass === 'deadline') {
+          markDeadlineHit(now().toISOString())
+          deadlineStatus.interruptedStore = slug
+        }
       }
+
+      // Issue #54 review A1: fetching is over — every store done, a store
+      // timed out, or the run deadline stopped the loop — so extend the lock
+      // lease before the match/publish phase. Doing it only in the deadline
+      // branches left a run that finished fetching just under the deadline
+      // with a lease that expired while it was still legitimately publishing,
+      // and the agent's sweep then SIGTERMed it.
+      yield* extendLeaseForPostFetch
 
       // Match stage: every item (replayed outbox batches included — they were
       // never published, so they were never matched) resolves against the
@@ -2282,12 +2483,31 @@ export function runPipeline(
       // snapshot went out and the failed store's already-OCR'd items stay in
       // the outbox for the next run's replay. A needs-proxy skip is expected
       // and must not: the run stays green and the monitor shows the gap.
+      //
+      // Issue #54: a deadline is NOT a needs-proxy skip — the run was cut
+      // short, so it is red even though a partial publish already went out.
+      // The summary names the new classes so the free-text report `error`
+      // (the strict schema has no typed failure field) carries them.
       const failed = runs.filter(({ entry }) => storeFailed(entry))
       if (failed.length > 0) {
+        const timedOut = failed.filter(({ entry }) => entry.failureClass === 'store timed out')
+        const deadlineSkipped = failed.filter(({ entry }) => entry.failureClass === 'deadline')
+        const classSummary = [
+          timedOut.length > 0 ? `${timedOut.length} store(s) timed out` : '',
+          deadlineSkipped.length > 0 ? `${deadlineSkipped.length} skipped at the run deadline` : '',
+        ]
+          .filter(Boolean)
+          .join('; ')
+        // The report contract caps `error` at 2000 chars. Nine deadline
+        // messages alone exceed that, and an over-long error would make the
+        // whole report POST fail validation (the monitor then sees nothing).
+        // status.json keeps the full per-store messages; this aggregate is for
+        // the report/monitor and is truncated to the contract's ceiling.
+        const message =
+          `Store failure(s)${classSummary ? ` (${classSummary})` : ''}: ` +
+          failed.map(({ plugin, entry }) => `${plugin.config.slug}: ${entry.error}`).join('; ')
         return yield* new PipelineFailure({
-          message: `Store failure(s): ${failed
-            .map(({ plugin, entry }) => `${plugin.config.slug}: ${entry.error}`)
-            .join('; ')}`,
+          message: message.length > 2000 ? `${message.slice(0, 1999)}…` : message,
           exitCode: 1,
         })
       }
@@ -2372,6 +2592,12 @@ export function runPipeline(
             pagesOcr: _pagesOcr,
             rejects: _rejects,
             auditHealth: _auditHealth,
+            // Issue #54: status.json-only failure class. The strict report
+            // store schema has no such field, so it is stripped here and the
+            // class reaches the report as the `error` prefix (and the run-level
+            // error summary) — never as an unknown field that would 400 the
+            // whole report.
+            failureClass: _failureClass,
             ...store
           },
         ]): [string, RunReport['perStore'][string]] => {

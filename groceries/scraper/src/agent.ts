@@ -13,6 +13,14 @@
 // nightly never overlap (the nightly side wraps its own ExecStart in
 // `flock -n`, so a collision skips tonight's run instead of queuing).
 //
+// Issue #54: the lock is no longer anonymous. The holder writes its pid,
+// start time and lease to <stateDir>/run.lock.json; this agent sweeps that
+// sidecar on every poll and immediately before spawning a run, and breaks a
+// holder whose lease expired (SIGTERM → SIGKILL → re-probe the lock). A live,
+// young holder still blocks exactly as before. The sweep is also what keeps
+// the nightly's `flock -n` from skipping silently on a stale holder: it is
+// gone before the next schedule (see run-lock.ts for the safety rules).
+//
 // Failure philosophy: the agent NEVER exits on error (systemd Restart=always
 // is only a backstop) — a dead Worker, a failed POST, a crashed child are all
 // logged and the loop continues. A command whose finish POST never lands is
@@ -29,6 +37,8 @@ import path from 'node:path'
 
 import { SCRAPE_STORE_SLUGS } from '@rumaq/contract'
 
+import { POST_DEADLINE_HEADROOM_MS, resolveDeadlines } from './deadlines.js'
+import { breakStaleRunLock, type StaleLockOptions, type StaleLockResult } from './run-lock.js'
 import { createLog, type LogFn } from './util/log.js'
 
 export type FetchLike = (url: string, init?: RequestInit) => Promise<Response>
@@ -54,7 +64,18 @@ export type AgentConfig = {
   /** flock -w: give the nightly up to 30min before the manual run gives up. */
   lockWaitSec: number
   pollMs: number
-  /** Hard kill for a wedged child. */
+  /**
+   * Issue #54: the pipeline's RUN_DEADLINE_MS. The same value is the
+   * stale-lock threshold (a holder older than this may be signalled) and the
+   * base of the agent's own hard kill for a wedged child.
+   */
+  runDeadlineMs: number
+  /**
+   * Hard kill for a wedged child. Deliberately OUTSIDE the pipeline's fetch
+   * deadline: matching/publishing continue after RUN_DEADLINE_MS, so the
+   * pipeline must be the one that stops gracefully (the agent's kill is only
+   * the backstop for a process that ignores its own deadlines).
+   */
   childTimeoutMs: number
   /** Ring-buffer caps for unposted events (head is dropped, tail kept). */
   maxBufferBytes: number
@@ -71,6 +92,7 @@ export function agentConfigFromEnv(env: NodeJS.ProcessEnv = process.env): AgentC
   const secret = env.RUMAQ_INGEST_SECRET
   if (!ingestUrl || !secret) return null
   const stateDir = env.RUMAQ_SCRAPER_STATE_DIR ?? 'state'
+  const runDeadlineMs = resolveDeadlines(env).runDeadlineMs
   return {
     scrapeBase: deriveScrapeBase(ingestUrl),
     secret,
@@ -84,7 +106,9 @@ export function agentConfigFromEnv(env: NodeJS.ProcessEnv = process.env): AgentC
     lockPath: `${stateDir}/run.lock`,
     lockWaitSec: 30 * 60,
     pollMs: 15_000,
-    childTimeoutMs: 60 * 60 * 1000,
+    runDeadlineMs,
+    // Issue #54: 30 min of publish/match headroom above the fetch deadline.
+    childTimeoutMs: runDeadlineMs + POST_DEADLINE_HEADROOM_MS,
     maxBufferBytes: 512 * 1024,
     maxBufferEvents: 5000,
     flushIntervalMs: 2_000,
@@ -256,6 +280,11 @@ export type RunCommandDeps = {
   sleep?: (ms: number) => Promise<void>
   now?: () => Date
   log?: LogFn
+  /**
+   * Issue #54: stale-lock breaker seams. Production leaves this unset (real
+   * pids, real `flock -n` probe); tests inject pure fakes.
+   */
+  lock?: Omit<StaleLockOptions, 'staleAfterMs' | 'flockPath' | 'log'>
 }
 
 /**
@@ -295,6 +324,21 @@ export async function runCommand(
     )
     return
   }
+
+  // Issue #54: the stale-lock breaker runs BEFORE flock is spawned. A live,
+  // young holder still blocks exactly as before (the `flock -w` below waits
+  // and fails after lockWaitSec); a holder older than RUN_DEADLINE_MS is
+  // signalled and the lock is re-probed, so the run proceeds instead of
+  // waiting out a dead night. The nightly's outer `flock -n` is protected by
+  // the same sweep in runAgentLoop — a stale holder is gone before the next
+  // schedule, never a silent skip.
+  const lock = await breakStaleRunLock(config.lockPath, {
+    staleAfterMs: config.runDeadlineMs,
+    flockPath: config.flockPath,
+    log,
+    ...deps.lock,
+  })
+  logLockOutcome(log, 'before on-demand run', lock)
 
   // flock wraps the CHILD, not the agent: the lock is held exactly as long
   // as the scrape runs and released when it exits. The nightly unit holds
@@ -473,12 +517,53 @@ export async function runAgentLoop(config: AgentConfig, deps: PollDeps): Promise
   // about "this only returns if the process is killed".
   for (;;) {
     try {
+      // Issue #54: the nightly's stale-lock breaker. The agent is the only
+      // long-running service, so its 15s sweep is what keeps a wedged holder
+      // (including one left by a pre-#54 run) from making the nightly's
+      // `flock -n` exit silently. It never throws: an unreadable sidecar or
+      // an unkillable pid is logged and the loop continues.
+      const lock = await breakStaleRunLock(config.lockPath, {
+        staleAfterMs: config.runDeadlineMs,
+        flockPath: config.flockPath,
+        log,
+        ...deps.lock,
+      })
+      logLockOutcome(log, 'sweep', lock)
       const worked = await pollOnce(config, deps)
       if (worked) continue // another command may be waiting — poll immediately
     } catch (cause) {
       log(`[agent] poll failed (continuing): ${String(cause)}`)
     }
     await sleep(config.pollMs)
+  }
+}
+
+/**
+ * Journal the breaker's non-routine outcomes. `held` is the normal case and
+ * stays silent — a young live run is not news; a takeover or an unidentifiable
+ * holder is.
+ */
+function logLockOutcome(log: LogFn, context: string, result: StaleLockResult): void {
+  switch (result.action) {
+    case 'taken-over':
+      log(
+        `[agent] ${context}: took over run.lock from stale pid ${result.pid} ` +
+          `(${Math.round(result.ageMs / 1000)}s old) — retrying the lock`
+      )
+      break
+    case 'failed':
+      log(`[agent] ${context}: stale-lock takeover failed (${result.reason}) — flock will wait`)
+      break
+    case 'none':
+      if (result.reason === 'holder-unknown') {
+        log(
+          `[agent] ${context}: run.lock is held without readable holder metadata ` +
+            '(pre-#54 holder?) — cannot safely break it; flock will wait/skip'
+        )
+      }
+      break
+    default:
+      break
   }
 }
 

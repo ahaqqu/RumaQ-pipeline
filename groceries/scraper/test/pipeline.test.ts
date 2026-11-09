@@ -16,6 +16,8 @@ import { Effect } from 'effect'
 
 import { runPipeline, type PipelineOptions, type PipelineStatus } from '../src/pipeline.js'
 import { exitError, fakeBrowserLauncher, fakeChatClient, fakeEmbeddingClient } from './helpers.js'
+import { POST_DEADLINE_HEADROOM_MS } from '../src/deadlines.js'
+import { readRunLockMetadata, writeRunLockMetadata } from '../src/run-lock.js'
 import { OCR_PROMPT_HASH, OCR_PROMPT_ID } from '../src/ocr/vision.js'
 import { md5Hash } from '../src/fetch/state.js'
 import { BROCHURE_UPLOAD_MAX_BYTES } from '../src/util/pdf.js'
@@ -3007,5 +3009,270 @@ describe('AI usage accounting in status.json (owner decision 2026-11-08)', () =>
     expect(written.ai.usage['ocr']!.calls).toBe(1)
     expect(written.ai.usage['ocr']!.tokensIn).toBe(700)
     expect(written.ai.usage['ocr']!.cost).toBe(0.0002)
+  })
+})
+
+// Issue #54: per-store and per-run fetch deadlines. The incident these cover
+// is a store fetch looping past its budget (the 2026-11-08 alfamart
+// ERR_PROXY_CONNECTION_FAILED night) while the run lock stayed held for 12 h.
+// The assertions are on status.json + the payload file because those are the
+// durable surfaces the monitor and the freshness gate read.
+describe('run deadlines (issue #54)', () => {
+  async function readStatus(stateDir: string): Promise<PipelineStatus> {
+    return JSON.parse(await readFile(path.join(stateDir, 'status.json'), 'utf8')) as PipelineStatus
+  }
+
+  async function readPayload(stateDir: string): Promise<IngestPayloadV2> {
+    return JSON.parse(
+      await readFile(path.join(stateDir, 'payload-2026-10-24T23-00-05-000Z.json'), 'utf8')
+    ) as IngestPayloadV2
+  }
+
+  async function astroFixture(): Promise<string> {
+    return readFile(path.join(__dirname, 'fixtures/astro/category.html'), 'utf8')
+  }
+
+  it('times out a hung browser store, closes it, and publishes the next store — the run continues', async () => {
+    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const astroHtml = await astroFixture()
+    const previousProxy = process.env.LOTTE_PROXY_URL
+    delete process.env.LOTTE_PROXY_URL
+    let browserClosed = false
+    // A navigation that never settles: the pre-#54 shape of the incident.
+    const hangingLauncher = {
+      async launch() {
+        return {
+          async newPage() {
+            return {
+              goto: () => new Promise<void>(() => {}),
+              waitFor: () => new Promise<void>(() => {}),
+              content: async () => '',
+              close: async () => {},
+            }
+          },
+          async close() {
+            browserClosed = true
+          },
+        }
+      },
+    }
+    const fetchMock = async (url: string): Promise<Response> => {
+      if (url.includes('beras-lokal-5858')) return new Response(astroHtml, { status: 200 })
+      return new Response('<html><body></body></html>', { status: 200 })
+    }
+    const capture = makeReportCapture()
+    try {
+      const exit = await Effect.runPromiseExit(
+        runPipeline(
+          scopedOptions(stateDir, ['lotte-mart', 'astro'], {
+            dryRun: false,
+            launcher: hangingLauncher,
+            fetch: fetchMock,
+            publishFetch: capture.publishFetch,
+            deadlines: { storeFetchTimeoutMs: 40, runDeadlineMs: 60_000 },
+          })
+        )
+      )
+      // The run is red because one store timed out, but the healthy store's
+      // snapshot was published first (the per-store isolation rule).
+      const failure = exitError(exit)
+      expect(String(failure)).toContain('store timed out')
+      const status = await readStatus(stateDir)
+      expect(status.stage).toBe('publish')
+      expect(status.deadlines!.hitAt).toBeUndefined()
+      expect(status.deadlines!.skippedStores).toEqual([])
+      expect(status.stores['lotte-mart']!.failureClass).toBe('store timed out')
+      expect(status.stores['lotte-mart']!.error).toMatch(/^store timed out:/)
+      expect(status.stores['lotte-mart']!.timing).toBeDefined()
+      expect(browserClosed).toBe(true)
+      // The next store ran after the timeout.
+      expect(status.stores['astro']!.failureClass).toBeUndefined()
+      expect(status.stores['astro']!.itemsExtracted).toBe(3)
+      expect(status.monitoring!.stores['lotte-mart']!.failureClass).toBe('store timed out')
+      // The strict run-report contract has no typed failure class, so the
+      // class must ride the free-text error — and the report must still
+      // validate (makeReportCapture parses runReportSchema on every POST).
+      expect(capture.reported).toHaveLength(1)
+      expect(capture.reported[0]!.status).toBe('failed')
+      expect(capture.reported[0]!.stage).toBe('publish')
+      expect(capture.reported[0]!.error).toContain('store timed out')
+      expect(capture.reported[0]!.perStore['lotte-mart']!.error).toMatch(/^store timed out:/)
+      expect(capture.posted[0]!.items.filter((item) => item.storeSlug === 'astro')).toHaveLength(3)
+    } finally {
+      if (previousProxy === undefined) delete process.env.LOTTE_PROXY_URL
+      else process.env.LOTTE_PROXY_URL = previousProxy
+      await rm(stateDir, { recursive: true, force: true })
+    }
+  })
+
+  it('stops fetching at RUN_DEADLINE_MS, records the rest as deadline skips, and still publishes', async () => {
+    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const katalogHtml = await readFile(
+      path.join(__dirname, 'fixtures/superindo/katalog-super-hemat.html'),
+      'utf8'
+    )
+    const koranHtml = await readFile(
+      path.join(__dirname, 'fixtures/superindo/promo-koran.html'),
+      'utf8'
+    )
+    const baseFetch = makeFetchMock(katalogHtml, koranHtml, fakeJpegBytes())
+    const startedAt = Date.parse('2026-10-24T23:00:05Z')
+    // Seed the holder sidecar this process would have written under the
+    // flock (main.ts does this in production): the run deadline must refresh
+    // its lease before match/publish so the stale-lock sweep does not kill a
+    // legitimately publishing run.
+    const lockPath = path.join(stateDir, 'run.lock')
+    await writeFile(lockPath, '')
+    await writeRunLockMetadata(lockPath, {
+      pid: process.pid,
+      startedAt: new Date(startedAt).toISOString(),
+      startedAtMs: startedAt,
+      runDeadlineMs: 5 * 60 * 1000,
+      leaseUntilMs: startedAt + 5 * 60 * 1000,
+      mode: 'nightly',
+      host: 'test-box',
+    })
+    // The clock advances past the 5-minute deadline while the FIRST store
+    // (superindo, config order) runs, so astro is skipped by the pre-store
+    // gate — yet superindo's staged items still match and publish.
+    let pastDeadline = false
+    let astroFetched = false
+    const fetchMock = async (url: string, init?: RequestInit): Promise<Response> => {
+      if (url.includes('astronauts.id')) {
+        astroFetched = true
+        throw new Error('astro must not be fetched after the run deadline')
+      }
+      pastDeadline = true
+      return baseFetch(url, init)
+    }
+    try {
+      const exit = await Effect.runPromiseExit(
+        runPipeline(
+          scopedOptions(stateDir, ['superindo', 'astro'], {
+            dryRun: true,
+            fetch: fetchMock,
+            ocrClient: fakeChatClient(() => JSON.stringify(ocrItems)),
+            now: () => new Date(pastDeadline ? startedAt + 6 * 60 * 1000 : startedAt),
+            deadlines: { storeFetchTimeoutMs: 10 * 60 * 1000, runDeadlineMs: 5 * 60 * 1000 },
+          })
+        )
+      )
+      expect(String(exitError(exit))).toContain('skipped at the run deadline')
+      expect(astroFetched).toBe(false)
+      const status = await readStatus(stateDir)
+      // Match/publish still ran over the store that WAS staged.
+      expect(status.stage).toBe('publish')
+      expect(status.stores['superindo']!.failureClass).toBeUndefined()
+      expect(status.stores['superindo']!.itemsExtracted).toBeGreaterThanOrEqual(1)
+      expect(status.stores['astro']!.failureClass).toBe('deadline')
+      expect(status.stores['astro']!.error).toMatch(/^deadline:/)
+      expect(status.deadlines!.hitAt).toBeDefined()
+      expect(status.deadlines!.skippedStores).toEqual(['astro'])
+      expect(status.deadlines!.interruptedStore).toBeUndefined()
+      // The post-deadline phase extended the lease for the matching/publishing
+      // window (see the sidecar's leaseUntilMs doc).
+      const lock = await readRunLockMetadata(lockPath)
+      expect(lock!.leaseUntilMs).toBeGreaterThan(startedAt + 5 * 60 * 1000)
+      const payload = await readPayload(stateDir)
+      expect(payload.items.filter((item) => item.storeSlug === 'superindo').length).toBeGreaterThan(
+        0
+      )
+      expect(payload.items.filter((item) => item.storeSlug === 'astro')).toHaveLength(0)
+    } finally {
+      await rm(stateDir, { recursive: true, force: true })
+    }
+  })
+
+  it('extends the lock lease when fetching ends EARLY, so a publishing run is never reaped (issue #54)', async () => {
+    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const astroHtml = await astroFixture()
+    const startedAt = Date.parse('2026-10-24T23:00:05Z')
+    const runDeadlineMs = 5 * 60 * 1000
+    // The holder sidecar main.ts writes at startup: lease = start + deadline.
+    const lockPath = path.join(stateDir, 'run.lock')
+    await writeFile(lockPath, '')
+    await writeRunLockMetadata(lockPath, {
+      pid: process.pid,
+      startedAt: new Date(startedAt).toISOString(),
+      startedAtMs: startedAt,
+      runDeadlineMs,
+      leaseUntilMs: startedAt + runDeadlineMs,
+      mode: 'nightly',
+      host: 'test-box',
+    })
+    // The scrape leg finishes at start+4min, INSIDE the 5min deadline; the
+    // clock then crosses the deadline while match/publish runs — legitimate
+    // work the agent's sweep must not read as stale.
+    const fetchEndMs = startedAt + 4 * 60 * 1000
+    const publishStartMs = startedAt + 6 * 60 * 1000
+    let atMs = startedAt
+    const capture = makeReportCapture()
+    const publishFetch = async (url: string, init?: RequestInit) => {
+      atMs = publishStartMs
+      return capture.publishFetch(url, init)
+    }
+    const fetchMock = async (url: string): Promise<Response> => {
+      if (url.includes('beras-lokal-5858')) {
+        atMs = fetchEndMs
+        return new Response(astroHtml, { status: 200 })
+      }
+      return new Response('<html><body></body></html>', { status: 200 })
+    }
+    try {
+      const exit = await Effect.runPromiseExit(
+        runPipeline(
+          scopedOptions(stateDir, ['astro'], {
+            dryRun: false,
+            fetch: fetchMock,
+            publishFetch,
+            now: () => new Date(atMs),
+            deadlines: { storeFetchTimeoutMs: 60_000, runDeadlineMs },
+          })
+        )
+      )
+      // The run is green — nothing timed out, nothing was skipped.
+      expect(exitError(exit)).toBeNull()
+      expect(capture.posted).toHaveLength(1)
+      const lock = await readRunLockMetadata(lockPath)
+      // The fetch deadline alone (start+5min) would be in the past while this
+      // run is still publishing at start+6min; the lease must therefore cover
+      // the post-fetch headroom from when fetching ENDED, and never shrink.
+      expect(lock!.leaseUntilMs).toBe(
+        Math.max(startedAt + runDeadlineMs, fetchEndMs + POST_DEADLINE_HEADROOM_MS)
+      )
+      expect(lock!.leaseUntilMs).toBeGreaterThan(publishStartMs)
+    } finally {
+      await rm(stateDir, { recursive: true, force: true })
+    }
+  })
+
+  it('leaves the normal path unchanged with generous budgets', async () => {
+    const stateDir = await mkdtemp(path.join(tmpdir(), 'rumaq-pipeline-'))
+    const astroHtml = await astroFixture()
+    const fetchMock = async (url: string): Promise<Response> => {
+      if (url.includes('beras-lokal-5858')) return new Response(astroHtml, { status: 200 })
+      return new Response('<html><body></body></html>', { status: 200 })
+    }
+    try {
+      const status = await Effect.runPromise(
+        runPipeline(
+          scopedOptions(stateDir, ['astro'], {
+            dryRun: true,
+            fetch: fetchMock,
+            deadlines: { storeFetchTimeoutMs: 5_000, runDeadlineMs: 60_000 },
+          })
+        )
+      )
+      expect(status.stage).toBe('done')
+      expect(status.stores['astro']!.failureClass).toBeUndefined()
+      expect(status.deadlines).toMatchObject({
+        storeFetchTimeoutMs: 5_000,
+        runDeadlineMs: 60_000,
+        skippedStores: [],
+      })
+      expect(status.deadlines!.hitAt).toBeUndefined()
+    } finally {
+      await rm(stateDir, { recursive: true, force: true })
+    }
   })
 })

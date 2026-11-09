@@ -3,6 +3,7 @@
 // consumed by the matcher (match/); the strategy table drives the fetch
 // ladder.
 
+import { positiveIntEnv, resolveDeadlines, type RunDeadlines } from './deadlines.js'
 import { allGates, type GateFlags } from './match/gates.js'
 import { embeddingCacheModel } from './match/embedding.js'
 import { parseModelChain } from './util/model-chain.js'
@@ -98,20 +99,18 @@ export interface ScraperConfig {
   audit: {
     maxSamples: number
   }
+  /**
+   * Issue #54: the two wall-clock budgets that bound a run — one store's
+   * whole scrape leg (STORE_FETCH_TIMEOUT_MS) and the run's fetching phase
+   * (RUN_DEADLINE_MS). Consumed by the pipeline's store loop; the same
+   * runDeadlineMs is the stale-lock threshold the agent uses. Resolved in
+   * deadlines.ts so the CLI, the agent and the pipeline cannot drift.
+   */
+  deadlines: RunDeadlines
   stores: StoreConfig[]
 }
 
 const env = (name: string, fallback: string): string => process.env[name] ?? fallback
-
-/**
- * A positive-integer override with a fallback: unset, garbage, and ≤0 all
- * mean "not configured" (the shipped default applies — there is no env path
- * to an unlimited budget, which is the failure mode #418 exists to bound).
- */
-const positiveIntEnv = (name: string, fallback: number): number => {
-  const parsed = Number.parseInt(process.env[name]?.trim() ?? '', 10)
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback
-}
 
 /**
  * The vision failover chain (issue #347), in order, as OpenRouter model ids.
@@ -187,6 +186,7 @@ export function loadConfig(): ScraperConfig {
       // stops spending at the same bound (failures spend a slot too).
       maxSamples: positiveIntEnv('RUMAQ_OCR_AUDIT_MAX_SAMPLES', 12),
     },
+    deadlines: resolveDeadlines(),
     stores: [
       {
         slug: 'superindo',
