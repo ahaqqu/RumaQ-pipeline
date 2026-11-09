@@ -1,9 +1,10 @@
 # Model benchmark — vision + embedding (append-only)
 
-**Status: framework + frozen v1 samples; zero run files.** No live model call
-was made while building this: the owner's OpenRouter credit is nearly exhausted,
-so the runs happen later. Every test in the suite uses a fake client/fetch, and
-`status` makes no request.
+**Status: framework + frozen v1 samples + the first 5 vision and 5 embedding
+runs committed.** Building the framework made no live model call; the runs were
+executed afterwards (by the owner, with the exported key) and are committed as
+the evidence. Every test in the suite uses a fake client/fetch, and `status`
+makes no request.
 
 The point of the design is **additive runs**: adding a model later costs exactly
 one run plus one re-report. Old models' run files are never rewritten, and the
@@ -136,24 +137,26 @@ copy off the box; images are never committed.
 
 ### Vision — 5 models × 10 pages = 50 calls
 
-These are the five rungs of the production vision chain
-(`DEFAULT_VISION_MODEL_CHAIN` in `src/config.ts`), production model first:
+These are the five models in the first committed comparison set: the production
+head (the report's baseline) plus four cheap flash/nano models from other
+providers. Adding a `DEFAULT_VISION_MODEL_CHAIN` rung later costs one run and
+one re-report, exactly like any other model.
 
-| Role                    | OpenRouter id                  |
-| ----------------------- | ------------------------------ |
-| Production head         | `google/gemini-3.8-flash`      |
-| Chain rung 2            | `google/gemini-3.7-flash`      |
-| Chain rung 3            | `google/gemini-3.6-flash`      |
-| Chain rung 4            | `google/gemini-3.5-flash`      |
-| Chain rung 5 (cheapest) | `google/gemini-3.5-flash-lite` |
+| Role            | OpenRouter id              |
+| --------------- | -------------------------- |
+| Production head | `google/gemini-3.8-flash`  |
+| OpenAI small    | `openai/gpt-5-nano`        |
+| ByteDance small | `bytedance/seed-1.6-flash` |
+| Qwen flash      | `qwen/qwen3.7-flash`       |
+| Z.ai flash      | `z-ai/glm-5.3-flash`       |
 
 ```bash
 for model in \
   google/gemini-3.8-flash \
-  google/gemini-3.7-flash \
-  google/gemini-3.6-flash \
-  google/gemini-3.5-flash \
-  google/gemini-3.5-flash-lite; do
+  openai/gpt-5-nano \
+  bytedance/seed-1.6-flash \
+  qwen/qwen3.7-flash \
+  z-ai/glm-5.3-flash; do
   ./scripts/bench.sh run --task vision --model "$model"
 done
 ```
@@ -162,31 +165,31 @@ done
 
 2,104 distinct texts (82 items + 2,032 entries, deduplicated) at batch size 100.
 The first row is the production model; the rest are the candidate comparison set
-from OpenRouter's embeddings documentation at the time of writing.
+in the first committed batch.
 
-| Role               | OpenRouter id                               |
-| ------------------ | ------------------------------------------- |
-| Production         | `google/gemini-embedding-001`               |
-| OpenAI small       | `openai/text-embedding-3-small`             |
-| OpenAI large       | `openai/text-embedding-3-large`             |
-| Perplexity small   | `perplexity/pplx-embed-v1-0.6b`             |
-| NVIDIA (free tier) | `nvidia/llama-nemotron-embed-vl-1b-v2:free` |
+| Role             | OpenRouter id                    |
+| ---------------- | -------------------------------- |
+| Production       | `google/gemini-embedding-001`    |
+| OpenAI small     | `openai/text-embedding-3-small`  |
+| BAAI open-weight | `baai/bge-m3`                    |
+| Microsoft E5     | `intfloat/multilingual-e5-large` |
+| Qwen 8B          | `qwen/qwen3-embedding-8b`        |
 
 ```bash
 for model in \
   google/gemini-embedding-001 \
   openai/text-embedding-3-small \
-  openai/text-embedding-3-large \
-  perplexity/pplx-embed-v1-0.6b \
-  nvidia/llama-nemotron-embed-vl-1b-v2:free; do
+  baai/bge-m3 \
+  intfloat/multilingual-e5-large \
+  qwen/qwen3-embedding-8b; do
   ./scripts/bench.sh run --task embedding --model "$model"
 done
 ```
 
 A wrong/retired id fails that run cleanly with the provider's 404 and writes
-**no** file; fix the id and re-run only that model. The free-tier NVIDIA id is
-rate-limited by the provider — a 429 is a failed batch and therefore no file;
-retry it later rather than lowering the batch size.
+**no** file; fix the id and re-run only that model. A provider-side 429 is a
+failed batch and therefore no file (never lower the batch size to paper over
+it); retry that model later.
 
 ### Report — 0 calls
 
@@ -234,16 +237,28 @@ scoring 1,000 items against this catalogue, not a marginal per-item price.
 
 **Agreement vs the baseline** —
 
-- Vision: per page, the set of valid-row names (`nameKey` = lower-cased,
-  whitespace-collapsed) is compared between models; the reported Jaccard is the
-  micro score over all compared pages. Price agreement counts names both models
-  emitted with a price (first valid row per name wins) and whether the prices
-  are equal.
+- Vision: every row is paired on the same page after normalising the name
+  (**one** documented function, `normalizeName`: NFKD + combining-mark removal,
+  lower-case, every non-alphanumeric run → one space, whitespace collapsed). A
+  baseline row takes the model row with the highest normalised-string
+  similarity — Ratcliff/Obershelp, the `difflib.SequenceMatcher.ratio()` rule —
+  at or above **0.85**. Pairing is one-to-one best-first (similarity DESC, then
+  baseline row order, then model row order), so it is deterministic and a
+  one-character OCR difference (`AUTAN Borol` vs `AUTAN Botol`, `serah` vs
+  `sereh`) still pairs. The table reports **baseline rows covered**
+  (matched / baseline rows on the compared pages), **price agreement** on
+  matched pairs only (the denominator is matched pairs, never all rows), and
+  **extra rows** (model rows with no baseline counterpart). Raw-name equality
+  is deliberately gone: it scored 0.16–0.29 on models whose rows are actually
+  near-identical, which measured spelling noise, not the model.
 - Embedding: fraction of items where both models pick the same top-1 entry.
 - A failed call or unparseable reply is a **missing observation**, not a
-  disagreement; it already shows in the model table.
+  disagreement; it is excluded from the vision coverage/price denominators and
+  already shows in the model table.
 - The default baseline is the first run in file-name order per task; the
-  report always names the baseline it used.
+  report always names the baseline it used. The committed report was rendered
+  with `--baseline google/gemini-3.8-flash,google/gemini-embedding-001`, the
+  production models; re-render with the same ids to reproduce it byte-for-byte.
 
 ## Upgrading the samples (v2)
 
@@ -276,7 +291,7 @@ append-only store cannot have v1 mean two sample sets. After a v2:
 ## Tests and gates
 
 ```bash
-./scripts/test.sh bench          # 96 offline tests, fake clients only
+./scripts/test.sh bench          # 112 offline tests, fake clients only
 ./scripts/bench.sh status        # samples integrity + store inventory, no key
 ./scripts/style.sh --check       # formatting, lint, type-check
 ./scripts/github/ci.sh           # the full CI sequence, offline model-wise
@@ -290,7 +305,11 @@ deliberate owner action.
 - **Agreement is not truth.** Two models can agree and both be wrong. No human
   labels exist here: vision quality is bounded by the production validator's
   rules (rejects, banner guard, price/quote self-consistency), and embedding
-  recall uses the frozen variant→canonical pairing as its only label.
+  recall uses the frozen variant→canonical pairing as its only label. Vision
+  rows are paired after normalising case, accents, punctuation and spacing, so a
+  shared OCR error reads as agreement — read coverage and extra rows alongside
+  price agreement, and treat the threshold (0.85) as a consistency filter, not
+  a correctness proof.
 - **The sample is small and alias-shaped** — 82 aliases (26 hard) on 2,032
   canonical names, 10 pages on 4 stores. Treat differences under a few points
   as noise, not a ranking.

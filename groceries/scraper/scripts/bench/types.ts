@@ -134,8 +134,9 @@ export interface VisionPageRun {
   validRows: number
   /**
    * The publishable rows, name + validated price only. The report's pairwise
-   * agreement (name Jaccard, price agreement) is computed from these offline,
-   * so a baseline model added later can still be compared without re-running.
+   * agreement (normalised-name row pairing, price agreement) is computed from
+   * these offline, so a baseline model added later can still be compared
+   * without re-running.
    */
   validItems: { name: string; price: number }[]
   /** The reply carried no parseable JSON array (the call was still paid for). */
