@@ -290,3 +290,57 @@ describe('registration parity (issue #322)', () => {
     expect([...SCRAPE_STORE_SLUGS]).toEqual(loadConfig().stores.map((store) => store.slug))
   })
 })
+
+// Issue #54: the two wall-clock budgets that bound a hung store/run. They are
+// shipped defaults with env overrides resolved through deadlines.ts; unset,
+// garbage and ≤0 all keep the shipped default (there is no env path to an
+// unlimited budget — that is the incident).
+describe('run deadlines (issue #54)', () => {
+  it('ships the 10 min store budget and 90 min run deadline', () => {
+    const previous = { ...process.env }
+    try {
+      delete process.env.STORE_FETCH_TIMEOUT_MS
+      delete process.env.RUN_DEADLINE_MS
+      expect(loadConfig().deadlines).toEqual({
+        storeFetchTimeoutMs: 10 * 60 * 1000,
+        runDeadlineMs: 90 * 60 * 1000,
+      })
+    } finally {
+      for (const key of ['STORE_FETCH_TIMEOUT_MS', 'RUN_DEADLINE_MS']) {
+        if (key in previous) process.env[key] = previous[key]!
+        else delete process.env[key]
+      }
+    }
+  })
+
+  it('reads positive-int overrides, ignores garbage and ≤0', () => {
+    const previous = { ...process.env }
+    try {
+      process.env.STORE_FETCH_TIMEOUT_MS = '120000'
+      process.env.RUN_DEADLINE_MS = '3600000'
+      expect(loadConfig().deadlines).toEqual({
+        storeFetchTimeoutMs: 120_000,
+        runDeadlineMs: 3_600_000,
+      })
+      process.env.STORE_FETCH_TIMEOUT_MS = '0'
+      process.env.RUN_DEADLINE_MS = 'garbage'
+      expect(loadConfig().deadlines).toEqual({
+        storeFetchTimeoutMs: 10 * 60 * 1000,
+        runDeadlineMs: 90 * 60 * 1000,
+      })
+      // A unit suffix is a typo, not 90 ms: parseInt would read `90m` as 90
+      // and skip every store instantly. The budgets are strict digits.
+      process.env.STORE_FETCH_TIMEOUT_MS = '-5'
+      process.env.RUN_DEADLINE_MS = '90m'
+      expect(loadConfig().deadlines).toEqual({
+        storeFetchTimeoutMs: 10 * 60 * 1000,
+        runDeadlineMs: 90 * 60 * 1000,
+      })
+    } finally {
+      for (const key of ['STORE_FETCH_TIMEOUT_MS', 'RUN_DEADLINE_MS']) {
+        if (key in previous) process.env[key] = previous[key]!
+        else delete process.env[key]
+      }
+    }
+  })
+})

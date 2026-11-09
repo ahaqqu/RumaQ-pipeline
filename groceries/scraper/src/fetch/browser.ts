@@ -372,6 +372,12 @@ export interface BrowserFetcherOptions {
   launcher?: BrowserLauncher
   sleep?: (ms: number) => Promise<void>
   log?: (message: string) => void
+  /**
+   * Issue #54: the store's deadline signal. Aborting it closes the browser
+   * session (and with it any in-flight navigation/wait), so a wedged page
+   * cannot outlive the store's budget. Unset = today's behaviour.
+   */
+  signal?: AbortSignal
 }
 
 // Incapsula fingerprints (same markers as scripts/check-lotte.ts) — with a
@@ -613,6 +619,37 @@ export function createBrowserFetcher(
   const launcher = options.launcher ?? playwrightLauncher({ proxyUrl: storeProxyUrl(store) })
 
   let session: BrowserSession | undefined
+  let closing: Promise<void> | undefined
+  /**
+   * Idempotent session close (issue #54): the deadline abort handler, the
+   * page finalizer and the store finalizer can all race to close one session.
+   * The first call owns the close; later calls await the same promise.
+   */
+  const close = async (): Promise<void> => {
+    if (closing) return closing
+    const current = session
+    session = undefined
+    closing = (async () => {
+      try {
+        await current?.close()
+      } catch {
+        // A close failure must never fail an already-completed store run.
+      }
+    })()
+    try {
+      await closing
+    } finally {
+      closing = undefined
+    }
+  }
+  if (options.signal) {
+    const onAbort = (): void => {
+      log(`[browser ${store.slug}] store budget aborted — closing the browser session`)
+      void close()
+    }
+    if (options.signal.aborted) onAbort()
+    else options.signal.addEventListener('abort', onAbort, { once: true })
+  }
   const ensureSession = async (): Promise<BrowserSession> => {
     if (!session) {
       log(`[browser] launching chromium for ${store.slug}`)
@@ -832,14 +869,6 @@ export function createBrowserFetcher(
     fetchHtml: (url) => readRendered(url),
     fetchRendered: (url, opts) => readRendered(url, opts),
     fetchRenderedCards: (url, opts) => readPage(url, opts),
-    async close(): Promise<void> {
-      try {
-        await session?.close()
-      } catch {
-        // A close failure must never fail an already-completed store run.
-      } finally {
-        session = undefined
-      }
-    },
+    close,
   }
 }

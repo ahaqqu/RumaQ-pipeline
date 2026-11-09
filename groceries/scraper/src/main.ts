@@ -21,10 +21,14 @@
 // its command failed, so scoped failures exit 1/2. The deploy-time
 // self-check still exits 1 so a tree that cannot run fails its deploy.
 
+import path from 'node:path'
+
 import { Effect } from 'effect'
 
 import { parseArgs } from './args.js'
+import { resolveDeadlines } from './deadlines.js'
 import { PipelineFailure, runPipeline } from './pipeline.js'
+import { holdRunLockMetadata } from './run-lock.js'
 import { runSelfCheck } from './selfcheck.js'
 
 const args = parseArgs(process.argv.slice(2))
@@ -54,6 +58,19 @@ if (args.selfCheck) {
     }
   )
 } else {
+  // Issue #54: the lock now has a visible owner. Every production invocation
+  // runs under the shared flock (the nightly unit's `flock -n`, the agent's
+  // `flock -w`); writing the pid/start sidecar here is what lets the stale-lock
+  // breaker tell a live young holder from a 12-hour-old wedged one. Metadata is
+  // best-effort observability — a state dir we cannot write logs and continues.
+  // `--self-check` is a fast deploy gate, not a scrape: no lock, no sidecar.
+  const deadlines = resolveDeadlines()
+  const lockHandle = await holdRunLockMetadata({
+    lockPath: path.join(args.stateDir, 'run.lock'),
+    runDeadlineMs: deadlines.runDeadlineMs,
+    mode: args.stores ? 'scoped' : 'nightly',
+    log: (message) => process.stderr.write(`${message}\n`),
+  })
   const program = runPipeline({
     stateDir: args.stateDir,
     dryRun: !args.publish,
@@ -80,6 +97,7 @@ if (args.selfCheck) {
   Effect.runPromise(program).then(
     () => process.exit(0),
     (error) => {
+      lockHandle.release()
       if (args.stores) {
         // Scoped runs report the pipeline's REAL exit code — the scrape
         // agent finishes its command failed with it. See the header.

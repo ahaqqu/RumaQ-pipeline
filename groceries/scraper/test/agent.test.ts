@@ -3,6 +3,10 @@
 // stream → finish) with the spawn and fetch seams faked. Timers are kept
 // long/never-firing; the line-count cadence and the final drain do the work.
 
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+
 import { describe, expect, it } from 'vite-plus/test'
 
 import {
@@ -16,6 +20,11 @@ import {
   type AgentConfig,
   type AgentSpawn,
 } from '../src/agent.js'
+import {
+  clearRunLockMetadataSync,
+  readRunLockMetadata,
+  writeRunLockMetadata,
+} from '../src/run-lock.js'
 
 const baseConfig: AgentConfig = {
   scrapeBase: 'https://api.example.com/api/internal/scrape',
@@ -27,7 +36,8 @@ const baseConfig: AgentConfig = {
   lockPath: '/srv/state/run.lock',
   lockWaitSec: 1800,
   pollMs: 15_000,
-  childTimeoutMs: 60 * 60 * 1000,
+  runDeadlineMs: 90 * 60 * 1000,
+  childTimeoutMs: 120 * 60 * 1000,
   maxBufferBytes: 512 * 1024,
   maxBufferEvents: 5000,
   // Interval never fires inside a test — flushes are line-driven + final.
@@ -124,9 +134,31 @@ describe('agentConfigFromEnv', () => {
     expect(config!.scrapeBase).toBe('https://rumaq.ahaqqu.com/api/internal/scrape')
     expect(config!.lockPath).toBe('state/run.lock')
     expect(config!.pollMs).toBe(15_000)
-    expect(config!.childTimeoutMs).toBe(60 * 60 * 1000)
+    // Issue #54: the agent's hard kill sits 30 min outside RUN_DEADLINE_MS so
+    // the pipeline's own fetch deadline is the graceful stop, not a SIGKILL.
+    expect(config!.runDeadlineMs).toBe(90 * 60 * 1000)
+    expect(config!.childTimeoutMs).toBe(120 * 60 * 1000)
     expect(config!.maxBufferBytes).toBe(512 * 1024)
     expect(config!.maxBufferEvents).toBe(5000)
+  })
+
+  it('derives the stale-lock threshold and child kill from RUN_DEADLINE_MS', () => {
+    const config = agentConfigFromEnv({
+      RUMAQ_INGEST_URL: 'https://x/api/internal/ingest/prices',
+      RUMAQ_INGEST_SECRET: 'k',
+      RUN_DEADLINE_MS: '1800000',
+    })
+    expect(config!.runDeadlineMs).toBe(30 * 60 * 1000)
+    expect(config!.childTimeoutMs).toBe(60 * 60 * 1000)
+    // Same strict parse as the pipeline: a `30m` typo is 30 minutes, not 30 ms
+    // (which would make the agent kill a healthy holder).
+    const typo = agentConfigFromEnv({
+      RUMAQ_INGEST_URL: 'https://x/api/internal/ingest/prices',
+      RUMAQ_INGEST_SECRET: 'k',
+      RUN_DEADLINE_MS: '30m',
+    })
+    expect(typo!.runDeadlineMs).toBe(90 * 60 * 1000)
+    expect(typo!.childTimeoutMs).toBe(120 * 60 * 1000)
   })
 
   it('honors RUMAQ_SCRAPER_STATE_DIR and RUMAQ_SCRAPER_DIST_DIR', () => {
@@ -304,6 +336,102 @@ describe('runCommand lifecycle', () => {
     expect(eventPostCalls).toBeGreaterThanOrEqual(2)
     expect(seenSeqs.flat()).toEqual([0, 1, 2])
     expect(finishes[0]).toMatchObject({ status: 'success' })
+  })
+
+  it('takes over a stale lock before spawning and proceeds (issue #54)', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'rumaq-agent-lock-'))
+    const lockPath = path.join(dir, 'run.lock')
+    try {
+      const startedAtMs = Date.parse('2026-11-08T13:00:00Z')
+      await writeFile(lockPath, '')
+      await writeRunLockMetadata(lockPath, {
+        pid: 4242,
+        startedAt: new Date(startedAtMs).toISOString(),
+        startedAtMs,
+        runDeadlineMs: 90 * 60 * 1000,
+        leaseUntilMs: startedAtMs + 90 * 60 * 1000,
+        mode: 'nightly',
+        host: 'test-box',
+      })
+      const api = fakeApi()
+      const { spawn, commands } = fakeSpawn([])
+      const signals: NodeJS.Signals[] = []
+      let alive = true
+      await runCommand(
+        command,
+        { ...baseConfig, lockPath },
+        {
+          fetch: api.fetch,
+          spawn,
+          log: () => {},
+          lock: {
+            now: () => startedAtMs + 12 * 60 * 60 * 1000,
+            probe: async () => !alive,
+            isAlive: () => alive,
+            kill: (_pid, signal) => {
+              signals.push(signal)
+              alive = false
+            },
+            sleep: async () => {},
+            termGraceMs: 0,
+            releaseWaitMs: 0,
+            pollMs: 0,
+          },
+        }
+      )
+      // The stale holder was signalled, the lock was re-probed and the run
+      // proceeded — never a silent skip.
+      expect(signals).toEqual(['SIGTERM'])
+      expect(commands).toHaveLength(1)
+      expect(commands[0]!.slice(0, 3)).toEqual(['/usr/bin/flock', '-w', '1800'])
+      expect(await readRunLockMetadata(lockPath)).toBeNull()
+      expect(api.finishes[0]).toMatchObject({ status: 'success' })
+    } finally {
+      clearRunLockMetadataSync(lockPath)
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('does not kill a live, young holder — the flock -w wrapper still blocks (issue #54)', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'rumaq-agent-lock-'))
+    const lockPath = path.join(dir, 'run.lock')
+    try {
+      const startedAtMs = Date.parse('2026-11-08T13:00:00Z')
+      await writeFile(lockPath, '')
+      await writeRunLockMetadata(lockPath, {
+        pid: 4243,
+        startedAt: new Date(startedAtMs).toISOString(),
+        startedAtMs,
+        runDeadlineMs: 90 * 60 * 1000,
+        leaseUntilMs: startedAtMs + 90 * 60 * 1000,
+        mode: 'nightly',
+        host: 'test-box',
+      })
+      const api = fakeApi()
+      const { spawn, commands } = fakeSpawn([])
+      const signals: NodeJS.Signals[] = []
+      await runCommand(
+        command,
+        { ...baseConfig, lockPath },
+        {
+          fetch: api.fetch,
+          spawn,
+          log: () => {},
+          lock: {
+            now: () => startedAtMs + 5 * 60 * 1000,
+            probe: async () => false,
+            isAlive: () => true,
+            kill: (_pid, signal) => signals.push(signal),
+          },
+        }
+      )
+      expect(signals).toEqual([])
+      expect(commands[0]!.slice(0, 3)).toEqual(['/usr/bin/flock', '-w', '1800'])
+      expect(await readRunLockMetadata(lockPath)).not.toBeNull()
+    } finally {
+      clearRunLockMetadataSync(lockPath)
+      await rm(dir, { recursive: true, force: true })
+    }
   })
 
   it('kills a wedged child at the hard timeout and finishes failed', async () => {

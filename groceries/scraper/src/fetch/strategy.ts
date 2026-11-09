@@ -151,6 +151,13 @@ export interface CreateFetcherOptions {
   log?: (message: string) => void
   /** Tier-3 override; defaults to the store's proxyEnv value. */
   proxyUrl?: string
+  /**
+   * Issue #54: the store's deadline signal. It is combined with the
+   * per-attempt timeout, so a run budget that fires aborts an in-flight
+   * request immediately instead of letting it wait out the full attempt
+   * window. Unset = timeout only (the pre-#54 behaviour).
+   */
+  signal?: AbortSignal
 }
 
 /** Default per-attempt timeout for page/image fetches (C5: no hung daily job). */
@@ -167,6 +174,7 @@ export function createFetcher(
   const sleep = options.sleep ?? ((ms: number) => new Promise((resolve) => setTimeout(resolve, ms)))
   const log = options.log ?? (() => {})
   const proxyUrl = options.proxyUrl ?? storeProxyUrl(store)
+  const signal = options.signal
   const jar: CookieJar = { jars: new Map() }
   const request = (
     url: string,
@@ -186,7 +194,15 @@ export function createFetcher(
       // fresh timeout window — an already-aborted shared signal would fail
       // every later attempt instantly. An abort lands in `catch`, i.e. a
       // retryable FetchTransport, never a defect.
-      try: () => fetchFn(url, { ...init, signal: AbortSignal.timeout(timeoutMs) }),
+      try: () =>
+        fetchFn(url, {
+          ...init,
+          // The deadline signal aborts the attempt when the store's budget
+          // fires; the timeout still bounds a peer that stalls without one.
+          signal: signal
+            ? AbortSignal.any([AbortSignal.timeout(timeoutMs), signal])
+            : AbortSignal.timeout(timeoutMs),
+        }),
       catch: (cause) =>
         new FetchTransport({ url, cause, message: `Fetch failed for ${url}: ${String(cause)}` }),
     }).pipe(
@@ -363,6 +379,7 @@ export function createStoreFetcher(
       launcher: options.launcher,
       sleep: options.sleep,
       log: options.log,
+      signal: options.signal,
     })
     // Image bytes ride the plain tier with the store's own cookie jar.
     const plain = createFetcher(store, options)
