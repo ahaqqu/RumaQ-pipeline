@@ -210,13 +210,15 @@ export { VERIFIER_PROMPT_VERSION }
  * boot when the current prompts are not registered, so a prompt edit must
  * APPEND an entry (never rewrite one) to use the bench again.
  */
-export const VERIFIER_PROMPT_HISTORY: readonly {
+export interface VerifierPromptHistoryEntry {
   version: number
   arm: VerifierArm
   id: string
   hash: string
   note: string
-}[] = [
+}
+
+export const VERIFIER_PROMPT_HISTORY: readonly VerifierPromptHistoryEntry[] = [
   {
     version: 1,
     arm: 'production-gemini',
@@ -247,6 +249,110 @@ export const VERIFIER_PROMPT_HISTORY: readonly {
 ]
 
 /**
+ * The prompt identities this build sends, each with the version production
+ * reports it under (`null` for the bench-local decider, which has no production
+ * version). Read through `verifierPromptIdentity`, so the registry is checked
+ * against the SAME values the run header records — not against a second copy.
+ */
+function currentPrompts(): {
+  arm: VerifierArm
+  version: number | null
+  id: string
+  hash: string
+}[] {
+  return VERIFIER_ARMS.map((arm) => ({
+    arm,
+    version: arm === 'production-gemini' ? VERIFIER_PROMPT_VERSION : null,
+    ...verifierPromptIdentity(arm),
+  }))
+}
+
+/**
+ * Every reason `history` cannot boot for `current` — empty when it can.
+ *
+ * Pure and data-in on purpose: the module-load guard below is only ever seen
+ * PASSING, so a rule that lives inside it is never exercised by a test, and a
+ * later refactor can delete it with the whole suite green. Taking the history
+ * and the current prompts as parameters lets the rules be tested as data.
+ *
+ * The rules:
+ * 1. every hash is a literal `sha256:` + 64 lowercase hex;
+ * 2. every prompt this build sends is registered for its arm;
+ * 3. production's `(version, hash)` pair is the one registered — a version
+ *    bumped alone, or a historical hash re-versioned, is refused (pipeline #83);
+ * 4. one version names exactly ONE prompt text, and one text has one version.
+ *    Rule 3 alone does not close the mirror hole: changing the prompt text and
+ *    its hash while appending the entry under the SAME version passes every
+ *    other check, and two different prompts would then report as the same
+ *    version — the misattribution this registry exists to prevent.
+ */
+export function verifierPromptProblems(
+  history: readonly VerifierPromptHistoryEntry[],
+  current: readonly { arm: VerifierArm; version: number | null; id: string; hash: string }[]
+): string[] {
+  const problems: string[] = []
+  for (const entry of history) {
+    if (!/^sha256:[0-9a-f]{64}$/u.test(entry.hash)) {
+      problems.push(
+        `verifier: VERIFIER_PROMPT_HISTORY holds a malformed hash for ${entry.arm} v${entry.version} ` +
+          `(${entry.hash}); every entry is a literal sha256 of the exact prompt text.`
+      )
+    }
+  }
+  const hashByVersion = new Map<string, string>()
+  const versionByHash = new Map<string, number>()
+  for (const entry of history) {
+    const byVersion = `${entry.arm} v${entry.version}`
+    const byHash = `${entry.arm} ${entry.id} ${entry.hash}`
+    const versionHash = hashByVersion.get(byVersion)
+    if (versionHash !== undefined && versionHash !== entry.hash) {
+      problems.push(
+        `verifier: VERIFIER_PROMPT_HISTORY registers ${byVersion} with two prompts ` +
+          `(${versionHash} and ${entry.hash}); a version must name one prompt text — bump the ` +
+          'version and append the new pair.'
+      )
+    } else {
+      hashByVersion.set(byVersion, entry.hash)
+    }
+    const hashVersion = versionByHash.get(byHash)
+    if (hashVersion !== undefined && hashVersion !== entry.version) {
+      problems.push(
+        `verifier: VERIFIER_PROMPT_HISTORY registers ${entry.id} ${entry.hash} as v${hashVersion} ` +
+          `and v${entry.version}; a prompt text has ONE version — the store resolves a run's ` +
+          `version by its hash, so one text under two versions reads two ways. Change the text ` +
+          `(a new prompt is a new hash) or point production's version back at v${hashVersion}.`
+      )
+    } else {
+      versionByHash.set(byHash, entry.version)
+    }
+  }
+  for (const prompt of current) {
+    const registered = history.find(
+      (entry) => entry.arm === prompt.arm && entry.id === prompt.id && entry.hash === prompt.hash
+    )
+    if (!registered) {
+      problems.push(
+        `verifier: the current ${prompt.arm} prompt (${prompt.id} ${prompt.hash}) is not in ` +
+          'VERIFIER_PROMPT_HISTORY. Append its identity as a new literal entry — never rewrite an ' +
+          'existing one — so the runs already measured against it stay readable.'
+      )
+      continue
+    }
+    // A bench-local prompt has no production version to agree with; production
+    // sends BOTH values on every run report, so both must be the measured pair.
+    if (prompt.version !== null && registered.version !== prompt.version) {
+      problems.push(
+        `verifier: the production identity is v${prompt.version} ${prompt.hash}, but ` +
+          `VERIFIER_PROMPT_HISTORY records that hash as v${registered.version}. The run report ` +
+          'sends the version and the hash together; bump both, and append the new pair rather than ' +
+          'editing an existing entry.'
+      )
+    }
+  }
+  return problems
+}
+
+/**
  * Fail loudly when a prompt this code sends is not in the history. Called at
  * module load: the bench will not start (and CI will not pass) after a prompt
  * edit that forgot to append its identity, which is what keeps an old run file
@@ -257,44 +363,11 @@ export const VERIFIER_PROMPT_HISTORY: readonly {
  * the hash — must be exactly the production-gemini entry. Without it a version
  * bumped alone would make every run report attribute v2's prompt to a version
  * nothing was ever measured at, and the bench would still call the run valid.
+ * `verifierPromptProblems()` holds the rules and is tested directly.
  */
 export function assertVerifierPromptHistory(): void {
-  for (const entry of VERIFIER_PROMPT_HISTORY) {
-    if (!/^sha256:[0-9a-f]{64}$/u.test(entry.hash)) {
-      throw new BenchError(
-        `verifier: VERIFIER_PROMPT_HISTORY holds a malformed hash for ${entry.arm} v${entry.version} ` +
-          `(${entry.hash}); every entry is a literal sha256 of the exact prompt text.`
-      )
-    }
-  }
-  for (const arm of VERIFIER_ARMS) {
-    const current = verifierPromptIdentity(arm)
-    const known = VERIFIER_PROMPT_HISTORY.some(
-      (entry) => entry.arm === arm && entry.id === current.id && entry.hash === current.hash
-    )
-    if (!known) {
-      throw new BenchError(
-        `verifier: the current ${arm} prompt (${current.id} ${current.hash}) is not in ` +
-          'VERIFIER_PROMPT_HISTORY. Append its identity as a new literal entry — never rewrite an ' +
-          'existing one — so the runs already measured against it stay readable.'
-      )
-    }
-  }
-  const productionHash = `sha256:${VERIFIER_PROMPT_HASH}`
-  const registered = VERIFIER_PROMPT_HISTORY.find(
-    (entry) =>
-      entry.arm === 'production-gemini' &&
-      entry.id === VERIFIER_PROMPT_ID &&
-      entry.hash === productionHash
-  )
-  if (registered?.version !== VERIFIER_PROMPT_VERSION) {
-    throw new BenchError(
-      `verifier: the production identity is v${VERIFIER_PROMPT_VERSION} ${productionHash}, but ` +
-        `VERIFIER_PROMPT_HISTORY records that hash as v${registered?.version ?? '(absent)'}. ` +
-        'The run report sends the version and the hash together; bump both, and append the new ' +
-        'pair rather than editing an existing entry.'
-    )
-  }
+  const [problem] = verifierPromptProblems(VERIFIER_PROMPT_HISTORY, currentPrompts())
+  if (problem !== undefined) throw new BenchError(problem)
 }
 
 assertVerifierPromptHistory()

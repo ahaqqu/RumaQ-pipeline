@@ -13,10 +13,11 @@ import {
   AI_PROMPT_TEMPLATE,
   buildVerifyPrompt,
   parseVerifyAnswer,
-  VERIFIER_PROMPT_HASH,
   VERIFIER_PROMPT_ID,
+  VERIFIER_PROMPT_VERSION,
 } from '../../src/ocr/verify.js'
 import { createOpenRouterClient } from '../../src/util/openrouter.js'
+import { sha256 } from './store.js'
 import {
   assertVerifierPromptHistory,
   callDecider,
@@ -27,6 +28,7 @@ import {
   verifierDecisionBody,
   verifierPairPrompt,
   verifierPromptIdentity,
+  verifierPromptProblems,
   verifierPromptVersion,
   verifierQuestion,
   type VerifierRecord,
@@ -138,13 +140,15 @@ describe('the production arm uses the production path', () => {
   })
 
   it('records the prompt identity as the production template hash', () => {
-    // Pipeline #83: the arm reads the same constants the run report emits and
-    // only re-adds the bench's store prefix — the bench no longer derives the
-    // digest itself (the equality with the template text is asserted once, in
-    // src's verify.test.ts, so a prompt edit fails one test, not two).
+    // Pipeline #83: the arm reads the production id/hash constants and only
+    // re-adds the bench's store prefix, so the shadow and the run report name
+    // the same prompt. The digest is taken from the text the arm SENDS (a
+    // prompt edit must move the identity, and this makes the bench suite say
+    // so too); the bare-hex == text equality the report needs is asserted once,
+    // in src/ocr/verify.test.ts.
     expect(verifierPromptIdentity('production-gemini')).toEqual({
       id: VERIFIER_PROMPT_ID,
-      hash: `sha256:${VERIFIER_PROMPT_HASH}`,
+      hash: `sha256:${sha256(AI_PROMPT_TEMPLATE)}`,
     })
   })
 
@@ -648,6 +652,62 @@ describe('prompt identity registry', () => {
       expect(entry.hash).toMatch(/^sha256:[0-9a-f]{64}$/u)
     }
   })
+
+  // Pipeline #83's pair guard, exercised instead of only observed passing: the
+  // module-load call above can never show a failure, so without these a refactor
+  // could drop a rule with the whole suite green.
+  it('refuses a version bumped without a new prompt', () => {
+    const problems = verifierPromptProblems(VERIFIER_PROMPT_HISTORY, [
+      {
+        arm: 'production-gemini',
+        version: VERIFIER_PROMPT_VERSION + 1,
+        ...verifierPromptIdentity('production-gemini'),
+      },
+    ])
+    // The old hole: the hash was registered, so only the version was wrong and
+    // every run report would name a version nothing was measured at.
+    expect(problems.join('\n')).toMatch(/records that hash as v2/)
+  })
+
+  it('refuses a stale pair: a historical hash under the current version', () => {
+    // A pair this bench never measured cannot satisfy the guard just because
+    // both of its halves are known separately.
+    const problems = verifierPromptProblems(VERIFIER_PROMPT_HISTORY, [
+      {
+        arm: 'production-gemini',
+        version: VERIFIER_PROMPT_VERSION,
+        id: 'ocr.verifier.ai_prompt_template',
+        hash: 'sha256:9ce5ddc4242fc941185c2e4dbe262d5d0ee69d7b5e94f19bd52b7f711b17f235',
+      },
+    ])
+    expect(problems.join('\n')).toMatch(/records that hash as v1/)
+  })
+
+  it('refuses two prompt texts under one version — the hash-only bump', () => {
+    // The mirror hole: changing the text and its hash but appending the entry
+    // under the SAME version passes every other rule, and two different prompts
+    // would then report as v2. An empty `current` isolates the registry rules.
+    const problems = verifierPromptProblems(
+      [
+        ...VERIFIER_PROMPT_HISTORY,
+        {
+          version: VERIFIER_PROMPT_VERSION,
+          arm: 'production-gemini',
+          id: 'ocr.verifier.ai_prompt_template',
+          hash: `sha256:${'a'.repeat(64)}`,
+          note: 'a second prompt text under the same version',
+        },
+      ],
+      []
+    )
+    expect(problems.join('\n')).toMatch(/registers production-gemini v2 with two prompts/)
+  })
+
+  it('refuses one prompt text under two versions', () => {
+    const v2 = VERIFIER_PROMPT_HISTORY[VERIFIER_PROMPT_HISTORY.length - 1]!
+    const problems = verifierPromptProblems([...VERIFIER_PROMPT_HISTORY, { ...v2, version: 3 }], [])
+    expect(problems.join('\n')).toMatch(/as v2 and v3.*reads two ways/s)
+  })
 })
 
 describe('production prompt import guard', () => {
@@ -655,7 +715,6 @@ describe('production prompt import guard', () => {
     // The template lives in src/ocr/verify.ts. This module imports it; a copy
     // would let a production prompt change silently diverge from the shadow.
     expect(AI_PROMPT_TEMPLATE).toContain('Decide if these two listings refer to the SAME')
-    expect(verifierPromptIdentity('production-gemini').hash).toBe(`sha256:${VERIFIER_PROMPT_HASH}`)
   })
 
   it('carries no copy of the prompt body in the bench module', () => {
