@@ -9,9 +9,14 @@ import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vite-plus/test'
 
 import { deterministicConfig } from '../../src/ocr/generation.js'
-import { AI_PROMPT_TEMPLATE, buildVerifyPrompt, parseVerifyAnswer } from '../../src/ocr/verify.js'
+import {
+  AI_PROMPT_TEMPLATE,
+  buildVerifyPrompt,
+  parseVerifyAnswer,
+  VERIFIER_PROMPT_HASH,
+  VERIFIER_PROMPT_ID,
+} from '../../src/ocr/verify.js'
 import { createOpenRouterClient } from '../../src/util/openrouter.js'
-import { sha256 } from './store.js'
 import {
   assertVerifierPromptHistory,
   callDecider,
@@ -133,9 +138,13 @@ describe('the production arm uses the production path', () => {
   })
 
   it('records the prompt identity as the production template hash', () => {
+    // Pipeline #83: the arm reads the same constants the run report emits and
+    // only re-adds the bench's store prefix — the bench no longer derives the
+    // digest itself (the equality with the template text is asserted once, in
+    // src's verify.test.ts, so a prompt edit fails one test, not two).
     expect(verifierPromptIdentity('production-gemini')).toEqual({
-      id: 'ocr.verifier.ai_prompt_template',
-      hash: `sha256:${sha256(AI_PROMPT_TEMPLATE)}`,
+      id: VERIFIER_PROMPT_ID,
+      hash: `sha256:${VERIFIER_PROMPT_HASH}`,
     })
   })
 
@@ -646,9 +655,7 @@ describe('production prompt import guard', () => {
     // The template lives in src/ocr/verify.ts. This module imports it; a copy
     // would let a production prompt change silently diverge from the shadow.
     expect(AI_PROMPT_TEMPLATE).toContain('Decide if these two listings refer to the SAME')
-    expect(verifierPromptIdentity('production-gemini').hash).toBe(
-      `sha256:${sha256(AI_PROMPT_TEMPLATE)}`
-    )
+    expect(verifierPromptIdentity('production-gemini').hash).toBe(`sha256:${VERIFIER_PROMPT_HASH}`)
   })
 
   it('carries no copy of the prompt body in the bench module', () => {

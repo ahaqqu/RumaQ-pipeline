@@ -4,12 +4,19 @@
 // Issue #418 adds the budget (calls / wall-clock) and the breaker; the
 // expected metrics below ride a helper so the shapes stay in one place.
 
+import { createHash } from 'node:crypto'
+
 import { describe, expect, it } from 'vite-plus/test'
 import { Effect } from 'effect'
 
 import {
   AI_PRICE_INSTRUCTION,
+  AI_PROMPT_TEMPLATE,
   buildVerifyPrompt,
+  VERIFIER_PROMPT_HASH,
+  VERIFIER_PROMPT_ID,
+  VERIFIER_PROMPT_IDENTITY,
+  VERIFIER_PROMPT_VERSION,
   verifyPairs,
   type VerifierMetrics,
   type VerifyPair,
@@ -413,5 +420,64 @@ describe('verifyPairs — deterministic generation config (issue #373 review ite
       })
     )
     expect(reported).toEqual([0.00004])
+  })
+})
+
+// Pipeline #83: the prompt identity the run report attributes a night's
+// verifier decisions to. The identity is a committed literal, so the ONE thing
+// that keeps it honest is this comparison against the text actually sent: a
+// prompt edit that does not bump the identity fails HERE, before a report can
+// claim an old identity for new verdicts (and before the bench's v1-vs-v2
+// registry can silently re-label committed runs).
+describe('verifier prompt identity (pipeline #83)', () => {
+  /** What the report boundary must carry: the contract's `sha256` is bare hex. */
+  const SHA256_HEX = /^[0-9a-f]{64}$/u
+
+  it('pins VERIFIER_PROMPT_HASH to the exact sha256 of AI_PROMPT_TEMPLATE', () => {
+    const actual = createHash('sha256').update(AI_PROMPT_TEMPLATE).digest('hex')
+    // The message is the instructions: the diff is the prompt edit, and the
+    // fix is a version bump + a new hash, never a quiet re-label.
+    expect(
+      actual,
+      `AI_PROMPT_TEMPLATE changed without bumping its identity. Set ` +
+        `VERIFIER_PROMPT_HASH to "${actual}" and VERIFIER_PROMPT_VERSION to ` +
+        `${VERIFIER_PROMPT_VERSION + 1} in src/ocr/verify.ts (then append the new identity to ` +
+        'the bench registry) so runs measured with the old prompt stay attributable.'
+    ).toBe(VERIFIER_PROMPT_HASH)
+  })
+
+  it('carries the hash as bare lowercase hex, the shape the report contract accepts', () => {
+    // The bench's stored form is `sha256:<hex>`; the contract's
+    // `ai.verifierPrompt.sha256` is /^[0-9a-f]{64}$/ and rejects the prefix, so
+    // the strip has to happen before the field is assembled — not at the wire.
+    expect(VERIFIER_PROMPT_HASH).toMatch(SHA256_HEX)
+    expect(VERIFIER_PROMPT_HASH.startsWith('sha256:')).toBe(false)
+    expect(VERIFIER_PROMPT_HASH).toBe(VERIFIER_PROMPT_HASH.toLowerCase())
+  })
+
+  it('exposes one report-shaped identity next to the prompt it describes', () => {
+    // The report site must not assemble the object field by field: one shared
+    // value means the report, the bench and the tests cannot disagree.
+    expect(VERIFIER_PROMPT_IDENTITY).toEqual({
+      version: VERIFIER_PROMPT_VERSION,
+      id: VERIFIER_PROMPT_ID,
+      sha256: VERIFIER_PROMPT_HASH,
+    })
+    // Contract bounds: an integer version >= 1 (0 could be mistaken for
+    // "absent") and a bounded id.
+    expect(Number.isInteger(VERIFIER_PROMPT_VERSION)).toBe(true)
+    expect(VERIFIER_PROMPT_VERSION).toBeGreaterThanOrEqual(1)
+    expect(VERIFIER_PROMPT_ID).toBe('ocr.verifier.ai_prompt_template')
+    expect(VERIFIER_PROMPT_ID.length).toBeLessThanOrEqual(200)
+    // The version this build ships is v2 (issue #80's price instruction). This
+    // pin is deliberate: a prompt edit already fails the hash test above, and
+    // this one additionally refuses a version-only change — the report sends
+    // version and hash as a pair, so they move together or not at all.
+    expect(
+      VERIFIER_PROMPT_VERSION,
+      `This build ships verifier prompt v2. A prompt edit must move ` +
+        `VERIFIER_PROMPT_VERSION and VERIFIER_PROMPT_HASH together; update this pin to the new ` +
+        'version and append the new (version, hash) pair to the bench registry.'
+    ).toBe(2)
   })
 })

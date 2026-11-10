@@ -36,7 +36,13 @@
 import { Effect } from 'effect'
 
 import { deterministicConfig } from '../../src/ocr/generation.js'
-import { AI_PROMPT_TEMPLATE, buildVerifyPrompt, parseVerifyAnswer } from '../../src/ocr/verify.js'
+import {
+  buildVerifyPrompt,
+  parseVerifyAnswer,
+  VERIFIER_PROMPT_HASH,
+  VERIFIER_PROMPT_ID,
+  VERIFIER_PROMPT_VERSION,
+} from '../../src/ocr/verify.js'
 import { DEFAULT_OPENROUTER_BASE_URL, type ChatClient } from '../../src/util/openrouter.js'
 import { sanitizeError, type FetchLike } from './decision.js'
 import {
@@ -183,11 +189,14 @@ export function verifierPairPrompt(pair: VerifierPairData): string {
 }
 
 /**
- * The production verifier prompt's version. v2 is issue #80's fix: one line
- * saying a price difference must not affect the identity verdict. v1 is the
- * prompt the committed shadow run was measured against.
+ * The current production identity is NOT redefined here (pipeline #83): the
+ * bench imports `VERIFIER_PROMPT_VERSION` / `VERIFIER_PROMPT_ID` /
+ * `VERIFIER_PROMPT_HASH` from the prompt it describes, so the shadow and the
+ * run report can never name different prompts. Kept re-exported so this
+ * module's surface still answers "the current production version" by the
+ * production name instead of growing a second one.
  */
-export const VERIFIER_PROMPT_VERSION = 2
+export { VERIFIER_PROMPT_VERSION }
 
 /**
  * Every prompt identity this bench recognises, newest last. A run file is
@@ -223,7 +232,13 @@ export const VERIFIER_PROMPT_HISTORY: readonly {
     note: 'the two-criteria `choice` question; unchanged since the shadow run',
   },
   {
-    version: VERIFIER_PROMPT_VERSION,
+    // Literal on purpose (pipeline #83): this entry records v2 as it was
+    // MEASURED. Writing `VERIFIER_PROMPT_VERSION`/`VERIFIER_PROMPT_HASH` here
+    // would silently relabel v2 as whatever version ships next, and the
+    // committed v2 run files would then read as v3. The production constants
+    // are asserted equal to this entry today by `assertVerifierPromptHistory()`
+    // (module load) — a bump that forgets an appended entry throws there.
+    version: 2,
     arm: 'production-gemini',
     id: 'ocr.verifier.ai_prompt_template',
     hash: 'sha256:01274416be4f0f03241df30a4cec72290297750f34c1001d5c691e908fb5baae',
@@ -236,6 +251,12 @@ export const VERIFIER_PROMPT_HISTORY: readonly {
  * module load: the bench will not start (and CI will not pass) after a prompt
  * edit that forgot to append its identity, which is what keeps an old run file
  * readable instead of silently re-labelling it.
+ *
+ * Pipeline #83 adds the second half of that guard: the run report sends a
+ * VERSION and a HASH together, so the current `(version, hash)` pair — not just
+ * the hash — must be exactly the production-gemini entry. Without it a version
+ * bumped alone would make every run report attribute v2's prompt to a version
+ * nothing was ever measured at, and the bench would still call the run valid.
  */
 export function assertVerifierPromptHistory(): void {
   for (const entry of VERIFIER_PROMPT_HISTORY) {
@@ -259,11 +280,34 @@ export function assertVerifierPromptHistory(): void {
       )
     }
   }
+  const productionHash = `sha256:${VERIFIER_PROMPT_HASH}`
+  const registered = VERIFIER_PROMPT_HISTORY.find(
+    (entry) =>
+      entry.arm === 'production-gemini' &&
+      entry.id === VERIFIER_PROMPT_ID &&
+      entry.hash === productionHash
+  )
+  if (registered?.version !== VERIFIER_PROMPT_VERSION) {
+    throw new BenchError(
+      `verifier: the production identity is v${VERIFIER_PROMPT_VERSION} ${productionHash}, but ` +
+        `VERIFIER_PROMPT_HISTORY records that hash as v${registered?.version ?? '(absent)'}. ` +
+        'The run report sends the version and the hash together; bump both, and append the new ' +
+        'pair rather than editing an existing entry.'
+    )
+  }
 }
 
 assertVerifierPromptHistory()
 
-/** The prompt identity each arm sends, recorded in the run header. */
+/**
+ * The prompt identity each arm sends, recorded in the run header (the bench's
+ * store format keeps the `sha256:` display prefix; the run report strips it
+ * because the contract's field is bare hex).
+ *
+ * `production-gemini` reads production's constants — the same ones the run
+ * report emits — so a shadow run and a live run of the same build name the
+ * same prompt. `decider` stays bench-local: it is not a production prompt.
+ */
 export function verifierPromptIdentity(arm: VerifierArm): { id: string; hash: string } {
   if (arm === 'decider') {
     return {
@@ -271,10 +315,7 @@ export function verifierPromptIdentity(arm: VerifierArm): { id: string; hash: st
       hash: `sha256:${sha256(JSON.stringify(verifierQuestion()))}`,
     }
   }
-  return {
-    id: 'ocr.verifier.ai_prompt_template',
-    hash: `sha256:${sha256(AI_PROMPT_TEMPLATE)}`,
-  }
+  return { id: VERIFIER_PROMPT_ID, hash: `sha256:${VERIFIER_PROMPT_HASH}` }
 }
 
 /** The known version of a recorded prompt identity, or null when it is unknown. */
