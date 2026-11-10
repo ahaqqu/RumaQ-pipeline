@@ -16,6 +16,12 @@ import {
   runReportSchema,
 } from '@rumaq/contract'
 
+import {
+  VERIFIER_PROMPT_HASH,
+  VERIFIER_PROMPT_ID,
+  VERIFIER_PROMPT_VERSION,
+} from '../src/ocr/verify.js'
+
 function sampleStore() {
   return {
     pagesFound: 2,
@@ -403,6 +409,70 @@ describe('runReportSchema receipt fields (issue #463)', () => {
       safeParse(
         runReportSchema,
         sampleReport({ superindo: { ...sampleStore(), provisionalMatches: 1.5 } })
+      ).success
+    ).toBe(false)
+  })
+})
+
+// Pipeline #83: the report names the verifier prompt that produced its
+// decisions. The producer-side no-drift proof: the EXACT values the pipeline
+// emits validate against the vendored contract, and the bench's stored form
+// (the `sha256:` display prefix) does not — that mismatch is why the strip
+// lives at the boundary instead of the contract tolerating both spellings.
+describe('runReportSchema ai.verifierPrompt (pipeline #83)', () => {
+  const stage = (calls: number) => ({
+    calls,
+    tokensIn: 100 * calls,
+    tokensOut: 10 * calls,
+    cost: 0.0001 * calls,
+    costMissing: 0,
+  })
+  const aiUsage = { ocr: stage(1), verifier: stage(2), embedding: stage(1), decision: stage(3) }
+  const identity = {
+    version: VERIFIER_PROMPT_VERSION,
+    id: VERIFIER_PROMPT_ID,
+    sha256: VERIFIER_PROMPT_HASH,
+  }
+  const reportWith = (ai: unknown) => ({
+    ...sampleReport({ superindo: sampleStore() }),
+    ai,
+  })
+
+  it('accepts the identity the pipeline emits beside ai.usage', () => {
+    const report = reportWith({ usage: aiUsage, verifierPrompt: identity })
+    expect(safeParse(runReportSchema, report).success).toBe(true)
+    expect(parse(runReportSchema, report).ai!.verifierPrompt).toEqual(identity)
+  })
+
+  it('accepts a report whose ai block predates the field — old reports stay valid', () => {
+    expect(safeParse(runReportSchema, reportWith({ usage: aiUsage })).success).toBe(true)
+    expect(
+      safeParse(runReportSchema, reportWith({ usage: aiUsage, verifierPrompt: null })).success
+    ).toBe(true)
+    // And the pre-#537 shape: no `ai` block at all.
+    expect(safeParse(runReportSchema, sampleReport({ superindo: sampleStore() })).success).toBe(
+      true
+    )
+  })
+
+  it('rejects the bench display prefix — the report carries bare hex only', () => {
+    const prefixed = { ...identity, sha256: `sha256:${VERIFIER_PROMPT_HASH}` }
+    expect(
+      safeParse(runReportSchema, reportWith({ usage: aiUsage, verifierPrompt: prefixed })).success
+    ).toBe(false)
+  })
+
+  it('rejects version 0 and an unknown identity key', () => {
+    expect(
+      safeParse(
+        runReportSchema,
+        reportWith({ usage: aiUsage, verifierPrompt: { ...identity, version: 0 } })
+      ).success
+    ).toBe(false)
+    expect(
+      safeParse(
+        runReportSchema,
+        reportWith({ usage: aiUsage, verifierPrompt: { ...identity, model: 'gemini-3.8-flash' } })
       ).success
     ).toBe(false)
   })

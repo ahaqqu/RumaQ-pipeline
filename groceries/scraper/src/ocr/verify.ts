@@ -17,6 +17,7 @@
 //      wall-clock per run — past either, remaining pairs are null;
 //   3. breaker: N consecutive hard-failed pairs skip the remaining sweep.
 
+import type { RunVerifierPrompt } from '@rumaq/contract'
 import { Data, Effect } from 'effect'
 
 import { deterministicConfig } from './generation.js'
@@ -68,6 +69,61 @@ Rules:
 ${AI_PRICE_INSTRUCTION}
 
 Reply with exactly one word: YES or NO`
+
+/**
+ * Prompt identity (pipeline #83): which verifier prompt produced a run's
+ * decisions. The prompt has materially different versions — v1 split
+ * objectively-identical products on large price gaps, v2 (#80) carries the
+ * instruction that stops it — so a deploy changes verdicts, and before this
+ * identity a night's decisions could not be attributed to a prompt from the
+ * run history. It now rides the run report's `ai.verifierPrompt` next to
+ * `ai.usage`, which is what makes #80's falsifier ("did over-merge start?")
+ * evaluable across a deploy.
+ *
+ * These are committed LITERALS, not a runtime digest of today's text: the
+ * report must name the prompt the build was measured with, and a literal is
+ * what lets `VERIFIER_PROMPT_HASH` be pinned per version. `verify.test.ts`
+ * asserts `sha256(AI_PROMPT_TEMPLATE) === VERIFIER_PROMPT_HASH`, so editing
+ * the prompt without bumping the identity fails the suite instead of
+ * silently re-labeling new rows with the old identity.
+ *
+ * The bench (`scripts/bench/verifier.ts`) imports these three values, so the
+ * vocabulary exists once: the bench's v1-vs-v2 registry still pins every
+ * historical identity, while its `production-gemini` arm reads the CURRENT
+ * one from here.
+ */
+export const VERIFIER_PROMPT_VERSION = 2
+
+/** Stable id for the pair-question template (also the bench's `production-gemini` id). */
+export const VERIFIER_PROMPT_ID = 'ocr.verifier.ai_prompt_template'
+
+/**
+ * `sha256(AI_PROMPT_TEMPLATE)` as BARE lowercase hex. The contract's
+ * `ai.verifierPrompt.sha256` is `/^[0-9a-f]{64}$/` — the bench's `sha256:`
+ * display prefix is a store-format concern and is re-added only inside the
+ * bench, never on the wire.
+ */
+export const VERIFIER_PROMPT_HASH =
+  '01274416be4f0f03241df30a4cec72290297750f34c1001d5c691e908fb5baae'
+
+/**
+ * The report's `ai.verifierPrompt` value — the three identity fields exactly
+ * as the run report sends them, defined next to the prompt they describe so
+ * the report site has nothing to assemble or translate. Readonly so a
+ * consumer cannot mutate the run's identity in place.
+ *
+ * Typed as the contract's own `RunVerifierPrompt` rather than a hand-written
+ * copy (the `StoreFailure` precedent in status/failures.ts): the value that is
+ * posted must BE a wire shape, so a field this producer grows that the strict
+ * schema does not carry is a compile error here instead of a 400 that costs the
+ * whole run report — the failure mode the additive-strict contract is built to
+ * avoid.
+ */
+export const VERIFIER_PROMPT_IDENTITY: Readonly<RunVerifierPrompt> = {
+  version: VERIFIER_PROMPT_VERSION,
+  id: VERIFIER_PROMPT_ID,
+  sha256: VERIFIER_PROMPT_HASH,
+}
 
 /**
  * Issue #418 backoff policy: the verifier is best-effort, so its waits are

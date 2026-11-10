@@ -45,6 +45,7 @@ import type { BrowserLauncher } from './fetch/browser.js'
 import { BrowserTierRequired, type FetchError } from './fetch/errors.js'
 import { createStoreFetcher, type FetchLike, type StoreFetcher } from './fetch/strategy.js'
 import { createOcr, type Ocr, type OcrError, type VisionModelError } from './ocr/vision.js'
+import { VERIFIER_PROMPT_IDENTITY } from './ocr/verify.js'
 import {
   createAuditPlan,
   createShadowOcr,
@@ -3021,7 +3022,14 @@ export function runPipeline(
       // status.json serializes (all four stages, `decision` included). A
       // report with no AI call still carries the four zeroed stages: presence
       // is the "metering ran" signal, not the numbers.
-      ai: { usage: status.ai.usage },
+      // Issue #83: `verifierPrompt` names the prompt that produced this run's
+      // verifier decisions (version + bare-hex sha256), read from the module
+      // that owns the template — so a report attributes v1 vs v2 verdicts
+      // across a deploy without reading git history. The identity is a
+      // property of the BUILD, not of the calls made: it is emitted even on a
+      // night with zero verifier calls, because the next night's decisions
+      // will be attributed to the same prompt.
+      ai: { usage: status.ai.usage, verifierPrompt: VERIFIER_PROMPT_IDENTITY },
       // Issue #537: the run-level failure summary. Every per-store typed
       // failure is mirrored here (so "which stores failed, and how" is one
       // array walk) plus the store-less entry a run-level abort owns. A clean

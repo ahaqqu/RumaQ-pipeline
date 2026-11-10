@@ -20,6 +20,11 @@ import { exitError, fakeBrowserLauncher, fakeChatClient, fakeEmbeddingClient } f
 import { POST_DEADLINE_HEADROOM_MS } from '../src/deadlines.js'
 import { readRunLockMetadata, writeRunLockMetadata } from '../src/run-lock.js'
 import { OCR_PROMPT_HASH, OCR_PROMPT_ID } from '../src/ocr/vision.js'
+import {
+  VERIFIER_PROMPT_HASH,
+  VERIFIER_PROMPT_ID,
+  VERIFIER_PROMPT_VERSION,
+} from '../src/ocr/verify.js'
 import { md5Hash } from '../src/fetch/state.js'
 import { BROCHURE_UPLOAD_MAX_BYTES } from '../src/util/pdf.js'
 import { runReportSchema, type IngestPayloadV2, type RunReport } from '@rumaq/contract'
@@ -2907,6 +2912,46 @@ describe('AI usage accounting in status.json (owner decision 2026-11-08)', () =>
     expect(reportedUsage).toEqual(status.ai.usage.decision)
     expect(reported[0]!.ai!.usage.ocr.calls).toBeGreaterThanOrEqual(1)
     expect(reported[0]!.failures).toBeUndefined()
+  })
+
+  // Issue #83: a run report names the verifier prompt that produced its
+  // decisions. makeReportCapture parses the posted body with the strict
+  // vendored runReportSchema, so this is also the no-drift proof for the new
+  // field — a shape the contract rejects fails here instead of 400ing on the
+  // box. The identity is a BUILD fact (the module owns the template), so it is
+  // sent on every live run, not only on nights that called the verifier.
+  it('names the verifier prompt identity on the run report (issue #83)', async () => {
+    const stateDir = await tempStateDir('rumaq-pipeline')
+    const katalogHtml = await readFile(
+      path.join(__dirname, 'fixtures/superindo/katalog-super-hemat.html'),
+      'utf8'
+    )
+    const koranHtml = await readFile(
+      path.join(__dirname, 'fixtures/superindo/promo-koran.html'),
+      'utf8'
+    )
+    const { reported, publishFetch } = makeReportCapture()
+    await Effect.runPromise(
+      runPipeline(
+        scopedOptions(stateDir, ['superindo'], {
+          dryRun: false,
+          fetch: makeFetchMock(katalogHtml, koranHtml, fakeJpegBytes()),
+          ocrClient: fakeChatClient(() => JSON.stringify(ocrItems)),
+          publishFetch,
+          ingestUrl: 'https://api.example.com/api/internal/ingest/prices',
+          ingestSecret: 's3cret',
+        })
+      )
+    )
+    expect(reported).toHaveLength(1)
+    expect(reported[0]!.ai!.verifierPrompt).toEqual({
+      version: VERIFIER_PROMPT_VERSION,
+      id: VERIFIER_PROMPT_ID,
+      sha256: VERIFIER_PROMPT_HASH,
+    })
+    // Bare lowercase hex on the wire: the bench's `sha256:` display prefix is
+    // stripped at the boundary, and the contract rejects it.
+    expect(reported[0]!.ai!.verifierPrompt!.sha256).toMatch(/^[0-9a-f]{64}$/u)
   })
 
   it('keeps the counts already spent when the run fails mid-way', async () => {

@@ -154,8 +154,15 @@ stays. The production template's SHA-256 moves from `9ce5ddc4…` (v1) to
 **The committed shadow run is v1.** The bench store validates a run's recorded
 prompt identity against a known-prompt registry (`VERIFIER_PROMPT_HISTORY`), so
 the #79 run stays valid evidence of the prompt it actually sent instead of
-being rejected as corrupt; its numbers are unchanged and the report does not
-print prompt hashes. A re-run of the production arm now records v2.
+being rejected as corrupt; its numbers are unchanged and the bench's report does
+not print prompt hashes. A re-run of the production arm now records v2.
+
+**Production records the same identity.** Since pipeline #83 (contract v0.4.0)
+the run report carries `ai.verifierPrompt = { version, id, sha256 }` for the
+prompt that answered its pairs, read from the constants beside the template and
+therefore the same values the shadow records. That is what makes this document
+auditable after a deploy: v1 nights and v2 nights are distinguishable from run
+history alone, without reading git.
 
 **Fixture test.** `test/ocr/verify.test.ts` pins the contract:
 

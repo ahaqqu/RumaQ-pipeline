@@ -107,6 +107,37 @@ stage entries as a typed `ai.usage` block (contract v0.3.0), so the night's
 spend reaches the backend instead of living only on the box.
 `docs/plan/pipeline-contract.md` §8.5 in RumaQ documents the report shape.
 
+## Verifier prompt identity
+
+Spend is not the only thing a run report has to answer: since pipeline #83
+(contract v0.4.0) it also names the verifier prompt that produced the night's
+decisions, as `ai.verifierPrompt = { version, id, sha256 }` beside
+`ai.usage`. The values live next to the template they describe
+(`src/ocr/verify.ts`: `VERIFIER_PROMPT_VERSION` / `VERIFIER_PROMPT_ID` /
+`VERIFIER_PROMPT_HASH`) and are the SAME constants the verifier bench records,
+so a shadow run and a live run of one build cannot name different prompts.
+
+`sha256` is the template's digest as **bare lowercase hex** — the contract's
+`/^[0-9a-f]{64}$/` rejects the bench store's `sha256:` display prefix, which is
+re-added only on the bench side. `version` is a positive integer, so 0 is never
+a stand-in for "absent".
+
+The field is additive-nullish end to end: old reports without it stay valid and
+a report that predates this revision still parses. It is a property of the
+BUILD, not of the calls made, so it rides every live report — including a night
+with zero verifier calls — and never a dry run (which posts nothing).
+
+The trustworthiness argument is one test: `test/ocr/verify.test.ts` computes
+`sha256(AI_PROMPT_TEMPLATE)` and requires it to equal the committed
+`VERIFIER_PROMPT_HASH`. Edit the prompt without moving the identity and the
+suite fails, so no report can label new verdicts with an old prompt. The bench
+registry (`VERIFIER_PROMPT_HISTORY`) then refuses a `(version, hash)` pair it
+never measured, requires the pair to be the one production reports, and — so a
+version always names ONE prompt text — refuses two hashes under one version as
+well as one hash under two versions. That keeps the committed shadow run
+readable as v1 while making a v2 report unambiguous about which v2 text
+produced it.
+
 ## Env migration (one-time, operator-owned)
 
 The box's `/etc/rumaq/scraper.env` needs `OPEN_ROUTER_KEY` (already there for
