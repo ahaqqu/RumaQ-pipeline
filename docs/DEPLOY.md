@@ -780,7 +780,7 @@ bound_: it bounds the run's patience, not the agent's posting.
 The progress-based ack — the agent publishes its flush progress and the run
 extends its wait while that marker is fresh, so an alive agent always wins the
 argument — is tracked in
-[ahaqqu/RumaQ-pipeline#81](https://github.com/ahaqqu/RumaQ-pipeline/issues/81).
+[ahaqqu/RumaQ-pipeline#90](https://github.com/ahaqqu/RumaQ-pipeline/issues/90).
 
 The agent's hard timeout (`RUN_DEADLINE_MS` + 30 min of publish headroom, 120
 min with the shipped defaults) is unchanged and authoritative: a timed-out
