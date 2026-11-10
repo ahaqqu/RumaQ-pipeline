@@ -19,6 +19,8 @@ import {
   FINISH_ERROR_MAX,
   installCrashReport,
   readRunEnd,
+  runLogMarkerOwner,
+  runLogMarkerTempPath,
   runLogPaths,
   waitForRunDrained,
   writeRunDrained,
@@ -341,6 +343,33 @@ describe('run-log handshake (issue #56 review A1)', () => {
     expect(paths.logPath).toBe(`/var/lib/rumaq-scraper/runs/${COMMAND_ID}.log`)
     expect(paths.endPath).toBe(`${paths.logPath}.end`)
     expect(paths.drainedPath).toBe(`${paths.logPath}.drained`)
+  })
+
+  // Issue #81 D6: the marker write is atomic, so a crash leaves
+  // `<marker>.<pid>.tmp` behind. The run-log prune has to name that temp as
+  // the marker it belongs to — the builder and the recogniser are one
+  // contract, and drift between them is how the temp leaks again.
+  it('recognises the marker temp writeRunEnd leaves behind (issue #81 D6)', () => {
+    const paths = runLogPaths('/var/lib/rumaq-scraper', COMMAND_ID)
+    const temp = runLogMarkerTempPath(paths.endPath, 4242)
+    expect(temp).toBe(`${paths.endPath}.4242.tmp`)
+    expect(runLogMarkerOwner(temp)).toBe(paths.logPath)
+    expect(runLogMarkerOwner(paths.endPath)).toBe(paths.logPath)
+    expect(runLogMarkerOwner(paths.drainedPath)).toBe(paths.logPath)
+  })
+
+  // The dangerous direction is the other one: a rule one character too greedy
+  // would delete a log (or a stranger's file) instead of a marker temp.
+  it('never mistakes a log or a plain temp-looking name for a marker', () => {
+    const paths = runLogPaths('/var/lib/rumaq-scraper', 'run-1000')
+    expect(paths.logPath).toBe('/var/lib/rumaq-scraper/runs/run-1000.log')
+    expect(runLogMarkerOwner(paths.logPath)).toBeNull()
+    // A temp tail is not enough: only `<marker>.<pid>.tmp` belongs to a log.
+    expect(runLogMarkerOwner('run-1000.log.4100.tmp')).toBeNull()
+    expect(runLogMarkerOwner('notes.1000.tmp')).toBeNull()
+    // The log's own digits are not a pid: the pid+tmp tail is taken from the end.
+    expect(runLogMarkerOwner(runLogMarkerTempPath(paths.endPath, 4100))).toBe(paths.logPath)
+    expect(runLogMarkerOwner(runLogMarkerTempPath(paths.drainedPath, 4100))).toBe(paths.logPath)
   })
 
   it('publishes the outcome in `.end` and reads it back', async () => {

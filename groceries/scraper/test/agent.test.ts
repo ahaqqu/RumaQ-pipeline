@@ -32,6 +32,7 @@ import {
   type AgentConfig,
   type AgentSpawn,
 } from '../src/agent.js'
+import { runLogMarkerTempPath } from '../src/command-report.js'
 import {
   clearRunLockMetadataSync,
   defaultLockProbe,
@@ -696,6 +697,39 @@ describe('run logs (issue #56)', () => {
     await writeFile(path.join(dir, 'gone.log.end'), '{}')
     await pruneRunLogs(dir, 1)
     expect((await readdir(dir)).sort()).toEqual(['run-2.log', 'run-2.log.drained', 'run-2.log.end'])
+  })
+
+  // The marker write is atomic (`writeRunEnd`: write `<marker>.<pid>.tmp`,
+  // then rename), so a crash between the two leaves the temp behind: one
+  // wasted inode per crash, unbounded until the prune sweeps it (issue #81
+  // D6). Only `.end` is written that way today — `.drained` is a plain write
+  // — and the prune covers both temps with the same rule, so it never has to
+  // know which marker is atomic.
+  it('sweeps the atomic marker temps with their log, and orphans without one', async () => {
+    const dir = await tempStateDir('rumaq-run-marker-temps')
+    const base = Date.parse('2026-11-09T00:00:00Z')
+    // Digit-heavy ids on purpose: the strip takes the trailing pid+tmp, and
+    // must never mistake the log's own digits for it.
+    for (let index = 0; index < 3; index++) {
+      const file = path.join(dir, `run-${4100 + index}.log`)
+      await writeFile(file, 'x')
+      await utimes(file, new Date(base + index * 1000), new Date(base + index * 1000))
+      await writeFile(runLogMarkerTempPath(`${file}.end`, 4100 + index), '{}')
+      await writeFile(runLogMarkerTempPath(`${file}.drained`, 4100 + index), '')
+    }
+    // Temps left behind by a log that is already gone.
+    await writeFile(runLogMarkerTempPath(path.join(dir, 'gone.log.end'), 4242), '{}')
+    await writeFile(runLogMarkerTempPath(path.join(dir, 'gone.log.drained'), 4242), '')
+    // Not a marker temp: the temp tail alone must never be enough to delete a
+    // file — the one class of bug this rule can introduce.
+    await writeFile(path.join(dir, 'notes.4242.tmp'), 'keep me')
+    await pruneRunLogs(dir, 1)
+    expect((await readdir(dir)).sort()).toEqual([
+      'notes.4242.tmp',
+      'run-4102.log',
+      'run-4102.log.drained.4102.tmp',
+      'run-4102.log.end.4102.tmp',
+    ])
   })
 })
 

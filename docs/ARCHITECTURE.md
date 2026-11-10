@@ -452,12 +452,15 @@ page whose scrolling is slow loses the warm-up, never every crop.
   that finish, and a repeat finish is a no-op. The whole tail needs the agent
   alive with its posts accepted inside the ack window (15 s, 5 s on a signal);
   past it the run reports itself, the Worker refuses the agent's late events,
-  and the tail after the agent's death is lost by design, unmarked. Not fixed
-  here: without `KillMode=process` on the agent unit (host configuration in
+  and the unposted tail is lost by design, unmarked — a dead agent and a live
+  but slow one alike. The progress-based ack that would let an alive agent
+  always win is
+  [ahaqqu/RumaQ-pipeline#90](https://github.com/ahaqqu/RumaQ-pipeline/issues/90).
+  Not fixed here: without `KillMode=process` on the agent unit (host
+  configuration in
   [ahaqqu/vps](https://github.com/ahaqqu/vps)) the run still dies with the
   cgroup, and a run that crashes on its own still dies with its work. See
-  `docs/DEPLOY.md` and
-  [ahaqqu/RumaQ-pipeline#81](https://github.com/ahaqqu/RumaQ-pipeline/issues/81).
+  `docs/DEPLOY.md`.
 - The deployable artifact contains the CLI, the agent and the browser runtime.
   It is built, verified, uploaded and swapped as one unit.
 - A deploy proves the new tree runs before it is considered successful and is

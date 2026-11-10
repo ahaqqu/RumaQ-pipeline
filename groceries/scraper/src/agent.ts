@@ -74,8 +74,7 @@ import {
   clearRunHandshake,
   deriveScrapeBase,
   readRunEnd,
-  RUN_LOG_DRAINED_SUFFIX,
-  RUN_LOG_END_SUFFIX,
+  runLogMarkerOwner,
   runLogPath,
   runLogPathsFor,
   writeRunDrained,
@@ -232,16 +231,17 @@ export async function pruneRunLogs(logDir: string, keep = RUN_LOG_KEEP): Promise
     }
     // The handshake markers (A1) are not logs: they are pruned with their log,
     // and swept when the log is already gone (a run before #56, a manual rm).
-    // Without this the directory grows three files per run for ever.
+    // Without this the directory grows three files per run for ever. The
+    // marker's atomic-write temp (`<log>.end.<pid>.tmp`, issue #81 D6) is the
+    // same file: a crash before the rename leaves one behind per crash, and
+    // `runLogMarkerOwner` names the marker it belongs to.
     const remaining = new Set(await readdir(logDir).catch(() => [] as string[]))
     for (const name of remaining) {
-      const marker = name.endsWith(RUN_LOG_END_SUFFIX)
-        ? RUN_LOG_END_SUFFIX
-        : name.endsWith(RUN_LOG_DRAINED_SUFFIX)
-          ? RUN_LOG_DRAINED_SUFFIX
-          : null
-      if (marker === null) continue
-      if (remaining.has(name.slice(0, -marker.length))) continue
+      const owner = runLogMarkerOwner(name)
+      if (owner === null) continue
+      // A marker (and its temp) stays while its log is here: the newest log
+      // keeps its handshake, and a live run's temp may be mid-rename.
+      if (remaining.has(owner)) continue
       await rm(path.join(logDir, name), { force: true }).catch(() => undefined)
     }
   } catch {

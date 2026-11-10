@@ -769,9 +769,10 @@ bound_: it bounds the run's patience, not the agent's posting.
   its events POST is accepted within those 15 s (5 s on a signal). Production
   `postTimeoutMs` is 30 s, so one stalled batch outlives the wait: the run
   posts its own finish, the Worker's terminal guard refuses the agent's late
-  events (409, non-retryable), and the tail after the agent's death is lost
-  **by design** — silently, with `logTruncated` false, exactly as before this
-  PR. Nothing is reordered or duplicated; what is lost is the unposted tail.
+  events (409, non-retryable), and the unposted tail is lost **by design** — a
+  dead agent and a live but slow one alike — silently, with `logTruncated`
+  false, exactly as before this PR. Nothing is reordered or duplicated; what
+  is lost is the unposted tail.
 - **Not fixed here.** Without `KillMode=process` in
   [ahaqqu/vps](https://github.com/ahaqqu/vps) the run still dies with the
   agent's cgroup (the row is closed, the night's work is not), and a run that
@@ -780,7 +781,7 @@ bound_: it bounds the run's patience, not the agent's posting.
 The progress-based ack — the agent publishes its flush progress and the run
 extends its wait while that marker is fresh, so an alive agent always wins the
 argument — is tracked in
-[ahaqqu/RumaQ-pipeline#81](https://github.com/ahaqqu/RumaQ-pipeline/issues/81).
+[ahaqqu/RumaQ-pipeline#90](https://github.com/ahaqqu/RumaQ-pipeline/issues/90).
 
 The agent's hard timeout (`RUN_DEADLINE_MS` + 30 min of publish headroom, 120
 min with the shipped defaults) is unchanged and authoritative: a timed-out
