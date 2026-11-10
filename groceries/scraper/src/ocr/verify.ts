@@ -17,6 +17,7 @@
 //      wall-clock per run — past either, remaining pairs are null;
 //   3. breaker: N consecutive hard-failed pairs skip the remaining sweep.
 
+import type { RunVerifierPrompt } from '@rumaq/contract'
 import { Data, Effect } from 'effect'
 
 import { deterministicConfig } from './generation.js'
@@ -110,14 +111,15 @@ export const VERIFIER_PROMPT_HASH =
  * as the run report sends them, defined next to the prompt they describe so
  * the report site has nothing to assemble or translate. Readonly so a
  * consumer cannot mutate the run's identity in place.
+ *
+ * Typed as the contract's own `RunVerifierPrompt` rather than a hand-written
+ * copy (the `StoreFailure` precedent in status/failures.ts): the value that is
+ * posted must BE a wire shape, so a field this producer grows that the strict
+ * schema does not carry is a compile error here instead of a 400 that costs the
+ * whole run report — the failure mode the additive-strict contract is built to
+ * avoid.
  */
-export interface VerifierPromptIdentity {
-  version: number
-  id: string
-  sha256: string
-}
-
-export const VERIFIER_PROMPT_IDENTITY: Readonly<VerifierPromptIdentity> = {
+export const VERIFIER_PROMPT_IDENTITY: Readonly<RunVerifierPrompt> = {
   version: VERIFIER_PROMPT_VERSION,
   id: VERIFIER_PROMPT_ID,
   sha256: VERIFIER_PROMPT_HASH,
