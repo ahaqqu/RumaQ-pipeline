@@ -697,6 +697,30 @@ describe('run logs (issue #56)', () => {
     await pruneRunLogs(dir, 1)
     expect((await readdir(dir)).sort()).toEqual(['run-2.log', 'run-2.log.drained', 'run-2.log.end'])
   })
+
+  // The marker write is atomic (write `<log>.end.<pid>.tmp`, then rename), so
+  // a crash between the two leaves the temp behind: one wasted inode per
+  // crash, unbounded across crashes (issue #81 D6).
+  it('sweeps the atomic marker temps with their log, and orphans without one', async () => {
+    const dir = await tempStateDir('rumaq-run-marker-temps')
+    const base = Date.parse('2026-11-09T00:00:00Z')
+    for (let index = 0; index < 3; index++) {
+      const file = path.join(dir, `run-${index}.log`)
+      await writeFile(file, 'x')
+      await utimes(file, new Date(base + index * 1000), new Date(base + index * 1000))
+      await writeFile(`${file}.end.${1000 + index}.tmp`, '{}')
+      await writeFile(`${file}.drained.${1000 + index}.tmp`, '')
+    }
+    // Temps left behind by a log that is already gone.
+    await writeFile(path.join(dir, 'gone.log.end.4242.tmp'), '{}')
+    await writeFile(path.join(dir, 'gone.log.drained.4242.tmp'), '')
+    await pruneRunLogs(dir, 1)
+    expect((await readdir(dir)).sort()).toEqual([
+      'run-2.log',
+      'run-2.log.drained.1002.tmp',
+      'run-2.log.end.1002.tmp',
+    ])
+  })
 })
 
 type RecordedFinish = {
