@@ -74,8 +74,7 @@ import {
   clearRunHandshake,
   deriveScrapeBase,
   readRunEnd,
-  RUN_LOG_DRAINED_SUFFIX,
-  RUN_LOG_END_SUFFIX,
+  runLogMarkerOwner,
   runLogPath,
   runLogPathsFor,
   writeRunDrained,
@@ -200,13 +199,6 @@ export const RUN_LOG_KEEP = 20
  */
 export const RUN_EXIT_GRACE_MS = 30_000
 
-/**
- * The atomic marker write's temp tail: `<log>.end.<pid>.tmp` (issue #81 D6).
- * A crash between the write and its rename leaves one file per crash behind,
- * so the prune treats the temp as the marker it belongs to.
- */
-const MARKER_TEMP_TAIL = /\.\d+\.tmp$/
-
 /** Create the run-log directory; best effort (a read-only state dir still runs). */
 export async function ensureRunLogDir(logPath: string): Promise<boolean> {
   try {
@@ -241,21 +233,15 @@ export async function pruneRunLogs(logDir: string, keep = RUN_LOG_KEEP): Promise
     // and swept when the log is already gone (a run before #56, a manual rm).
     // Without this the directory grows three files per run for ever. The
     // marker's atomic-write temp (`<log>.end.<pid>.tmp`, issue #81 D6) is the
-    // same file: a crash before the rename leaves one behind per crash.
+    // same file: a crash before the rename leaves one behind per crash, and
+    // `runLogMarkerOwner` names the marker it belongs to.
     const remaining = new Set(await readdir(logDir).catch(() => [] as string[]))
     for (const name of remaining) {
-      // `<log><marker>` or `<log><marker>.<pid>.tmp` — match both to one owner.
-      const temp = MARKER_TEMP_TAIL.exec(name)
-      const markerName = temp === null ? name : name.slice(0, -temp[0].length)
-      const marker = markerName.endsWith(RUN_LOG_END_SUFFIX)
-        ? RUN_LOG_END_SUFFIX
-        : markerName.endsWith(RUN_LOG_DRAINED_SUFFIX)
-          ? RUN_LOG_DRAINED_SUFFIX
-          : null
-      if (marker === null) continue
+      const owner = runLogMarkerOwner(name)
+      if (owner === null) continue
       // A marker (and its temp) stays while its log is here: the newest log
       // keeps its handshake, and a live run's temp may be mid-rename.
-      if (remaining.has(markerName.slice(0, -marker.length))) continue
+      if (remaining.has(owner)) continue
       await rm(path.join(logDir, name), { force: true }).catch(() => undefined)
     }
   } catch {

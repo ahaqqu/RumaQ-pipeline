@@ -107,6 +107,35 @@ export function clampScrapeError(error: string | null | undefined): string | nul
 export const RUN_LOG_END_SUFFIX = '.end'
 export const RUN_LOG_DRAINED_SUFFIX = '.drained'
 
+/**
+ * The atomic marker write's temp tail: `<marker>.<pid>.tmp` (issue #81 D6).
+ * `writeRunEnd` renames the temp onto the marker, so a crash between the two
+ * leaves one file per crash behind until the run-log prune sweeps it.
+ */
+const MARKER_TEMP_TAIL = /\.\d+\.tmp$/
+
+/** `<marker>.<pid>.tmp` — the temp `writeRunEnd` renames onto `<marker>`. */
+export function runLogMarkerTempPath(markerPath: string, pid: number = process.pid): string {
+  return `${markerPath}.${pid}.tmp`
+}
+
+/**
+ * The `<command>.log` a handshake marker (`.end`, `.drained`) or its
+ * atomic-write temp belongs to; null for any other directory entry. The
+ * run-log prune deletes an entry exactly when this owner is gone, so the
+ * marker naming is decided here, next to the writer that produces it.
+ */
+export function runLogMarkerOwner(name: string): string | null {
+  const temp = MARKER_TEMP_TAIL.exec(name)
+  const markerName = temp === null ? name : name.slice(0, -temp[0].length)
+  const marker = markerName.endsWith(RUN_LOG_END_SUFFIX)
+    ? RUN_LOG_END_SUFFIX
+    : markerName.endsWith(RUN_LOG_DRAINED_SUFFIX)
+      ? RUN_LOG_DRAINED_SUFFIX
+      : null
+  return marker === null ? null : markerName.slice(0, -marker.length)
+}
+
 /** How long a finished run waits for the agent's ack before reporting itself. */
 export const DEFAULT_DRAIN_TIMEOUT_MS = 15_000
 
@@ -166,7 +195,7 @@ export async function writeRunEnd(
   paths: RunLogPaths,
   outcome: ScrapeCommandFinish
 ): Promise<boolean> {
-  const temp = `${paths.endPath}.${process.pid}.tmp`
+  const temp = runLogMarkerTempPath(paths.endPath)
   try {
     await writeFile(
       temp,
