@@ -1,0 +1,53 @@
+# Dependabot: scheduled version updates for the bun workspace and the
+# workflow actions. Dependabot alerts and security updates are repository
+# settings, not this file — they are switched on for the repo.
+#
+# Contract rule: contract/ is vendored verbatim from ahaqqu/RumaQ and the CI
+# gate refuses any hand edit, so a dependency of the contract can never land
+# here as a Dependabot PR. See the `ignore` entry below.
+version: 2
+updates:
+  # One root entry covers the whole bun workspace: bun.lock lives at the root,
+  # and Dependabot reads `workspaces` from package.json, so contract/ and
+  # groceries/* are updated through this entry too.
+  - package-ecosystem: bun
+    directory: /
+    schedule:
+      interval: daily
+      time: '06:00'
+      timezone: Asia/Jakarta
+    # Every Dependabot PR runs the full CI gate (~2 billed minutes on a private
+    # repo), so the ceiling stays low; grouped minor/patch updates keep the
+    # real count to a couple of PRs a week.
+    open-pull-requests-limit: 5
+    versioning-strategy: increase
+    labels:
+      - dependencies
+      - security
+    commit-message:
+      prefix: fix
+      prefix-development: chore
+      include: scope
+    ignore:
+      # valibot is contract/'s only dependency. Bumping it edits the vendored
+      # contract/package.json, which scripts/github/check-contract-sync.sh
+      # rejects — the PR could never pass CI. The bump lands in ahaqqu/RumaQ
+      # first (its Dependabot tracks contract/package.json) and arrives here
+      # through ./scripts/sync-contract.sh. Dependabot alerts still fire for a
+      # valibot advisory; only the PR has to take the long way round.
+      - dependency-name: valibot
+    groups:
+      minor-patch:
+        applies-to: version-updates
+        update-types:
+          - minor
+          - patch
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: chore
+      include: scope

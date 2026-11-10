@@ -206,6 +206,13 @@ pushes to `main` that touch the pipeline's world (the same path filter as
 `.github/workflows/contract-drift.yml` files an issue when RumaQ's contract
 moves ahead of the vendored copy.
 
+Dependabot (`.github/dependabot.yml`) keeps the bun workspace and the workflow
+actions current: grouped minor/patch PRs daily, actions weekly, each one through
+the same CI gate as any other PR. `valibot` is excluded on purpose — it is the
+contract's only dependency, and the contract gate refuses a hand-edited
+`contract/package.json`, so a bump arrives here through RumaQ and
+`./scripts/sync-contract.sh` instead.
+
 ## Contract flow
 
 `contract/` is a vendored, pinned copy of RumaQ's public `contract/` workspace
