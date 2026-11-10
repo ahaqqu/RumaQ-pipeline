@@ -132,7 +132,11 @@ The trustworthiness argument is one test: `test/ocr/verify.test.ts` computes
 `VERIFIER_PROMPT_HASH`. Edit the prompt without moving the identity and the
 suite fails, so no report can label new verdicts with an old prompt. The bench
 registry (`VERIFIER_PROMPT_HISTORY`) then refuses a `(version, hash)` pair it
-never measured, which keeps the committed shadow run readable as v1.
+never measured, requires the pair to be the one production reports, and — so a
+version always names ONE prompt text — refuses two hashes under one version as
+well as one hash under two versions. That keeps the committed shadow run
+readable as v1 while making a v2 report unambiguous about which v2 text
+produced it.
 
 ## Env migration (one-time, operator-owned)
 

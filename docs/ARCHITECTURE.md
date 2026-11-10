@@ -74,8 +74,10 @@ matching. Host configuration is operator-managed in
   `monitoring` block — pages, the full reject histogram, quality counters,
   audit health and the failure class — so the extraction-quality questions are
   answerable from one file. The configuration half stays pipeline-private; the
-  metering (`ai.usage`, all four stages including the taxonomy classifier) and
-  the typed per-store failures ride the run report as well (issue #537).
+  metering (`ai.usage`, all four stages including the taxonomy classifier), the
+  verifier prompt identity that produced the night's decisions
+  (`ai.verifierPrompt`, pipeline #83) and the typed per-store failures ride the
+  run report as well (issue #537).
 
 ## Components
 
