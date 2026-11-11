@@ -1040,6 +1040,52 @@ enough to measure a ~1,000-row night without materially raising the AI bill
 Uses `RUMAQ_VPS_HOST` (default `rumaq-vps`); sudo-cats the group-only state
 dir — expect one sudo password prompt over the TTY.
 
+## 1 kg catalog anchor repair (guarded, dry-run by default)
+
+The local `catalog.json` anchor for the 1 kg Fitmee pack was damaged to the
+280 g price (62,700 instead of 206,100) by the sizeless-key bug (#116). The
+anchor is gate 5's price-ratio plausibility input and the verifier's price
+hint, so the wrong value flags a correct 1 kg match on the first post-guard
+run. `scripts/repair-catalog.sh` repairs exactly that anchor:
+
+```sh
+./scripts/repair-catalog.sh --remote rumaq-vps          # dry run (default)
+./scripts/repair-catalog.sh --remote rumaq-vps --apply  # repair
+```
+
+The dry run prints the state-dir facts, the run-lock state, the target entry
+with its **actual** key spelling and current values, the Fitmee rows in
+`catalog.json` and in the cached canonical index (read-only), and the planned
+repair. It writes nothing.
+
+`--apply` is the only writer, and the guard must confirm all of: the entry is
+in the Fitmee family, its key's unit segment is spelled exactly `1kg`
+(another 1 kg spelling is reported, never rewritten — the publication uses the
+entry's own key), `unit` is `"1kg"`, `lastPrice` is 62,700 and
+`lastEffectiveUnitPrice` is 62,700 or `null`. It then writes a
+`catalog.json.bak-<UTC>` backup, a temp file in the state dir, renames it over
+`catalog.json` (owner/mode preserved), and reloads to verify the same entry
+count with exactly those two fields changed. `lastSeenAt`,
+`appearanceCount`, `firstSeenAt`, `storesFound`, the sizeless `----` entry and
+the canonical index are never touched.
+
+Both modes take `flock -n` on `<state-dir>/run.lock` and refuse while a run
+holds it, so run it outside the nightly window. Exit codes: `0` repaired,
+already repaired or a dry run; `1` write/verification failure (the catalog is
+left or restored); `2` usage; `3` lock held; `4` state error (missing state
+dir/catalog, corrupt JSON); `5` guard refusal (nothing written).
+
+`--remote` ships this same script over ssh and runs it as `rumaq-scraper`
+(`sudo -u`, one password prompt over the TTY) against
+`/var/lib/rumaq-scraper`, so a repair never leaves a root-owned catalog behind.
+The JSON is read and edited with bun (or node) — `jq` is not installed on the
+box.
+
+Run the apply only after the sized-key guard (#124) is deployed: before it, the
+next unguarded run can re-damage the anchor by writing the 1 kg item's price
+onto the wrong key. Once the guard is live the repair is idempotent (a second
+run is a no-op) and the first 1 kg sighting would also self-heal the anchor.
+
 ## Publish contract sync
 
 `contract/` is vendored from RumaQ at `contract/CONTRACT_SOURCE_SHA` — the

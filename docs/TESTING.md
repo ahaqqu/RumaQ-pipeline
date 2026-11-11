@@ -10,6 +10,7 @@ a test run cannot leak them into `/tmp`.
 ./scripts/test.sh deploy-artifact          # artifact-invariant test
 ./scripts/test.sh contract-sync            # vendored-contract sync/gate tests
 ./scripts/test.sh tmp-dirs                 # the temp-dir guard's own tests
+./scripts/test.sh repair-catalog           # the guarded catalog-anchor repair's tests
 ./scripts/style.sh --check                 # format + lint + types
 bash ./scripts/github/ci.sh                # what CI runs
 ```

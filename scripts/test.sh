@@ -6,6 +6,7 @@
 #   ./scripts/test.sh deploy-artifact [args…]
 #   ./scripts/test.sh contract-sync [args…]
 #   ./scripts/test.sh tmp-dirs [args…]
+#   ./scripts/test.sh repair-catalog [args…]
 #
 # Temp-dir hygiene (RumaQ-pipeline issue #70). Every invocation runs inside ONE
 # run-scoped TMPDIR, created here and removed on EXIT/INT/TERM, and before the
@@ -38,9 +39,9 @@ SUITE="${1:-unit}"
 shift || true
 
 case "$SUITE" in
-  unit | decision-bench | bench | deploy-artifact | contract-sync | tmp-dirs) ;;
+  unit | decision-bench | bench | deploy-artifact | contract-sync | tmp-dirs | repair-catalog) ;;
   *)
-    echo "Usage: $0 [unit [groceries-scraper]|decision-bench|bench|deploy-artifact|contract-sync|tmp-dirs]"
+    echo "Usage: $0 [unit [groceries-scraper]|decision-bench|bench|deploy-artifact|contract-sync|tmp-dirs|repair-catalog]"
     exit 1
     ;;
 esac
@@ -89,6 +90,13 @@ case "$SUITE" in
     # and both entrypoints end to end. This suite runs a nested green suite, so
     # it also proves the scope nests.
     bash "$ROOT_DIR/scripts/test/tmp-dirs.sh" "$@"
+    ;;
+  repair-catalog)
+    # Offline fixture tests for the guarded 1 kg catalog-anchor repair (#116):
+    # the dry run, the two-field apply with its backup/temp+rename/reload
+    # verification, the no-op, every guard refusal, and the --remote assembly
+    # against a stubbed ssh. No network, no box.
+    bash "$ROOT_DIR/scripts/test/repair-catalog.sh" "$@"
     ;;
 esac
 

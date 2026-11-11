@@ -66,6 +66,13 @@ echo "=== CI: temp-dir guard tests ==="
 # a SIGKILLed run leaves behind, and both entrypoints end to end.
 bash "$ROOT_DIR/scripts/test/tmp-dirs.sh"
 
+echo "=== CI: repair-catalog script tests ==="
+# Offline fixtures for the guarded 1 kg catalog-anchor repair (#116): the dry
+# run, the two-field apply with backup/temp+rename/reload verification, the
+# no-op, every guard refusal, and the --remote assembly against a stubbed ssh.
+# No network, no box.
+bash "$ROOT_DIR/scripts/test/repair-catalog.sh"
+
 echo "=== CI: audit ==="
 bun audit --audit-level=critical
 
