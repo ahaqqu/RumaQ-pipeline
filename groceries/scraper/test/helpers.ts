@@ -18,12 +18,8 @@ import {
 } from '../src/util/openrouter.js'
 import { errorStatus } from '../src/util/retry.js'
 
-import type {
-  BrowserLauncher,
-  BrowserPage,
-  CardCapture,
-  CardCaptureOptions,
-} from '../src/fetch/browser.js'
+import type { BrowserLauncher, BrowserPage } from '../src/fetch/browser.js'
+import type { CardCapture, CardCaptureOptions } from '../src/fetch/card-capture.js'
 import type { FetchContext } from '../src/stores/types.js'
 
 /** Zero usage for fakes that do not care about accounting. */

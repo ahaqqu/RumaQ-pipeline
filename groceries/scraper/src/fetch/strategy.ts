@@ -20,10 +20,10 @@ import { isPermanentClientStatus, withRetries } from '../util/retry.js'
 import {
   createBrowserFetcher,
   type BrowserLauncher,
-  type CardCaptureOptions,
   type RenderedCards,
   type RenderedFetchOptions,
 } from './browser.js'
+import type { CardCaptureOptions } from './card-capture.js'
 import {
   AntiBotChallenge,
   type FetchError,

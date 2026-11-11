@@ -2,8 +2,9 @@
 // policy every catalogue plugin shares: how tightly a page's cards are
 // cropped, how a capture's key maps back to a parsed item, and how a shortfall
 // is worded on the plugin's warning channel. The capture mechanics themselves
-// live in fetch/browser.ts (captureCardShots); this module is the plugin-side
-// policy and stays plugin-agnostic so alfamart and hari-hari behave the same.
+// live in fetch/card-capture.ts (captureCardShots); this module is the
+// plugin-side policy and stays plugin-agnostic so alfamart and hari-hari
+// behave the same.
 
 import { Effect } from 'effect'
 
@@ -13,7 +14,7 @@ import {
   DEFAULT_CAPTURE_MAX_CARDS,
   type CardCapture,
   type CardCaptureOptions,
-} from '../fetch/browser.js'
+} from '../fetch/card-capture.js'
 import type { CatalogItem, FetchContext, ItemEvidence } from './types.js'
 
 /** The per-crop byte cap a plugin accepts — the upload's bound, one definition. */

@@ -30,7 +30,7 @@ import {
   type TweetResult,
 } from '../../src/stores/harihari.js'
 import { loadConfig, storeBySlug } from '../../src/config.js'
-import type { CardCapture } from '../../src/fetch/browser.js'
+import type { CardCapture } from '../../src/fetch/card-capture.js'
 import type { FetchContext } from '../../src/stores/types.js'
 import { fullFetchContext } from '../helpers.js'
 
