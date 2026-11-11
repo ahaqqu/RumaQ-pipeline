@@ -717,13 +717,17 @@ export async function runCommand(
         // on its own, which is the whole point of having two reporters.
         await writeRunDrained(paths)
       }
+      if (posted) {
+        // Logged only when this agent actually posted the terminal state: the
+        // journal line means "reported", not "about to report" — and it
+        // carries the real exit code when there is one. The withheld path
+        // above logs that the run owns the report instead.
+        log(`[agent] command ${command.id}: finished ${status} (exit ${exitCode ?? reportedExit})`)
+      }
     }
     // The drain is over (acked or not): stop claiming progress. The run's wait
     // then ends on its own ack or after a quiet window, exactly as documented.
     clearInterval(drainHeartbeatTimer)
-    // Logged after the post, so the journal line means "reported", not "about
-    // to report" — and with the real exit code when there is one.
-    log(`[agent] command ${command.id}: finished ${status} (exit ${exitCode ?? reportedExit})`)
 
     // The run exits as soon as it sees the ack (or after its own bounded
     // drain wait). Never wait forever: a run that hangs after its report must

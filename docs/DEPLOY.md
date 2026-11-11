@@ -863,8 +863,20 @@ completes. A permanently failing events POST exhausts 3 attempts (≈93 s); the
 agent withholds the ack (review A2) and the run takes over — on the quiet
 window once the heartbeat stops, or at the 120 s cap if the finish/timing
 carries it that far — and can then post only the last ≤100 lines. The earlier
-unposted lines stay in the run's file and the journal, and `logTruncated`
-remains false there too, for the same flag-meaning reason.
+unposted lines stay in the run's file and the journal. One flag nuance: if the
+agent's ring buffer had also dropped its head (>5000 buffered events or
+512 KB) and the flush then fails permanently, the withheld path loses the
+agent's `logTruncated` bit — the run's finish carries no such field, so
+`finishScrapeCommand` records 0. The flag stays accurate on every path where
+the agent posts its own finish.
+
+A second consequence of that withheld path is deliberate: the agent declines
+to be the run's backstop there. If the run is SIGKILLed or OOM-killed in the
+≤15 s gap after writing `.end` (the quiet window before its fallback), nothing
+closes the row and it waits for the Worker's 2 h stale sweep. The window is
+short and the run is already alive and waiting when the agent decides;
+posting the finish instead would make the command terminal and make the tail
+undeliverable by construction.
 
 ## Shadow-OCR audit (opt-in — enabling it is a HOST change)
 

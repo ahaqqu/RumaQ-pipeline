@@ -1467,6 +1467,9 @@ describe('the handshake guards around a run (issue #56 review)', () => {
     expect(eventCalls).toBeGreaterThan(0)
     expect(finishes).toEqual([])
     expect(agentLog.join('\n')).toContain('leaving the finish and the drain ack to the run')
+    // L2: the withheld path must not journal "finished success" — this agent
+    // posted no terminal state, the run will.
+    expect(agentLog.join('\n')).not.toContain('finished success')
     expect(existsSync(`${logPath}.drained`)).toBe(false)
     // The run took the fallback: its own tail events, then its finish.
     expect(runApi.posts.map((post) => post.url.split('/').pop())).toEqual(['events', 'finish'])
