@@ -10,6 +10,7 @@ import path from 'node:path'
 
 import { afterAll, describe, expect, it } from 'vite-plus/test'
 
+import { OCR_PROMPT_HASH } from '../../src/ocr/vision.js'
 import { tempStateDirSync } from '../support/temp-dir.js'
 import type { CallRecord, LabRunPlan } from '../../scripts/ocr-lab/types.js'
 
@@ -98,6 +99,9 @@ function fixture(
         candidate: null,
         candidatePages: 0,
         pinnedPages: 0,
+        // What a run written by this code records (issue #50); override with
+        // `shippingPromptHash: undefined` to fixture a pre-#50 run.
+        shippingPromptHash: OCR_PROMPT_HASH,
         dropped: [],
         variants: [{ id: 'current-r1', prompt: 'current', config: 'default', pages: 3 }],
         ...options.matrix,
@@ -190,6 +194,39 @@ describe.skipIf(!BUN_AVAILABLE)('ocr-lab CLI resume (dry run)', () => {
     expect(result.status).toBe(1)
     expect(result.stderr).toContain('current-r1 generation config differs (\u007b\u007d)')
     expect(result.stderr).toContain('a resumed matrix must use the same config')
+  })
+
+  it('resumes when the shipping OCR prompt hash is unchanged', () => {
+    const { runDir } = fixture()
+    const result = runCli(['run', '--resume', '--out', runDir, '--dry-run'])
+    expect(result.status).toBe(0)
+    expect(result.stdout).toContain('resume: 1 succeeded skipped')
+    expect(result.stderr).not.toContain('shipping prompt')
+  })
+
+  it('refuses a resume whose shipping OCR prompt changed since the run started', () => {
+    // Issue #50: the `current` arm replays src/ocr/vision.ts as it ships today.
+    // Filling an old run's gaps after a prompt edit would put two prompts under
+    // one variant id and the agreement rows would silently compare them.
+    const { runDir } = fixture({ matrix: { shippingPromptHash: 'sha256:oldprompt' } })
+    const result = runCli(['run', '--resume', '--out', runDir, '--dry-run'])
+    expect(result.status).toBe(1)
+    expect(result.stderr).toContain(
+      `the shipping OCR prompt changed since the run started (sha256:oldprompt → ${OCR_PROMPT_HASH})`
+    )
+    expect(result.stderr).toContain('a resumed matrix must send the same prompt')
+  })
+
+  it('warns, but still resumes, a run written before the prompt-hash check', () => {
+    // The field is absent on pre-#50 runs. Unknown is not "changed": the lab
+    // warns (like a resume with no matrix.json at all) instead of bricking a
+    // run it cannot judge, and keeps the field absent so a later resume still
+    // sees "unknown" rather than today's hash.
+    const { runDir } = fixture({ matrix: { shippingPromptHash: undefined } })
+    const result = runCli(['run', '--resume', '--out', runDir, '--dry-run'])
+    expect(result.status).toBe(0)
+    expect(result.stderr).toContain('records no shipping prompt hash')
+    expect(result.stderr).toContain(OCR_PROMPT_HASH)
   })
 
   it('refuses a resume whose candidate prompt text changed since the run started', () => {

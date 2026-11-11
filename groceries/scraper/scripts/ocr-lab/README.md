@@ -159,15 +159,24 @@ recovers it instead of losing the matrix:
   the original `--max-calls` is inherited unless you pass one (pass a smaller
   one to bound one invocation's spend — see the cap rule above). Use
   `--resume <dir>` (or `--out <dir>` with `--resume`) for a specific run. A
-  resumed matrix must use the same model, candidate prompt text **and
-  generation config** — the lab refuses a mismatch rather than mixing two runs.
-  The generation check exists because the `default` arm changed meaning (it now
-  sends production's `deterministicConfig()`): filling an old run's gaps would
-  put two sampling configs under one variant id, and every agreement number for
-  it would be unattributable. Start a new `--out` for the next verdict rather
-  than resuming a run created before that change. A fresh `run` pointed at a
-  directory that already has recorded calls refuses instead of truncating the
-  log.
+  resumed matrix must use the same model, candidate prompt text, **shipping
+  prompt** and **generation config** — the lab refuses a mismatch rather than
+  mixing two runs. `matrix.json` records the shipping prompt's
+  `OCR_PROMPT_HASH` (`src/ocr/vision.ts`) at run start, so a resume after a
+  prompt edit is refused with both hashes: the `current` arm replays the prompt
+  that ships today, and filling an old run's gaps would put two prompts under
+  one variant id, leaving every agreement row comparing two prompts. Runs
+  written before the field existed record no hash; the lab warns instead of
+  refusing (the same posture as resuming a run with no `matrix.json`), and a
+  resume keeps the field absent rather than stamping today's hash on a run it
+  could not judge — start a new `--out` for the next verdict if the prompt
+  moved since. The generation check exists because the `default` arm changed
+  meaning (it now sends production's `deterministicConfig()`): filling an old
+  run's gaps would put two sampling configs under one variant id, and every
+  agreement number for it would be unattributable. Start a new `--out` for the
+  next verdict rather than resuming a run created before that change. A fresh
+  `run` pointed at a directory that already has recorded calls refuses instead
+  of truncating the log.
 
 - **`--only <substr[,substr]>`** restricts the matrix to page ids containing
   the substring (case-insensitive): `--only hypermart/JAWA` matches
