@@ -237,7 +237,9 @@ describe('taxonomy v0.5 — the three criteria edges the head already had', () =
     owner: string
     /** What the owning bucket's POSITIVE text must name. */
     claim: RegExp
-    /** The loser's explicit exclusion, naming the owner. */
+    /** The bucket that would steal the name without this clause. */
+    loser: string
+    /** The `BUKAN … (owner)` clause that bucket's text must carry. */
     exclusion: string
   }
 
@@ -248,6 +250,7 @@ describe('taxonomy v0.5 — the three criteria edges the head already had', () =
       // The English spelling is the owning text's own claim; the Indonesian
       // spelling is what the adult `sampo` alternative used to steal.
       claim: /car shampoo|sampo mobil|shampoo mobil|sabun mobil/i,
+      loser: 'alat-mandi',
       exclusion: 'BUKAN sampo mobil/sabun mobil (otomotif)',
     },
     {
@@ -256,6 +259,7 @@ describe('taxonomy v0.5 — the three criteria edges the head already had', () =
       // The `bayi` qualifier is the whole boundary: adult "sabun mandi/sampo"
       // is alat-mandi; the same words for a baby are baby care.
       claim: /(?:baby|bayi)[^;]*?(?:sabun mandi|sampo)|(?:sabun mandi|sampo)[^;]*?(?:baby|bayi)/i,
+      loser: 'alat-mandi',
       exclusion: 'BUKAN sabun mandi/sampo bayi (popok-perlengkapan-bayi)',
     },
     {
@@ -263,6 +267,7 @@ describe('taxonomy v0.5 — the three criteria edges the head already had', () =
       owner: 'tissue-towel',
       // Bare `handuk` is alat-mandi's; `handuk kertas` is tissue-towel's.
       claim: /handuk kertas/i,
+      loser: 'alat-mandi',
       exclusion: 'BUKAN handuk kertas (tissue-towel)',
     },
   ]
@@ -274,7 +279,7 @@ describe('taxonomy v0.5 — the three criteria edges the head already had', () =
   })
 
   it('the criteria text claims each name exactly once — text and head agree', () => {
-    for (const { name, owner, claim, exclusion } of edges) {
+    for (const { name, owner, claim, loser, exclusion } of edges) {
       // Exactly one bucket's POSITIVE text claims the name, and the head
       // answers that same bucket: no name needs a tie-break.
       const claimants = BUCKETS.filter((slug) => claim.test(positiveClaim(slug)))
@@ -282,8 +287,12 @@ describe('taxonomy v0.5 — the three criteria edges the head already had', () =
       expect(classifyByRules(name), name).toBe(owner)
       // The owner's own text carries the positive claim…
       expect(positiveClaim(owner).toLowerCase(), name).toMatch(claim)
-      // …and the loser carries the explicit exclusion naming the owner.
-      expect(CRITERIA['alat-mandi']).toContain(exclusion)
+      // …and the ONE bucket that would otherwise steal the name carries the
+      // explicit exclusion, naming the owner. Scanned across all 49 texts, so a
+      // second, misplaced or duplicated `BUKAN` clause fails here too.
+      expect(loser, name).not.toBe(owner)
+      const deniers = BUCKETS.filter((slug) => (CRITERIA[slug] ?? '').includes(exclusion))
+      expect(deniers, name).toEqual([loser])
     }
   })
 })
