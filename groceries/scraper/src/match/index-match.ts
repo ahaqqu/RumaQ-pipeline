@@ -50,6 +50,7 @@ import type { CanonicalIndex, CanonicalProduct } from '@rumaq/contract'
 
 import { gate1Brand, type MatchableItem, type MatchGateConfig } from './gates.js'
 import {
+  hasFractionalSize,
   normalizeName,
   parseSizeTuple,
   sizeCompatible,
@@ -210,16 +211,20 @@ function brandAccepts(
 }
 
 /**
- * Item size evidence: the structured `unit` field only, never the raw name.
- * Fraction notation ("1/2 kg", "½ kg") is rejected outright — `parseUnitToBase`
- * has no fraction support and would scan the trailing "2 kg" — so an
- * unprovable size is no size at all rather than a guessed one (RumaQ contract
- * §6.4: the pipeline never guesses).
+ * Item size evidence: the structured `unit` field only, never the raw name
+ * (RumaQ contract §6.4). Fraction notation ("1/2 kg", "½ kg") is rejected
+ * outright via the shared `hasFractionalSize` guard — the parser has no
+ * fraction support and would scan the trailing "2 kg" — so an unprovable size
+ * is no size at all rather than a guessed one.
+ *
+ * This tier deliberately keeps its own tuple builder (`parseSizeTuple`):
+ * unlike the gates' value/type evidence, the index identity also carries
+ * `packCount` and range bounds, which the canonical `parseUnit` shape does not
+ * expose. The shared primitive is the fraction/no-evidence rule and the
+ * canonical parser wherever the shape allows (gate 0/3/4).
  */
-const FRACTION_SIZE_RE = /\d\s*\/\s*\d|[½¼¾⅓⅔]/
-
 function itemSizeEvidence(unit: string | null | undefined): SizeTuple | null {
-  if (unit != null && FRACTION_SIZE_RE.test(unit)) return null
+  if (hasFractionalSize(unit)) return null
   return parseSizeTuple(unit)
 }
 

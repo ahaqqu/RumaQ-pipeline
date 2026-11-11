@@ -274,9 +274,22 @@ page whose scrolling is slow loses the warm-up, never every crop.
   the candidate at the gates' unit tolerance (range bounds are exact on the
   exact-size tier and tolerance-widened on the stripped tier); anything still
   ambiguous is dropped to the local matcher, and a size-mismatched candidate
-  never resolves. Otherwise deterministic brand,
-  unit and name checks, then name similarity, then unit and price
-  plausibility. Only confident candidates match automatically.
+  never resolves. Otherwise deterministic brand, size-evidence and name checks,
+  then name similarity, then price plausibility. Size evidence comes from the
+  canonical `parseUnit(unit, name)`: the structured unit **or** a size token in
+  the name (Alfamart's cards carry `unit: null` and the size in the name);
+  fractional sizes are no evidence. A size on one side only blocks an
+  automatic match — it is not a wildcard — so a sizeless/stale entry cannot
+  auto-match a sized item. Two sizeless listings remain matchable. The
+  0.55–0.80 embedding band still goes to the verifier, which can still attach
+  the pair; a guard rejection emits no review record, so the split appears as a
+  solo/new entry in the run report and the catalogue diff. An unreadable size
+  (`400 s`, `butir`, `dus`, `sachet`) is also "no evidence", so two different
+  unreadable sizes can still match after `normalizeName` strips the token, and
+  pack notation may be read as the pack count rather than the per-pack volume
+  (`Pack 24 x 330 ml` → 24 pcs). That third state is #119; one-sided
+  unreadable-vs-sized stays a duplicate. Only confident candidates match
+  automatically.
 - Embeddings are a hard dependency of the local matcher, not a best-effort
   fallback. A provider quota/insufficient-quota response, or a 429 that
   survives the bounded retry, aborts the run before the gate sweep and before

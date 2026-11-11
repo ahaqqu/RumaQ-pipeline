@@ -27,11 +27,16 @@
 // pattern, so they stay `single` (no effective unit price) — a tier label
 // phrased like a standard promo ("Beli 2 Gratis 1") would claim its math,
 // exactly like the OCR path's conditional brochure promos.
+//
+// Unit = `product_grammation_label`; a variant SKU leaves that label blank and
+// keeps the size in the selected variant name, resolved by `variantIds`
+// (issue #108; see resolveUnit/variantUnit).
 
 import { Effect } from 'effect'
 
 import type { StoreConfig } from '../config.js'
 import type { FetchError } from '../fetch/errors.js'
+import { parseUnit } from '../units/parse.js'
 import type { CatalogItem, CatalogStorePlugin, FetchContext } from './types.js'
 
 // One page per RumaQ v1 staple: beras (local + import), minyak goreng,
@@ -83,10 +88,32 @@ export interface AstroTierLabel {
 }
 
 /**
+ * One selectable value of a variant dimension (live shape: `id` 202,
+ * `name` "280 gram", dimension name "Gramasi"). The payload carries more
+ * flags; only the identity and display name are read.
+ */
+export interface AstroVariant {
+  id?: number
+  name?: string
+  master_variant_name?: string
+}
+
+/** A variant dimension group (`masterVariantId` 4 = "Gramasi"). */
+export interface AstroVariantGroup {
+  masterVariantId?: number
+  variants?: AstroVariant[]
+}
+
+/**
  * The product fields the plugin consumes; the API response has more. The
  * flight text is only ever cast to this shape (`JSON.parse … as AstroProduct`),
  * so toCatalogItem re-checks every free-form field at runtime — a malformed
  * value skips the item, it never throws.
+ *
+ * Variant SKUs (issue #108) leave `product_grammation_label` empty and carry
+ * the display size in the selected variant name instead: `variantIds` selects
+ * the combination, and `masterVariantVariants` holds every selectable value
+ * per dimension.
  */
 export interface AstroProduct {
   product_id: number
@@ -96,6 +123,8 @@ export interface AstroProduct {
   product_discount_price?: string | number
   product_discount_percentage?: string
   product_grammation_label?: string
+  variantIds?: number[]
+  masterVariantVariants?: AstroVariantGroup[]
   inventory_discount_tier_label?: AstroTierLabel[]
 }
 
@@ -201,6 +230,126 @@ function toRupiah(raw: string | number | undefined): number | null {
   return Number.isFinite(value) && value > 0 ? value : null
 }
 
+/**
+ * Variant-derived label style: "280 gram" → "280gram". Only variant names go
+ * through this; `product_grammation_label` stays verbatim (trimmed) because
+ * `CatalogItem.unit` is published as `rawUnit`, and the backend stores that as
+ * the source string (it trims, it does not lowercase). There is no upstream
+ * label for a variant SKU, so normalising its metadata is safe.
+ */
+function normalizeUnitLabel(value: string): string {
+  return value.toLowerCase().replace(/\s+/g, '')
+}
+
+// Variant dimensions that carry the package size (plus a name that is itself a
+// size, see isSizeVariant). A value from any other dimension — Rasa, Warna —
+// is not a unit, even when it is the only selected variant.
+const SIZE_DIMENSION_RE = /gramasi|volume|isi|berat|ukuran/i
+
+interface SelectedVariant {
+  name: string
+  dimension: string
+  isSize: boolean
+}
+
+/** A selected variant is a size when its dimension says so or its name parses. */
+function isSizeVariant(name: string, dimension: string): boolean {
+  return SIZE_DIMENSION_RE.test(dimension) || parseUnit(null, name) !== null
+}
+
+/**
+ * Resolve a variant SKU's display size from its selected variant (issue #108).
+ *
+ * The listing leaves `product_grammation_label` empty on variant SKUs and puts
+ * the size in `masterVariantVariants[].variants[].name`; `variantIds` joins the
+ * listing to exactly the selected value(s). Never take `variants[0]`: it is
+ * the wrong size for 7 of the 32 live blank-label products.
+ *
+ * Deterministic rule:
+ *   1. every selected id must resolve to a named variant — a partial or
+ *      conflicting selection is malformed and yields null;
+ *   2. only selected values that are size evidence (a size dimension, or a
+ *      name the canonical parser reads as a size) compete — a lone
+ *      `Rasa: Original` never becomes the unit;
+ *   3. exactly one distinct size name wins; none or several → null.
+ *
+ * Only the selected ids are parsed; unrelated variants in the payload are
+ * skipped. Malformed metadata (non-array lists, non-numeric ids, non-string or
+ * blank names) yields null and never throws: the flight text is cast, not
+ * validated.
+ */
+function variantUnit(product: AstroProduct): string | null {
+  const rawIds = product.variantIds
+  if (!Array.isArray(rawIds) || rawIds.length === 0) return null
+  if (!rawIds.every((id): id is number => typeof id === 'number' && Number.isFinite(id))) {
+    return null
+  }
+  const selectedIds = new Set(rawIds)
+
+  const groups = Array.isArray(product.masterVariantVariants) ? product.masterVariantVariants : []
+  const byId = new Map<number, SelectedVariant>()
+  const conflicted = new Set<number>()
+  for (const group of groups) {
+    if (group === null || typeof group !== 'object') continue
+    const variants = Array.isArray(group.variants) ? group.variants : []
+    for (const variant of variants) {
+      if (variant === null || typeof variant !== 'object') continue
+      if (typeof variant.id !== 'number' || !Number.isFinite(variant.id)) continue
+      if (!selectedIds.has(variant.id)) continue
+      if (typeof variant.name !== 'string') {
+        conflicted.add(variant.id)
+        continue
+      }
+      const name = normalizeUnitLabel(variant.name)
+      if (name.length === 0) {
+        conflicted.add(variant.id)
+        continue
+      }
+      const dimension =
+        typeof variant.master_variant_name === 'string' ? variant.master_variant_name : ''
+      const candidate = { name, dimension, isSize: isSizeVariant(name, dimension) }
+      const previous = byId.get(variant.id)
+      if (previous === undefined) byId.set(variant.id, candidate)
+      // The same id with two different values cannot identify a variant.
+      else if (
+        previous.name !== candidate.name ||
+        previous.dimension !== candidate.dimension ||
+        previous.isSize !== candidate.isSize
+      ) {
+        conflicted.add(variant.id)
+      }
+    }
+  }
+
+  const selected: SelectedVariant[] = []
+  for (const id of selectedIds) {
+    if (conflicted.has(id)) return null
+    const variant = byId.get(id)
+    if (variant === undefined) return null
+    selected.push(variant)
+  }
+
+  const sizeVariants = selected.filter((variant) => variant.isSize)
+  if (sizeVariants.length === 0) return null
+  const names = new Set(sizeVariants.map((variant) => variant.name))
+  return names.size === 1 ? sizeVariants[0]!.name : null
+}
+
+/**
+ * Unit resolution order (issue #108): the non-blank `product_grammation_label`
+ * first (verbatim, trimmed); otherwise the selected variant's normalised name;
+ * otherwise null. No product-name fallback, no `product_weight` (gross grams,
+ * not the display size), and no slug (a URL artifact, right only 30/32) —
+ * none of them is a size source here.
+ */
+function resolveUnit(product: AstroProduct): string | null {
+  const label =
+    typeof product.product_grammation_label === 'string'
+      ? product.product_grammation_label.trim()
+      : ''
+  return label.length > 0 ? label : variantUnit(product)
+}
+
 export function toCatalogItem(product: AstroProduct, pageUrl: string): CatalogItem | null {
   // Every free-form field is re-checked: the flight text is cast, not
   // validated, so a non-string value here must skip the item — a throw would
@@ -229,10 +378,7 @@ export function toCatalogItem(product: AstroProduct, pageUrl: string): CatalogIt
   return {
     name,
     brand: null, // the listing carries only a brandId, no brand name
-    unit:
-      typeof product.product_grammation_label === 'string'
-        ? product.product_grammation_label.trim() || null
-        : null,
+    unit: resolveUnit(product),
     price,
     promoLabels: promoParts.length > 0 ? promoParts : null,
     pageUrl,

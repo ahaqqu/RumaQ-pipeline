@@ -249,6 +249,93 @@ describe('runMatch — embedding tier', () => {
       expect(outcomes[0]!.isNew).toBe(true)
       expect(outcomes[0]!.productKey).not.toBe(seededKey)
     })
+
+    // The frozen p330 record: a sizeless 62,700 item attached to the 1 kg
+    // entry (206,100) because the item's null unit was a wildcard. The mapping
+    // fix alone splits it — "280gram" vs "1kg" is a real size difference — so
+    // the 1 kg entry is not touched and the item founds its sized key.
+    it('splits the frozen p330 pair (280 gram item vs the 1 kg entry)', async () => {
+      const vectors = { 'Fitmee Beras Porang': [1, 0] }
+      const seeded = emptyCatalog()
+      const oneKg: MatchInputItem = {
+        storeSlug: 'astro',
+        product: product({
+          name: 'Fitmee Beras Porang',
+          brand: null,
+          unit: '1kg',
+          price: 206100,
+        }),
+      }
+      await run([oneKg], deps({ cfg: CFG, embedClient: embedClient(vectors) }), seeded)
+      const oneKgKey = Object.keys(seeded.entries)[0]!
+      expect(oneKgKey).toContain('fitmee-beras-porang----1kg')
+
+      const fresh: MatchInputItem = {
+        storeSlug: 'astro',
+        product: product({
+          name: 'Fitmee Beras Porang',
+          brand: null,
+          unit: '280gram',
+          price: 62700,
+        }),
+      }
+      const { outcomes, catalog } = await run(
+        [fresh],
+        deps({ cfg: CFG, embedClient: embedClient(vectors) }),
+        seeded
+      )
+      expect(outcomes[0]!.matchMethod).toBe('solo')
+      expect(outcomes[0]!.isNew).toBe(true)
+      expect(outcomes[0]!.productKey).toContain('fitmee-beras-porang----280gram')
+      // The bad attach's damage is not repeated: the 1 kg entry keeps its
+      // price and sighting count. Its lastPrice was already corrupted to 62,700
+      // by the historical attach (state repair is #116, not this PR).
+      expect(catalog.entries[oneKgKey]!.lastPrice).toBe(206100)
+      expect(catalog.entries[oneKgKey]!.appearanceCount).toBe(1)
+    })
+
+    // Defence-in-depth, not the p330 fix: the guard stops a sized item from
+    // attaching to a genuinely sizeless entry when no size contradiction exists
+    // on the other side. The item founds the sized key; the stale entry stays
+    // inert for sized items (cleanup is #116).
+    it('refuses to absorb a sized item into a sizeless stale entry', async () => {
+      const vectors = { 'Fitmee Beras Porang': [1, 0] }
+      const seeded = emptyCatalog()
+      const stale: MatchInputItem = {
+        storeSlug: 'astro',
+        product: product({
+          name: 'Fitmee Beras Porang',
+          brand: null,
+          unit: null,
+          price: 62700,
+        }),
+      }
+      await run([stale], deps({ cfg: CFG, embedClient: embedClient(vectors) }), seeded)
+      const staleKey = Object.keys(seeded.entries)[0]!
+      expect(staleKey).toContain('fitmee-beras-porang----')
+
+      const fresh: MatchInputItem = {
+        storeSlug: 'astro',
+        product: product({
+          name: 'Fitmee Beras Porang',
+          brand: null,
+          unit: '280gram',
+          price: 62700,
+        }),
+      }
+      const { outcomes, catalog } = await run(
+        [fresh],
+        deps({ cfg: CFG, embedClient: embedClient(vectors) }),
+        seeded
+      )
+      expect(outcomes[0]!.matchMethod).toBe('solo')
+      expect(outcomes[0]!.isNew).toBe(true)
+      expect(outcomes[0]!.productKey).toContain('280gram')
+      expect(outcomes[0]!.productKey).not.toBe(staleKey)
+      // The stale entry is untouched and still present, but inert.
+      expect(catalog.entries[staleKey]!.unit).toBeNull()
+      expect(catalog.entries[staleKey]!.appearanceCount).toBe(1)
+    })
   })
 
   it('fails the run when embeddings are unavailable — no exact-only fallback', async () => {

@@ -31,6 +31,24 @@ function fixtureProducts(): AstroProduct[] {
   return parseProductObjects(extractFlightChunks(loadFixture('category.html')))
 }
 
+// Live-shaped variant payloads (issue #108): the p330 SKU, the variants[0]
+// trap from 28092, the plain 1 kg SKU, and malformed/ambiguous cases.
+function variantProducts(): AstroProduct[] {
+  return parseProductObjects(extractFlightChunks(loadFixture('variants.html')))
+}
+
+function variantProduct(id: number): AstroProduct {
+  const product = variantProducts().find((candidate) => candidate.product_id === id)
+  if (product === undefined) throw new Error(`fixture product ${id} missing`)
+  return product
+}
+
+function unitOf(product: AstroProduct): string | null | undefined {
+  const item = toCatalogItem(product, 'u')
+  if (item === null) throw new Error(`fixture product ${product.product_id} did not map`)
+  return item.unit
+}
+
 describe('extractFlightChunks', () => {
   it('joins push literals with their escaping undone', () => {
     const html =
@@ -136,6 +154,163 @@ describe('toCatalogItem', () => {
       'u'
     )
     expect(item).toMatchObject({ price: 45000, unit: null, promoLabels: null })
+  })
+})
+
+// Issue #108: a variant SKU's `product_grammation_label` is blank by upstream
+// design; the display size is the selected variant's name. The join is
+// variantIds ∩ masterVariantVariants[].variants[].id, never variants[0].
+describe('toCatalogItem — variant size resolution', () => {
+  it('resolves a blank label from the selected variant id', () => {
+    const item = toCatalogItem(variantProduct(42889), 'u')
+    expect(item).toMatchObject({
+      name: 'Fitmee Beras Porang',
+      unit: '280gram',
+      price: 62700,
+    })
+  })
+
+  it('picks the variantIds match, not the first variant in the group', () => {
+    // 28092's group lists 100 gram first but variantIds selects 200 gram.
+    expect(unitOf(variantProduct(28092))).toBe('200gram')
+  })
+
+  it('keeps a non-blank label as the size source', () => {
+    expect(unitOf(variantProduct(42890))).toBe('1kg')
+  })
+
+  it('keeps the label verbatim (rawUnit) and normalises only a variant name', () => {
+    // The label is the upstream string published as rawUnit: trim, no recase.
+    expect(
+      unitOf({
+        product_id: 1,
+        product_name: 'Beras',
+        product_price: '1000',
+        product_grammation_label: ' 1 Kg ',
+      })
+    ).toBe('1 Kg')
+    // The variant name has no upstream label; it is normalised to label style.
+    expect(
+      unitOf({
+        product_id: 2,
+        product_name: 'Telur',
+        product_price: '1000',
+        product_grammation_label: '',
+        variantIds: [7],
+        masterVariantVariants: [
+          {
+            masterVariantId: 4,
+            variants: [{ id: 7, name: ' 6 PCS ', master_variant_name: 'ISI' }],
+          },
+        ],
+      })
+    ).toBe('6pcs')
+  })
+
+  it('rejects a lone non-size variant (Rasa: Original) instead of making it the unit', () => {
+    expect(
+      unitOf({
+        product_id: 3,
+        product_name: 'Fitmee Beras Porang',
+        product_price: '1000',
+        product_grammation_label: '',
+        variantIds: [9],
+        masterVariantVariants: [
+          {
+            masterVariantId: 9,
+            variants: [{ id: 9, name: 'Original', master_variant_name: 'Rasa' }],
+          },
+        ],
+      })
+    ).toBeNull()
+  })
+
+  it('accepts a single variant whose name parses as a size even without a dimension', () => {
+    expect(
+      unitOf({
+        product_id: 4,
+        product_name: 'Fitmee Beras Porang',
+        product_price: '1000',
+        product_grammation_label: '',
+        variantIds: [202],
+        masterVariantVariants: [{ variants: [{ id: 202, name: '280 gram' }] }],
+      })
+    ).toBe('280gram')
+  })
+
+  it('returns null when a selected variant id is missing (partial selection)', () => {
+    expect(
+      unitOf({
+        product_id: 5,
+        product_name: 'Fitmee Beras Porang',
+        product_price: '1000',
+        product_grammation_label: '',
+        variantIds: [202, 203],
+        masterVariantVariants: [
+          {
+            masterVariantId: 4,
+            variants: [{ id: 202, name: '280 gram', master_variant_name: 'Gramasi' }],
+          },
+        ],
+      })
+    ).toBeNull()
+  })
+
+  it('prefers the size dimension when several variant ids are selected', () => {
+    // Gramasi "280 gram" + Rasa "Original": the non-size attribute is ignored.
+    expect(unitOf(variantProduct(90001))).toBe('280gram')
+  })
+
+  it('returns null when several size ids disagree — never guesses', () => {
+    expect(unitOf(variantProduct(90002))).toBeNull()
+  })
+
+  it('returns null for a blank label with no variant selection', () => {
+    expect(unitOf(variantProduct(90003))).toBeNull()
+  })
+
+  it('returns null, never throws, on malformed variant metadata', () => {
+    // Fixture 90004 has a string id and a numeric name; 90005 repeats one id
+    // with two different names.
+    expect(unitOf(variantProduct(90004))).toBeNull()
+    expect(unitOf(variantProduct(90005))).toBeNull()
+
+    const base = { product_id: 1, product_name: 'Beras', product_price: '50000' }
+    expect(
+      unitOf({ ...base, product_grammation_label: '', variantIds: '202' as unknown as number[] })
+    ).toBeNull()
+    expect(
+      unitOf({
+        ...base,
+        product_grammation_label: '',
+        variantIds: [202],
+        masterVariantVariants: 'nope' as unknown as never[],
+      })
+    ).toBeNull()
+    expect(
+      unitOf({
+        ...base,
+        product_grammation_label: '',
+        variantIds: [202],
+        masterVariantVariants: [{ variants: null as unknown as never[] }],
+      })
+    ).toBeNull()
+    expect(
+      unitOf({
+        ...base,
+        product_grammation_label: '',
+        variantIds: [202],
+        masterVariantVariants: [{ variants: [{ id: 202, name: null as unknown as string }] }],
+      })
+    ).toBeNull()
+    expect(
+      unitOf({
+        ...base,
+        product_grammation_label: '',
+        variantIds: [202],
+        masterVariantVariants: [{ variants: [{ id: 203, name: '280 gram' }] }],
+      })
+    ).toBeNull()
   })
 })
 
