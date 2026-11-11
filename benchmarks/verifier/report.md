@@ -2,7 +2,7 @@
 
 Generated offline from the frozen sample (`benchmarks/verifier/samples/`) and the committed run files (`benchmarks/verifier/runs/`) — never hand-edited. Two arms answer the same question over the same pairs: the production verifier prompt on `google/gemini-3.8-flash` (the production code path) and `perplexity/pplx-decider-v1.2` through the decisions API.
 
-- Samples **v1** — **344** frozen pending pairs, manifest `sha256:121920cfed63b4dd6e16ea930371ead5f87b9dc6f94335556d6f316538a10171`, created `2026-11-09T21:30:00.000Z`, from `match_review_items` (status `pending`, snapshot 2026-11-09).
+- Samples **v1** — **344** frozen pending pairs, manifest `sha256:121920cfed63b4dd6e16ea930371ead5f87b9dc6f94335556d6f316538a10171`, pairs `sha256:a4a2dcc3cb6825d75a9c3391ae67cd054ad29187ccc567242cc7fffe2f562857`, created `2026-11-09T21:30:00.000Z`, from `match_review_items` (status `pending`, snapshot 2026-11-09).
 - Frozen set: **28** identity pairs (item key ≠ entry key) + **316** self-pair controls (the queue's taxonomy flags, issue #373). By reason: price_ratio 39, taxonomy 305. By match method: ai 305, embedding 12, exact 27.
 - **Labels: 28 owner labels** in `labels/2026-11-11.json` (27 different, 1 same; owner, 2026-11-11), one per frozen identity pair. `match_review_items` still holds 344 pending / 0 decided rows and `review_ai_verdicts` 10 model-produced row(s): the file labels are human decisions, not DB-resolved rows.
 - Runs: **2** committed, each exactly once; measured spend **$0.2050** from the providers' `usage.cost`.
@@ -41,7 +41,7 @@ The diagonal is agreement; the off-diagonal cells are the disagreement set. Numb
 
 ## Accuracy
 
-The owner labelled all 28 frozen identity pairs (27 `different`, 1 `same`) in `labels/2026-11-11.json` (owner, 2026-11-11), pinned to `sha256:a4a2dcc3cb6825d75a9c3391ae67cd054ad29187ccc567242cc7fffe2f562857`. A label answers the same question the arms were asked: `same` means the arm's `yes` is correct and its `no` is wrong; `different` means the reverse. Self-pair controls carry the same product key on both sides, so their label is `same` by construction; they are still scored, because the production prompt's price anchoring shows up there as wrong `no`s.
+The owner labelled all 28 frozen identity pairs (27 `different`, 1 `same`) in `labels/2026-11-11.json` (owner, 2026-11-11), pinned to the pairs `sha256:a4a2dcc3cb6825d75a9c3391ae67cd054ad29187ccc567242cc7fffe2f562857`. A label answers the same question the arms were asked: `same` means the arm's `yes` is correct and its `no` is wrong; `different` means the reverse. Self-pair controls carry the same product key on both sides, so their label is `same` by construction; they are still scored, because the production prompt's price anchoring shows up there as wrong `no`s.
 
 Owner's label note: Owner reviewed all 28 identity pairs and agreed with the manager draft; p330 is different because astro did not capture the item's size/pack (tracked separately).
 
@@ -52,17 +52,17 @@ Owner's label note: Owner reviewed all 28 identity pairs and agreed with the man
 
 `Correct/Scored` counts pairs the arm answered yes/no. A failed call or an unparseable (`unresolved`) reply is `Unresolved` — no answer, never scored as wrong, so a broken batch cannot move an accuracy rate. The percentage is **correctness**, not agreement.
 
-**The one-pair gap is not a ranking.** The identity set is 28 pairs: 28/28 has a 95% Wilson interval of 87.9%–100.0% and 27/28 one of 82.3%–99.4%. The totals differ on the self-pair controls, where the committed arm is prompt v1.
+**The identity rates are not a ranking.** The identity set is 28 pairs: 28/28 (100.0%) has a 95% Wilson interval of 87.9%–100.0% and 27/28 (96.4%) one of 82.3%–99.4%. The totals differ on the self-pair controls, where the committed arm is prompt v1. A one-pair difference does not rank the arms.
 
-**The committed `production-gemini` run is prompt v1** (`sha256:9ce5ddc4242fc941185c2e4dbe262d5d0ee69d7b5e94f19bd52b7f711b17f235`); production ships prompt v2 (`sha256:01274416be4f0f03241df30a4cec72290297750f34c1001d5c691e908fb5baae`). The shipped version adds the price instruction (#80), so the committed run predates the prompt it is meant to represent.
+**The committed `production-gemini` run is prompt v1** (`sha256:9ce5ddc4242fc941185c2e4dbe262d5d0ee69d7b5e94f19bd52b7f711b17f235`); production ships prompt v2 (`sha256:01274416be4f0f03241df30a4cec72290297750f34c1001d5c691e908fb5baae`). The committed run predates the prompt it is meant to represent; the #80 probe measured the instruction that became the shipped prompt.
 
-v2 was measured by the #80 probe, not by a shadow run: its `price-instructed` variant is byte-identical to the shipped v2 template and is scored against the same labels here.
+The #80 probe measured the v2 price-instruction variant, not a shadow run: its `price-instructed` variant is byte-identical to the shipped v2 template and is scored against the same labels here.
 
 | Arm | Prompt | Identity | Self-pair controls | All labelled pairs | Unresolved |
 | --- | --- | --- | --- | --- | --- |
 | `production-gemini` | **v2** (`price-instructed`, #80 probe) | 28/28 (100.0%) | 31/31 (100.0%) | 59/59 (100.0%) | 0 |
 
-Probe `probes/2026-11-09-price-anchoring.json`, measured 2026-11-09T15:01:59.757Z against `google/gemini-3.8-flash` (resolved `google/gemini-3.8-flash`): 59 of the 344 frozen pairs (all 28 identity pairs + 31 controls). It is a subset, so its row is not a full-arm rate. The probe re-ran 6 of the committed run's misses and answered every one correctly — v2 removes exactly the errors in the v1 total.
+Probe `probes/2026-11-09-price-anchoring.json`, measured 2026-11-09T15:01:59.757Z against `google/gemini-3.8-flash` (resolved `google/gemini-3.8-flash`): 59 of the 344 frozen pairs (all 28 identity pairs + 31 controls). It is a subset, so its row is not a full-arm rate. It re-ran 6 of the committed run's misses and answered every one correctly; the other 285 frozen pairs were not re-measured, so this is a subset fix, not a full-arm total.
 
 ### Misses (7)
 
@@ -110,7 +110,7 @@ In all 6 split(s) the "no" comes from `production-gemini` — the only arm whose
 
 ## Recommendation
 
-**Keep `production-gemini` on prompt v2 (owner decision, #88). The labelled identity set is 28/28 for the production arm against 27/28 for the decider; the decider only leads the total through self-pair errors v1 makes and v2 fixes.**
+**Keep `production-gemini` on prompt v2 (owner decision, #88). The labelled identity rates are 28/28 (100.0%) for the production arm and 27/28 (96.4%) for the decider; the production arm has the higher labelled identity rate on this sample.**
 
 - decider costs $0.0043 per 1,000 answered pairs; production-gemini costs $0.5916 (138.9x). Cost is not the deciding evidence here.
 - production-gemini (google/gemini-3.8-flash) answered 344/344 pairs (100.0%): yes 311, no 33, unresolved 0.
@@ -119,15 +119,15 @@ In all 6 split(s) the "no" comes from `production-gemini` — the only arm whose
 - Scored yes=same / no=different: `production-gemini` (prompt v1) is 28/28 identity, 310/316 self-pair controls and 338/344 total; `decider` is 27/28 identity, 316/316 controls and 343/344 total.
 - `production-gemini` misses: 0 identity, 6 self-pair control(s) (p047, p206, p286, p327, p329, p333).
 - `decider` misses: 1 identity (p330), 0 self-pair control(s).
-- The committed `production-gemini` run is prompt v1 (`sha256:9ce5ddc4242fc941185c2e4dbe262d5d0ee69d7b5e94f19bd52b7f711b17f235`), not the shipped prompt v2 (`sha256:01274416be4f0f03241df30a4cec72290297750f34c1001d5c691e908fb5baae`). v2 was measured by the #80 probe, not by this run: over its 59 labelled pairs it scored 59/59 (identity 28/28, controls 31/31). The probe re-ran 6 of the committed run's misses and answered every one correctly, so v2 removes exactly the errors in the v1 total.
-- Decision: keep `production-gemini` on prompt v2. On the signal-bearing identity set the incumbent is 28/28 and the decider 27/28; the decider does not beat the incumbent where the question is pair identity. The decider is cheaper, but cost is not the deciding evidence: the production arm holds the asymmetric risk (a false yes creates a wrong link).
-- The identity set is 28 pairs: 28/28 has a 95% Wilson interval of 87.9%–100.0% and 27/28 one of 82.3%–99.4%. A one-pair difference does not rank the arms — the totals differ on the self-pair controls, where the measured arm is v1 and v2 is the shipped prompt. That is why the revisit trigger is a larger labelled identity sample, not a switch.
+- The committed `production-gemini` run is prompt v1 (`sha256:9ce5ddc4242fc941185c2e4dbe262d5d0ee69d7b5e94f19bd52b7f711b17f235`), not the shipped prompt v2 (`sha256:01274416be4f0f03241df30a4cec72290297750f34c1001d5c691e908fb5baae`). The #80 probe measured the v2 price-instruction variant, not this run: over its 59 labelled pairs it scored 59/59 (identity 28/28, controls 31/31). The probe re-ran 6 of the committed run's misses and answered every one correctly; the other 285 frozen pairs were not re-measured, so this is a subset fix, not a full-arm total.
+- Decision: keep `production-gemini` on prompt v2. The labelled identity rates are 28/28 (100.0%) for the incumbent and 27/28 (96.4%) for the decider; the production arm leads the labelled identity rate on this sample. The decider is cheaper, but cost is not the deciding evidence: the production arm holds the asymmetric risk (a false yes creates a wrong link).
+- The identity set is 28 pairs: 28/28 (100.0%) has a 95% Wilson interval of 87.9%–100.0% and 27/28 (96.4%) one of 82.3%–99.4%. A one-pair difference does not rank the arms. The totals differ on the self-pair controls, where the measured arm is prompt v1 and the shipped prompt is v2. That is why the revisit trigger is a larger labelled identity sample, not a switch.
 
 ### Revisit triggers
 
 - When the astro missing-size fix (#108) lands: re-check the identity miss(es) p330 with the size/pack captured. p330 was labelled `different` because astro did not capture the item's size, not because the products are visibly different.
 - When a larger labelled identity sample exists: 28 labelled pairs cannot rank a one-pair difference (the intervals overlap); label a new frozen version before claiming a ranking. This is the revisit trigger the owner named for #88.
-- If a later production prompt ships (v3+): re-run both arms and re-score; a v1 run is not evidence for a later prompt.
+- If a later production prompt ships (v3+): re-run both arms and re-score; a run at an earlier prompt is not evidence for a later prompt.
 - If the decider beats the production arm on the identity set of a larger labelled sample: revisit the decision, not the total-pair arithmetic.
 
 ## Question-shape probe

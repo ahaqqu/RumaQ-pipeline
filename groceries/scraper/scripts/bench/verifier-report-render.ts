@@ -10,10 +10,15 @@
 // recommendation is printed with the reasoning that produced it, not as a bare
 // verdict, and a labelled decision carries its revisit triggers.
 
+import {
+  accuracyInterval,
+  accuracyRate,
+  percent as pct,
+  VERIFIER_PROBE_PROMPT_VERSION,
+  type VerifierAccuracy,
+  type VerifierAccuracyMiss,
+} from './verifier-accuracy.js'
 import type {
-  VerifierAccuracy,
-  VerifierAccuracyMiss,
-  VerifierAccuracySet,
   VerifierAgreement,
   VerifierArmSummary,
   VerifierDisagreement,
@@ -27,10 +32,6 @@ function money(value: number, digits = 4): string {
 
 function perThousand(value: number | null): string {
   return value === null ? '—' : money(value, 4)
-}
-
-function pct(rate: number | null): string {
-  return rate === null ? '—' : `${(rate * 100).toFixed(1)}%`
 }
 
 /** `96.4% (82.3–99.4%)` — the rate with its 95% Wilson interval, never alone. */
@@ -102,17 +103,6 @@ function verdictCell(value: string): string {
   return value === 'unresolved' ? '_unresolved_' : value
 }
 
-/** `28/28 (100.0%)` — correct over scored, with the rate the table explains. */
-function accuracyCell(set: VerifierAccuracySet): string {
-  const score = `${set.correct}/${set.scored}`
-  return set.rate === null ? score : `${score} (${pct(set.rate)})`
-}
-
-function accuracyInterval(set: VerifierAccuracySet): string {
-  if (set.interval === null) return 'no interval'
-  return `${pct(set.interval.low)}–${pct(set.interval.high)}`
-}
-
 function missTable(rows: ReadonlyArray<{ arm: string; miss: VerifierAccuracyMiss }>): string {
   const header = ['Arm', 'Pair', 'Set', 'Label', 'Answered', 'Owner note']
   const rule = ['---', '---', '---', '---', '---', '---']
@@ -140,23 +130,30 @@ function missTable(rows: ReadonlyArray<{ arm: string; miss: VerifierAccuracyMiss
 
 /**
  * The labelled accuracy block. It prints every number the decision rests on —
- * the two arms' per-set scores, the misses, and the v2 probe row — and names the
- * prompt version behind each score, because the committed run is v1 while
- * production ships v2.
+ * the two arms' per-set scores, the misses, and the probe row — and names the
+ * prompt version behind each score: the committed run's version, the shipped
+ * prompt's version, and the #80 probe's historical v2 instruction variant. All
+ * three are read from the report model, never assumed.
  */
 function accuracySection(report: VerifierReport, accuracy: VerifierAccuracy): string {
   const { samples, productionPrompt } = report
   const lines: string[] = ['## Accuracy', '']
   const labelled = accuracy.labels.same + accuracy.labels.different
+  const pinKind =
+    accuracy.labels.samplePin === `sha256:${samples.pairsHash}`
+      ? 'pairs'
+      : accuracy.labels.samplePin === `sha256:${samples.manifestHash}`
+        ? 'manifest'
+        : 'sample'
   lines.push(
     `The owner labelled all ${labelled} frozen identity pairs ` +
       `(${accuracy.labels.different} \`different\`, ${accuracy.labels.same} \`same\`) in ` +
       `\`${accuracy.labels.file}\` (${accuracy.labels.decidedBy}, ${accuracy.labels.decidedAt}), ` +
-      `pinned to \`${accuracy.labels.sampleManifestSha256}\`. A label answers the same question the ` +
-      "arms were asked: `same` means the arm's `yes` is correct and its `no` is wrong; `different` " +
-      'means the reverse. Self-pair controls carry the same product key on both sides, so their ' +
-      "label is `same` by construction; they are still scored, because the production prompt's " +
-      'price anchoring shows up there as wrong `no`s.'
+      `pinned to the ${pinKind} \`${accuracy.labels.samplePin}\`. A label answers the same ` +
+      "question the arms were asked: `same` means the arm's `yes` is correct and its `no` is " +
+      'wrong; `different` means the reverse. Self-pair controls carry the same product key on both ' +
+      'sides, so their label is `same` by construction; they are still scored, because the ' +
+      "production prompt's price anchoring shows up there as wrong `no`s."
   )
   lines.push('')
   if (accuracy.labels.notes !== null) {
@@ -167,8 +164,8 @@ function accuracySection(report: VerifierReport, accuracy: VerifierAccuracy): st
   lines.push('| --- | --- | --- | --- | --- | --- |')
   for (const arm of accuracy.arms) {
     lines.push(
-      `| \`${arm.arm}\` | v${arm.prompt.version} | ${accuracyCell(arm.identity)} | ` +
-        `${accuracyCell(arm.self)} | ${accuracyCell(arm.all)} | ${arm.all.unresolved} |`
+      `| \`${arm.arm}\` | v${arm.prompt.version} | ${accuracyRate(arm.identity)} | ` +
+        `${accuracyRate(arm.self)} | ${accuracyRate(arm.all)} | ${arm.all.unresolved} |`
     )
   }
   lines.push('')
@@ -181,6 +178,10 @@ function accuracySection(report: VerifierReport, accuracy: VerifierAccuracy): st
 
   const incumbent = accuracy.arms.find((arm) => arm.arm === 'production-gemini')
   const challenger = accuracy.arms.find((arm) => arm.arm === 'decider')
+  const sameDenominator =
+    incumbent !== undefined &&
+    challenger !== undefined &&
+    incumbent.identity.scored === challenger.identity.scored
   const staleRun = incumbent !== undefined && incumbent.prompt.version !== productionPrompt.version
   if (
     incumbent !== undefined &&
@@ -189,12 +190,19 @@ function accuracySection(report: VerifierReport, accuracy: VerifierAccuracy): st
     challenger.identity.interval !== null
   ) {
     lines.push(
-      `**The one-pair gap is not a ranking.** The identity set is ${incumbent.identity.scored} ` +
-        `pairs: ${incumbent.identity.correct}/${incumbent.identity.scored} has a 95% Wilson ` +
-        `interval of ${accuracyInterval(incumbent.identity)} and ` +
-        `${challenger.identity.correct}/${challenger.identity.scored} one of ` +
-        `${accuracyInterval(challenger.identity)}. The totals differ on the self-pair controls, ` +
-        `where the committed arm is prompt v${incumbent.prompt.version}.`
+      '**The identity rates are not a ranking.** ' +
+        (sameDenominator
+          ? `The identity set is ${incumbent.identity.scored} pairs: `
+          : `The arms answered different identity denominators (${incumbent.identity.scored} vs ` +
+            `${challenger.identity.scored}), so even the point rates are not like-for-like: `) +
+        `${accuracyRate(incumbent.identity)} has a 95% Wilson interval of ` +
+        `${accuracyInterval(incumbent.identity)} and ${accuracyRate(challenger.identity)} one of ` +
+        `${accuracyInterval(challenger.identity)}.` +
+        (staleRun
+          ? ' The totals differ on the self-pair controls, where the committed arm is prompt ' +
+            `v${incumbent.prompt.version}.`
+          : '') +
+        ' A one-pair difference does not rank the arms.'
     )
     lines.push('')
   }
@@ -205,9 +213,9 @@ function accuracySection(report: VerifierReport, accuracy: VerifierAccuracy): st
         `(\`${incumbent.prompt.hash}\`); production ships prompt v${productionPrompt.version} ` +
         `(\`${productionPrompt.hash}\`)` +
         (staleRun
-          ? '. The shipped version adds the price instruction (#80), so the committed run predates ' +
-            'the prompt it is meant to represent.'
-          : '.')
+          ? '. The committed run predates the prompt it is meant to represent; the #80 probe ' +
+            'measured the instruction that became the shipped prompt.'
+          : '. The run and the shipped prompt record the same version.')
     )
     lines.push('')
   }
@@ -215,24 +223,30 @@ function accuracySection(report: VerifierReport, accuracy: VerifierAccuracy): st
   if (accuracy.probe !== null) {
     const probe = accuracy.probe
     const probeIds = new Set(probe.ids)
-    const coveredMisses =
-      incumbent === undefined
-        ? 0
-        : incumbent.misses.filter((miss) => probeIds.has(miss.pairId)).length
+    const probeMissIds = new Set(probe.misses.map((miss) => miss.pairId))
+    const coveredRunMisses =
+      incumbent === undefined ? [] : incumbent.misses.filter((miss) => probeIds.has(miss.pairId))
+    const fixedMisses = coveredRunMisses.filter((miss) => !probeMissIds.has(miss.pairId))
+    const fixedOnSelection =
+      probe.all.unresolved === 0 &&
+      coveredRunMisses.length > 0 &&
+      fixedMisses.length === coveredRunMisses.length
     lines.push(
-      'v2 was measured by the #80 probe, not by a shadow run: its `price-instructed` variant is ' +
-        (productionPrompt.version === 2
-          ? 'byte-identical to the shipped v2 template'
-          : `the #80 instruction variant (production now ships v${productionPrompt.version})`) +
+      `The #80 probe measured the v${VERIFIER_PROBE_PROMPT_VERSION} price-instruction variant, ` +
+        'not a shadow run: its `price-instructed` variant is ' +
+        (productionPrompt.version === VERIFIER_PROBE_PROMPT_VERSION
+          ? `byte-identical to the shipped v${VERIFIER_PROBE_PROMPT_VERSION} template`
+          : `the v${VERIFIER_PROBE_PROMPT_VERSION} instruction template (production now ships ` +
+            `v${productionPrompt.version})`) +
         ' and is scored against the same labels here.'
     )
     lines.push('')
     lines.push('| Arm | Prompt | Identity | Self-pair controls | All labelled pairs | Unresolved |')
     lines.push('| --- | --- | --- | --- | --- | --- |')
     lines.push(
-      `| \`production-gemini\` | **v2** (\`price-instructed\`, #80 probe) | ` +
-        `${accuracyCell(probe.identity)} | ${accuracyCell(probe.self)} | ` +
-        `${accuracyCell(probe.all)} | ${probe.all.unresolved} |`
+      `| \`production-gemini\` | **v${VERIFIER_PROBE_PROMPT_VERSION}** (\`price-instructed\`, ` +
+        `#80 probe) | ${accuracyRate(probe.identity)} | ${accuracyRate(probe.self)} | ` +
+        `${accuracyRate(probe.all)} | ${probe.all.unresolved} |`
     )
     lines.push('')
     lines.push(
@@ -241,11 +255,17 @@ function accuracySection(report: VerifierReport, accuracy: VerifierAccuracy): st
         `: ${probe.all.total} of the ${samples.pairs} frozen pairs (all ${probe.identity.total} ` +
         `identity pairs + ${probe.self.total} controls). It is a subset, so its row is not a ` +
         'full-arm rate.' +
-        (coveredMisses > 0 && probe.misses.length === 0
-          ? ` The probe re-ran ${coveredMisses} of the committed run's ` +
-            `${coveredMisses === 1 ? 'miss' : 'misses'} and answered every one correctly` +
-            (staleRun ? ' — v2 removes exactly the errors in the v1 total.' : '.')
-          : '')
+        (fixedOnSelection
+          ? ` It re-ran ${coveredRunMisses.length} of the committed run's ` +
+            `${coveredRunMisses.length === 1 ? 'miss' : 'misses'} and answered every one correctly` +
+            `; the other ${samples.pairs - probe.all.total} frozen pairs were not re-measured, so ` +
+            (staleRun
+              ? 'this is a subset fix, not a full-arm total.'
+              : 'this is run-to-run variance on the same prompt version, not a version fix.')
+          : probe.all.unresolved > 0
+            ? ` ${probe.all.unresolved} of its selected pairs have no answered verdict, so it does ` +
+              'not support an "every miss fixed" claim.'
+            : '')
     )
     lines.push('')
   } else {
@@ -260,7 +280,10 @@ function accuracySection(report: VerifierReport, accuracy: VerifierAccuracy): st
     ...accuracy.arms.flatMap((arm) => arm.misses.map((miss) => ({ arm: arm.arm, miss }))),
     ...(accuracy.probe === null
       ? []
-      : accuracy.probe.misses.map((miss) => ({ arm: 'production-gemini (v2 probe)', miss }))),
+      : accuracy.probe.misses.map((miss) => ({
+          arm: `production-gemini (v${VERIFIER_PROBE_PROMPT_VERSION} probe)`,
+          miss,
+        }))),
   ]
   lines.push(`### Misses (${misses.length})`)
   lines.push('')
@@ -272,8 +295,10 @@ function accuracySection(report: VerifierReport, accuracy: VerifierAccuracy): st
     lines.push('')
     lines.push(
       'A miss is a yes/no answer against the label; unresolved pairs are not listed. The self-pair ' +
-        'misses are the v1 price-anchoring signal (identical names, units and product keys; only ' +
-        'the price differs), not identity disagreements.'
+        'misses are the ' +
+        (incumbent === undefined ? 'measured arm' : `v${incumbent.prompt.version}`) +
+        ' price-anchoring signal (identical names, units and product keys; only the price ' +
+        'differs), not identity disagreements.'
     )
     lines.push('')
   }
@@ -439,8 +464,9 @@ export function renderVerifierReport(report: VerifierReport): string {
   lines.push('')
   lines.push(
     `- Samples **v${samples.version}** — **${samples.pairs}** frozen pending pairs, ` +
-      `manifest \`sha256:${samples.manifestHash}\`, created \`${samples.created}\`, from ` +
-      `\`${samples.sourceTable}\` (status \`pending\`, snapshot ${samples.snapshotDate}).`
+      `manifest \`sha256:${samples.manifestHash}\`, pairs \`sha256:${samples.pairsHash}\`, ` +
+      `created \`${samples.created}\`, from \`${samples.sourceTable}\` (status \`pending\`, ` +
+      `snapshot ${samples.snapshotDate}).`
   )
   lines.push(
     `- Frozen set: **${samples.identityPairs}** identity pairs (item key ≠ entry key) + ` +
@@ -489,13 +515,19 @@ export function renderVerifierReport(report: VerifierReport): string {
             : geminiArm.prompt.version === report.productionPrompt.version
               ? `The committed \`production-gemini\` run records the shipped prompt ` +
                 `v${report.productionPrompt.version}.`
-              : accuracy.probe !== null
+              : accuracy.probe !== null &&
+                  report.productionPrompt.version === VERIFIER_PROBE_PROMPT_VERSION
                 ? `The committed \`production-gemini\` run is prompt ` +
                   `v${geminiArm.prompt.version}; the shipped prompt ` +
                   `v${report.productionPrompt.version} was measured by the #80 probe.`
-                : `The committed \`production-gemini\` run is prompt ` +
-                  `v${geminiArm.prompt.version}; no complete #80 probe measures the shipped ` +
-                  `v${report.productionPrompt.version}.`)
+                : accuracy.probe !== null
+                  ? `The committed \`production-gemini\` run is prompt ` +
+                    `v${geminiArm.prompt.version}; the shipped prompt ` +
+                    `v${report.productionPrompt.version} has no committed measurement, and the ` +
+                    `#80 probe measured the historical v${VERIFIER_PROBE_PROMPT_VERSION}.`
+                  : `The committed \`production-gemini\` run is prompt ` +
+                    `v${geminiArm.prompt.version}; no complete #80 probe measures the shipped ` +
+                    `v${report.productionPrompt.version}.`)
   )
   lines.push('')
 

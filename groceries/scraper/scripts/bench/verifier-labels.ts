@@ -48,7 +48,7 @@ export interface VerifierLabelSet {
    * pairs hash (the bytes the labels attach to); a manifest hash (`version.json`)
    * is also accepted because it pins the same pairs through `hashes.pairs`.
    */
-  sampleManifestSha256: string
+  samplePin: string
   decidedBy: string
   decidedAt: string
   /** The identity-pair count the file claims; checked against the sample. */
@@ -59,8 +59,9 @@ export interface VerifierLabelSet {
 
 export interface LoadVerifierLabelsOptions {
   /**
-   * Explicit label file (`--labels <file>`). Relative paths resolve against the
-   * caller's working directory, like every other path flag in the bench.
+   * Explicit label file (`--labels <file>`). Relative paths resolve against
+   * the bench process's working directory — the repo root when run through
+   * `scripts/bench.sh` — like every other path flag in the bench.
    * Default: the newest `*.json` in `benchmarks/verifier/labels/`.
    */
   file?: string | null
@@ -192,18 +193,10 @@ export function parseVerifierLabelSet(
       note: optionalString(entry.note, `${what} labels[${index}].note`),
     }
   })
-  const missing = [...identityIds].filter((id) => !seen.has(id)).sort()
-  if (missing.length > 0) {
-    throw new BenchError(
-      `verifier labels: ${what} leaves ${missing.length} identity pair(s) unlabelled ` +
-        `(${missing.slice(0, 5).join(', ')}${missing.length > 5 ? ', …' : ''}). Every frozen ` +
-        'identity pair needs a verdict; a partial file is not scored as a smaller sample.'
-    )
-  }
   return {
     file: what,
     sample: optionalString(raw.sample, `${what} sample`),
-    sampleManifestSha256: pin,
+    samplePin: pin,
     decidedBy,
     decidedAt,
     identityPairs,

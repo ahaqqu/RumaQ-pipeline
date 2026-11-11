@@ -116,6 +116,7 @@ describe('verifier CLI status', () => {
       expect(text).toContain('pairs                    2 identity + 2 self-pair controls')
       expect(text).toContain('labels                   0 decided row(s)')
       expect(text).toContain('10 model-produced verdict(s), not labels')
+      expect(text).toContain('owner labels             none committed (needs labels first)')
       expect(text).toContain('integrity: ok')
       expect(text).toContain('verifier  0 run(s)')
       expect(text).toContain('verifier report: benchmarks/verifier/report.md (missing')
@@ -351,7 +352,14 @@ describe('verifier CLI report', () => {
       expect(markdown).toContain('### Revisit triggers')
       expect(markdown).toContain('match_review_items` still holds 4 pending / 0 decided')
 
-      // --labels resolves against the caller's cwd and overrides the default.
+      const status = io()
+      expect(await runCli(['status'], deps(repo.root, status))).toBe(0)
+      const statusText = status.out.join('\n')
+      expect(statusText).toContain('owner labels             2 in labels/2026-01-01.json')
+      expect(statusText).toContain('verifier report: benchmarks/verifier/report.md (up to date)')
+
+      // --labels resolves against the bench working directory (the repo root)
+      // and overrides the newest committed file.
       const override = path.join(repo.root, 'override-labels.json')
       writeFileSync(override, readFileSync(labelFile))
       expect(

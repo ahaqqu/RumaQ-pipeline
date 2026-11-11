@@ -45,7 +45,7 @@ describe('verifier labels loading', () => {
       expect(labels!.file).toBe('labels/2026-11-11.json')
       expect(labels!.decidedBy).toBe('owner')
       expect(labels!.decidedAt).toBe('2026-01-01')
-      expect(labels!.sampleManifestSha256).toBe(`sha256:${repo.samples.pairsHash}`)
+      expect(labels!.samplePin).toBe(`sha256:${repo.samples.pairsHash}`)
       expect(verifierLabelMap(labels!).get('p001')).toMatchObject({
         verdict: 'different',
         note: null,
@@ -163,7 +163,7 @@ describe('verifier labels loading', () => {
     }
   })
 
-  it('refuses a missing identity label (a partial file is not a smaller sample)', () => {
+  it('refuses a label list that cannot cover the identity set (coverage is structural)', () => {
     const repo = makeVerifierRepo()
     try {
       const raw = labelBody(repo.samples)

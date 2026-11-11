@@ -12,9 +12,9 @@ import { loadPriceAnchoringProbe } from './verifier-probe.js'
 import {
   buildVerifierReport,
   loadVerifierReport,
-  priceProbeInput,
   type VerifierProbeVerdictInput,
 } from './verifier-report.js'
+import { priceProbeInput } from './verifier-accuracy.js'
 import { renderVerifierReport } from './verifier-report-render.js'
 import { loadVerifierProbes, loadVerifierSamples, type VerifierProbe } from './verifier-samples.js'
 import {
@@ -401,9 +401,10 @@ describe('verifier report rendering', () => {
 })
 
 /** The two-arm fixture with the owner labels for its two identity pairs. */
-function labelledReport(): {
-  report: ReturnType<typeof buildVerifierReport>
+function labelledProbeFixture(): {
   repo: ReturnType<typeof makeVerifierRepo>
+  samples: ReturnType<typeof makeVerifierRepo>['samples']
+  build: (priceProbe: VerifierProbeVerdictInput | null) => ReturnType<typeof buildVerifierReport>
 } {
   const repo = makeVerifierRepo()
   writeVerifierLabels(repo.root, repo.samples, {
@@ -422,13 +423,24 @@ function labelledReport(): {
   })
   return {
     repo,
-    report: buildVerifierReport({
-      samples: repo.samples,
-      runs: [gemini, decider],
-      probes: [],
-      labels,
-    }),
+    samples: repo.samples,
+    build: (priceProbe) =>
+      buildVerifierReport({
+        samples: repo.samples,
+        runs: [gemini, decider],
+        probes: [],
+        labels,
+        priceProbe,
+      }),
   }
+}
+
+function labelledReport(): {
+  report: ReturnType<typeof buildVerifierReport>
+  repo: ReturnType<typeof makeVerifierRepo>
+} {
+  const fixture = labelledProbeFixture()
+  return { repo: fixture.repo, report: fixture.build(null) }
 }
 
 function probeVerdicts(
@@ -658,7 +670,13 @@ describe('verifier report accuracy against owner labels', () => {
     expect(accuracy.probe!.all).toMatchObject({ total: 59, correct: 59, scored: 59 })
     expect(accuracy.probe!.misses).toHaveLength(0)
     expect(report.recommendation.choice).toBe('keep')
-    expect(renderVerifierReport(report)).toContain('59/59 (100.0%)')
+    expect(report.samples.pairsHash).toBe(samples.pairsHash)
+    const committedMarkdown = renderVerifierReport(report)
+    expect(committedMarkdown).toContain('59/59 (100.0%)')
+    expect(committedMarkdown).toContain('pinned to the pairs `sha256:a4a2dcc3')
+    expect(committedMarkdown).toContain('pairs `sha256:a4a2dcc3')
+    expect(committedMarkdown).toContain('the other 285 frozen pairs were not re-measured')
+    expect(committedMarkdown).not.toContain('removes exactly the errors')
     // The mapping from the committed artifact is what the report scored.
     const artifact = loadPriceAnchoringProbe(repoRoot)
     expect(artifact).not.toBeNull()
@@ -667,5 +685,193 @@ describe('verifier report accuracy against owner labels', () => {
     expect(input!.variant).toBe('price-instructed')
     expect(input!.completed).toBe(true)
     expect(input!.records).toHaveLength(59)
+  })
+
+  it('refuses a probe measured against other sample bytes', () => {
+    const fixture = labelledProbeFixture()
+    try {
+      const probe = probeVerdicts(fixture.samples, {
+        p001: 'no',
+        p002: 'yes',
+        p003: 'yes',
+        p004: 'yes',
+      })
+      probe.samples = { manifestHash: 'f'.repeat(64), pairsHash: fixture.samples.pairsHash }
+      expect(() => fixture.build(probe)).toThrow(/was measured against samples/)
+    } finally {
+      fixture.repo.cleanup()
+    }
+  })
+
+  it('refuses a probe record for a pair the frozen sample does not hold', () => {
+    const fixture = labelledProbeFixture()
+    try {
+      const probe = probeVerdicts(fixture.samples, {
+        p001: 'no',
+        p002: 'yes',
+        p003: 'yes',
+        p004: 'yes',
+      })
+      probe.records = [...probe.records, { id: 'p999', ok: true, verdict: 'yes' }]
+      expect(() => fixture.build(probe)).toThrow(/holds pair "p999" that the committed sample/)
+    } finally {
+      fixture.repo.cleanup()
+    }
+  })
+
+  it('refuses a probe that records the same pair twice', () => {
+    const fixture = labelledProbeFixture()
+    try {
+      const probe = probeVerdicts(fixture.samples, {
+        p001: 'no',
+        p002: 'yes',
+        p003: 'yes',
+        p004: 'yes',
+      })
+      probe.records = [...probe.records, { ...probe.records[0]! }]
+      expect(() => fixture.build(probe)).toThrow(/holds pair "p001" more than once/)
+    } finally {
+      fixture.repo.cleanup()
+    }
+  })
+
+  it('does not score an incomplete probe', () => {
+    const fixture = labelledProbeFixture()
+    try {
+      const probe = probeVerdicts(fixture.samples, {
+        p001: 'no',
+        p002: 'yes',
+        p003: 'yes',
+        p004: 'yes',
+      })
+      probe.completed = false
+      expect(fixture.build(probe).accuracy!.probe).toBeNull()
+    } finally {
+      fixture.repo.cleanup()
+    }
+  })
+
+  it('compares identity rates, not raw counts, when the denominators differ', () => {
+    const repo = makeVerifierRepo()
+    try {
+      writeVerifierLabels(repo.root, repo.samples, {
+        verdicts: { p001: 'different', p002: 'same' },
+      })
+      const labels = loadVerifierLabels(repo.root, repo.samples)!
+      // The reviewer's shape: 1/2 vs 1/1. The decider's p002 is unresolved, so
+      // its raw correct count and its rate point in different directions.
+      const gemini = verifierRunFixture({
+        samples: repo.samples,
+        verdicts: { p001: 'no', p002: 'no', p003: 'yes', p004: 'yes' },
+      })
+      const decider = verifierRunFixture({
+        samples: repo.samples,
+        arm: 'decider',
+        verdicts: { p001: 'no', p002: 'unresolved', p003: 'yes', p004: 'yes' },
+      })
+      const report = buildVerifierReport({
+        samples: repo.samples,
+        runs: [gemini, decider],
+        probes: [],
+        labels,
+      })
+      const accuracy = report.accuracy!
+      const incumbent = accuracy.arms.find((arm) => arm.arm === 'production-gemini')!
+      const challenger = accuracy.arms.find((arm) => arm.arm === 'decider')!
+      expect(incumbent.identity).toMatchObject({
+        scored: 2,
+        correct: 1,
+        unresolved: 0,
+        rate: 0.5,
+      })
+      expect(challenger.identity).toMatchObject({
+        scored: 1,
+        correct: 1,
+        unresolved: 1,
+        rate: 1,
+      })
+      const headline = report.recommendation.headline
+      expect(headline).toContain('50.0%')
+      expect(headline).toContain('100.0%')
+      expect(headline).toContain('different denominators')
+      expect(headline).not.toContain('not behind')
+      expect(headline).not.toContain('does not beat')
+      const reasons = report.recommendation.reasons.join('\n')
+      expect(reasons).toContain('different denominators: 2 vs 1 answered')
+      expect(reasons).toContain('so this compares rates, not raw counts')
+      expect(reasons).toContain('the decider leads the labelled identity rate')
+      expect(reasons).not.toContain('does not beat')
+    } finally {
+      repo.cleanup()
+    }
+  })
+
+  it('derives the prompt version from the run instead of assuming v1', () => {
+    const repo = makeVerifierRepo()
+    try {
+      writeVerifierLabels(repo.root, repo.samples, {
+        verdicts: { p001: 'different', p002: 'same' },
+      })
+      const labels = loadVerifierLabels(repo.root, repo.samples)!
+      const gemini = verifierRunFixture({
+        samples: repo.samples,
+        verdicts: { p001: 'no', p002: 'yes', p003: 'yes', p004: 'yes' },
+      })
+      gemini.prompt = {
+        id: 'ocr.verifier.ai_prompt_template',
+        hash: `sha256:${'8'.repeat(64)}`,
+        version: 2,
+      }
+      const decider = verifierRunFixture({
+        samples: repo.samples,
+        arm: 'decider',
+        verdicts: { p001: 'no', p002: 'yes', p003: 'yes', p004: 'yes' },
+      })
+      const report = buildVerifierReport({
+        samples: repo.samples,
+        runs: [gemini, decider],
+        probes: [],
+        labels,
+        priceProbe: probeVerdicts(repo.samples, {
+          p001: 'no',
+          p002: 'yes',
+          p003: 'yes',
+          p004: 'yes',
+        }),
+      })
+      const markdown = renderVerifierReport(report)
+      expect(markdown).toContain('**The committed `production-gemini` run is prompt v2**')
+      expect(markdown).toContain('The run and the shipped prompt record the same version.')
+      expect(markdown).not.toContain('run is prompt v1')
+      expect(markdown).not.toContain('measured arm is prompt v1')
+      expect(report.recommendation.reasons.join('\n')).not.toContain('prompt v1')
+    } finally {
+      repo.cleanup()
+    }
+  })
+
+  it('does not claim every miss was fixed when a probe record failed', () => {
+    const fixture = labelledProbeFixture()
+    try {
+      const probe = probeVerdicts(fixture.samples, {
+        p001: 'no',
+        p002: 'yes',
+        p003: 'yes',
+        p004: 'yes',
+      })
+      // p001 is the committed run's identity miss; a failed record is no
+      // answer, so it must not be counted as the probe fixing that miss.
+      probe.records = probe.records.map((record) =>
+        record.id === 'p001' ? { id: 'p001', ok: false, verdict: null } : record
+      )
+      const report = fixture.build(probe)
+      expect(report.accuracy!.probe!.all.unresolved).toBe(1)
+      const markdown = renderVerifierReport(report)
+      expect(markdown).not.toContain('answered every one correctly')
+      expect(markdown).toContain('have no answered verdict')
+      expect(report.recommendation.reasons.join('\n')).not.toContain('answered every one correctly')
+    } finally {
+      fixture.repo.cleanup()
+    }
   })
 })

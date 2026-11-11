@@ -124,8 +124,9 @@ could not resolve, which both models catch.
 On 2026-11-11 the owner labelled all **28 identity pairs** in
 [`labels/2026-11-11.json`](../benchmarks/verifier/labels/2026-11-11.json): **27
 `different`, 1 `same`** (p331 — same product and size, keys differing only by the
-`100gr` vs `100g` spelling). The file is pinned to the frozen sample
-(`sha256:a4a2dcc3…`); the report refuses a label file that pins other bytes,
+`100gr` vs `100g` spelling). The file is pinned to the frozen pairs
+(`sha256:a4a2dcc3…`, the `pairs.json` bytes; `version.json`'s manifest hash is
+also accepted); the report refuses a label file that pins other bytes,
 names an unknown pair, or leaves an identity pair out. `match_review_items` still
 holds **0 decided rows**, so these are committed owner labels, not DB labels.
 
@@ -280,7 +281,8 @@ export OPEN_ROUTER_KEY=...   # from your own secret store
 ```
 
 `status` prints the frozen sample, the DB decided-row counts, the committed
-probes and runs, and whether `report.md` is stale against the run files. Both
+owner label file, the probes and runs, and whether `report.md` is stale against
+the run and label files. Both
 arms were run once; a second run needs `--force`, which warns on stderr. The
 report loads the owner labels by default from the newest
 `benchmarks/verifier/labels/*.json`; a file that pins other sample bytes, names an
