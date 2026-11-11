@@ -74,9 +74,23 @@ every row extracted before this field existed omits it.
 
 This is the one confirmed wrong price in the lab run: a red `Rp 34.900` shelf
 price beside a blue `OVO Rp 32.900` badge was stored as `32900` by one arm. The
-validator cannot catch that class — only this rule and the human spot-check
-can. `priceText` grounds the shelf price when both are printed, so a model that
-quotes the badge instead is rejected as `price_text_mismatch`.
+validator only catches the **inconsistent** pair: when `price` is one of the two
+printed numbers and `priceText` quotes the other, the row rejects as
+`price_text_mismatch`. A **consistent** substitution — `price` and `priceText`
+both taken from the badge — passes validation, so the validator cannot prove
+which printed number `price` came from; only the prompt rule and the human
+spot-check can. The lab therefore has to measure (a) member-in-price inversions
+(`price` = the badge number on a tile that also prints a shelf price) and
+(b) member-price digit accuracy.
+
+**Rule order is a known hazard (issue #627 review F3):** the generic
+"if both prices shown, put discounted_price in price" rule precedes the member
+rule, so on a tile whose member/app badge is printed in a sale colour
+(red/blue), the model can read the badge as the discounted price and satisfy
+every generic rule — the member rule has to undo that reading. The lab plan must
+therefore include a **real both-price page with a coloured member badge**. The
+wording is deliberately not reordered in this part: any prompt edit moves
+`OCR_PROMPT_HASH` and needs its own live lab run.
 
 **Why the member price used to be recorded nowhere** (thermo review C1, PR
 #47): `promo` is not a private note — it is published (joined into
