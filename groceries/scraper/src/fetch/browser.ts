@@ -405,14 +405,15 @@ type ChallengeKind = 'Incapsula' | SharedChallengeKind
  * fingerprint (real Lotte pages carry the protection script, and the plain
  * tier never sees Lotte HTML), so the shared verdict table has no row for
  * it. The shared fingerprints walk the canonical table (issue #15 B1):
- * each row carries its browser-tier shape gate, so the TSP entry still
- * demands the markers-AND-no-title interstitial shape — its ~46 KB
- * script-only page is over the Incapsula gate, and a healthy page carrying
- * a TSP beacon must never read as a challenge — while the F5 policy block
- * (issue #13) needs NO shape gate: its "Request Rejected"/"Your support ID
- * is" conjunction is block-template text F5 never emits on a healthy
- * response. The named kind flows into the logs and the Tier-3 verdict so
- * the operator sees WHICH gate blocked the egress.
+ * each row carries the shape gate the FETCH tiers demand (issue #12 A1
+ * made it ONE gate, read by this tier and the plain tier alike), so the TSP
+ * entry still demands the markers-AND-no-title interstitial shape — its
+ * ~46 KB script-only page is over the Incapsula gate, and a healthy page
+ * carrying a TSP beacon must never read as a challenge — while the F5
+ * policy block (issue #13) needs NO shape gate: its "Request
+ * Rejected"/"Your support ID is" conjunction is block-template text F5
+ * never emits on a healthy response. The named kind flows into the logs and
+ * the Tier-3 verdict so the operator sees WHICH gate blocked the egress.
  */
 function challengeKind(html: string): ChallengeKind | null {
   if (looksLikeIncapsulaChallenge(html)) return 'Incapsula'

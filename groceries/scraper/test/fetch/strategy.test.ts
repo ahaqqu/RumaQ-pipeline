@@ -218,6 +218,22 @@ describe('createFetcher', () => {
     expect(html).toContain('katalog_promosi')
   })
 
+  it('serves a TITLED page carrying the TSP markers — one shape gate for both tiers (issue #12 A1)', async () => {
+    // A healthy titled page can embed the TSP beacon in its detection mode;
+    // the browser tier has always served that shape. The plain tier used to
+    // sniff markers alone, so this exact body became an AntiBotChallenge —
+    // a needs-proxy skip no proxy config resolves (sticky: the sniff still
+    // fires through the proxy). Both fetch tiers now read ONE gate.
+    const titled =
+      '<html><head><title>Katalog Promosi</title></head><body>' +
+      '<div id="katalog_promosi"></div><script>window["bobcmn"]="1";</script>/TSPD/</body></html>'
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => htmlResponse(titled))
+    const fetcher = createFetcher(plainStore, { fetch: fetchMock, sleep: async () => {} })
+    const html = await Effect.runPromise(fetcher.fetchHtml('https://www.yogyagroup.com/'))
+    expect(html).toContain('katalog_promosi')
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
   it('raises a typed AntiBotChallenge when a 200 body is an F5 policy block (issue #13)', async () => {
     // The 2026-11-05 drift: the edge escalated from the TSP challenge to
     // serving its fixed "Request Rejected" block page over HTTP 200 — a

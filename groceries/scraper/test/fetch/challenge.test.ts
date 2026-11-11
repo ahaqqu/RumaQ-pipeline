@@ -1,8 +1,8 @@
 // The canonical challenge-verdict table (issue #15 B1): one row per
 // fingerprint, consumed by the plain tier's 200-sniff, the browser ladder
-// and the store hub sentinels. These tests pin the table's walk order and
-// each row's per-tier marker class (plain = markers-only; browser = the
-// row's extra shape gate).
+// and the store sentinels. These tests pin the table's walk order, the ONE
+// shape gate both fetch tiers read (issue #12 A1), and the markers-only
+// evidence the zero-yield store sentinels use (issue #12 A2).
 
 import { describe, expect, it } from 'vite-plus/test'
 
@@ -11,7 +11,7 @@ import {
   challengeSelfResolves,
   hasF5BlockPageMarkers,
   sniffChallengeVerdict,
-  sniffHubChallengeVerdict,
+  sniffSentinelChallengeVerdict,
   type ChallengeKind,
 } from '../../src/fetch/challenge.js'
 
@@ -46,7 +46,14 @@ describe('challenge verdict table (issue #15 B1)', () => {
 
   it('walks the table in declaration order — TSP before F5', () => {
     const both = TSP_BODY + F5_BODY
-    expect(sniffChallengeVerdict(both, 'https://www.yogyagroup.com/')?.kind).toBe('Trend Micro TSP')
+    // Markers-only evidence (the store sentinels): declaration order decides,
+    // so the TSP row wins.
+    expect(sniffSentinelChallengeVerdict(both, 'Yogya hub', 'x')?.kind).toBe('Trend Micro TSP')
+    // The FETCH walk applies each row's shape gate first: the concatenation
+    // carries a `<title>` (F5's), so the TSP interstitial shape does not hold
+    // and the walk falls through to the F5 row. A real response is one
+    // verdict or the other, never both.
+    expect(sniffChallengeVerdict(both, 'https://www.yogyagroup.com/')?.kind).toBe('F5 policy block')
   })
 
   it('returns null for a clean body', () => {
@@ -55,23 +62,47 @@ describe('challenge verdict table (issue #15 B1)', () => {
     ).toBeNull()
   })
 
-  it('builds the hub-sentinel message for the store backstop', () => {
-    const verdict = sniffHubChallengeVerdict(F5_BODY, 'Yogya hub', '#katalog_promosi')
+  it('builds the sentinel message for the store backstop', () => {
+    const verdict = sniffSentinelChallengeVerdict(F5_BODY, 'Yogya hub', '#katalog_promosi')
     expect(verdict?.kind).toBe('F5 policy block')
     expect(verdict?.message).toContain('Yogya hub served')
     expect(verdict?.message).toContain('instead of #katalog_promosi')
     expect(verdict?.message).toContain('not a site structure change')
   })
 
-  it('the browser walk keeps the per-marker-class asymmetry', () => {
-    // TSP: markers alone are NOT enough in the browser tier — the titled
-    // shape (a healthy page carrying the detection beacon) is served.
+  it('the TSP shape gate holds in BOTH fetch tiers — one evidence class (issue #12 A1)', () => {
+    // A healthy titled page carrying the TSP detection beacon is served by
+    // the browser tier AND the plain tier: markers alone are not enough.
+    // The plain tier used to sniff markers only, so this body parked a plain
+    // store in a needs-proxy skip no proxy config resolves.
     const titledTsp =
       '<html><head><title>Katalog</title></head><body>window["bobcmn"] /TSPD/</body></html>'
     expect(browserChallengeKind(titledTsp)).toBeNull()
+    expect(sniffChallengeVerdict(titledTsp, 'https://x.test/')).toBeNull()
     expect(browserChallengeKind(TSP_BODY)).toBe('Trend Micro TSP')
+    expect(sniffChallengeVerdict(TSP_BODY, 'https://x.test/')?.kind).toBe('Trend Micro TSP')
     // F5: the conjunction needs no shape gate in either tier.
     expect(browserChallengeKind(F5_BODY)).toBe('F5 policy block')
+    expect(sniffChallengeVerdict(F5_BODY, 'https://x.test/')?.kind).toBe('F5 policy block')
+  })
+
+  it('the store sentinels sniff MARKERS ONLY — a titled variant is still a challenge', () => {
+    // The deliberate asymmetry (issue #12 A1/A2): a sentinel only runs after
+    // its surface yielded nothing, so the markers decide the WORDING of an
+    // already-red outcome — and a titled challenge variant, which the fetch
+    // tiers must serve, is diagnosed as a challenge instead of wearing the
+    // "structure changed" disguise.
+    const titledTsp =
+      '<html><head><title>Katalog</title></head><body>window["bobcmn"] /TSPD/</body></html>'
+    expect(sniffSentinelChallengeVerdict(titledTsp, 'Yogya hub', '#katalog_promosi')?.kind).toBe(
+      'Trend Micro TSP'
+    )
+    expect(sniffSentinelChallengeVerdict(TSP_BODY, 'Yogya hub', '#katalog_promosi')?.kind).toBe(
+      'Trend Micro TSP'
+    )
+    expect(sniffSentinelChallengeVerdict('<html><body>promo</body></html>', 'Yogya hub', 'x')).toBe(
+      null
+    )
   })
 })
 

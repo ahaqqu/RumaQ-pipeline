@@ -49,7 +49,7 @@ import * as cheerio from 'cheerio'
 import { Effect } from 'effect'
 
 import type { StoreConfig } from '../config.js'
-import { sniffHubChallengeVerdict } from '../fetch/challenge.js'
+import { sniffSentinelChallengeVerdict } from '../fetch/challenge.js'
 import { AntiBotChallenge, ScrapeStructureError, type FetchError } from '../fetch/errors.js'
 import type { BrochurePage, BrochureStorePlugin, FetchContext } from './types.js'
 
@@ -173,7 +173,7 @@ export function createYogyaPlugin(config: StoreConfig): BrochureStorePlugin {
           // policy block (#13, a TITLED page the fetcher's shape gates have
           // no marker for) alike: access problem, never a fake "structure
           // changed".
-          const verdict = sniffHubChallengeVerdict(hub, 'Yogya hub', '#katalog_promosi')
+          const verdict = sniffSentinelChallengeVerdict(hub, 'Yogya hub', '#katalog_promosi')
           if (verdict !== null) {
             return yield* new AntiBotChallenge({ url: HUB_URL, message: verdict.message })
           }
