@@ -1331,10 +1331,17 @@ function processCatalogStore(
       // Issue #114: one journal line per catalogue store names the churn
       // evidence the typed signal recorded (the per-page detail stays in
       // status.json) — on success AND on the failure path, so a store that
-      // reddened still reports what it saw before the verdict/timeout.
+      // reddened still reports what it saw before the verdict/timeout. A
+      // finalizer must never change the store's outcome: a closed stdout
+      // (EPIPE) logging this line must not defect the exit, and the browser
+      // close still runs either way.
       Effect.sync(() => {
-        const summary = scrapeSignal.summary()
-        if (summary) log(`[pipeline] ${store.slug}: ${summary}`)
+        try {
+          const summary = scrapeSignal.summary()
+          if (summary) log(`[pipeline] ${store.slug}: ${summary}`)
+        } catch {
+          // Observability only; the store outcome is already decided.
+        }
       }).pipe(Effect.andThen(Effect.promise(() => fetcher.close())))
     )
   )
