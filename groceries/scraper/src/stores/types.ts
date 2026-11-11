@@ -36,6 +36,40 @@ export interface BrochurePage {
   filename?: string
 }
 
+/**
+ * One campaign detail-page read on a catalogue store (issue #114) — the typed
+ * churn signal behind the zero-card warnings. `hydrated` is the cheap in-page
+ * distinction: true = the campaign chrome rendered (the banner/header API
+ * answered) while the product grid was empty — a teaser/undefined campaign by
+ * design; false = a bare shell (the gateway blanked the page, so even the
+ * campaign header is missing). The split is what lets the operator tell "the
+ * site has no products in this campaign" from "our egress was gated".
+ */
+export interface CampaignPageRead {
+  url: string
+  hydrated: boolean
+  /** Raw `a[href^="/p/"]` anchors the rendered DOM held. */
+  productAnchors: number
+}
+
+/**
+ * A store's incremental scrape signal (issue #114), reported after every
+ * campaign visit: `empty` of the `visited` pages so far rendered zero product
+ * cards, with the per-page reads that produced the count. Incremental on
+ * purpose — a store interrupted by the fetch budget still leaves status.json
+ * naming what the cycle saw instead of dying as a bare `fetch_timed_out`.
+ * Pipeline-local: it rides status.json only, never the run report (the RumaQ
+ * contract has no field for it).
+ */
+export interface ScrapeSignal {
+  /** Campaign pages visited so far (this store's cycle). */
+  visited: number
+  /** Of those, pages that rendered zero product cards. */
+  empty: number
+  /** The per-page reads, in visit order. */
+  pages: CampaignPageRead[]
+}
+
 export interface FetchContext {
   /** Fetch a document through the store's strategy ladder (§2). */
   fetchHtml(url: string): Effect.Effect<string, FetchError>
@@ -103,6 +137,17 @@ export interface FetchContext {
    * empty listing) appears.
    */
   warn(message: string): void
+  /**
+   * Record this store's incremental scrape signal (issue #114) — the typed
+   * counterpart of `warn`. The pipeline folds it into the store's status.json
+   * entry (per-page `{url, hydrated, productAnchors}` + the store-level
+   * `emptyCampaigns: n/visited`) so an operator can tell a hydrated-but-empty
+   * teaser from a gateway-blanked bare shell, and can see the churn evidence
+   * even when the fetch budget later cuts the store. Optional: a context
+   * without a status sink (a plugin unit test) simply discards it, exactly as
+   * `warn` is the only channel a test must provide.
+   */
+  recordScrapeSignal?(signal: ScrapeSignal): void
   /** RFC-3331 timestamp of the current run (shared by all stages). */
   runStartedAt: string
 }

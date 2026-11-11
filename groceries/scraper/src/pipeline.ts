@@ -135,11 +135,13 @@ import {
   isHybridPlugin,
   type BrochurePage,
   type BrochureStorePlugin,
+  type CampaignPageRead,
   type CatalogItem,
   type CatalogStorePlugin,
   type FetchContext,
   type HybridFetch,
   type HybridStorePlugin,
+  type ScrapeSignal,
   type StorePlugin,
 } from './stores/types.js'
 import { extendRunLockLease } from './run-lock.js'
@@ -470,6 +472,23 @@ export interface PipelineStatus {
        * additively, unlike brochuresUploaded below).
        */
       warnings?: string[]
+      /**
+       * Issue #114: the store's typed scrape signal — for Alfamart, the
+       * per-visited-campaign read `{url, hydrated, productAnchors}` plus the
+       * store-level `emptyCampaigns: n/visited` churn summary (a hydrated
+       * teaser vs a gateway-blanked bare shell). Recorded after EVERY visit,
+       * so an interrupted store still carries what the cycle saw (the 2026-11-11
+       * QA run's `fetch_timed_out` lost exactly this evidence). status.json
+       * only — the run-report contract has no field for it, so reportRun
+       * strips it before posting (a RumaQ contract PR would be needed to carry
+       * it to the monitor).
+       */
+      scrapeSignal?: {
+        /** `n/visited` — e.g. "5/7" empty campaign pages of those visited. */
+        emptyCampaigns: string
+        /** Per visited campaign page, in visit order. */
+        pages: CampaignPageRead[]
+      }
       /**
        * The vision model id this store actually OCR'd with (one element —
        * the fallback chain is retired). Absent when the store made no
@@ -1188,6 +1207,40 @@ function warningChannel(
 }
 
 /**
+ * Issue #114: the typed scrape-signal channel shared by catalogue plugins.
+ * One concern: fold the plugin's incremental `ScrapeSignal` into the store's
+ * status entry as the store-level `emptyCampaigns: n/visited` summary plus the
+ * per-page reads, and keep it status.json-only — reportRun strips it (the
+ * RumaQ contract has no field; carrying it to the monitor needs a contract
+ * PR). The per-page human lines are the plugin's warnings, already logged and
+ * report-carried; this hook is the machine-readable surface.
+ */
+function scrapeSignalChannel(entry: PipelineStatus['stores'][string]): {
+  record: (signal: ScrapeSignal) => void
+  /** The one-line journal summary of the last signal, or null when none. */
+  summary: () => string | null
+} {
+  let last: ScrapeSignal | undefined
+  return {
+    record: (signal) => {
+      last = signal
+      entry.scrapeSignal = {
+        emptyCampaigns: `${signal.empty}/${signal.visited}`,
+        pages: signal.pages,
+      }
+    },
+    summary: () => {
+      if (!last) return null
+      const bareShells = last.pages.filter((page) => !page.hydrated).length
+      return (
+        `empty campaigns ${last.empty}/${last.visited} visited ` +
+        `(${last.empty - bareShells} hydrated but empty, ${bareShells} bare shell)`
+      )
+    },
+  }
+}
+
+/**
  * Catalog stores (Astro): no images, no novelty state, no OCR — items go
  * straight to validation. Each source page becomes one outbox batch, the
  * same at-least-once file the brochure stores write, so a crash between
@@ -1224,6 +1277,8 @@ function processCatalogStore(
   // The browser tier's per-card capture (issue #29) — absent on the plain
   // tier, where the plugin keeps today's page-URL evidence.
   const captureCards = captureCapability(fetcher)
+  // Issue #114: the typed churn signal, folded into status.json as it arrives.
+  const scrapeSignal = scrapeSignalChannel(entry)
 
   return Effect.gen(function* () {
     // Issue #31: the plugin settles each page's crops through this uploader
@@ -1248,6 +1303,10 @@ function processCatalogStore(
       fetchDocument: (url) => fetcher.fetchDocument(url),
       renderPdf: options.renderPdf ?? renderPdfPages,
       warn: warnChannel.warn,
+      // Issue #114: the typed churn evidence (per-page read + the
+      // `emptyCampaigns: n/visited` summary) lands on status.json, so a store
+      // the budget later cuts still names what the cycle saw.
+      recordScrapeSignal: scrapeSignal.record,
       runStartedAt: scrapedAt,
     })
     clock.stop('fetch')
@@ -1267,7 +1326,18 @@ function processCatalogStore(
       log,
       warn: warnChannel.warn,
     })
-  }).pipe(Effect.onExit(() => Effect.promise(() => fetcher.close())))
+  }).pipe(
+    Effect.onExit(() =>
+      // Issue #114: one journal line per catalogue store names the churn
+      // evidence the typed signal recorded (the per-page detail stays in
+      // status.json) — on success AND on the failure path, so a store that
+      // reddened still reports what it saw before the verdict/timeout.
+      Effect.sync(() => {
+        const summary = scrapeSignal.summary()
+        if (summary) log(`[pipeline] ${store.slug}: ${summary}`)
+      }).pipe(Effect.andThen(Effect.promise(() => fetcher.close())))
+    )
+  )
 }
 
 /**
@@ -3031,6 +3101,11 @@ export function runPipeline(
             // error summary) — never as an unknown field that would 400 the
             // whole report.
             failureClass: _failureClass,
+            // Issue #114: status.json-only typed scrape signal. The run-report
+            // contract has no field for it (carrying it to the monitor needs a
+            // RumaQ contract PR), and the strict store schema is a
+            // strictObject: leaving it in would 400 the whole report.
+            scrapeSignal: _scrapeSignal,
             ...store
           },
         ]): [string, RunReport['perStore'][string]] => {

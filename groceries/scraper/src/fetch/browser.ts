@@ -301,6 +301,15 @@ export interface RenderedFetchOptions {
    * instead of failing the fetch (issue #360; see fetchRendered below).
    */
   waitForSelectorOptional?: boolean
+  /**
+   * Per-wait timeout for `waitForSelector` (issue #114). Unset = the fetcher's
+   * navigation timeout (30 s by default). Callers use it for an anchor a page
+   * may legitimately never render: Alfamart caps its optional product anchor
+   * at 9 s, because an empty campaign otherwise burns the whole 30 s window
+   * waiting for a DOM the plugin reads anyway (5/7 QA pages paid ~30.7 s each
+   * vs 8.5 s for a healthy page). The navigation timeout itself is unchanged.
+   */
+  waitForSelectorTimeoutMs?: number
 }
 
 export interface BrowserFetcher {
@@ -463,15 +472,18 @@ export function createBrowserFetcher(
           })
           const waitForSelector = opts?.waitForSelector
           if (waitForSelector) {
+            // Issue #114: a caller may cap the anchor wait below the
+            // navigation timeout (an anchor a page legitimately never renders).
+            const waitTimeoutMs = opts?.waitForSelectorTimeoutMs ?? timeoutMs
             const anchoredWait = Effect.tryPromise({
-              try: () => page!.waitFor(waitForSelector, timeoutMs),
+              try: () => page!.waitFor(waitForSelector, waitTimeoutMs),
               catch: (cause: unknown) =>
                 new FetchTransport({
                   url,
                   cause,
                   message:
                     `Rendered anchor "${waitForSelector}" never appeared for ${url} ` +
-                    `within ${timeoutMs}ms: ${String(cause)}`,
+                    `within ${waitTimeoutMs}ms: ${String(cause)}`,
                 }),
             })
             // An optional wait (issue #360) swallows the anchor timeout per
@@ -489,7 +501,7 @@ export function createBrowserFetcher(
                       Effect.sync(() =>
                         log(
                           `[browser ${url}] anchor "${waitForSelector}" did not appear within ` +
-                            `${timeoutMs}ms — reading the DOM as-is (optional wait): ` +
+                            `${waitTimeoutMs}ms — reading the DOM as-is (optional wait): ` +
                             `${String(error.cause)}`
                         )
                       )
