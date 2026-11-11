@@ -18,6 +18,7 @@ import {
   executeCells,
   filterPagesByOnly,
   generationFingerprint,
+  matrixMeta,
   matrixSettingsFrom,
   recordedGenerations,
   parseCallLog,
@@ -580,6 +581,56 @@ describe('cell ids and matrix settings', () => {
       candidatePages: 8,
       candidateSchema: true,
     })
+  })
+
+  it('records the shipping prompt hash at run start and never re-stamps it on resume', () => {
+    // Issue #50: the run identity now includes the SHIPPING prompt hash, so a
+    // resume after a prompt edit cannot mix two prompts under one variant id.
+    const input = (prior: RunMatrixFile | undefined, shippingPromptHash: string) => ({
+      prior,
+      current: {
+        totalCalls: 3,
+        dropped: [] as string[],
+        variants: [
+          {
+            id: 'current-r1',
+            prompt: 'current' as const,
+            config: 'default' as const,
+            repeat: 1,
+            pages: [page('hypermart', 'JAWA-01.jpg'), page('yogya', 'NAT-01.jpg')],
+          },
+        ],
+      },
+      model: 'gemini-3.8-flash',
+      maxCalls: 3,
+      candidateFile: undefined,
+      candidateHash: null,
+      retries: 1,
+      retryBackoffMs: 2_000,
+      timeoutMs: 180_000,
+      shippingPromptHash,
+    })
+
+    const fresh = matrixMeta(input(undefined, 'sha256:ship'))
+    expect(fresh.shippingPromptHash).toBe('sha256:ship')
+    expect(fresh.totalCalls).toBe(3)
+    expect(fresh.variants).toEqual([
+      { id: 'current-r1', prompt: 'current', config: 'default', pages: 2 },
+    ])
+
+    // A resume keeps what the run recorded. The CLI refuses a changed hash
+    // before this point; if that guard ever regressed, the file must still not
+    // claim today's prompt for cells that were sent with the old one.
+    const resumed = matrixMeta(input(fresh, 'sha256:next'))
+    expect(resumed.shippingPromptHash).toBe('sha256:ship')
+    expect(resumed.totalCalls).toBe(3)
+    expect(resumed.variants).toEqual(fresh.variants)
+
+    // A pre-#50 run has no field: a resume keeps it unknown rather than
+    // stamping today's hash on a run whose prompt it cannot verify.
+    const legacy: RunMatrixFile = { ...fresh }
+    delete legacy.shippingPromptHash
+    expect(matrixMeta(input(legacy, 'sha256:next')).shippingPromptHash).toBeUndefined()
   })
 
   it('recovers a multi-repeat pinned probe from its per-repeat variant ids', () => {

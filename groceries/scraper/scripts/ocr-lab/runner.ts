@@ -22,7 +22,7 @@ import {
   isPermanentClientStatus,
 } from '../../src/util/retry.js'
 import type { CallFailureKind, CallRecord, GenerationConfig, LabRunPlan, PageRef } from './types.js'
-import { pinnedRepeatOf } from './matrix.js'
+import { pinnedRepeatOf, type PlannedVariant } from './matrix.js'
 
 /** Extra sends after the first; the lab's default is one retry. */
 export const DEFAULT_RETRIES = 1
@@ -581,6 +581,13 @@ export interface RunMatrixFile {
   candidate?: string | null
   candidateHash?: string | null
   candidatePages?: number
+  /**
+   * `OCR_PROMPT_HASH` of the SHIPPING prompt (`src/ocr/vision.ts`) when the run
+   * started (issue #50). The `current` arm sends that prompt, so resuming a run
+   * after a prompt edit would mix two prompts in one agreement table; the CLI
+   * refuses that. Absent on runs written before the field existed.
+   */
+  shippingPromptHash?: string
   pinnedPages?: number
   /** Pinned repeats planned by the run (>= 2 is what measures determinism). */
   pinnedRepeats?: number
@@ -608,6 +615,68 @@ export interface LastRunInfo {
   stoppedByKind?: 'quota' | 'auth' | null
   /** Cells this invocation left unsent (a stop or the --max-calls cap). */
   notAttempted?: number
+}
+
+/**
+ * The `matrix.json` identity block a run writes: the run-wide flags and the
+ * planned variants. Extracted from the CLI entrypoint so the identity rules are
+ * testable (main.ts runs at import time). `shippingPromptHash` is today's
+ * `OCR_PROMPT_HASH`, passed in by the caller so this module stays free of the
+ * pipeline's SDK imports.
+ */
+export function matrixMeta(input: {
+  prior: RunMatrixFile | undefined
+  current: { totalCalls: number; dropped: string[]; variants: PlannedVariant[] }
+  model: string
+  maxCalls: number
+  candidateFile: string | undefined
+  candidateHash: string | null
+  retries: number
+  retryBackoffMs: number
+  timeoutMs: number
+  lastRun?: LastRunInfo
+  /** `OCR_PROMPT_HASH` of the prompt this build ships (issue #50). */
+  shippingPromptHash: string
+}): RunMatrixFile {
+  const candidatePages =
+    input.current.variants.find((variant) => variant.id === 'candidate')?.pages.length ?? 0
+  const pinnedVariants = input.current.variants.filter(
+    (variant) => pinnedRepeatOf(variant.id) !== null
+  )
+  const pinnedPages = pinnedVariants[0]?.pages.length ?? 0
+  const matrix: RunMatrixFile = {
+    generatedAt: input.prior?.generatedAt ?? new Date().toISOString(),
+    model: input.model,
+    maxCalls: input.maxCalls,
+    // A resumed run keeps the original matrix identity: its variants and total
+    // describe the whole run, while --only may target a subset this time.
+    totalCalls: input.prior?.totalCalls ?? input.current.totalCalls,
+    candidate: input.candidateFile ?? null,
+    candidateHash: input.candidateHash,
+    candidatePages: input.prior?.candidatePages ?? candidatePages,
+    pinnedPages: input.prior?.pinnedPages ?? pinnedPages,
+    pinnedRepeats: input.prior?.pinnedRepeats ?? Math.max(1, pinnedVariants.length),
+    dropped: input.prior?.dropped ?? input.current.dropped,
+    retries: input.retries,
+    retryBackoffMs: input.retryBackoffMs,
+    timeoutMs: input.timeoutMs,
+    variants:
+      input.prior?.variants ??
+      input.current.variants.map((variant) => ({
+        id: variant.id,
+        prompt: variant.prompt,
+        config: variant.config,
+        pages: variant.pages.length,
+      })),
+  }
+  // Issue #50: the shipping prompt this run's `current` cells send. A resume
+  // keeps whatever the run recorded (the CLI guard proved it matches, or
+  // warned that the run predates the field) — re-stamping today's hash would
+  // make a mixed run look uniform.
+  const shippingPromptHash = input.prior ? input.prior.shippingPromptHash : input.shippingPromptHash
+  if (shippingPromptHash !== undefined) matrix.shippingPromptHash = shippingPromptHash
+  if (input.lastRun) matrix.lastRun = input.lastRun
+  return matrix
 }
 
 /** Recover the matrix-shaping flags of an earlier run so resume is reproducible. */

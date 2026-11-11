@@ -28,13 +28,10 @@ import {
 } from 'node:fs'
 import path from 'node:path'
 
+import { OCR_PROMPT_HASH } from '../../src/ocr/vision.js'
+
 import { generationConfigFor, type LabSdkConfig } from './generation.js'
-import {
-  assertWithinCallBudget,
-  pinnedRepeatOf,
-  planMatrix,
-  type PlannedVariant,
-} from './matrix.js'
+import { assertWithinCallBudget, planMatrix, type PlannedVariant } from './matrix.js'
 import { candidatePrompt, currentPrompt, promptHash } from './prompt.js'
 import { buildMetricsReport, renderMetricsMarkdown } from './report.js'
 import {
@@ -48,6 +45,7 @@ import {
   filterPagesByOnly,
   generationFingerprint,
   MAX_RETRIES,
+  matrixMeta,
   matrixSettingsFrom,
   parseCallLog,
   planPageFingerprint,
@@ -477,53 +475,6 @@ function ensureTrailingNewline(file: string): void {
   if (text.length > 0 && !text.endsWith('\n')) appendFileSync(file, '\n')
 }
 
-function matrixMeta(input: {
-  prior: RunMatrixFile | undefined
-  current: { totalCalls: number; dropped: string[]; variants: PlannedVariant[] }
-  model: string
-  maxCalls: number
-  candidateFile: string | undefined
-  candidateHash: string | null
-  retries: number
-  retryBackoffMs: number
-  timeoutMs: number
-  lastRun?: LastRunInfo
-}): RunMatrixFile {
-  const candidatePages =
-    input.current.variants.find((variant) => variant.id === 'candidate')?.pages.length ?? 0
-  const pinnedVariants = input.current.variants.filter(
-    (variant) => pinnedRepeatOf(variant.id) !== null
-  )
-  const pinnedPages = pinnedVariants[0]?.pages.length ?? 0
-  const matrix: RunMatrixFile = {
-    generatedAt: input.prior?.generatedAt ?? new Date().toISOString(),
-    model: input.model,
-    maxCalls: input.maxCalls,
-    // A resumed run keeps the original matrix identity: its variants and total
-    // describe the whole run, while --only may target a subset this time.
-    totalCalls: input.prior?.totalCalls ?? input.current.totalCalls,
-    candidate: input.candidateFile ?? null,
-    candidateHash: input.candidateHash,
-    candidatePages: input.prior?.candidatePages ?? candidatePages,
-    pinnedPages: input.prior?.pinnedPages ?? pinnedPages,
-    pinnedRepeats: input.prior?.pinnedRepeats ?? Math.max(1, pinnedVariants.length),
-    dropped: input.prior?.dropped ?? input.current.dropped,
-    retries: input.retries,
-    retryBackoffMs: input.retryBackoffMs,
-    timeoutMs: input.timeoutMs,
-    variants:
-      input.prior?.variants ??
-      input.current.variants.map((variant) => ({
-        id: variant.id,
-        prompt: variant.prompt,
-        config: variant.config,
-        pages: variant.pages.length,
-      })),
-  }
-  if (input.lastRun) matrix.lastRun = input.lastRun
-  return matrix
-}
-
 interface LoadedRun {
   plan: LabRunPlan
   matrix: RunMatrixFile
@@ -698,6 +649,23 @@ async function cmdRun(args: Args): Promise<void> {
       throw new Error(
         'the candidate prompt file changed since the run started; ' +
           'a resumed matrix must send the same prompt text — use a new --out'
+      )
+    }
+    // Issue #50: the SHIPPING prompt is the run's identity too. The `current`
+    // arm replays `src/ocr/vision.ts` as it ships today, so a prompt edit
+    // between the original cells and this fill would put two prompts under one
+    // variant id and make every agreement row compare two prompts.
+    if (priorMatrix.shippingPromptHash === undefined) {
+      console.error(
+        `warning: ${out} records no shipping prompt hash (written before the check); ` +
+          `cannot prove its cells were sent with the current prompt (${OCR_PROMPT_HASH}) — ` +
+          'start a new --out if the prompt changed since'
+      )
+    } else if (priorMatrix.shippingPromptHash !== OCR_PROMPT_HASH) {
+      throw new Error(
+        `the shipping OCR prompt changed since the run started (${priorMatrix.shippingPromptHash} ` +
+          `→ ${OCR_PROMPT_HASH}); a resumed matrix must send the same prompt — ` +
+          'use a new --out to measure a change'
       )
     }
   }
@@ -889,6 +857,7 @@ async function cmdRun(args: Args): Promise<void> {
     retries,
     retryBackoffMs,
     timeoutMs,
+    shippingPromptHash: OCR_PROMPT_HASH,
   })
   // Write descriptors before the first send so a crash still leaves a resumable
   // run. A resume must not rewrite the original plan (and a dry run must not
