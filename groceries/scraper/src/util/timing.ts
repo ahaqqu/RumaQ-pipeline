@@ -14,7 +14,11 @@ export type TimingLabel = 'fetch' | 'ocr' | 'upload' | 'match' | 'taxonomy' | 'p
 
 export class StageClock {
   private readonly open = new Map<TimingLabel, number>()
-  private readonly paused = new Set<TimingLabel>()
+  // Pause DEPTH per label (issue #115), not a flag: `pause` nests, so a
+  // concurrent uploader's pause cannot be ended by another one's resume. Only
+  // the 0→1 transition closes the span and only 1→0 reopens it; a pause that
+  // found nothing open is not counted, so its resume cannot invent a span.
+  private readonly paused = new Map<TimingLabel, number>()
   private readonly accumulated = new Map<TimingLabel, number>()
   private sleepTotal = 0
 
@@ -44,18 +48,35 @@ export class StageClock {
    * Close a span without ending its stage, so a nested phase can be charged
    * to its own label instead of double-counted (issue #31: a page's evidence
    * PUTs happen inside that page's fetch leg, and must count as uploadMs,
-   * never as fetchMs too). Pausing a span that is not open is a no-op, and
-   * {@link resume} only reopens a span a pause closed.
+   * never as fetchMs too).
+   *
+   * Pauses NEST (issue #115): pausing an already-paused label only deepens the
+   * pause, and {@link resume} only reopens the span on the outermost resume.
+   * That keeps the fetch-ms measure independent of how many uploaders run
+   * concurrently, instead of one uploader's resume reopening the span while
+   * another is still uploading. Pausing a span that is not open (and was not
+   * paused) is a no-op, and its matching resume must stay one.
    */
   pause(label: TimingLabel): void {
+    const depth = this.paused.get(label) ?? 0
+    if (depth > 0) {
+      this.paused.set(label, depth + 1)
+      return
+    }
     if (!this.open.has(label)) return
     this.stop(label)
-    this.paused.add(label)
+    this.paused.set(label, 1)
   }
 
-  /** Reopen a span {@link pause} closed; a no-op otherwise. */
+  /** Reopen a span {@link pause} closed once every pause has resumed. */
   resume(label: TimingLabel): void {
-    if (!this.paused.delete(label)) return
+    const depth = this.paused.get(label) ?? 0
+    if (depth === 0) return
+    if (depth > 1) {
+      this.paused.set(label, depth - 1)
+      return
+    }
+    this.paused.delete(label)
     this.open.set(label, this.now())
   }
 
