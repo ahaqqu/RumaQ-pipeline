@@ -9,6 +9,7 @@
 - `scripts/style.sh` is the style entrypoint (`vp check`).
 - When adding a pipeline, create `groceries/<name>/` (or `<domain>/<name>/`), add its test project to `vite.config.ts`, and never reach into another pipeline's folder.
 - When the publish contract must change, PR `contract/src/index.ts` in [ahaqqu/RumaQ](https://github.com/ahaqqu/RumaQ) first; once merged, run `./scripts/sync-contract.sh <sha>` here and open a pipeline PR. Never edit `contract/` directly (the CI drift check refuses manual vendored edits).
+- When changing the grocery taxonomy (bucket criteria text, bucket membership, or `TAXO_VERSION`), get the owner's explicit approval in the PR before merging; the taxonomy is owner-approved and sealed, and agents must not merge such a PR on their own.
 - When changing host configuration (nginx, units, env path, sudoers), change it in [ahaqqu/vps](https://github.com/ahaqqu/vps) under `rumaq/`; never edit the box directly or add a second bootstrap/apply path here.
 - Never commit and push directly to main branch, always use PR, except explicitly asked.
 - When creating new shell scripts, add them to `.gitattributes` with `mode=755` — otherwise CI will fail with `Permission denied`.
