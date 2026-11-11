@@ -244,9 +244,10 @@ export function parseVerifierRunFile(raw: unknown, filePath: string): VerifierRu
   // the registry pins that hash to exactly one version. A header whose version
   // is a different (also known) version of the same arm is a run relabelled
   // between two legitimate identities — refuse it instead of letting the report
-  // quote it as evidence for a prompt nothing was measured with. A pre-#93
-  // file has no such field, so it is read through its schema type.
-  const recordedVersion: number | undefined = (run.prompt as { version?: number }).version
+  // quote it as evidence for a prompt nothing was measured with. The schema
+  // makes the field optional and the header type requires it, so the parsed
+  // output (not the narrowed `VerifierRun`) is what may still lack it.
+  const recordedVersion: number | undefined = parsed.output.prompt.version
   if (recordedVersion === undefined) {
     // Written before #93: backfill from the registry. Not a guess — rule 4 of
     // `verifierPromptProblems` (one prompt text, one version) is what makes the
