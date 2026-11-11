@@ -379,8 +379,45 @@ describe('runMatch — canonical-index resolution', () => {
     expect(stats.indexMatches).toBe(1)
     expect(stats.exact).toBe(1)
     // The hit still feeds the local catalog so later local-only items can
-    // cross-match the product in the same run.
+    // cross-match the product in the same run. A sized key keeps its unit.
     expect(catalog.entries[filmaKey]).toBeDefined()
+    expect(catalog.entries[filmaKey]!.unit).toBe('2 L')
+  })
+
+  it('founds a sizeless local entry when the index target has no keyed size', async () => {
+    // The local entry's unit is matching evidence and must agree with its key
+    // (the #116 keyed-size authority): an index hit under a sizeless key must
+    // not store a unit, or a catalog rebuild / pre-P1 hit could leave a
+    // `{key: '…--', unit: '280gram'}` entry that a sized item matches and
+    // publishes under the sizeless key. A fractional unit carries no item
+    // size evidence, so the index still resolves the unique sizeless row.
+    const legacyKey = 'fitmee-beras-porang----'
+    const lookup = buildIndexLookup(
+      indexOf([
+        product({
+          productKey: legacyKey,
+          canonicalName: 'Fitmee Beras Porang',
+          brand: null,
+          size: null,
+          aliases: [],
+        }),
+      ])
+    )
+    const { outcomes, catalog } = await run(
+      [
+        item(
+          ocrProduct({
+            name: 'Fitmee Beras Porang',
+            brand: null,
+            unit: '1/2 kg',
+            price: 62700,
+          })
+        ),
+      ],
+      deps(lookup)
+    )
+    expect(outcomes[0]).toMatchObject({ productKey: legacyKey, indexMatch: 'canonical-name' })
+    expect(catalog.entries[legacyKey]!.unit).toBeNull()
   })
 
   it('makes no embedding call when every item resolves through the index', async () => {
@@ -509,14 +546,16 @@ describe('runMatch — #116 Fitmee: no resolve, sized keys founded', () => {
           storesFound: ['astro'],
           nameVariants: ['Fitmee Beras Porang'],
           lastStoreSlug: 'astro',
-          lastPrice: 206100,
-          lastEffectiveUnitPrice: 206100,
+          // The damaged p330 anchor: the 280 g price landed on the 1 kg
+          // entry. The 1 kg sighting below must heal it through `attach`.
+          lastPrice: 62700,
+          lastEffectiveUnitPrice: 62700,
         },
       },
     }
     const fitmee = (unit: string, price: number) =>
       ocrProduct({ name: 'Fitmee Beras Porang', brand: null, unit, price })
-    const { outcomes, catalog } = await run(
+    const { outcomes, catalog, reviewItems } = await run(
       [item(fitmee('280gram', 62700), 'astro'), item(fitmee('1kg', 206100), 'astro')],
       deps(lookup),
       seeded
@@ -534,7 +573,19 @@ describe('runMatch — #116 Fitmee: no resolve, sized keys founded', () => {
     expect(outcomes[1]).toMatchObject({ productKey: kgKey, matchMethod: 'exact', isNew: false })
     expect(catalog.entries[legacyKey]).toBeUndefined()
     expect(catalog.entries['fitmee-beras-porang----280gram']).toBeDefined()
-    expect(catalog.entries[kgKey]!.lastPrice).toBe(206100)
+    // The 1 kg anchor heals from 62,700 to 206,100 through the local attach…
+    expect(catalog.entries[kgKey]).toMatchObject({
+      lastPrice: 206100,
+      lastEffectiveUnitPrice: 206100,
+    })
+    // …and the damaged anchor emits the expected transient price_ratio flag
+    // (one record: the 280 g sighting founds solo and flags nothing).
+    expect(reviewItems).toHaveLength(1)
+    expect(reviewItems[0]).toMatchObject({
+      entryProductKey: kgKey,
+      reason: 'price_ratio',
+      itemName: 'Fitmee Beras Porang',
+    })
   })
 })
 
@@ -1011,6 +1062,32 @@ describe('matchIndexProduct — the size-inclusive lookup key (§6.4)', () => {
       expect(
         matchIndexProduct(lookup, { name: 'Fitmee Beras Porang', unit: '5kg' }, CFG)
       ).toBeNull()
+    })
+
+    it('refuses a sized item against a sized-key target with no size tuple', () => {
+      // The v22 state until R1/P3 writes the size columns: 548 sized-key
+      // products have no tuple and a size-less canonical name, so they add no
+      // exact key. The guard keeps a sized item off the stripped tier; it
+      // falls to the local matcher and keeps its sized key (owner-accepted
+      // coverage trade-off, #116 §10-A).
+      const sizedKey = keyFor('Beras Ramos', 'Ramos', '5 kg')
+      const lookup = buildIndexLookup(
+        indexOf([
+          product({
+            productKey: sizedKey,
+            canonicalName: 'Beras Ramos',
+            brand: 'Ramos',
+            size: null,
+            aliases: [],
+          }),
+        ])
+      )
+      expect(lookup.byExactSizeKey.size).toBe(0)
+      expect(matchIndexProduct(lookup, { name: 'Beras Ramos', unit: '5 kg' }, CFG)).toBeNull()
+      // A sizeless item still resolves the unique row (one-sided, reverse).
+      expect(matchIndexProduct(lookup, { name: 'Beras Ramos', unit: null }, CFG)).toMatchObject({
+        productKey: sizedKey,
+      })
     })
 
     it('stays lenient only when neither side has size evidence', () => {

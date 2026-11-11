@@ -183,7 +183,7 @@ export interface BuildIndexLookupOptions {
  * keys, which can hide an empty unit segment; that is the documented rare
  * pre-existing edge, and this rule is defined on the unclamped format.
  */
-function keyedAsSized(productKey: string): boolean {
+export function keyedAsSized(productKey: string): boolean {
   const parts = productKey.split('--')
   return parts.length >= 3 && (parts[parts.length - 1]?.length ?? 0) > 0
 }

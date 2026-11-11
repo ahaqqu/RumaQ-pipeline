@@ -293,17 +293,26 @@ page whose scrolling is slow loses the warm-up, never every crop.
   therefore kept out of the exact tier too, so a sized item cannot resolve the
   product through the index and publish under its sizeless key. The exact tier
   reads the `size_*` columns first and falls back to a size token in the
-  canonical name for rows without them.
+  canonical name for rows without them. Until the R1/P3 follow-ups write the
+  size columns (ingest size write + payload size), most sized-key products
+  have no tuple, so the guard sends their sized sightings to the local matcher
+  — the owner-accepted coverage trade-off (#116 §10-A).
   Otherwise deterministic brand, size-evidence and name checks,
   then name similarity, then price plausibility. Size evidence comes from the
   canonical `parseUnit(unit, name)`: the structured unit **or** a size token in
   the name (Alfamart's cards carry `unit: null` and the size in the name);
   fractional sizes are no evidence. A size on one side only blocks an
   automatic match — it is not a wildcard — so a sizeless/stale entry cannot
-  auto-match a sized item. Two sizeless listings remain matchable. The
-  0.55–0.80 embedding band still goes to the verifier, which can still attach
-  the pair; a guard rejection emits no review record, so the split appears as a
-  solo/new entry in the run report and the catalogue diff. An unreadable size
+  auto-match a sized item. Two sizeless listings remain matchable. Local
+  entries are founded consistently with their key: an entry whose `productKey`
+  has no unit segment stores no unit, so an index hit cannot leave a key/unit
+  contradiction that a later sized item could match and publish under a
+  sizeless key. A pre-existing entry from an older catalogue is not
+  re-classified (population was 0 on the v22 cache); a catalogue rebuild or
+  prune owns that seam. The 0.55–0.80 embedding band still goes to the
+  verifier, which can still attach the pair; a guard rejection emits no review
+  record, so the split appears as a solo/new entry in the run report and the
+  catalogue diff. An unreadable size
   (`400 s`, `butir`, `dus`, `sachet`) is also "no evidence", so two different
   unreadable sizes can still match after `normalizeName` strips the token, and
   pack notation may be read as the pack count rather than the per-pack volume

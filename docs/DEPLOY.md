@@ -272,12 +272,15 @@ the vendored schema + fixtures are in `contract/`).
   product is sizeless by identity and can never be a sized target, even if
   its `size_*` columns or canonical name carry a size; it is kept out of the
   exact tier too, so a sized item cannot resolve that product through the
-  index and publish under its sizeless key (issue #116). Anything still ambiguous is dropped to the local
-  matcher, never guessed. The `[index]` log line and the `status.json`
-  `canonicalIndex` block report the honest split (`matchable`,
-  `exactSizeKeys`, `rangeNames`, `uniqueNames`, `ambiguousKeys`), and
-  `match.indexMatches` reports how many items the index actually resolved
-  this run.
+  index and publish under its sizeless key (issue #116). Until the R1/P3
+  follow-ups write the size columns (ingest size write + payload size), most
+  sized-key products have no tuple and produce no exact key, so sized items
+  fall to the local matcher — the owner-accepted coverage trade-off (#116
+  §10-A). Anything still ambiguous is dropped there, never guessed. The
+  `[index]` log line and the `status.json` `canonicalIndex` block report the
+  honest split (`matchable`, `exactSizeKeys`, `rangeNames`, `uniqueNames`,
+  `ambiguousKeys`), and `match.indexMatches` reports how many items the index
+  actually resolved this run.
 - **Chunking ceiling.** The backend refuses a payload above its per-invocation
   query budget: 649 items cold (the first run after the operator reset — every
   product new) and 900 warm both cost exactly the 50-query budget, so 650+ is
