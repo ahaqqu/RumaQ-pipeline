@@ -1,0 +1,150 @@
+{
+  "sample": "benchmarks/verifier/samples/pairs.json",
+  "sampleManifestSha256": "sha256:a4a2dcc3cb6825d75a9c3391ae67cd054ad29187ccc567242cc7fffe2f562857",
+  "decidedBy": "owner",
+  "decidedAt": "2026-11-11",
+  "identityPairs": 28,
+  "labels": [
+    {
+      "id": "p055",
+      "verdict": "different",
+      "note": "250 g vs 1 kg"
+    },
+    {
+      "id": "p077",
+      "verdict": "different",
+      "note": "pants M 8 vs tape Newborn S 44"
+    },
+    {
+      "id": "p122",
+      "verdict": "different",
+      "note": "kecap asin 132 ml vs kecap manis refill 950 g"
+    },
+    {
+      "id": "p125",
+      "verdict": "different",
+      "note": "gel patch vs jet spray"
+    },
+    {
+      "id": "p159",
+      "verdict": "different",
+      "note": "275 ml bottle vs 950 g refill"
+    },
+    {
+      "id": "p175",
+      "verdict": "different",
+      "note": "pants S 56 vs tape Newborn S 44"
+    },
+    {
+      "id": "p207",
+      "verdict": "different",
+      "note": "Zwitsal vs Kodomo, bar 70 g vs 450 ml"
+    },
+    {
+      "id": "p218",
+      "verdict": "different",
+      "note": "5+ chocolate 700 g vs 1+ honey 125 g"
+    },
+    {
+      "id": "p228",
+      "verdict": "different",
+      "note": "68 g vs 72 g and 34x price gap reads carton vs single"
+    },
+    {
+      "id": "p245",
+      "verdict": "different",
+      "note": "regular 910 ml vs Professional 5 L"
+    },
+    {
+      "id": "p249",
+      "verdict": "different",
+      "note": "pants XXL 5 vs tape Newborn S 44"
+    },
+    {
+      "id": "p277",
+      "verdict": "different",
+      "note": "original 500 ml vs leci can 320 ml"
+    },
+    {
+      "id": "p315",
+      "verdict": "different",
+      "note": "pants L 7 vs tape Newborn S 44"
+    },
+    {
+      "id": "p325",
+      "verdict": "different",
+      "note": "600 g vs 1.5 kg"
+    },
+    {
+      "id": "p326",
+      "verdict": "different",
+      "note": "400 g vs 80 g"
+    },
+    {
+      "id": "p328",
+      "verdict": "different",
+      "note": "80 g vs 6 x 80 g"
+    },
+    {
+      "id": "p330",
+      "verdict": "different",
+      "note": "item size not captured, entry 1 kg, 3.3x same-store price gap; different pack. Owner note: name alone would be same \u2014 suspect astro unit/pack extraction missing."
+    },
+    {
+      "id": "p331",
+      "verdict": "same",
+      "note": "same product and size; keys differ only by 100gr vs 100g spelling"
+    },
+    {
+      "id": "p332",
+      "verdict": "different",
+      "note": "3 kg vs 350 g"
+    },
+    {
+      "id": "p334",
+      "verdict": "different",
+      "note": "5 x 71 g vs 70 g"
+    },
+    {
+      "id": "p335",
+      "verdict": "different",
+      "note": "150 g vs 1.5 kg"
+    },
+    {
+      "id": "p337",
+      "verdict": "different",
+      "note": "700 g vs 1.4 kg"
+    },
+    {
+      "id": "p339",
+      "verdict": "different",
+      "note": "150 g vs 350 g"
+    },
+    {
+      "id": "p340",
+      "verdict": "different",
+      "note": "900 g vs 350 g"
+    },
+    {
+      "id": "p341",
+      "verdict": "different",
+      "note": "1.1 kg vs 180 g"
+    },
+    {
+      "id": "p342",
+      "verdict": "different",
+      "note": "210 ml vs 30 ml"
+    },
+    {
+      "id": "p343",
+      "verdict": "different",
+      "note": "150 g vs 1.5 kg"
+    },
+    {
+      "id": "p344",
+      "verdict": "different",
+      "note": "70 ml vs 400 ml"
+    }
+  ],
+  "notes": "Owner reviewed all 28 identity pairs and agreed with the manager draft; p330 is different because astro did not capture the item's size/pack (tracked separately)."
+}
