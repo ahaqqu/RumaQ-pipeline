@@ -201,13 +201,16 @@ export const DEFAULT_EMBEDDING_MODEL = 'qwen/qwen3-embedding-8b'
  * size on one side and none on the other is incompatible, never a wildcard,
  * so a sizeless stale entry cannot auto-match a sized item. Both sides sizeless
  * stays compatible (nothing to contradict), and a size carried only in the
- * name counts as evidence so Alfamart's name-borne sizes still match. An
- * unreadable size is also no evidence, so two different unreadable sizes can
- * still merge at gate 3 (#119); this guard fixes the one-sided case only. The
- * 0.55–0.80 band still goes to the verifier (which can attach it), and a guard
- * rejection emits no review record — the split shows up as a solo/new entry in
- * the run report and the catalogue diff. `gates.test.ts` pins the rejection,
- * the one-sided no-match and the both-sizeless match.
+ * name counts as evidence so Alfamart's name-borne sizes still match. The
+ * third state — a size present but dropped or flattened by the parser
+ * (`400 s`, `Pack 24 x 330 ml`) — is refused when BOTH sides carry raw
+ * evidence and disagree (issue #119): two different real sizes no longer merge
+ * at gate 3, while a one-sided raw token stays compatible (the canonical
+ * one-sided rule above is the refusal). The 0.55–0.80 band still goes to the
+ * verifier (which can attach it), and a guard rejection emits no review
+ * record — the split shows up as a solo/new entry in the run report and the
+ * catalogue diff. `gates.test.ts` pins the rejection, the one-sided no-match,
+ * the both-sizeless match and the raw third-state rejection.
  *
  * What the cutoff decides is how many items the embedding stage settles on its
  * own. 0.80 is the highest sweep cutoff at or below every measured positive

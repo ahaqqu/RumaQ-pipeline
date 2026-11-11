@@ -16,7 +16,7 @@ import { EMBEDDING_AMBIGUOUS_LOW, EMBEDDING_AUTO_MATCH } from '../../src/config.
 import { emptyCache } from '../../src/match/embedding-cache.js'
 import { allGates, gate1Brand, type MatchGateConfig } from '../../src/match/gates.js'
 import { buildIndexLookup, matchIndexProduct } from '../../src/match/index-match.js'
-import { parseUnitToBase } from '../../src/match/normalize.js'
+import { parseUnitToBase, normalizeName } from '../../src/match/normalize.js'
 import {
   emptyCatalog,
   runMatch,
@@ -418,6 +418,40 @@ describe('runMatch — canonical-index resolution', () => {
     )
     expect(outcomes[0]).toMatchObject({ productKey: legacyKey, indexMatch: 'canonical-name' })
     expect(catalog.entries[legacyKey]!.unit).toBeNull()
+  })
+
+  // Issue #119 review F1: the live Alfamart shape is a sizeless-key target
+  // whose canonical name carries the size and a sizeless item whose name
+  // carries a different one. The index used to resolve it at 1.0, so the local
+  // gate 3 never ran and the item published under the wrong key. It must fall
+  // through and found its own (name-borne-size) key instead.
+  it('falls a raw third-state pair through to the local matcher (#119)', async () => {
+    const targetKey = keyFor('Alfamart Tisu Wajah 220 s', null, null)
+    const lookup = buildIndexLookup(
+      indexOf([
+        product({
+          productKey: targetKey,
+          canonicalName: 'Alfamart Tisu Wajah 220 s',
+          brand: null,
+          size: null,
+          aliases: [],
+        }),
+      ])
+    )
+    const { outcomes, stats, catalog } = await run(
+      [
+        item(
+          ocrProduct({ name: 'Alfamart Tisu Wajah 400 s', brand: null, unit: null, price: 10000 })
+        ),
+      ],
+      deps(lookup)
+    )
+    expect(outcomes[0]!.indexMatch).toBeUndefined()
+    expect(stats.indexMatches).toBe(0)
+    expect(outcomes[0]!.matchMethod).toBe('solo')
+    expect(outcomes[0]!.productKey).not.toBe(targetKey)
+    expect(outcomes[0]!.productKey).toContain('400-s')
+    expect(catalog.entries[targetKey]).toBeUndefined()
   })
 
   it('makes no embedding call when every item resolves through the index', async () => {
@@ -1185,6 +1219,64 @@ describe('matchIndexProduct — the size-inclusive lookup key (§6.4)', () => {
       )
       expect(lookup.byStrippedName.get('beras ramos')!.size).toBeNull()
       expect(lookup.byExactSizeKey.size).toBe(0)
+    })
+  })
+
+  // Issue #119 review F1: the live third-state shapes also resolve through the
+  // INDEX before the local gates run. The v22 cache rows are sizeless-key
+  // products whose canonical NAME carries the real size (`…-220-s----`), so
+  // `keyedAsSized` is false and `sizeTupleOf` is null while the stripped name
+  // is unique. A sizeless item (Alfamart's `unit: null`) then passed the
+  // one-sided canonical checks and resolved the wrong target at confidence 1.0.
+  describe('raw third-state guard on the stripped tier (#119)', () => {
+    const cachedRow = (canonicalName: string) =>
+      product({
+        // The v22 shape: the size lives in the name; the key's unit segment is
+        // empty, so the row is sizeless by the keyed-size authority.
+        productKey: keyFor(canonicalName, null, null),
+        canonicalName,
+        brand: null,
+        size: null,
+        aliases: [],
+      })
+
+    it('never resolves a sizeless item to a unique target with a different raw size', () => {
+      const cases = [
+        ['Alfamart Tisu Wajah 220 s', 'Alfamart Tisu Wajah 400 s'],
+        [
+          'Hansaplast Junior Fun Plester Luka Anak Elastis Motif Karakter 10 s',
+          'Hansaplast Junior Fun Plester Luka Anak Elastis Motif Karakter 100 s',
+        ],
+        [
+          'Crystalin Air Mineral Botol Pack 24 x 600 ml',
+          'Crystalin Air Mineral Botol Pack 24 x 330 ml',
+        ],
+      ] as const
+      for (const [targetName, itemName] of cases) {
+        const target = cachedRow(targetName)
+        const lookup = buildIndexLookup(indexOf([target]))
+        // Sanity: this is exactly the unique stripped-name path that used to
+        // resolve at 1.0, and the target still claims no structured tuple.
+        expect(lookup.byStrippedName.get(normalizeName(targetName))).toMatchObject({
+          productKey: target.productKey,
+          size: null,
+        })
+        expect(matchIndexProduct(lookup, { name: itemName, unit: null }, CFG)).toBeNull()
+      }
+    })
+
+    it('still resolves the same raw size and a genuinely raw-less item', () => {
+      const targetKey = keyFor('Alfamart Tisu Wajah 220 s', null, null)
+      const lookup = buildIndexLookup(indexOf([cachedRow('Alfamart Tisu Wajah 220 s')]))
+      // Same raw size on both sides: the guard finds nothing to contradict.
+      expect(
+        matchIndexProduct(lookup, { name: 'Alfamart Tisu Wajah 220 s', unit: null }, CFG)
+      ).toMatchObject({ productKey: targetKey })
+      // No raw size on the item: the asymmetric sizeless→unique-target rule
+      // still applies, because there is nothing to contradict.
+      expect(
+        matchIndexProduct(lookup, { name: 'Alfamart Tisu Wajah', unit: null }, CFG)
+      ).toMatchObject({ productKey: targetKey })
     })
   })
 

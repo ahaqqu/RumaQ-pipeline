@@ -117,9 +117,13 @@ export function gate2TokenJaccard(
 /**
  * Gate 3: Match if canonical tokens are equal AND size evidence agrees.
  *
- * Known third state (#119): an unreadable size is null on both sides, so two
- * different unreadable sizes can still match after normalizeName strips the
- * token (`400 s` vs `220 s`). Not fixed here; the one-sided case is.
+ * Size evidence is the canonical `parseUnit` plus the raw third-state detector
+ * (issue #119): a both-sided raw size the canonical parser drops or flattens
+ * (`400 s` vs `220 s`, `Pack 24 x 330 ml` vs `Pack 24 x 600 ml`) refuses the
+ * match even when the canonical parse says "no evidence" or "same pcs". A pair
+ * refused here founds its own key; it never attaches. A one-sided raw token
+ * stays compatible — #117's one-sided refusal belongs to the canonical
+ * evidence.
  */
 export function gate3ExactMatch(
   a: MatchableItem,
@@ -157,9 +161,12 @@ export function gate4Embedding(
 
   if (score >= cfg.embeddingAutoMatch) {
     if (sizeEvidenceCompatible(a, b, cfg.unitTolerancePct / 100)) return 'match'
-    // High similarity cannot overrule a size contradiction or one-sided
-    // evidence (issue #108): a sizeless stale entry must not absorb a sized
-    // item. The item founds its own entry instead.
+    // High similarity cannot overrule a size contradiction, one-sided
+    // canonical evidence (issue #108), or a both-sided raw third-state
+    // disagreement (issue #119): a sizeless stale entry must not absorb a sized
+    // item, and two unreadable/misparsed sizes must not merge because the
+    // canonical parse saw nothing or the same pack count. The item founds its
+    // own entry instead.
     return 'no_match'
   }
   if (score < cfg.embeddingAmbiguousLow) return 'no_match'

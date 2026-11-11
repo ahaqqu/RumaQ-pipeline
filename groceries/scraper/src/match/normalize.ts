@@ -4,6 +4,12 @@
 // suffix-scan order) so diff-tests against the Python original hold.
 
 import { parseUnit as parseCanonicalUnit } from '../units/parse.js'
+import { hasFractionalSize } from './fraction.js'
+import { rawSizeEvidenceOf } from './raw-size.js'
+
+// Re-exported: the matcher and the canonical index share this guard, and every
+// existing import goes through normalize.
+export { hasFractionalSize } from './fraction.js'
 
 // ---------------------------------------------------------------------------
 // Brand normalization
@@ -172,20 +178,8 @@ export interface SizeCarrier {
   unit?: string | null
 }
 
-// Fraction notation ("1/2 kg", "½ kg") has no grammar here: `parseUnit` would
-// scan the trailing "2 kg" and invent a size. A fraction makes that source
-// unprovable — no evidence at all — exactly like the canonical index's item
-// guard. The matcher and the index must agree on what "no size" means.
-const FRACTION_SIZE_RE = /\d\s*\/\s*\d|[½¼¾⅓⅔]/
-
-/**
- * Fraction notation is unprovable size, not a size: `parseUnit` would scan the
- * trailing "2 kg" and invent one. Shared with the canonical-index item guard so
- * both tiers agree on what "no size" means.
- */
-export function hasFractionalSize(value: string | null | undefined): boolean {
-  return typeof value === 'string' && FRACTION_SIZE_RE.test(value)
-}
+// `hasFractionalSize` lives in ./fraction.ts so the canonical-index item guard
+// and the raw detector can share it without a cycle through this module.
 
 // Size evidence is pure per (unit, name) and gate 0 asks for both sides of every
 // candidate pair. Memoize like normalizeName: catalogue values repeat across
@@ -227,12 +221,12 @@ function sizeEvidenceKey(item: SizeCarrier): string {
  * Null means no **readable** size evidence, which is not the same as no size:
  * a size the canonical grammar cannot read (`400 s`, `butir`, `dus`, `sachet`)
  * also yields null; pack notation can instead be read as the pack count
- * (`Pack 24 x 330 ml` → 24 pcs), hiding the per-pack volume. If both sides are
- * unreadable, normalizeName strips the token and gate 3 can still match
- * different real sizes (e.g. `Alfamart Tisu Wajah 400 s` vs `… 220 s`). That
- * third state is issue #119; one-sided unreadable-vs-sized stays a duplicate,
- * the safe direction. The returned object is shared with the cache: treat it
- * as read-only.
+ * (`Pack 24 x 330 ml` → 24 pcs), hiding the per-pack volume. The matcher reads
+ * that third state with `rawSizeEvidenceOf` (./raw-size.ts) and refuses a
+ * both-sided disagreement in `sizeEvidenceCompatible` (issue #119); the
+ * canonical parse here — and the `unitQty`/`unitPrice` published from it — is
+ * deliberately unchanged. The returned object is shared with the cache: treat
+ * it as read-only.
  */
 export function sizeEvidenceOf(item: SizeCarrier): ParsedUnit | null {
   const key = sizeEvidenceKey(item)
@@ -250,26 +244,60 @@ export function sizeEvidenceOf(item: SizeCarrier): ParsedUnit | null {
 }
 
 /**
+ * Both-sided raw size evidence must agree (issue #119). The third state is a
+ * size that is present but the canonical parser drops or flattens: `400 s` vs
+ * `220 s` are both "no evidence", and `Pack 24 x 330 ml` vs `Pack 24 x 600 ml`
+ * are both `24 pcs`. Two different real sizes would otherwise normalize to the
+ * same tokens and auto-match at gate 3.
+ *
+ * Only BOTH-sided raw evidence can refuse here. One-sided raw evidence is
+ * neither a wildcard nor a contradiction: #117's one-sided rule belongs to the
+ * canonical evidence, and a token only one side spells (`10s` vs `10 Kapsul`)
+ * must not split a pair with nothing to contradict. Two sides without any raw
+ * size token stay compatible. The pack count is part of the identity, like the
+ * canonical-index tuple, and the per-pack quantity uses the gates' tolerance.
+ */
+export function rawSizeEvidenceCompatible(
+  a: SizeCarrier,
+  b: SizeCarrier,
+  tolerance = 0.15
+): boolean {
+  const r1 = rawSizeEvidenceOf(a)
+  const r2 = rawSizeEvidenceOf(b)
+  if (r1 === null || r2 === null) return true
+  if (r1.unit !== r2.unit) return false
+  if (r1.packCount !== r2.packCount) return false
+  return sizeValuesCompatible(r1.perPack, r2.perPack, tolerance)
+}
+
+/**
  * True when two items can share a size identity.
  *
- * One-sided evidence is INCOMPATIBLE, not a wildcard (issue #108): a sizeless
- * or stale entry cannot auto-match a sized item. The verifier may still attach
- * such a pair in the embedding-ambiguous band, and a guard rejection emits no
- * review record — the split appears as a solo/new entry in the run report and
- * the catalogue diff. A pair with NO readable size evidence on either side
- * stays compatible — there is nothing to contradict, and the gates must not
- * break legitimate sizeless listings. Both names and structured units count as
- * evidence, so Alfamart's name-borne sizes still match a sized unit from
- * another store. Caveat: an unreadable size is also null, so two different
- * unreadable sizes can still match once normalizeName strips the token; that
- * third state is #119, not fixed here.
+ * One-sided canonical evidence is INCOMPATIBLE, not a wildcard (issue #108): a
+ * sizeless or stale entry cannot auto-match a sized item. The verifier may
+ * still attach such a pair in the embedding-ambiguous band, and a guard
+ * rejection emits no review record — the split appears as a solo/new entry in
+ * the run report and the catalogue diff. A pair with NO readable size evidence
+ * on either side stays compatible — there is nothing to contradict, and the
+ * gates must not break legitimate sizeless listings. Both names and structured
+ * units count as evidence, so Alfamart's name-borne sizes still match a sized
+ * unit from another store.
+ *
+ * The raw third state (issue #119) is checked on top of that: when BOTH sides
+ * carry a raw size `parseUnit` drops or flattens and the two disagree, the pair
+ * is incompatible even though the canonical parse says "no evidence" or "same
+ * pcs". A pair refused here never auto-matches; gate 3 passes and gate 4's
+ * 0.8+ branch returns `no_match`, so the item founds its own key.
  */
 export function sizeEvidenceCompatible(a: SizeCarrier, b: SizeCarrier, tolerance = 0.15): boolean {
   const p1 = sizeEvidenceOf(a)
   const p2 = sizeEvidenceOf(b)
-  if (p1 === null || p2 === null) return p1 === null && p2 === null
-  if (p1.type !== p2.type) return false
-  return sizeValuesCompatible(p1.value, p2.value, tolerance)
+  const canonical =
+    p1 === null || p2 === null
+      ? p1 === null && p2 === null
+      : p1.type === p2.type && sizeValuesCompatible(p1.value, p2.value, tolerance)
+  if (!canonical) return false
+  return rawSizeEvidenceCompatible(a, b, tolerance)
 }
 
 /**

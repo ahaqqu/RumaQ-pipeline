@@ -24,8 +24,10 @@
 //   1. the exact size-inclusive key — including range entries whose bounds
 //      contain the item's size;
 //   2. the size-stripped name key, but only when that name is unique across
-//      the index, the item's size does not contradict the candidate, and a
-//      sized item never lands on a candidate with no size evidence;
+//      the index, the item's size does not contradict the candidate, a sized
+//      item never lands on a candidate with no size evidence, and a
+//      both-sided raw size the canonical parser drops does not disagree
+//      (issue #119);
 //   3. anything still ambiguous is dropped. The pipeline never guesses; the
 //      local matcher handles whatever the index drops.
 //
@@ -46,6 +48,13 @@
 //     name, and one target is not a size family). A refusal falls through to
 //     the local matcher, which founds or matches the sized key; it emits no
 //     review record because the review enum has no size reason (#119).
+//   - The raw third-state guard (issue #119): a size the canonical structured
+//     checks cannot see — `unit: null` with `400 s` in the name, or a
+//     `Pack 24 x 330 ml` name the tuple builder flattens — is still identity
+//     evidence on the stripped tier. When both the item and the unique
+//     target's canonical name carry such a size and they disagree, the item
+//     falls through instead of resolving the wrong target's key. A raw-less
+//     sizeless item still resolves a unique target.
 //   - The keyed-size authority: `productKey` ends with the keyed unit
 //     (`name--brand--unit`), so an empty unit segment means the product is
 //     sizeless BY IDENTITY. `sizeTupleOf` returns null for it regardless of
@@ -75,6 +84,7 @@ import {
   hasFractionalSize,
   normalizeName,
   parseSizeTuple,
+  rawSizeEvidenceCompatible,
   sizeCompatible,
   unitType,
   type SizeTuple,
@@ -345,6 +355,16 @@ export function matchIndexProduct(
   if (size !== null && target.size !== null && !sizeCompatible(size, target.size, tolerance)) {
     return null
   }
+  // Raw third-state guard (#119 review F1): a unique target can be a
+  // SIZELESS-key product whose canonical NAME still carries the real size
+  // (`…-220-s----`), and the item's only size can also live in its name
+  // (Alfamart's `unit: null` cards). The structured-size checks above cannot
+  // see either, so a sizeless item would resolve the wrong target at
+  // confidence 1.0 before the local gates ever run. When both sides carry raw
+  // evidence, it must agree; a raw-less sizeless item still resolves the
+  // unique target, preserving the asymmetric name-only coverage rule. Null
+  // falls through to the local matcher, which founds or matches its own key.
+  if (!rawSizeEvidenceCompatible(item, { name: target.canonicalName }, tolerance)) return null
   return brandAccepts(item, target, cfg) ? target : null
 }
 
