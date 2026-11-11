@@ -762,8 +762,8 @@ fallback owns a drain that never settles: the wait is also cut off at an
 absolute `DRAIN_MAX_WAIT_MS` (120 s) even while the heartbeat keeps moving
 (issue #102), and the run appends the typed warning
 `tail abandoned after N s of unbroken heartbeats` to its log before posting.
-That warning is the one line written after `.end` — the run can only know the
-wait was capped once the wait is over — and its own final batch carries it.
+That warning is written after `.end` (the run can only know the wait was
+capped once it is over), and the run's own final batch carries it.
 A successful post is what triggers the ack: if the Worker refused the finish,
 the run retries on its own. A run with no log file (a direct CLI run, the
 nightly) never waits: nothing is tailing it.

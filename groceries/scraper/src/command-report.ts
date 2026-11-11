@@ -109,10 +109,10 @@ export function clampScrapeError(error: string | null | undefined): string | nul
 //
 //   <log>.end      written by the RUN once it has finished writing the log
 //                  (content: its terminal outcome) — the agent stops tailing
-//                  there, drains, and posts; the run is still alive. The one
-//                  exception is the #102 cap warning, which can only be known
-//                  after the wait: it is written after `.end` and the run's
-//                  own fallback batch (issue #105) carries it to the feed.
+//                  there, drains, and posts; the run is still alive. The
+//                  notable addition is the #102 cap warning, which can only be
+//                  known after the wait: it is written after `.end` and the
+//                  run's own fallback batch (issue #105) carries it to the feed.
 //   <log>.draining written by the AGENT while the drain makes progress (a
 //                  heartbeat, issue #90) — the run renews its wait while this
 //                  file keeps moving, so a live but slow agent (a 30 s POST)
