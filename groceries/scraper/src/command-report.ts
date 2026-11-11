@@ -537,11 +537,13 @@ export function createCommandReporter(options: CommandReporterOptions): CommandR
    * practice that means a degraded network, the worst moment to spend one
    * short attempt — so it gets the agent's own events-batch policy from
    * util/post.ts (`POST_TIMEOUT_MS` × `POST_ATTEMPTS`: 30 s × 3). The finish
-   * after it is idempotent and nothing on this path is waiting to SIGKILL the
-   * run, so losing the operator summary is the worse outcome. The caller's
-   * explicit `attempts` override still shortens it (the crash handler passes
-   * 1: a dying run must not hold the box), and the signal path overrides it
-   * wholesale (see `finishForSignal`).
+   * after it is idempotent and the run's own reporting budget covers the chain:
+   * `RUN_EXIT_GRACE_MS` is sized above the quiet window plus this tail and the
+   * finish, so even a live agent's post-drain kill cannot cut it short, and a
+   * dead agent never kills at all. The caller's explicit `attempts` override
+   * still shortens it (the crash handler passes 1 with the finish's 10 s
+   * timeout: a dying run must not hold the box), and the signal path overrides
+   * it wholesale (see `finishForSignal`).
    */
   const postTail = async (
     attempts: number = POST_ATTEMPTS,
@@ -586,8 +588,10 @@ export function createCommandReporter(options: CommandReporterOptions): CommandR
       // Events before the terminal state: the Worker refuses events for a
       // finished command, and the tail is what #105 exists to keep. An
       // explicit `attempts` override (the crash handler's "a dying run must
-      // not hold the box") shortens the rescue too, not only the finish.
-      await postTail(attempts ?? options.attempts)
+      // not hold the box") shortens the rescue too, attempts AND per-attempt
+      // timeout (issue #111 review A2).
+      const urgency = attempts ?? options.attempts
+      await postTail(urgency, urgency === undefined ? POST_TIMEOUT_MS : FINISH_POST_TIMEOUT_MS)
       return post(outcome, attempts ?? options.attempts ?? POST_ATTEMPTS)
     },
     // One attempt: a stopping run must not hold the box (or the deploy) for a

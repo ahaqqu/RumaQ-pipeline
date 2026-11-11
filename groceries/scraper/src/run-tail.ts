@@ -42,11 +42,24 @@ export const RUN_TAIL_MAX_EVENTS = 100
 
 /**
  * Bytes per chunk of the tail reader's streaming pass (issue #111 A4). The
- * reader's memory is this chunk, plus at most the one line that spans a chunk
- * boundary, plus the `maxEvents`-line window — never the whole file. Reading a
- * 19.5 MB log whole cost 41 ms and +23 MB RSS; the log is unbounded.
+ * reader's memory is this chunk, plus the one line currently being assembled
+ * (capped at `RUN_TAIL_MAX_LINE_BYTES`), plus the `maxEvents`-line window — it
+ * never materialises the file. Reading a 19.5 MB log whole cost 41 ms and
+ * +23 MB RSS; the log is unbounded.
  */
 export const RUN_TAIL_READ_CHUNK_BYTES = 64 * 1024
+
+/**
+ * The most bytes of one line the reader retains (issue #111 review A3). The
+ * contract caps an event message at 8 000 chars and `ts` comes from the line's
+ * leading ISO prefix, so a longer line's content can never reach the feed;
+ * 32 KiB is 4 bytes × 8 000 chars, which guarantees the first 8 000 chars sit
+ * inside the retained prefix for any encoding. The remaining bytes of a longer
+ * line are scanned, not kept, so a log written without newlines costs this cap
+ * instead of its own size. The scan covers the one whole-line reading — the
+ * `error|fail` level token — so a truncated line's level stays identical too.
+ */
+export const RUN_TAIL_MAX_LINE_BYTES = 32 * 1024
 
 /** One event as the agent has always shaped it (contract `scrapeEventSchema`). */
 export type RunLogEvent = {
@@ -180,9 +193,11 @@ export function lineToEvent(
  * end to end — a tail line's seq is its line number, and the timestamp floor
  * starts at the log's FIRST line — so a reverse read would save no I/O; it
  * would only add offset arithmetic. What is bounded here is MEMORY: one
- * `RUN_TAIL_READ_CHUNK_BYTES` chunk, one line spanning a chunk boundary, and
- * the `maxEvents`-line window (each entry carrying the floor it starts from).
- * The whole-file read this replaces held every line plus the file text.
+ * `RUN_TAIL_READ_CHUNK_BYTES` chunk, one line being assembled (retained up to
+ * `RUN_TAIL_MAX_LINE_BYTES`), and the `maxEvents`-line window (each entry
+ * carrying the floor it starts from). A newline-free log is bounded by the
+ * per-line cap too: its extra bytes are scanned for the level token, not kept.
+ * The whole-file read this replaces held the file text plus every line.
  *
  * The line rule is the agent's `pumpLines` rule: every `\n`-terminated line,
  * plus the final unterminated remainder (if any), and never an extra empty line
@@ -190,10 +205,11 @@ export function lineToEvent(
  *
  * Issue #106: the timestamp clamp also starts at the log's FIRST line, not at
  * the window's first line, so a line that both reporters carry gets the same
- * `ts` from each (the running floor depends on the log content alone). Only the
- * skipped head is walked for its floor — no event objects are allocated for
- * lines outside the window, and a prefixless head line is skipped without even
- * reading the clock (it can never raise the floor).
+ * `ts` from each (the running floor depends on the log content alone). The
+ * chain is advanced for every line as it is read; a window entry then stamps
+ * through `lineToEvent` with the floor that was current BEFORE it, which is the
+ * same event the agent's single-stamper recursion produces (no event objects
+ * are allocated for lines outside the window).
  *
  * Null when the file cannot be read: no log, nothing tailed this run (a direct
  * CLI run), so there is no tail to own.
@@ -216,21 +232,80 @@ export async function readRunLogTail(
     // lines that only exist for their timestamp floor.
     let seq = 0
     // The last `limit` lines: each entry remembers the floor BEFORE its line,
-    // so the finished window can be stamped exactly as the old two-phase walk
-    // stamped it. `shift` is cheap here — production's window is 100 lines.
-    const window: Array<{ seq: number; line: string; floorTs: string | undefined }> = []
-    // Bytes of the line that is still unterminated at the end of a chunk.
-    // Newline bytes are ASCII and never appear inside a UTF-8 sequence, so
-    // lines can be split on bytes and decoded whole.
-    let pending: Buffer[] = []
-    const consume = (line: string): void => {
+    // so `lineToEvent` can stamp it exactly as the agent's recursion would.
+    // `shift` is cheap here — production's window is 100 lines.
+    type WindowEntry = {
+      seq: number
+      line: string
+      floorTs: string | undefined
+      errorToken: boolean
+    }
+    const window: WindowEntry[] = []
+    // The line currently being assembled. Only its retained prefix is kept;
+    // `lineErrorToken` records an `error|fail` match in the dropped remainder.
+    let lineChunks: Buffer[] = []
+    let lineBytes = 0
+    let lineErrorToken = false
+    // Rolling ASCII match state for the dropped bytes. `byte | 0x20` folds
+    // A-Z onto a-z; every non-letter stays non-matching (bytes >= 0x80 can
+    // never spell an ASCII token), so this is the agent's /error|fail/i test.
+    let errorMatch = 0
+    let failMatch = 0
+    const resetLine = (): void => {
+      lineChunks = []
+      lineBytes = 0
+      lineErrorToken = false
+      errorMatch = 0
+      failMatch = 0
+    }
+    const scanBytes = (bytes: Buffer): void => {
+      for (let index = 0; index < bytes.length && !lineErrorToken; index++) {
+        const byte = bytes[index]! | 0x20
+        if (byte === 0x65 /* e */) errorMatch = 1
+        else if (errorMatch === 1 && byte === 0x72 /* r */) errorMatch = 2
+        else if (errorMatch === 2 && byte === 0x72 /* r */) errorMatch = 3
+        else if (errorMatch === 3 && byte === 0x6f /* o */) errorMatch = 4
+        else if (errorMatch === 4 && byte === 0x72 /* r */) lineErrorToken = true
+        else errorMatch = 0
+        if (byte === 0x66 /* f */) failMatch = 1
+        else if (failMatch === 1 && byte === 0x61 /* a */) failMatch = 2
+        else if (failMatch === 2 && byte === 0x69 /* i */) failMatch = 3
+        else if (failMatch === 3 && byte === 0x6c /* l */) lineErrorToken = true
+        else failMatch = 0
+      }
+    }
+    const appendLine = (piece: Buffer): void => {
+      const room = RUN_TAIL_MAX_LINE_BYTES - lineBytes
+      if (room <= 0) {
+        scanBytes(piece)
+        return
+      }
+      if (piece.length > room) {
+        const keep = piece.subarray(0, room)
+        lineChunks.push(Buffer.from(keep))
+        lineBytes = RUN_TAIL_MAX_LINE_BYTES
+        // A token may straddle the cut: feed the retained tail's <= 4 chars
+        // through the same state machine before the dropped bytes.
+        scanBytes(keep.subarray(Math.max(0, keep.length - 4)))
+        scanBytes(piece.subarray(room))
+        return
+      }
+      lineChunks.push(Buffer.from(piece))
+      lineBytes += piece.length
+    }
+    const consume = (line: string, errorToken: boolean): void => {
       const floorTs = chain.floorTs
       logStamp(line, chain)
       if (limit > 0) {
-        window.push({ seq, line, floorTs })
+        window.push({ seq, line, floorTs, errorToken })
         if (window.length > limit) window.shift()
       }
       seq++
+    }
+    const finishLine = (): void => {
+      // At most RUN_TAIL_MAX_LINE_BYTES: bounded, unlike the whole line.
+      consume(Buffer.concat(lineChunks).toString('utf8'), lineErrorToken)
+      resetLine()
     }
     const chunk = Buffer.allocUnsafe(RUN_TAIL_READ_CHUNK_BYTES)
     for (;;) {
@@ -242,29 +317,29 @@ export async function readRunLogTail(
         const newline = view.indexOf(0x0a, start)
         if (newline === -1) break
         const piece = view.subarray(start, newline)
-        if (pending.length === 0) {
-          consume(piece.toString('utf8'))
+        // Common case: a whole line inside one chunk and under the cap needs
+        // no assembly at all.
+        if (lineBytes === 0 && piece.length <= RUN_TAIL_MAX_LINE_BYTES) {
+          consume(piece.toString('utf8'), false)
         } else {
-          // The chunk buffer is reused by the next read, so the tail of this
-          // line must be copied before it is joined with the previous chunks.
-          pending.push(Buffer.from(piece))
-          consume(Buffer.concat(pending).toString('utf8'))
-          pending = []
+          appendLine(piece)
+          finishLine()
         }
         start = newline + 1
       }
-      if (start < bytesRead) pending.push(Buffer.from(view.subarray(start)))
+      if (start < bytesRead) appendLine(view.subarray(start))
     }
     // An unterminated final line is still a line (the agent's `pumpLines`
-    // emits the remainder too); a file ending in `\n` adds no empty line.
-    if (pending.length > 0) consume(Buffer.concat(pending).toString('utf8'))
+    // emits the remainder too); a file ending in `\n` adds no empty line, and
+    // `lineBytes` is 0 exactly when there is no unterminated content.
+    if (lineBytes > 0) finishLine()
     if (window.length === 0) return []
-    const events: RunLogEvent[] = []
-    const stamper = createEventStamper(now, window[0]!.floorTs)
-    for (const entry of window) {
-      events.push(stamper.stamp(entry.seq, entry.line, 'stdout'))
-    }
-    return events
+    return window.map((entry) => {
+      const event = lineToEvent(entry.seq, entry.line, 'stdout', now, entry.floorTs)
+      // A token in the dropped remainder can only add the error level to the
+      // retained prefix's result; the message and ts come from the prefix.
+      return entry.errorToken ? { ...event, level: 'error' as const } : event
+    })
   } catch {
     // An unreadable log is "nothing to tail", exactly as the whole-file read
     // treated it; the fallback must never take the run down.

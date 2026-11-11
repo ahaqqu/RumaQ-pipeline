@@ -125,9 +125,9 @@ export type AgentConfig = {
    */
   childTimeoutMs: number
   /**
-   * How long a run that already reported may take to exit after the drain ack
-   * before the agent kills it. Defaults to `RUN_EXIT_GRACE_MS`; the seam exists
-   * so the kill can be tested without a 30 s test.
+   * How long the run has to exit after the agent's drain ends before the agent
+   * kills it. Defaults to `RUN_EXIT_GRACE_MS`; the seam exists so the kill can
+   * be tested without a 150 s test.
    */
   postReportGraceMs?: number
   /** Ring-buffer caps for unposted events (head is dropped, tail kept). */
@@ -140,7 +140,16 @@ export type AgentConfig = {
   postTimeoutMs: number
 }
 
-export function agentConfigFromEnv(env: NodeJS.ProcessEnv = process.env): AgentConfig | null {
+export function agentConfigFromEnv(
+  env: NodeJS.ProcessEnv = process.env,
+  /**
+   * Test seam (issue #111 review B3). Production leaves it at the shared
+   * scrape policy (`POST_TIMEOUT_MS`); a test passes another value to prove
+   * the config USES that policy rather than re-typing 30_000 as a literal,
+   * which an equality assertion cannot tell apart at the shipped value.
+   */
+  postTimeoutMs: number = POST_TIMEOUT_MS
+): AgentConfig | null {
   const ingestUrl = env.RUMAQ_INGEST_URL
   const secret = env.RUMAQ_INGEST_SECRET
   if (!ingestUrl || !secret) return null
@@ -168,7 +177,7 @@ export function agentConfigFromEnv(env: NodeJS.ProcessEnv = process.env): AgentC
     maxBufferEvents: 5000,
     flushIntervalMs: 2_000,
     flushBatchLines: 25,
-    postTimeoutMs: POST_TIMEOUT_MS,
+    postTimeoutMs,
   }
 }
 
@@ -216,13 +225,27 @@ export const RUN_LOG_KEEP = 20
 export const DRAIN_HEARTBEAT_MS = 1_000
 
 /**
- * How long a run that already reported itself may take to exit after the
- * agent's drain ack (issue #56). The run's own wait is over by then — it ended
- * at the ack, or at a quiet heartbeat window (issue #90) — so all that is left
- * is noticing `.drained` and exiting: past this the run is wedged and gets
- * killed rather than wedging the agent's poll loop.
+ * How long the agent waits, after its drain ends, for the run to exit before
+ * killing it. It must cover the run's own fallback REPORT (issue #111 A1), not
+ * only noticing an ack: on the withheld-ack path the agent has just stopped
+ * beating and the run still has to wait out its quiet window
+ * (`DEFAULT_DRAIN_TIMEOUT_MS`), post its rescue tail (`POST_ATTEMPTS` ×
+ * `POST_TIMEOUT_MS` plus the 1 s/2 s backoff) and post the finish
+ * (`POST_ATTEMPTS` × `FINISH_POST_TIMEOUT_MS` plus backoff) — ≈141 s with the
+ * shipped values. Killing sooner would cut the very report the fallback exists
+ * to deliver. A wedged run is still bounded: it is killed here rather than
+ * waited on for ever, and `RUN_KILL_WAIT_MS` bounds the wait after the kill.
  */
-export const RUN_EXIT_GRACE_MS = 30_000
+export const RUN_EXIT_GRACE_MS = 150_000
+
+/**
+ * How long the agent waits for a run it just SIGTERMed to actually die before
+ * moving on. The run's own signal path reports within ~25 s (a 5 s drain wait
+ * plus two bounded posts), so 30 s is already generous. Deliberately NOT
+ * `RUN_EXIT_GRACE_MS`: that one is sized for a run's fallback REPORT and must
+ * not also double how long a truly wedged run can hold the agent's poll loop.
+ */
+const RUN_KILL_WAIT_MS = 30_000
 
 /** Create the run-log directory; best effort (a read-only state dir still runs). */
 export async function ensureRunLogDir(logPath: string): Promise<boolean> {
@@ -741,9 +764,11 @@ export async function runCommand(
     // then ends on its own ack or after a quiet window, exactly as documented.
     clearInterval(drainHeartbeatTimer)
 
-    // The run exits as soon as it sees the ack (or after its own bounded
-    // drain wait). Never wait forever: a run that hangs after its report must
-    // not wedge the agent's poll loop.
+    // The run exits as soon as it sees the ack, or after its own fallback
+    // report when there is none (issue #111 A1: quiet window + rescue tail +
+    // finish). The grace is sized for that report (`RUN_EXIT_GRACE_MS`) and
+    // still bounded: a run that hangs after the drain must not wedge the
+    // agent's poll loop.
     const graceMs = config.postReportGraceMs ?? RUN_EXIT_GRACE_MS
     const exitedInTime = await Promise.race([
       child.exited.then(() => true),
@@ -752,11 +777,11 @@ export async function runCommand(
     if (exitedInTime) {
       exitCode = await child.exited
     } else {
-      log(`[agent] command ${command.id}: run did not exit after the drain ack — killing it`)
+      log(`[agent] command ${command.id}: run did not exit after the drain — killing it`)
       child.kill()
       await Promise.race([
         child.exited,
-        new Promise((resolve) => setTimeout(() => resolve(null), graceMs)),
+        new Promise((resolve) => setTimeout(() => resolve(null), RUN_KILL_WAIT_MS)),
       ])
     }
   } finally {

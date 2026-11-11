@@ -35,6 +35,7 @@ import {
 } from '../src/command-report.js'
 import {
   RUN_TAIL_MAX_EVENTS,
+  RUN_TAIL_MAX_LINE_BYTES,
   RUN_TAIL_READ_CHUNK_BYTES,
   createEventStamper,
   lineToEvent,
@@ -398,6 +399,26 @@ async function waitFor(
   }
 }
 
+/**
+ * Record every `AbortSignal.timeout` a reporter's POSTs arm, then restore the
+ * global. Issue #111 review B3: the policy claims must be pinned by the values
+ * the code actually passes, not only by counting attempts.
+ */
+async function capturePostTimeouts(run: () => Promise<unknown>): Promise<number[]> {
+  const timeouts: number[] = []
+  const original = AbortSignal.timeout
+  AbortSignal.timeout = ((ms: number) => {
+    timeouts.push(ms)
+    return original.call(AbortSignal, ms)
+  }) as typeof AbortSignal.timeout
+  try {
+    await run()
+  } finally {
+    AbortSignal.timeout = original
+  }
+  return timeouts
+}
+
 describe('run-log handshake (issue #56 review A1)', () => {
   /** A run that the agent is tailing: the log file exists. */
   async function seededRun(commandId: string) {
@@ -595,8 +616,11 @@ describe('run-log handshake (issue #56 review A1)', () => {
     expect(elapsed).toBeGreaterThanOrEqual(150)
     expect(elapsed).toBeLessThan(2_000)
     const logged = lines.join('\n')
-    expect(logged).toContain('tail abandoned after')
-    expect(logged).toContain('of unbroken heartbeats')
+    // Exact ms text (issue #111 B2/review B3): a `toContain('tail abandoned
+    // after')` alone would accept the old derived-seconds format.
+    expect(logged).toContain(
+      'tail abandoned after 160 ms of unbroken heartbeats — the run posts its own tail and finish'
+    )
     // The run then owns the tail and the terminal state (issue #105), and the
     // warning is IN that tail: it was logged before `postTail` read the file.
     expect(api.posts.map((entry) => entry.url.split('/').pop())).toEqual(['events', 'finish'])
@@ -964,19 +988,47 @@ describe('readRunLogTail (issue #105)', () => {
   })
 
   // Issue #111 A4: lines are split on bytes at chunk boundaries, so a
-  // multibyte character can straddle one and a single long line must not be
-  // cut. The 2-byte `é` starts in one chunk and ends in the next.
+  // multibyte character can straddle one and a line must not be cut there.
+  // The `é` starts at the last byte of the first 64 KiB chunk and ends in the
+  // next, while the line itself is well under RUN_TAIL_MAX_LINE_BYTES — so this
+  // exercises the assembly path, not the per-line cap.
   it('keeps lines whole across read-chunk boundaries', async () => {
     const stateDir = await tempStateDir('rumaq-run-tail-chunk')
     const logPath = path.join(stateDir, 'run.log')
-    const long = `${'a'.repeat(RUN_TAIL_READ_CHUNK_BYTES - 1)}é`
-    await writeFile(logPath, `${[long, 'after the boundary'].join('\n')}\n`)
-    const tail = await readRunLogTail(logPath, 2)
-    expect(tail?.map((event) => event.seq)).toEqual([0, 1])
-    // The event message is capped at 8000 by the contract, but the line split
-    // itself must be whole or the following line's seq would drift.
-    expect(tail![0]!.message).toBe('a'.repeat(8000))
-    expect(tail![1]!.message).toBe('after the boundary')
+    // First line ends so the second starts at byte 65001; 534 `b`s put the
+    // first byte of `é` at 65535, i.e. the last byte of the first read chunk.
+    const first = 'a'.repeat(RUN_TAIL_READ_CHUNK_BYTES - 536)
+    const straddler = `${'b'.repeat(534)}é${'c'.repeat(400)}`
+    await writeFile(logPath, `${[first, straddler, 'after the boundary'].join('\n')}\n`)
+    const tail = await readRunLogTail(logPath, 3)
+    expect(tail?.map((event) => event.seq)).toEqual([0, 1, 2])
+    expect(tail![1]!.message).toBe(straddler)
+    expect(tail![2]!.message).toBe('after the boundary')
+  })
+
+  // Issue #111 review A3: a line is retained only up to RUN_TAIL_MAX_LINE_BYTES.
+  // A newline-free log is the pathological case the cap exists for — the old
+  // reader held it whole (and the streaming reader would have held it whole
+  // too). seq, ts and the 8000-char message must still be exact, and the
+  // level token in the dropped remainder must still be seen.
+  it('bounds a newline-free log to the line cap and still sees its level token', async () => {
+    const stateDir = await tempStateDir('rumaq-run-tail-newline-free')
+    const logPath = path.join(stateDir, 'run.log')
+    const prefix = '2026-11-11T01:52:42.000Z [pipeline] '
+    // ~20 MB without a newline, then one normal line: the cap must also reset
+    // cleanly for the line after a truncated one.
+    const huge = `${prefix}${'x'.repeat(20 * 1024 * 1024)}fail`
+    await writeFile(logPath, `${huge}\nsecond line\n`)
+    const tail = await readRunLogTail(logPath)
+    expect(tail).toHaveLength(2)
+    expect(tail!.map((event) => event.seq)).toEqual([0, 1])
+    expect(tail![0]!.ts).toBe('2026-11-11T01:52:42.000Z')
+    expect(tail![0]!.message).toBe(huge.slice(0, 8000))
+    // `fail` sits ~20 MB past the retained prefix: only the dropped-byte scan
+    // can produce the error level, and the retained prefix alone would be info.
+    expect(tail![0]!.level).toBe('error')
+    expect(tail![1]!.message).toBe('second line')
+    expect(huge.length).toBeGreaterThan(RUN_TAIL_MAX_LINE_BYTES)
   })
 
   // The agent's `pumpLines` emits every newline-terminated line and the final
@@ -1047,27 +1099,19 @@ describe('the rescue tail POST policy (issue #111 A3)', () => {
 
   it('holds a rescue attempt to the agent’s 30 s and the finish to 10 s', async () => {
     const { stateDir } = await seededTailLog(COMMAND_ID, ONE_LINE)
-    const timeouts: number[] = []
-    const original = AbortSignal.timeout
-    AbortSignal.timeout = ((ms: number) => {
-      timeouts.push(ms)
-      return original.call(AbortSignal, ms)
-    }) as typeof AbortSignal.timeout
-    try {
-      const api = fakeApi()
-      const reporter = createCommandReporter({
-        commandId: COMMAND_ID,
-        stateDir,
-        env: ENV,
-        fetch: api.fetch,
-        log: () => {},
-        drainTimeoutMs: 20,
-        pollMs: 5,
-      })!
-      expect(await reporter.finish({ status: 'success', exitCode: 0, error: null })).toBe(true)
-    } finally {
-      AbortSignal.timeout = original
-    }
+    const api = fakeApi()
+    const reporter = createCommandReporter({
+      commandId: COMMAND_ID,
+      stateDir,
+      env: ENV,
+      fetch: api.fetch,
+      log: () => {},
+      drainTimeoutMs: 20,
+      pollMs: 5,
+    })!
+    const timeouts = await capturePostTimeouts(() =>
+      reporter.finish({ status: 'success', exitCode: 0, error: null })
+    )
     expect(timeouts).toEqual([POST_TIMEOUT_MS, FINISH_POST_TIMEOUT_MS])
   })
 
@@ -1091,10 +1135,14 @@ describe('the rescue tail POST policy (issue #111 A3)', () => {
       pollMs: 5,
       postSleep: async () => {},
     })!
-    expect(await reporter.finishForSignal('SIGTERM')).toBe(true)
+    const timeouts = await capturePostTimeouts(async () => {
+      expect(await reporter.finishForSignal('SIGTERM')).toBe(true)
+    })
     // The supervisor is stopping us: a 30 s × 3 tail would be SIGKILLed by
-    // systemd before it landed, taking the finish with it.
+    // systemd before it landed, taking the finish with it. Both posts keep the
+    // finish's 10 s per-attempt timeout.
     expect(eventAttempts).toBe(1)
+    expect(timeouts).toEqual([FINISH_POST_TIMEOUT_MS, FINISH_POST_TIMEOUT_MS])
   })
 
   // The crash handler calls `finish(outcome, 1)` because a dying run must not
@@ -1117,8 +1165,15 @@ describe('the rescue tail POST policy (issue #111 A3)', () => {
       pollMs: 5,
       postSleep: async () => {},
     })!
-    expect(await reporter.finish({ status: 'failed', exitCode: 1, error: 'kaboom' }, 1)).toBe(false)
+    const timeouts = await capturePostTimeouts(async () => {
+      expect(await reporter.finish({ status: 'failed', exitCode: 1, error: 'kaboom' }, 1)).toBe(
+        false
+      )
+    })
+    // A dying run gets the short timeout on both posts, not just fewer
+    // attempts: 1 × 30 s would still be longer than the base 1 × 10 s.
     expect(eventAttempts).toBe(1)
+    expect(timeouts).toEqual([FINISH_POST_TIMEOUT_MS, FINISH_POST_TIMEOUT_MS])
   })
 })
 

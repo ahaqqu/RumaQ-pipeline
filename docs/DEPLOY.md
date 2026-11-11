@@ -907,9 +907,10 @@ the second bounds how long a live-but-never-settling drain can hold the run.
   the same numbering the agent used — so the Worker's
   `ON CONFLICT (command_id, seq) DO NOTHING` keeps a line both reporters sent
   exactly once. The read is a streaming pass with bounded memory (one 64 KiB
-  chunk plus the 100-line window, issue #111 A4), not a whole-file read, so an
-  unbounded log cannot cost the finish its memory. The rescue batch uses the
-  agent's own POST policy — 30 s per attempt, 3 attempts (issue #111 A3) —
+  chunk, one line capped at 32 KiB, and the 100-line window; a newline-free
+  log is bounded by the per-line cap, issue #111 A4), not a whole-file read,
+  so an unbounded log cannot cost the finish its memory. The rescue batch uses
+  the agent's own POST policy — 30 s per attempt, 3 attempts (issue #111 A3) —
   because it only fires when the network is already degraded, the one moment a
   single short attempt is least likely to land; the signal path keeps one
   short attempt instead (systemd kills the cgroup at its stop timeout, so a
@@ -925,8 +926,10 @@ the second bounds how long a live-but-never-settling drain can hold the run.
 The agent's hard timeout (`RUN_DEADLINE_MS` + 30 min of publish headroom, 120
 min with the shipped defaults) is unchanged and authoritative: a timed-out
 run is `failed` / exit 1 even if its own report races the deadline. The
-handshake is bounded on both sides; a run that hangs after its report is killed
-after a 30 s grace, so a wedged run can never wedge the agent's poll loop.
+handshake is bounded on both sides; a run that hangs after the drain is killed
+after a grace sized above its own fallback report (`RUN_EXIT_GRACE_MS`, 150 s),
+so a wedged run can never wedge the agent's poll loop and a run that is still
+delivering the fallback is not killed mid-report.
 
 The invariants are unchanged. `run.lock` is still held by the **run** (flock
 wraps the child), so the nightly's `flock -n` and the next on-demand run
@@ -953,10 +956,11 @@ flag means the agent's event buffer dropped lines, and a restart is a
 different loss (the admin can read the file).
 
 The same window bounds the other loss mode: the events flush itself never
-completes. A permanently failing events POST exhausts 3 attempts (≈93 s); the
-agent withholds the ack (review A2) and the run takes over — on the quiet
-window once the heartbeat stops, or at the 120 s cap if the finish/timing
-carries it that far — and can then post only the last ≤100 lines. The earlier
+completes. A permanently failing events POST exhausts its retry chain (the
+policy is `POST_TIMEOUT_MS` × `POST_ATTEMPTS`); the agent withholds the ack
+(review A2) and the run takes over — on the quiet window once the heartbeat
+stops, or at the 120 s cap if the finish/timing carries it that far — and can
+then post only the last ≤100 lines. The earlier
 unposted lines stay in the run's file and the journal. One flag nuance: if the
 agent's ring buffer had also dropped its head (>5000 buffered events or
 512 KB) and the flush then fails permanently, the withheld path loses the
