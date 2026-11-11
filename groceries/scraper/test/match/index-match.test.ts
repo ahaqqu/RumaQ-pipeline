@@ -824,6 +824,38 @@ describe('matchIndexProduct — the size-inclusive lookup key (§6.4)', () => {
     ).not.toBeNull()
   })
 
+  // Issue #108 / A3: the v22 index has one size-less canonical
+  // "Fitmee Beras Porang" with a unique stripped name. The local mapping fix
+  // turns the item's unit into "280gram", but tier 2 still resolves it to that
+  // size-less row because a target without size cannot contradict. The sized
+  // key is only guaranteed after #116 repairs/merges the canonical row; a sized
+  // row in the index wins on the exact tier.
+  it('documents the live size-less Fitmee index row resolving the 280 g item', () => {
+    const sizeless = product({
+      productKey: 'fitmee-beras-porang----',
+      canonicalName: 'Fitmee Beras Porang',
+      brand: null,
+      size: null,
+      aliases: [],
+    })
+    const onlySizeless = buildIndexLookup(indexOf([sizeless]))
+    expect(
+      matchIndexProduct(onlySizeless, { name: 'Fitmee Beras Porang', unit: '280gram' }, CFG)
+    ).toMatchObject({ productKey: 'fitmee-beras-porang----' })
+
+    const sized = product({
+      productKey: 'fitmee-beras-porang----280gram',
+      canonicalName: 'Fitmee Beras Porang',
+      brand: null,
+      size: sizeOf({ quantity: 280, unit: 'g', packCount: 1, totalQuantity: 280 }),
+      aliases: [],
+    })
+    const repaired = buildIndexLookup(indexOf([sizeless, sized]))
+    expect(
+      matchIndexProduct(repaired, { name: 'Fitmee Beras Porang', unit: '280gram' }, CFG)
+    ).toMatchObject({ productKey: 'fitmee-beras-porang----280gram' })
+  })
+
   it('stays lenient with no size evidence on either side', () => {
     // The row has no size columns and the canonical name carries no size
     // token: nothing to check, exactly like an unknown unit in the gates.

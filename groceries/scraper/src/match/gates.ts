@@ -6,9 +6,9 @@
 import {
   canonicalTokens,
   normalizeBrand,
+  sizeEvidenceCompatible,
+  sizeEvidenceOf,
   tokenOverlap,
-  unitsTypeCompatible,
-  unitsValueCompatible,
 } from './normalize.js'
 
 export type GateResult = 'skip' | 'pass' | 'match' | 'no_match' | 'ambiguous' | 'review'
@@ -63,14 +63,21 @@ export function allGates(overrides: Partial<GateFlags> = {}): GateFlags {
 // Gate 0 — Unit type pre-filter
 // ---------------------------------------------------------------------------
 
-/** Gate 0: Skip if unit types are incompatible (weight vs count). */
+/**
+ * Gate 0: Skip if size-evidence types are incompatible (weight vs volume vs
+ * count). Evidence comes from the canonical parser and may live in the name
+ * (Alfamart), the same primitive gates 3 and 4 use. One side without evidence
+ * passes: the later size check, not this pre-filter, rejects one-sided pairs.
+ */
 export function gate0UnitType(
   a: MatchableItem,
   b: MatchableItem,
   cfg: MatchGateConfig
 ): GateResult {
   if (!cfg.gates.gate0UnitType) return 'pass'
-  if (!unitsTypeCompatible(a.unit, b.unit)) return 'skip'
+  const aSize = sizeEvidenceOf(a)
+  const bSize = sizeEvidenceOf(b)
+  if (aSize !== null && bSize !== null && aSize.type !== bSize.type) return 'skip'
   return 'pass'
 }
 
@@ -107,7 +114,7 @@ export function gate2TokenJaccard(
 // Gate 3 — Exact token-set match
 // ---------------------------------------------------------------------------
 
-/** Gate 3: Match if canonical tokens are equal AND unit values compatible. */
+/** Gate 3: Match if canonical tokens are equal AND size evidence agrees. */
 export function gate3ExactMatch(
   a: MatchableItem,
   b: MatchableItem,
@@ -115,7 +122,7 @@ export function gate3ExactMatch(
 ): GateResult {
   if (!cfg.gates.gate3ExactMatch) return 'pass'
   if (setsEqual(canonicalTokens(a.name ?? ''), canonicalTokens(b.name ?? ''))) {
-    if (unitsValueCompatible(a.unit, b.unit, cfg.unitTolerancePct / 100)) return 'match'
+    if (sizeEvidenceCompatible(a, b, cfg.unitTolerancePct / 100)) return 'match'
   }
   return 'pass'
 }
@@ -143,7 +150,10 @@ export function gate4Embedding(
   if (score === null) return 'pass'
 
   if (score >= cfg.embeddingAutoMatch) {
-    if (unitsValueCompatible(a.unit, b.unit, cfg.unitTolerancePct / 100)) return 'match'
+    if (sizeEvidenceCompatible(a, b, cfg.unitTolerancePct / 100)) return 'match'
+    // High similarity cannot overrule a size contradiction or one-sided
+    // evidence (issue #108): a sizeless stale entry must not absorb a sized
+    // item. The item founds its own entry instead.
     return 'no_match'
   }
   if (score < cfg.embeddingAmbiguousLow) return 'no_match'

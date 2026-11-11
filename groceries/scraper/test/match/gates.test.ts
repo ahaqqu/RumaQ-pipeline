@@ -50,6 +50,14 @@ describe('gate0UnitType', () => {
     expect(gate0UnitType({ unit: '100 g' }, { unit: 'unknown_unit' }, cfg())).toBe('pass')
   })
 
+  it('reads name-borne size evidence through the same canonical primitive', () => {
+    // Alfamart's unit is null; the name carries "2 L". That is a volume, so a
+    // weight candidate must skip even before the name gates run.
+    const alfamart = { name: 'FILMA Minyak Goreng Pouch 2 L', unit: null }
+    expect(gate0UnitType(alfamart, { unit: '500 ml' }, cfg())).toBe('pass')
+    expect(gate0UnitType(alfamart, { unit: '500 g' }, cfg())).toBe('skip')
+  })
+
   it('passes everything when disabled', () => {
     const c = gatesOff('gate0UnitType')
     expect(gate0UnitType({ unit: '100 g' }, { unit: '500 ml' }, c)).toBe('pass')
@@ -137,6 +145,57 @@ describe('gate3ExactMatch', () => {
     expect(gate3ExactMatch(a, b, cfg())).toBe('pass')
   })
 
+  // Issue #108: the p330 shape — same name, 280 gram item vs 1 kg entry.
+  it('passes when the sizes disagree (280 gram vs 1 kg)', () => {
+    const a = { name: 'Fitmee Beras Porang', unit: '280gram' }
+    const b = { name: 'Fitmee Beras Porang', unit: '1kg' }
+    expect(gate3ExactMatch(a, b, cfg())).toBe('pass')
+  })
+
+  it('passes on one-sided size evidence instead of matching', () => {
+    const a = { name: 'Fitmee Beras Porang', unit: '280gram' }
+    const b = { name: 'Fitmee Beras Porang', unit: null }
+    expect(gate3ExactMatch(a, b, cfg())).toBe('pass')
+    expect(gate3ExactMatch(b, a, cfg())).toBe('pass')
+  })
+
+  it('matches a name-borne size against the same structured size', () => {
+    // Alfamart-style: unit null, size in the card name.
+    const a = { name: 'FILMA Minyak Goreng Pouch 2 L', unit: null }
+    const b = { name: 'FILMA Minyak Goreng Pouch', unit: '2L' }
+    expect(gate3ExactMatch(a, b, cfg())).toBe('match')
+  })
+
+  // A1 live trace: the numeric brand prefix is not the size; the packaging
+  // word is stripped and "2L" is the evidence. The old regex stopped at
+  // "365 MINYAK" and made the pair one-sided (gate3 pass / gate4 no_match).
+  it('matches the live PCH 2L Alfamart shape', () => {
+    const a = { name: '365 MINYAK GORENG PCH 2L', unit: null }
+    const b = { name: '365 MINYAK GORENG PCH', unit: '2l' }
+    expect(gate3ExactMatch(a, b, cfg())).toBe('match')
+  })
+
+  // A1 live trace: "10 Kapsul" is packaging text, not 10 liters, and "10s"
+  // is not a canonical size either. Both sides have no evidence, so the
+  // high-similarity pair stays compatible (the old parser saw 10 volume vs
+  // 10 count and rejected it).
+  it('does not reject a Kapsul/10s pair as a fake unit mismatch', () => {
+    expect(
+      gate4Embedding(
+        { name: 'Vitamin C 10 Kapsul', unit: null },
+        { name: 'Vitamin C', unit: '10s' },
+        cfg(),
+        0.958
+      )
+    ).toBe('match')
+  })
+
+  it('matches two sizeless listings with the same tokens', () => {
+    const a = { name: 'Bawang Merah', unit: null }
+    const b = { name: 'Bawang Merah', unit: '' }
+    expect(gate3ExactMatch(a, b, cfg())).toBe('match')
+  })
+
   it('passes everything when disabled', () => {
     const c = gatesOff('gate3ExactMatch')
     const a = { name: 'Indomie Goreng', unit: '85 g' }
@@ -191,16 +250,46 @@ describe('gate4Embedding', () => {
     ).toBe('match')
   })
 
-  // Documented leniency, pinned so it cannot change silently: a side with no
-  // parseable unit makes the value check abstain, and the high score then
-  // matches. The score is the only evidence left, which is why the calibration
-  // comment must not claim the unit check rejects a pair unconditionally.
-  it('high similarity with a missing unit matches — the value check abstains', () => {
+  // Issue #108: one-sided size evidence is NOT a wildcard. The high score
+  // cannot attach a sized item to a sizeless/stale entry; the item founds a
+  // new entry instead. Both sides sizeless stays compatible (nothing to
+  // contradict), and a name-borne size counts as evidence.
+  it('high similarity with one-sided size evidence is no_match', () => {
     expect(
       gate4Embedding({ name: 'A', unit: null }, { name: 'B', unit: '30 ml' }, cfg(), 0.958)
-    ).toBe('match')
+    ).toBe('no_match')
     expect(
       gate4Embedding({ name: 'A', unit: '210 ml' }, { name: 'B', unit: null }, cfg(), 0.958)
+    ).toBe('no_match')
+    expect(
+      gate4Embedding(
+        { name: 'Fitmee Beras Porang', unit: '280gram' },
+        { name: 'Fitmee Beras Porang', unit: null },
+        cfg(),
+        1.0
+      )
+    ).toBe('no_match')
+  })
+
+  it('high similarity with a name-borne size still matches (Alfamart)', () => {
+    expect(
+      gate4Embedding(
+        { name: 'FILMA Minyak Goreng Pouch 2 L', unit: null },
+        { name: 'FILMA Minyak Goreng Pouch', unit: '2L' },
+        cfg(),
+        0.958
+      )
+    ).toBe('match')
+  })
+
+  it('high similarity between two sizeless listings matches', () => {
+    expect(
+      gate4Embedding(
+        { name: 'Bawang Merah', unit: null },
+        { name: 'Bawang Merah', unit: null },
+        cfg(),
+        0.958
+      )
     ).toBe('match')
   })
 

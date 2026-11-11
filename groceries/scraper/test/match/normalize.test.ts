@@ -11,11 +11,11 @@ import {
   parseUnitToBase,
   perPackInRange,
   sizeCompatible,
+  sizeEvidenceCompatible,
+  sizeEvidenceOf,
   sizeValuesCompatible,
   tokenOverlap,
   unitType,
-  unitsTypeCompatible,
-  unitsValueCompatible,
 } from '../../src/match/normalize.js'
 
 // ---------------------------------------------------------------------------
@@ -95,29 +95,6 @@ describe('unitType', () => {
 })
 
 // ---------------------------------------------------------------------------
-// unitsTypeCompatible
-// ---------------------------------------------------------------------------
-
-describe('unitsTypeCompatible', () => {
-  it('passes same types', () => {
-    expect(unitsTypeCompatible('100 g', '500 g')).toBe(true)
-  })
-
-  it('rejects different types', () => {
-    expect(unitsTypeCompatible('100 g', '500 ml')).toBe(false)
-  })
-
-  it('allows unknown units', () => {
-    expect(unitsTypeCompatible('100 g', 'unknown')).toBe(true)
-    expect(unitsTypeCompatible(null, '500 ml')).toBe(true)
-  })
-
-  it('allows both null', () => {
-    expect(unitsTypeCompatible(null, null)).toBe(true)
-  })
-})
-
-// ---------------------------------------------------------------------------
 // parseUnitToBase
 // ---------------------------------------------------------------------------
 
@@ -153,28 +130,124 @@ describe('parseUnitToBase', () => {
 })
 
 // ---------------------------------------------------------------------------
-// unitsValueCompatible
+// sizeEvidenceOf — the canonical parser is the single size notion
 // ---------------------------------------------------------------------------
 
-describe('unitsValueCompatible', () => {
-  it('passes identical values', () => {
-    expect(unitsValueCompatible('100 g', '100 g')).toBe(true)
+describe('sizeEvidenceOf', () => {
+  it('reads a structured unit through parseUnit', () => {
+    expect(sizeEvidenceOf({ unit: '85 g' })).toMatchObject({ value: 85, type: 'weight' })
+    expect(sizeEvidenceOf({ unit: '2L' })).toMatchObject({ value: 2000, type: 'volume' })
+    expect(sizeEvidenceOf({ unit: null, name: 'Beras Ramos 5 kg' })).toMatchObject({
+      value: 5000,
+      type: 'weight',
+    })
   })
 
-  it('passes within ±15% tolerance', () => {
-    expect(unitsValueCompatible('100 g', '110 g')).toBe(true)
+  it('keeps the live Alfamart shape: PCH 2L is 2 L, not no evidence', () => {
+    // The old bespoke regex stopped at "365 MINYAK" and lost the size.
+    expect(sizeEvidenceOf({ name: '365 MINYAK GORENG PCH 2L' })).toMatchObject({
+      value: 2000,
+      type: 'volume',
+    })
+    expect(
+      sizeEvidenceCompatible(
+        { name: '365 MINYAK GORENG PCH 2L', unit: null },
+        { name: '365 MINYAK GORENG PCH', unit: '2l' }
+      )
+    ).toBe(true)
   })
 
-  it('rejects outside tolerance (85 vs 250 g)', () => {
-    expect(unitsValueCompatible('85 g', '250 g')).toBe(false)
+  it('does not invent a size from packaging or promo words', () => {
+    // Each of these was evidence under the old suffix-scan regex.
+    expect(sizeEvidenceOf({ name: '10 Kapsul' })).toBeNull()
+    expect(sizeEvidenceOf({ name: '01 Gunting Stainless' })).toBeNull()
+    expect(sizeEvidenceOf({ name: 'Beli 2 Gratis 1' })).toBeNull()
+    expect(sizeEvidenceOf({ name: '1 dus' })).toBeNull()
+    expect(sizeEvidenceCompatible({ name: '10 Kapsul' }, { unit: '10s' })).toBe(true)
+    expect(sizeEvidenceCompatible({ name: 'Beli 2 Gratis 1' }, { name: 'Paket Hemat' })).toBe(true)
   })
 
-  it('rejects different types', () => {
-    expect(unitsValueCompatible('100 g', '100 ml')).toBe(false)
+  it('does not read a numeric brand as the size', () => {
+    expect(sizeEvidenceOf({ name: '365 Beras Merah Sak 2kg' })).toMatchObject({
+      value: 2000,
+      type: 'weight',
+    })
+    expect(sizeEvidenceOf({ name: '5 DAYS MINI CROISSANT PCK 128GR' })).toMatchObject({
+      value: 128,
+      type: 'weight',
+    })
   })
 
-  it('allows unknown units', () => {
-    expect(unitsValueCompatible('100 g', 'unknown')).toBe(true)
+  it('treats a fractional size as no evidence (index guard parity)', () => {
+    expect(sizeEvidenceOf({ unit: '1/2 kg' })).toBeNull()
+    expect(sizeEvidenceOf({ name: 'Beras Ramos 1/2 kg' })).toBeNull()
+    expect(sizeEvidenceOf({ unit: '½ kg' })).toBeNull()
+    // A clean source still wins when the other one carries the fraction.
+    expect(sizeEvidenceOf({ unit: '1/2 kg', name: 'Beras Ramos 500 g' })).toMatchObject({
+      value: 500,
+      type: 'weight',
+    })
+  })
+
+  it('passes identical values, tolerance and type checks', () => {
+    expect(sizeEvidenceCompatible({ unit: '100 g' }, { unit: '100 g' })).toBe(true)
+    expect(sizeEvidenceCompatible({ unit: '100 g' }, { unit: '110 g' })).toBe(true)
+    expect(sizeEvidenceCompatible({ unit: '85 g' }, { unit: '250 g' })).toBe(false)
+    expect(sizeEvidenceCompatible({ unit: '100 g' }, { unit: '100 ml' })).toBe(false)
+  })
+
+  it('keeps both-sizeless pairs compatible and rejects one-sided evidence', () => {
+    expect(sizeEvidenceCompatible({ unit: null }, { unit: '' })).toBe(true)
+    // Issue #108: a missing unit is not a wildcard. 280 gram vs 1 kg is the
+    // p330 pair; one-sided evidence is incompatible.
+    expect(sizeEvidenceCompatible({ unit: '280 gram' }, { unit: '1 kg' })).toBe(false)
+    expect(sizeEvidenceCompatible({ unit: '280gram' }, { unit: null })).toBe(false)
+    expect(sizeEvidenceCompatible({ unit: null }, { unit: '1kg' })).toBe(false)
+    expect(sizeEvidenceCompatible({ unit: '100 g' }, { unit: 'unknown' })).toBe(false)
+  })
+})
+
+describe('sizeEvidenceCompatible', () => {
+  it('matches when both sides carry the same size', () => {
+    expect(sizeEvidenceCompatible({ unit: '85 g' }, { unit: '85 g' })).toBe(true)
+  })
+
+  it('matches a name-borne size against a structured unit (Alfamart)', () => {
+    // Alfamart publishes unit: null and keeps the size in the card name.
+    expect(
+      sizeEvidenceCompatible(
+        { name: 'FILMA Minyak Goreng Pouch 2 L', unit: null },
+        { name: 'FILMA Minyak Goreng Pouch', unit: '2L' }
+      )
+    ).toBe(true)
+    expect(
+      sizeEvidenceCompatible(
+        { name: 'Indomie Goreng 85 g', unit: null },
+        { name: 'Indomie Goreng', unit: '85g' }
+      )
+    ).toBe(true)
+  })
+
+  it('rejects one-sided size evidence even when it comes from the name', () => {
+    expect(
+      sizeEvidenceCompatible(
+        { name: 'FILMA Minyak Goreng Pouch 2 L', unit: null },
+        { name: 'FILMA Minyak Goreng Pouch' }
+      )
+    ).toBe(false)
+    expect(sizeEvidenceCompatible({ name: 'Sania Minyak Goreng Pouch' }, { unit: '1L' })).toBe(
+      false
+    )
+  })
+
+  it('keeps both-sizeless pairs compatible', () => {
+    expect(
+      sizeEvidenceCompatible({ name: 'Bawang Merah', unit: null }, { name: 'Bawang Merah' })
+    ).toBe(true)
+  })
+
+  it('rejects the p330 pair (280 gram vs 1 kg)', () => {
+    expect(sizeEvidenceCompatible({ unit: '280gram' }, { unit: '1kg' })).toBe(false)
   })
 })
 

@@ -197,10 +197,15 @@ export const DEFAULT_EMBEDDING_MODEL = 'qwen/qwen3-embedding-8b'
  * refuses both sides of it (210 ml against 30 ml), so production founds a
  * separate 210 ml entry instead of attaching either: a recall miss, never a
  * wrong match, and no cutoff in the sweep removes it. That check is the real
- * guard here, and it only bites while both sides carry a parseable unit — with
- * a null unit on either side `unitsValueCompatible` abstains and the 0.958
- * candidate would attach. `gates.test.ts` pins both the rejection and the
- * abstention.
+ * guard here. Since issue #108 it also refuses one-sided evidence: a parseable
+ * size on one side and none on the other is incompatible, never a wildcard,
+ * so a sizeless stale entry cannot auto-match a sized item. Both sides sizeless
+ * stays compatible (nothing to contradict), and a size carried only in the
+ * name counts as evidence so Alfamart's name-borne sizes still match. The
+ * 0.55–0.80 band still goes to the verifier (which can attach it), and a guard
+ * rejection emits no review record — the split shows up as a solo/new entry in
+ * the run report and the catalogue diff. `gates.test.ts` pins the rejection,
+ * the one-sided no-match and the both-sizeless match.
  *
  * What the cutoff decides is how many items the embedding stage settles on its
  * own. 0.80 is the highest sweep cutoff at or below every measured positive

@@ -360,7 +360,20 @@ probed live on 2026-10-28:
   - _vouchers_: `voucher_labels` exist but are empty on category listings in
     practice — not mapped.
   - `product_grammation_label` ("5kg", "450-550gram") becomes `unit`; the
-    listing carries only a numeric `brandId`, so `brand` is null.
+    listing carries only a numeric `brandId`, so `brand` is null. Variant SKUs
+    (upstream `isProductVariant: true`, `variantIds` non-empty) leave that
+    label **blank** and carry the size in the selected variant instead
+    (issue #108): resolve `variantIds` against
+    `masterVariantVariants[].variants[].id` and use that variant's `name`,
+    normalised to the label style ("280 gram" → "280gram"). Never
+    `variants[0]` (wrong for 7/32 live blank products), `product_weight`
+    (gross grams), the slug, or the product name (size-less on every affected
+    listing). A selected value is a size only when its dimension is Gramasi /
+    Volume / ISI / Berat / Ukuran or its name parses as a size through the
+    canonical `parseUnit`; a lone `Rasa: Original` stays null, and only the
+    selected ids are parsed. The label path stays verbatim (trimmed) because
+    `unit` is published as `rawUnit`; the variant-derived name has no upstream
+    label, so normalising it is deliberate.
 
 ## 7. VPS operations (host config now lives in `ahaqqu/vps`)
 

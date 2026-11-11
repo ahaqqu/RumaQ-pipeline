@@ -3,6 +3,8 @@
 // memoized where beneficial. Ported faithfully (including the UNIT_TYPE_MAP
 // suffix-scan order) so diff-tests against the Python original hold.
 
+import { parseUnit as parseCanonicalUnit } from '../units/parse.js'
+
 // ---------------------------------------------------------------------------
 // Brand normalization
 // ---------------------------------------------------------------------------
@@ -69,17 +71,6 @@ export function unitType(unit: string | null | undefined): UnitType | null {
     if (u.endsWith(suffix)) return type
   }
   return null
-}
-
-/** True if types match OR either unit is unknown (lenient for OCR noise). */
-export function unitsTypeCompatible(
-  u1: string | null | undefined,
-  u2: string | null | undefined
-): boolean {
-  const t1 = unitType(u1)
-  const t2 = unitType(u2)
-  if (t1 === null || t2 === null) return true
-  return t1 === t2
 }
 
 // ---------------------------------------------------------------------------
@@ -175,15 +166,75 @@ export function sizeValuesCompatible(a: number, b: number, tolerance: number): b
   return ratio >= 1.0 - tolerance
 }
 
-/** True if unit values are within tolerance (default ±15% for OCR noise). */
-export function unitsValueCompatible(
-  u1: string | null | undefined,
-  u2: string | null | undefined,
-  tolerance = 0.15
-): boolean {
-  const p1 = parseUnitToBase(u1)
-  const p2 = parseUnitToBase(u2)
-  if (p1 === null || p2 === null) return true
+/** The size-bearing slice of an item or catalogue entry. */
+export interface SizeCarrier {
+  name?: string | null
+  unit?: string | null
+}
+
+// Fraction notation ("1/2 kg", "½ kg") has no grammar here: `parseUnit` would
+// scan the trailing "2 kg" and invent a size. A fraction makes that source
+// unprovable — no evidence at all — exactly like the canonical index's item
+// guard. The matcher and the index must agree on what "no size" means.
+const FRACTION_SIZE_RE = /\d\s*\/\s*\d|[½¼¾⅓⅔]/
+
+/**
+ * Fraction notation is unprovable size, not a size: `parseUnit` would scan the
+ * trailing "2 kg" and invent one. Shared with the canonical-index item guard so
+ * both tiers agree on what "no size" means.
+ */
+export function hasFractionalSize(value: string | null | undefined): boolean {
+  return typeof value === 'string' && FRACTION_SIZE_RE.test(value)
+}
+
+/** Map the canonical parser's `{ qty, unit }` onto the gates' size shape. */
+function toMatchSize(parsed: { qty: number; unit: 'g' | 'ml' | 'pcs' }): ParsedUnit {
+  return {
+    value: parsed.qty,
+    type: parsed.unit === 'g' ? 'weight' : parsed.unit === 'ml' ? 'volume' : 'count',
+    perPack: parsed.qty,
+    packCount: 1,
+  }
+}
+
+/**
+ * A matchable item's size evidence: the structured `unit` when it parses,
+ * otherwise a size token in its name — both read by the canonical
+ * `parseUnit(unit, name)`, the same parser the publisher uses for unit prices.
+ * That is deliberate: a bespoke name regex invents sizes in numeric brands
+ * ("01 Gunting Stainless" → 1 g), packaging words ("10 Kapsul" → 10 L) and promo
+ * text ("Beli 2 Gratis 1" → 2 pcs), and misses real ones ("PCH 2L"). The name
+ * fallback keeps stores whose size lives only in the name (Alfamart:
+ * `unit: null`, "FILMA Minyak Goreng Pouch 2 L") comparable.
+ *
+ * A fractional string is no evidence: the source is dropped before parsing, so
+ * a clean unit can still be used when the name carries the fraction (and vice
+ * versa). Null = no size evidence.
+ */
+export function sizeEvidenceOf(item: SizeCarrier): ParsedUnit | null {
+  const unit = typeof item.unit === 'string' && !hasFractionalSize(item.unit) ? item.unit : ''
+  const name = typeof item.name === 'string' && !hasFractionalSize(item.name) ? item.name : ''
+  const parsed = parseCanonicalUnit(unit, name)
+  return parsed === null ? null : toMatchSize(parsed)
+}
+
+/**
+ * True when two items can share a size identity.
+ *
+ * One-sided evidence is INCOMPATIBLE, not a wildcard (issue #108): a sizeless
+ * or stale entry cannot auto-match a sized item. The verifier may still attach
+ * such a pair in the embedding-ambiguous band, and a guard rejection emits no
+ * review record — the split appears as a solo/new entry in the run report and
+ * the catalogue diff. A pair with NO size evidence on either side stays
+ * compatible — there is nothing to contradict, and the gates must not break
+ * legitimate sizeless listings. Both names and structured units count as
+ * evidence, so Alfamart's name-borne sizes still match a sized unit from
+ * another store.
+ */
+export function sizeEvidenceCompatible(a: SizeCarrier, b: SizeCarrier, tolerance = 0.15): boolean {
+  const p1 = sizeEvidenceOf(a)
+  const p2 = sizeEvidenceOf(b)
+  if (p1 === null || p2 === null) return p1 === null && p2 === null
   if (p1.type !== p2.type) return false
   return sizeValuesCompatible(p1.value, p2.value, tolerance)
 }
