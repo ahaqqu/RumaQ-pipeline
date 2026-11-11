@@ -32,7 +32,12 @@ import {
   writeRunEnd,
   type CommandReporter,
 } from '../src/command-report.js'
-import { RUN_TAIL_MAX_EVENTS, lineToEvent, readRunLogTail } from '../src/run-tail.js'
+import {
+  RUN_TAIL_MAX_EVENTS,
+  lineToEvent,
+  normalizeEventBatch,
+  readRunLogTail,
+} from '../src/run-tail.js'
 
 import { tempStateDir } from './support/temp-dir.js'
 
@@ -863,5 +868,69 @@ describe('readRunLogTail (issue #105)', () => {
   it('is null when no log was tailed (a direct CLI run)', async () => {
     const stateDir = await tempStateDir('rumaq-run-tail-missing')
     expect(await readRunLogTail(path.join(stateDir, 'missing.log'))).toBeNull()
+  })
+})
+
+describe('event timestamp ordering (issue #106)', () => {
+  const event = (seq: number, ts: string, message = `line ${seq}`) => ({
+    seq,
+    ts,
+    level: 'info' as const,
+    message,
+  })
+
+  it('clamps the tail ts monotonic with seq, carrying the floor from the log head', async () => {
+    const stateDir = await tempStateDir('rumaq-run-tail-ts')
+    const logPath = path.join(stateDir, 'run.log')
+    // The QA #103 shape: a later line carries an EARLIER prefix. The head's
+    // floor is .600Z (seq 0); seq 1's .596Z is clamped to it. The window then
+    // starts at seq 2, whose .500Z is still clamped to .600Z — the floor is
+    // derived from the whole log, not from the window, so the run's fallback
+    // batch stamps a line exactly as the agent would have.
+    await writeFile(
+      logPath,
+      [
+        '2026-11-11T01:52:42.600Z [pipeline] head-one',
+        '2026-11-11T01:52:42.596Z [pipeline] head-two (flushed late)',
+        '2026-11-11T01:52:42.500Z [pipeline] tail-one',
+        '2026-11-11T01:52:42.700Z [pipeline] tail-two',
+      ].join('\n') + '\n'
+    )
+    const tail = await readRunLogTail(logPath, 2)
+    expect(tail?.map((line) => line.seq)).toEqual([2, 3])
+    expect(tail?.map((line) => line.ts)).toEqual([
+      '2026-11-11T01:52:42.600Z',
+      '2026-11-11T01:52:42.700Z',
+    ])
+  })
+
+  it('normalises a batch: ordered by seq, ts non-decreasing in that order', () => {
+    const normalised = normalizeEventBatch([
+      event(2, '2026-11-11T01:52:42.700Z'),
+      event(0, '2026-11-11T01:52:42.600Z'),
+      event(1, '2026-11-11T01:52:42.596Z'),
+    ])
+    expect(normalised.map((line) => line.seq)).toEqual([0, 1, 2])
+    expect(normalised.map((line) => line.ts)).toEqual([
+      '2026-11-11T01:52:42.600Z',
+      '2026-11-11T01:52:42.600Z',
+      '2026-11-11T01:52:42.700Z',
+    ])
+    // The line content and level are untouched — only the stamp is clamped.
+    expect(normalised[1]!.message).toBe('line 1')
+    expect(normalised[1]!.level).toBe('info')
+  })
+
+  it('does not mutate the input and leaves an ordered batch alone', () => {
+    const input = [event(0, '2026-11-11T01:52:42.600Z'), event(1, '2026-11-11T01:52:42.700Z')]
+    const normalised = normalizeEventBatch(input)
+    expect(normalised).toEqual(input)
+    expect(normalised[0]).toBe(input[0]) // untouched events are passed through
+    // A failed POST re-buffers the original events; normalising must not have
+    // rewritten them in place.
+    expect(input.map((line) => line.ts)).toEqual([
+      '2026-11-11T01:52:42.600Z',
+      '2026-11-11T01:52:42.700Z',
+    ])
   })
 })

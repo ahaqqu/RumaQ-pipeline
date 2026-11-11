@@ -670,6 +670,24 @@ fetch(es) timed out; M skipped at the run deadline): …`) next to
 the full untruncated messages; the report copy's `failure.message` is truncated
 to the contract's cap so an over-long string cannot 400 the whole report.
 
+**`stage` names the failing stage, not the last one reached (issue #106).** A
+store failure is recorded inside the scrape loop — the fetch timeout, the
+run-deadline cut-off, a bot block or a failed OCR page — and match/publish then
+run over whatever was already staged. A fetch-only night therefore _reaches_
+publish but does not _fail_ there; the report used to say `publish`, which
+pointed the Scraper Monitor's "where did it fail" at the wrong subsystem (QA
+run #103: alfamart `fetch_timed_out`, 0 items, report `stage: "publish"`). The
+stage is now re-attributed on the failure path to the stage that OWNS the
+failure: `scrape` for every store failure, `match` for the embedding aborts,
+`publish` for `publish_failed`, and still `scrape` for the run-start guards
+(missing credential, no matching stores, oversized embedding cache). `status.json`
+carries the same value — one field, one meaning, so the box's file and the
+monitor cannot disagree. **How far the run got is not lost:** the
+`match`/`publish` blocks and the per-stage `timing` spans record the work after
+the store loop, so "failed in scrape, published N rows for the healthy stores"
+is readable from the same report. No contract change: `scrape` is already in
+the report schema's stage picklist, and the admin monitor already renders it.
+
 **A blocked store does not fail the night (pipeline #75).** A store that keeps
 answering a bot challenge (Incapsula on `lotte-mart`, a Trend Micro/F5
 interstitial on the plain tier) is an external block of this egress, not a
@@ -765,6 +783,22 @@ Two halves keep the restart from leaving a stuck row:
   below), so the operator's closing summary survives the restart. The agent's
   post stays as the backstop for a run that died before it could report; the
   Worker only accepts `running → terminal`, so the two are idempotent.
+
+**Events are ordered by `seq`, and `ts` never contradicts it (issue #106).**
+`seq` is the line's zero-based position in the run log — the Worker's
+`(command_id, seq)` key and the only ordering key (`GET …/commands/:id/events`
+returns `ORDER BY seq`, and the admin page appends by `afterSeq`). `ts` is
+derived from the line's own ISO prefix, and the merged stdout/stderr file can
+hold a line stamped 4 ms earlier after one stamped later (stdout is buffered,
+stderr is not; QA run #103: seq 17 at `…42.596Z` after seq 14–16 at
+`…42.600Z`). Both reporters now stamp monotonic with seq: a prefix earlier than
+the previous event's `ts` is clamped forward to it, a line without a prefix
+inherits the previous event's `ts` (only the feed's first line falls back to
+`now()`), and every batch leaves ordered by `seq` with non-decreasing `ts`
+(`normalizeEventBatch` in `run-tail.ts`). `seq` is never rewritten — it stays
+the dedupe key and the authority. The monitor therefore renders the feed in
+seq order and time moves forward with it; if `ts` and `seq` ever disagree
+anyway, `seq` wins.
 
 ### The two reporters must not race (review A1)
 

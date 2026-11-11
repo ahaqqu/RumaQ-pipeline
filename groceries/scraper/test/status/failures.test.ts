@@ -9,6 +9,7 @@ import { parse } from 'valibot'
 import { RUN_FAILURE_CODES, RUN_FAILURE_LIMITS, runFailureSchema } from '@rumaq/contract'
 
 import {
+  failureStage,
   runLevelFailure,
   scrapeFailureCode,
   storeFailure,
@@ -84,6 +85,30 @@ describe('scrapeFailureCode (issue #537)', () => {
     expect(scrapeFailureCode(new Error('boom'))).toBe('other')
     expect(scrapeFailureCode('a string')).toBe('other')
     expect(scrapeFailureCode(undefined)).toBe('other')
+  })
+})
+
+describe('failureStage (issue #106)', () => {
+  it('attributes a store failure to scrape, not to the stage the run reached', () => {
+    // The QA #103 case: alfamart's fetch timed out, match/publish then ran over
+    // the empty staged set, and the report blamed publish.
+    expect(failureStage({ code: 'store_failed' }, 'publish')).toBe('scrape')
+    expect(failureStage({ code: 'store_failed' }, 'match')).toBe('scrape')
+    expect(failureStage({ code: 'store_failed' }, 'scrape')).toBe('scrape')
+  })
+
+  it('keeps the stage the run stopped in for every other failure', () => {
+    expect(failureStage({ code: 'embedding_quota' }, 'match')).toBe('match')
+    expect(failureStage({ code: 'embedding_unavailable' }, 'match')).toBe('match')
+    expect(failureStage({ code: 'publish_failed' }, 'publish')).toBe('publish')
+    expect(failureStage({ code: 'missing_credential' }, 'scrape')).toBe('scrape')
+    // A run-start guard fails before the first fetch — scrape is where it was.
+    expect(failureStage({ code: 'embedding_cache_too_large' }, 'scrape')).toBe('scrape')
+  })
+
+  it('never invents a failure stage for a clean run', () => {
+    expect(failureStage(undefined, 'done')).toBe('done')
+    expect(failureStage(undefined, 'scrape')).toBe('scrape')
   })
 })
 

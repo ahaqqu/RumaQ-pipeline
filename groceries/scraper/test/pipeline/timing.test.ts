@@ -267,7 +267,10 @@ describe('per-stage/per-store timing (issue #409)', () => {
     // status.json (written on the failure path too) freezes the same blocks,
     // and the run-level timing is finalized even though the run failed.
     const persisted = JSON.parse(await readFile(path.join(stateDir, 'status.json'), 'utf8'))
-    expect(persisted.stage).toBe('publish')
+    // Issue #106: astro failed in its fetch leg, so the failing stage is
+    // `scrape` even though match/publish ran for superindo (whose timing block
+    // below is the record of that work).
+    expect(persisted.stage).toBe('scrape')
     expect(persisted.stores['astro']!.timing).toEqual(astro.timing)
     expect(persisted.stores['astro']!.error).toBe(astro.error)
     expect(persisted.timing).toEqual(report.timing)

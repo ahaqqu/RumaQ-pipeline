@@ -73,6 +73,11 @@ export function scrapeFailureCode(error: unknown): RunFailureCode {
  * each store), so a synthetic run-level entry would only repeat them. The
  * store-less codes (`embedding_unavailable`, `publish_failed`) are the ones no
  * single store owns.
+ *
+ * `stage` is the resolved FAILING stage (see `failureStage`), not the last one
+ * reached: a generic publish-stage failure must still be typed
+ * `publish_failed`, and issue #106's re-attribution only moves store failures
+ * (which return null here before the code mapping runs).
  */
 export function runLevelFailure(
   failure: { code?: PipelineFailureCode; message: string } | undefined,
@@ -89,6 +94,31 @@ export function runLevelFailure(
           ? 'publish_failed'
           : 'other'
   return { store: null, code, message: truncateFailureMessage(failure.message) }
+}
+
+/**
+ * Issue #106: the stage a run-level failure BELONGS to.
+ *
+ * The report's `stage` is the monitor's first answer to "where did it fail",
+ * so it must name the stage that OWNS the failure — not the last stage the
+ * run walked through. The two differ on a store failure: every store failure
+ * is recorded inside the scrape loop (a fetch timeout, a run-deadline cut-off,
+ * a bot block, a failed OCR page), and match/publish then run over whatever
+ * was already staged. A fetch-only night therefore reached publish but did not
+ * fail there; issue #106 (QA run #103) saw the monitor blame publish on a run
+ * whose only failure was `fetch_timed_out` on alfamart.
+ *
+ * Every other code fails where the run stopped (an embedding abort in match,
+ * `publish_failed` in publish, the run-start guards while still in scrape), so
+ * the reached stage is the failing stage. "How far the run got" is not lost:
+ * status.json keeps the `match`/`publish` blocks and the per-stage `timing`
+ * that recorded the work after the store loop.
+ */
+export function failureStage(
+  failure: { code?: PipelineFailureCode } | undefined,
+  reachedStage: PipelineStage
+): PipelineStage {
+  return failure?.code === 'store_failed' ? 'scrape' : reachedStage
 }
 
 /**

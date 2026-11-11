@@ -84,7 +84,12 @@ import {
 } from './command-report.js'
 import { POST_DEADLINE_HEADROOM_MS, resolveDeadlines } from './deadlines.js'
 import { breakStaleRunLock, type StaleLockOptions, type StaleLockResult } from './run-lock.js'
-import { RUN_TAIL_MAX_EVENTS, lineToEvent, type RunLogEvent } from './run-tail.js'
+import {
+  RUN_TAIL_MAX_EVENTS,
+  lineToEvent,
+  normalizeEventBatch,
+  type RunLogEvent,
+} from './run-tail.js'
 import { createLog, type LogFn } from './util/log.js'
 import { postJson, type FetchLike } from './util/post.js'
 
@@ -559,6 +564,11 @@ export async function runCommand(
 
   const buffer: EventBuffer = { pending: [], bytes: 0, truncated: false }
   let nextSeq = 0
+  // Issue #106: the previous event's effective ts. Passed back into
+  // `lineToEvent` as the floor, so `ts` is monotonic with `seq` across batch
+  // boundaries too — a buffered line stamped 4 ms earlier than the one before
+  // it is clamped forward instead of making the feed's clock go backwards.
+  let lastEventTs: string | undefined
   let timedOut = false
   let exitCode: number | null = null
   let lastErrorLine: string | null = null
@@ -579,7 +589,16 @@ export async function runCommand(
   const flush = async (): Promise<void> => {
     while (buffer.pending.length > 0) {
       const batch = takeBatch()
-      const ok = await post(deps.fetch, config, eventsUrl, { events: batch }, log)
+      // Issue #106: the batch leaves ordered by seq with ts non-decreasing
+      // (the belt-and-braces half of the stamping above) — the feed's clock
+      // never contradicts seq, whichever reporter posted it.
+      const ok = await post(
+        deps.fetch,
+        config,
+        eventsUrl,
+        { events: normalizeEventBatch(batch) },
+        log
+      )
       if (!ok) {
         buffer.pending.unshift(...batch)
         for (const event of batch) buffer.bytes += event.message.length
@@ -594,7 +613,10 @@ export async function runCommand(
   }
 
   const capture = (line: string, source: 'stdout' | 'stderr') => {
-    const event = lineToEvent(nextSeq++, line, source, now)
+    // Issue #106: the running floor is the previous event's ts, so the feed is
+    // monotonic with seq even when the log's own ISO prefixes are not.
+    const event = lineToEvent(nextSeq++, line, source, now, lastEventTs)
+    lastEventTs = event.ts
     if (event.level === 'error') lastErrorLine = event.message
     bufferPush(buffer, event, config)
     linesSinceFlush++

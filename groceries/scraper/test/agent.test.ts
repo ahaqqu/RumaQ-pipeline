@@ -102,7 +102,8 @@ type RecordedPost = { url: string; body: unknown; auth: string | undefined }
 /** Fake fetch recording scrape events + finish posts; everything answers 200. */
 function fakeApi() {
   const posts: RecordedPost[] = []
-  const eventsBatches: Array<Array<{ seq: number; message: string; level: string }>> = []
+  const eventsBatches: Array<Array<{ seq: number; ts: string; message: string; level: string }>> =
+    []
   const finishes: Array<Record<string, unknown>> = []
   const fetch: typeof globalThis.fetch = async (url, init) => {
     const u = String(url)
@@ -241,6 +242,47 @@ describe('lineToEvent', () => {
     expect(event.ts).toBe('2026-10-28T09:09:09.000Z')
     expect(lineToEvent(0, 'x'.repeat(9000), 'stdout').message).toHaveLength(8000)
   })
+
+  // Issue #106: the log's ISO prefixes are not monotonic — one file holds both
+  // stdio streams, stderr is unbuffered while stdout is buffered, so a line
+  // stamped 4 ms earlier can reach the file after one stamped later (QA #103:
+  // seq 17 at .596Z after seq 14–16 at .600Z). seq is the file order and stays
+  // authoritative; the emitted ts never moves backwards.
+  it('clamps ts forward when the line prefix predates the previous event', () => {
+    const event = lineToEvent(
+      17,
+      '2026-11-11T01:52:42.596Z [pipeline] buffered stdout flushed late',
+      'stdout',
+      () => new Date('2026-11-11T02:00:00Z'),
+      '2026-11-11T01:52:42.600Z'
+    )
+    expect(event.ts).toBe('2026-11-11T01:52:42.600Z')
+    expect(event.seq).toBe(17)
+    expect(event.message).toContain('flushed late')
+  })
+
+  it('keeps a line ts at or after the floor — equal is not backwards', () => {
+    const floor = '2026-11-11T01:52:42.600Z'
+    expect(lineToEvent(1, `${floor} [x] a`, 'stdout', undefined, floor).ts).toBe(floor)
+    expect(lineToEvent(2, '2026-11-11T01:52:42.601Z [x] b', 'stdout', undefined, floor).ts).toBe(
+      '2026-11-11T01:52:42.601Z'
+    )
+  })
+
+  it('stamps a prefixless line with the previous event ts, not the read clock', () => {
+    // Raw stderr lines (a CLI guard, a signal report) carry no prefix; the run
+    // and the agent must derive the same stamp for the same line, so the floor
+    // wins over `now()`.
+    const event = lineToEvent(
+      4,
+      '[scraper] raw stderr line',
+      'stderr',
+      () => new Date('2026-11-11T03:00:00Z'),
+      '2026-11-11T01:52:42.600Z'
+    )
+    expect(event.ts).toBe('2026-11-11T01:52:42.600Z')
+    expect(event.level).toBe('error')
+  })
 })
 
 describe('runCommand lifecycle', () => {
@@ -290,6 +332,43 @@ describe('runCommand lifecycle', () => {
       error: null,
       logTruncated: false,
     })
+  })
+
+  // Issue #106: seq is the file order and the only ordering key. The log's own
+  // ISO prefixes can go backwards (stderr is unbuffered, stdout is buffered, so
+  // a line stamped .596Z can land after one stamped .600Z). The feed must not
+  // inherit that: every posted batch carries ts non-decreasing with seq, across
+  // batch boundaries too.
+  it('posts event timestamps monotonic with seq when the log prefixes are not (issue #106)', async () => {
+    const dir = await tempStateDir('rumaq-agent-ts-order')
+    const api = fakeApi()
+    const { spawn } = fakeSpawn([
+      '2026-11-11T01:52:42.600Z [pipeline] three',
+      '2026-11-11T01:52:42.596Z [pipeline] four (buffered stdout)',
+      '2026-11-11T01:52:42.600Z [pipeline] five',
+    ])
+    // One line per batch, so the monotonic rule is proven ACROSS batches — the
+    // running floor, not just per-batch sorting.
+    await runCommand(
+      { ...command, id: 'cmd-ts-order' },
+      { ...baseConfig, stateDir: dir, flushBatchLines: 1 },
+      {
+        fetch: api.fetch,
+        spawn,
+        now: () => new Date('2026-11-11T02:00:00Z'),
+        log: () => {},
+      }
+    )
+    const events = api.eventsBatches.flat()
+    expect(events.map((event) => event.seq)).toEqual([0, 1, 2])
+    expect(events.map((event) => event.ts)).toEqual([
+      '2026-11-11T01:52:42.600Z',
+      // Its own prefix is .596Z; the floor from seq 0 (.600Z) wins.
+      '2026-11-11T01:52:42.600Z',
+      '2026-11-11T01:52:42.600Z',
+    ])
+    // The clamp never rewrites seq (the dedupe key) or the line itself.
+    expect(events[1]!.seq).toBe(1)
   })
 
   // Issue #90: the run's wait is progress-based, so the agent must publish

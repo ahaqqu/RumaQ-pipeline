@@ -53,9 +53,14 @@ matching. Host configuration is operator-managed in
   the public product stay in their own repositories.
 - **Observable runs.** Every run leaves a durable outcome and a per-store
   report; failures are visible without reading logs first. A failed run records
-  its stage and a stable reason (`missing_credential`, `embedding_quota`,
-  `embedding_unavailable`, `store_failed`, `publish_failed`, or the generic
-  message) in status.json; the run report carries a typed failure next to the
+  the stage that OWNS the failure and a stable reason (`missing_credential`,
+  `embedding_quota`, `embedding_unavailable`, `store_failed`, `publish_failed`,
+  or the generic message) in status.json. The stage is the failing stage, not
+  the last one reached (issue #106): a store failure is recorded in the scrape
+  loop, so a fetch timeout reports `scrape` even though match/publish ran over
+  the staged data afterwards — the report carries the same value, and the
+  `match`/`publish` blocks plus the timing spans still show that work. The run
+  report carries a typed failure next to the
   exit code and stage (`failure.code` per store, `failures` at run level) and
   keeps the reason in its `error` text for humans. A blank OpenRouter
   credential fails before any fetch:
@@ -479,7 +484,11 @@ page whose scrolling is slow loses the warm-up, never every crop.
   window (15 s, 5 s on a signal, whose wait does not renew), and on any
   fallback it posts the last ≤100 lines of its own log before its finish
   (issue #105), numbered by log line so the Worker's `(command_id, seq)` upsert
-  dedupes whatever the agent already sent. Only unposted lines older than that
+  dedupes whatever the agent already sent. Events are ordered by `seq` — the
+  only ordering key — and their timestamps never move backwards relative to it
+  (issue #106): a buffered line whose own ISO prefix predates its predecessor's
+  is clamped forward, so the feed's clock agrees with seq whichever reporter
+  posted it. Only unposted lines older than that
   window remain in the file and journal, unmarked. Not fixed here: without
   `KillMode=process` on the agent unit (host configuration in
   [ahaqqu/vps](https://github.com/ahaqqu/vps)) the run still dies with the
