@@ -67,6 +67,10 @@ describe('StoreFetchBudget (issues #104, #115)', () => {
     budget.markLegDone(6_000)
     expect(budget.overran).toBe(true)
     expect(budget.fetchOverran).toBe(false)
+    // Leg completion is the second place the mark is read: it cannot warn
+    // under a clamped bound either (neither the log line nor the report one).
+    expect(logs).toEqual([])
+    expect(budget.nearWarning()).toBeNull()
   })
 
   it('records the leg completion, treats overrun as strict, and falls back to live spend', () => {

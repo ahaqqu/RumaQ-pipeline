@@ -20,13 +20,13 @@
 //   the mark can never fire, and an "80 % of its budget" line would name a
 //   bound that does not own the store.
 
-/**
- * The outcome class a store cut can carry. Mirrors the pipeline's
- * `StoreFailureClass` (declared here so this dependency-free helper does not
- * import the 3k-line pipeline); the two are structurally identical.
- */
-export type StoreBudgetFailureClass = 'fetch timed out' | 'deadline'
+import type { StoreFailureClass } from '../pipeline.js'
 
+/**
+ * What one store's budget needs to be constructed: the two bounds, the
+ * store's start instant, the near-wire ratio and the run log sink. Every
+ * timing number stays in the caller — this object measures nothing.
+ */
 export interface StoreFetchBudgetInput {
   /** Store slug — used in the cross-the-wire log line only. */
   slug: string
@@ -42,8 +42,12 @@ export interface StoreFetchBudgetInput {
 }
 
 export class StoreFetchBudget {
-  /** The bound that owns this store's cut — the earlier one (review A1). */
-  readonly failureClass: StoreBudgetFailureClass
+  /**
+   * The bound that owns this store's cut — the earlier one (review A1) — in
+   * the pipeline's own `StoreFailureClass` vocabulary (type-only import, the
+   * repo's pattern: status/failures.ts), so the two cannot drift.
+   */
+  readonly failureClass: StoreFailureClass
   readonly budgetMs: number
 
   private readonly input: StoreFetchBudgetInput
