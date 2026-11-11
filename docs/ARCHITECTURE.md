@@ -457,16 +457,22 @@ page whose scrolling is slow loses the warm-up, never every crop.
   the two reporters use a handshake (`<log>.end` from the run, `<log>.draining`
   and `<log>.drained` from the agent), and that wait is a **stall bound, not a
   wall clock** (issue #90): the agent renews its heartbeat while it drains, so
-  how long a working agent takes is not what the timeout measures. On every
-  path it guarantees only the terminal state, in order and exactly once: the
-  run stops writing before any finish, the events a row records precede that
-  finish, and a repeat finish is a no-op. An alive agent keeps the whole tail
-  through a stalled POST (production's `postTimeoutMs` is 30 s); when the
-  heartbeat goes quiet — a dead or wedged agent — the run reports itself after
-  one quiet window (15 s, 5 s on a signal, whose wait does not renew), the
-  Worker refuses the agent's late events, and the unposted tail is lost by
-  design, unmarked. Not fixed here: without `KillMode=process` on the agent
-  unit (host configuration in
+  how long a working agent takes is not what the timeout measures. An absolute
+  cap (issue #102, `DRAIN_MAX_WAIT_MS` = 120 s) bounds a drain that keeps
+  beating but never acks, with a typed `tail abandoned` warning in the run log.
+  On every path it guarantees the terminal state, in order and exactly once:
+  the run stops writing before any finish, the events a row records precede
+  that finish, and a repeat finish is a no-op. An alive agent keeps the whole
+  tail through a stalled POST (production's `postTimeoutMs` is 30 s) while its
+  events flush completes and it acks — the ack requires both a clean flush and
+  an accepted finish, so a failed flush withholds it. When the heartbeat goes
+  quiet — a dead or wedged agent — the run reports itself after one quiet
+  window (15 s, 5 s on a signal, whose wait does not renew), and on any
+  fallback it posts the last ≤100 lines of its own log before its finish
+  (issue #105), numbered by log line so the Worker's `(command_id, seq)` upsert
+  dedupes whatever the agent already sent. Only unposted lines older than that
+  window remain in the file and journal, unmarked. Not fixed here: without
+  `KillMode=process` on the agent unit (host configuration in
   [ahaqqu/vps](https://github.com/ahaqqu/vps)) the run still dies with the
   cgroup, and a run that crashes on its own still dies with its work. See
   `docs/DEPLOY.md`.

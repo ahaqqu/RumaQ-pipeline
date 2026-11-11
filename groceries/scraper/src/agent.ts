@@ -58,8 +58,10 @@
 // events are read from the run's log file (stdout and stderr are merged
 // there, so a line's `level` is content-derived: stderr itself is not a
 // signal the agent can see any more). If the agent is restarted mid-run the
-// events stop — the run keeps writing the file and still reports its finish —
-// and nothing is lost from the run's point of view.
+// events stop — the run keeps writing the file and still reports its finish,
+// and (issue #105) posts the last 100 lines itself as its final event batch
+// before that finish, numbered by log line so a line the agent already posted
+// dedupes. From the run's point of view nothing is lost.
 
 import { spawn as nodeSpawn } from 'node:child_process'
 import { closeSync, existsSync, openSync } from 'node:fs'
@@ -82,11 +84,14 @@ import {
 } from './command-report.js'
 import { POST_DEADLINE_HEADROOM_MS, resolveDeadlines } from './deadlines.js'
 import { breakStaleRunLock, type StaleLockOptions, type StaleLockResult } from './run-lock.js'
+import { RUN_TAIL_MAX_EVENTS, lineToEvent, type RunLogEvent } from './run-tail.js'
 import { createLog, type LogFn } from './util/log.js'
 import { postJson, type FetchLike } from './util/post.js'
 
-export { deriveScrapeBase, runLogPath }
+export { deriveScrapeBase, lineToEvent, runLogPath }
 export type { FetchLike }
+/** The agent's historical name for the shared event shape (run-tail.ts). */
+export type AgentEvent = RunLogEvent
 
 export type AgentConfig = {
   scrapeBase: string
@@ -405,37 +410,6 @@ export type ClaimedCommand = {
   createdAt: string
 }
 
-export type AgentEvent = {
-  seq: number
-  ts: string
-  level: 'info' | 'error'
-  message: string
-}
-
-const ISO_PREFIX = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?/
-
-/** One captured output line = one event (docs/plan/scrape-now.md §2). */
-export function lineToEvent(
-  seq: number,
-  line: string,
-  source: 'stdout' | 'stderr',
-  now: () => Date = () => new Date()
-): AgentEvent {
-  const trimmed = line.replace(/\r$/, '')
-  const parsed = ISO_PREFIX.test(trimmed)
-    ? trimmed.slice(0, ISO_PREFIX.exec(trimmed)![0].length)
-    : null
-  const level: AgentEvent['level'] =
-    source === 'stderr' || /error|fail/i.test(trimmed) ? 'error' : 'info'
-  return {
-    seq,
-    ts: parsed ?? now().toISOString(),
-    level,
-    // Contract cap; a longer line is truncated, never rejected.
-    message: trimmed.slice(0, 8000),
-  }
-}
-
 type EventBuffer = {
   pending: AgentEvent[]
   bytes: number
@@ -598,7 +572,7 @@ export async function runCommand(
   // exact; a failed POST puts its batch back at the head for the retry.
   let flushChain: Promise<void> = Promise.resolve()
   const takeBatch = (): AgentEvent[] => {
-    const batch = buffer.pending.splice(0, 100)
+    const batch = buffer.pending.splice(0, RUN_TAIL_MAX_EVENTS)
     for (const event of batch) buffer.bytes -= event.message.length
     return batch
   }
@@ -712,25 +686,48 @@ export async function runCommand(
     // it reports FIRST (from the run's own `.end` outcome) and then acks, so
     // the events above are never refused for a terminal command. The Worker
     // only accepts `running → terminal`, so a second post is a no-op.
-    const posted = await post(
-      deps.fetch,
-      config,
-      finishUrl,
-      { status, exitCode: reportedExit, error, logTruncated: buffer.truncated },
-      log
-    )
-    if (reported !== null && posted) {
-      // The ack is the run's cue to exit without reporting itself. Only after
-      // a successful post: if the Worker refused it, the run retries on its
-      // own, which is the whole point of having two reporters.
-      await writeRunDrained(paths)
+    //
+    // Issue #105 review (A2): the ack is the run's cue to stay silent, so it
+    // must cover BOTH halves this agent owns. A finish-only ack would let the
+    // run take the drained early return while a permanently failing events
+    // POST kept the tail out of the feed — the exact loss #105 exists to
+    // prevent. Posting the finish alone is no better: the Worker refuses
+    // events for a terminal command (409), so the run could never deliver the
+    // tail afterwards. A run that is still alive (`reported !== null`) and
+    // whose final flush could not post a batch therefore keeps BOTH: the run's
+    // fallback owns the final tail and the terminal state. `pending` is
+    // non-empty exactly when that flush failed.
+    const eventsFlushed = buffer.pending.length === 0
+    if (reported !== null && !eventsFlushed) {
+      log(
+        `[agent] command ${command.id}: ${buffer.pending.length} event(s) unposted — ` +
+          'leaving the finish and the drain ack to the run'
+      )
+    } else {
+      const posted = await post(
+        deps.fetch,
+        config,
+        finishUrl,
+        { status, exitCode: reportedExit, error, logTruncated: buffer.truncated },
+        log
+      )
+      if (reported !== null && posted) {
+        // The ack is the run's cue to exit without reporting itself. Only
+        // after a successful post: if the Worker refused it, the run retries
+        // on its own, which is the whole point of having two reporters.
+        await writeRunDrained(paths)
+      }
+      if (posted) {
+        // Logged only when this agent actually posted the terminal state: the
+        // journal line means "reported", not "about to report" — and it
+        // carries the real exit code when there is one. The withheld path
+        // above logs that the run owns the report instead.
+        log(`[agent] command ${command.id}: finished ${status} (exit ${exitCode ?? reportedExit})`)
+      }
     }
     // The drain is over (acked or not): stop claiming progress. The run's wait
     // then ends on its own ack or after a quiet window, exactly as documented.
     clearInterval(drainHeartbeatTimer)
-    // Logged after the post, so the journal line means "reported", not "about
-    // to report" — and with the real exit code when there is one.
-    log(`[agent] command ${command.id}: finished ${status} (exit ${exitCode ?? reportedExit})`)
 
     // The run exits as soon as it sees the ack (or after its own bounded
     // drain wait). Never wait forever: a run that hangs after its report must

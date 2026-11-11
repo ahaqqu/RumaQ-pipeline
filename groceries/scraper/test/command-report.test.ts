@@ -3,7 +3,7 @@
 // plain, bounded POST whose failure is never fatal — the run is already over
 // when it happens, and the agent's backstop covers a miss.
 
-import { existsSync } from 'node:fs'
+import { appendFileSync, existsSync } from 'node:fs'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 
@@ -13,10 +13,12 @@ import {
   clampScrapeError,
   clampScrapeExitCode,
   clearRunHandshake,
+  commandEventsUrl,
   commandFinishUrl,
   createCommandReporter,
   createSignalReport,
   DEFAULT_DRAIN_TIMEOUT_MS,
+  DRAIN_MAX_WAIT_MS,
   deriveScrapeBase,
   FINISH_ERROR_MAX,
   installCrashReport,
@@ -30,6 +32,7 @@ import {
   writeRunEnd,
   type CommandReporter,
 } from '../src/command-report.js'
+import { RUN_TAIL_MAX_EVENTS, lineToEvent, readRunLogTail } from '../src/run-tail.js'
 
 import { tempStateDir } from './support/temp-dir.js'
 
@@ -55,11 +58,58 @@ function fakeApi(respond: (attempt: number) => number = () => 200) {
   return { fetch: fetch as typeof globalThis.fetch, posts }
 }
 
+/**
+ * A Worker stand-in with the two rules the real ingest routes enforce
+ * (`appendScrapeEvents` / `finishScrapeCommand`): `(command_id, seq)` is the
+ * event key with ON CONFLICT DO NOTHING, and events are refused once the
+ * command is terminal. Arrival order is recorded so a test can prove the
+ * events precede the finish.
+ */
+function fakeCommandWorker(seed: Array<ReturnType<typeof lineToEvent>> = []) {
+  const events = new Map<number, ReturnType<typeof lineToEvent> & { order: number }>()
+  for (const [index, event] of seed.entries()) events.set(event.seq, { ...event, order: index })
+  let order = seed.length
+  const finishes: Array<{
+    body: Record<string, unknown>
+    order: number
+    auth: string | undefined
+  }> = []
+  const fetch = async (url: string | URL | Request, init?: RequestInit) => {
+    const target = String(url)
+    const body = JSON.parse(String(init?.body ?? '{}')) as {
+      events?: Array<ReturnType<typeof lineToEvent>>
+    } & Record<string, unknown>
+    if (target.endsWith('/events')) {
+      if (finishes.length > 0) {
+        return new Response('{"error":"Command already finished"}', { status: 409 })
+      }
+      for (const event of body.events ?? []) {
+        if (!events.has(event.seq)) events.set(event.seq, { ...event, order: order++ })
+      }
+      return new Response('{"ok":true}')
+    }
+    if (target.endsWith('/finish')) {
+      finishes.push({
+        body,
+        order: order++,
+        auth: (init?.headers as Record<string, string> | undefined)?.Authorization,
+      })
+      return new Response('{"ok":true}')
+    }
+    return new Response('{"error":"not found"}', { status: 404 })
+  }
+  return { fetch: fetch as typeof globalThis.fetch, events, finishes }
+}
+
 describe('deriveScrapeBase / commandFinishUrl', () => {
   it('derives the scrape base from the ingest URL (same rule as the agent)', () => {
     expect(deriveScrapeBase(INGEST)).toBe('https://rumaq.ahaqqu.com/api/internal/scrape')
     expect(commandFinishUrl(INGEST, COMMAND_ID)).toBe(
       `https://rumaq.ahaqqu.com/api/internal/scrape/commands/${COMMAND_ID}/finish`
+    )
+    // Issue #105: the run posts its final tail on the same channel.
+    expect(commandEventsUrl(INGEST, COMMAND_ID)).toBe(
+      `https://rumaq.ahaqqu.com/api/internal/scrape/commands/${COMMAND_ID}/events`
     )
   })
 })
@@ -425,7 +475,7 @@ describe('run-log handshake (issue #56 review A1)', () => {
     const beating = setInterval(() => void writeRunDraining(paths), 25)
     const acking = setTimeout(() => void writeRunDrained(paths), 700)
     try {
-      expect(await waitForRunDrained(paths, 200, 5)).toBe(true)
+      expect(await waitForRunDrained(paths, 200, 5)).toBe('drained')
     } finally {
       clearInterval(beating)
       clearTimeout(acking)
@@ -440,7 +490,7 @@ describe('run-log handshake (issue #56 review A1)', () => {
     // can credit: without new beats the window still expires.
     await writeRunDraining(paths)
     const started = Date.now()
-    expect(await waitForRunDrained(paths, 60, 5)).toBe(false)
+    expect(await waitForRunDrained(paths, 60, 5)).toBe('quiet')
     const elapsed = Date.now() - started
     expect(elapsed).toBeGreaterThanOrEqual(55)
     expect(elapsed).toBeLessThan(2_000)
@@ -452,11 +502,92 @@ describe('run-log handshake (issue #56 review A1)', () => {
     const beating = setInterval(() => void writeRunDraining(paths), 10)
     try {
       // A stopping run keeps its hard bound: its supervisor is the deadline.
-      expect(await waitForRunDrained(paths, 60, 5, { progress: false })).toBe(false)
+      expect(await waitForRunDrained(paths, 60, 5, { progress: false })).toBe('quiet')
     } finally {
       clearInterval(beating)
     }
     expect(Date.now() - started).toBeLessThan(300)
+  })
+
+  // Issue #102: progress renewal alone has no ceiling. An agent that keeps
+  // beating but never settles (a retry loop, a stuck outbox flush) must be cut
+  // off at the absolute cap, and the reporter must say so in the run log.
+  it('caps the drain well above the quiet window but far below the run deadline', () => {
+    // 30 s production POST × 3 attempts + backoff ≈ 93 s must fit; 8× the quiet
+    // window is the deliberate small-multiple bound.
+    expect(DRAIN_MAX_WAIT_MS).toBe(120_000)
+    expect(DRAIN_MAX_WAIT_MS).toBeGreaterThanOrEqual(8 * DEFAULT_DRAIN_TIMEOUT_MS)
+    expect(DRAIN_MAX_WAIT_MS).toBeLessThan(90 * 60 * 1000)
+  })
+
+  it('cuts a never-settling heartbeat off at the absolute cap', async () => {
+    const { paths } = await seededRun(COMMAND_ID)
+    const started = Date.now()
+    const beating = setInterval(() => void writeRunDraining(paths), 10)
+    try {
+      expect(await waitForRunDrained(paths, 50, 5, { maxWaitMs: 160 })).toBe('capped')
+    } finally {
+      clearInterval(beating)
+    }
+    const elapsed = Date.now() - started
+    // It honoured the heartbeat past the 50 ms quiet window, then stopped at
+    // the 160 ms cap instead of waiting for an ack that never comes.
+    expect(elapsed).toBeGreaterThanOrEqual(150)
+    expect(elapsed).toBeLessThan(2_000)
+  })
+
+  it('bounds a dead agent at the quiet window, not the absolute cap', async () => {
+    const { paths } = await seededRun(COMMAND_ID)
+    const started = Date.now()
+    expect(await waitForRunDrained(paths, 60, 5, { maxWaitMs: 10_000 })).toBe('quiet')
+    const elapsed = Date.now() - started
+    expect(elapsed).toBeGreaterThanOrEqual(55)
+    expect(elapsed).toBeLessThan(2_000)
+  })
+
+  it('logs the typed "tail abandoned" warning before the fallback tail', async () => {
+    const { stateDir, paths } = await seededRun(COMMAND_ID)
+    // The production `log` is stderr, which the agent redirects into this same
+    // file, so writing the captured line back is what makes the ordering
+    // observable: `postTail` must read a log that already contains it.
+    const lines: string[] = []
+    const api = fakeApi()
+    const reporter = createCommandReporter({
+      commandId: COMMAND_ID,
+      stateDir,
+      env: ENV,
+      fetch: api.fetch,
+      log: (message) => {
+        lines.push(message)
+        appendFileSync(paths.logPath, `${message}\n`)
+      },
+      // The heartbeat keeps the quiet window from ever expiring; only the cap
+      // can end this wait.
+      drainTimeoutMs: 50,
+      drainMaxWaitMs: 160,
+      pollMs: 5,
+    })!
+    const started = Date.now()
+    const beating = setInterval(() => void writeRunDraining(paths), 10)
+    try {
+      expect(await reporter.finish({ status: 'success', exitCode: 0, error: null })).toBe(true)
+    } finally {
+      clearInterval(beating)
+    }
+    const elapsed = Date.now() - started
+    expect(elapsed).toBeGreaterThanOrEqual(150)
+    expect(elapsed).toBeLessThan(2_000)
+    const logged = lines.join('\n')
+    expect(logged).toContain('tail abandoned after')
+    expect(logged).toContain('of unbroken heartbeats')
+    // The run then owns the tail and the terminal state (issue #105), and the
+    // warning is IN that tail: it was logged before `postTail` read the file.
+    expect(api.posts.map((entry) => entry.url.split('/').pop())).toEqual(['events', 'finish'])
+    const fallback = (api.posts[0]!.body as { events: Array<{ message: string }> }).events
+    expect(fallback.map((event) => event.message)).toEqual([
+      '2026-11-09T01:52:41.000Z [pipeline] started',
+      logged,
+    ])
   })
 
   it('keeps the report with the agent when its events POST is slow (issue #90)', async () => {
@@ -515,7 +646,7 @@ describe('run-log handshake (issue #56 review A1)', () => {
     )
     // The agent is still draining: the run must not have posted anything yet.
     expect(api.posts).toHaveLength(0)
-    expect(await waitForRunDrained(paths, 10, 5)).toBe(false)
+    expect(await waitForRunDrained(paths, 10, 5)).toBe('quiet')
     await writeRunDrained(paths)
     expect(await finishing).toBe(true)
     // The agent's own finish is the only one; the run stays silent.
@@ -532,13 +663,18 @@ describe('run-log handshake (issue #56 review A1)', () => {
       fetch: api.fetch,
       log: () => {},
       drainTimeoutMs: 30,
+      // The cap is far away: a dead agent ends on the quiet window, not the cap.
+      drainMaxWaitMs: 10_000,
       pollMs: 5,
     })!
     const started = Date.now()
     expect(await reporter.finish({ status: 'failed', exitCode: 1, error: 'boom' })).toBe(true)
     expect(Date.now() - started).toBeGreaterThanOrEqual(25)
-    expect(api.posts).toHaveLength(1)
-    expect(api.posts[0]!.body).toMatchObject({ status: 'failed', exitCode: 1, error: 'boom' })
+    expect(Date.now() - started).toBeLessThan(2_000)
+    // Issue #105: the run owns the tail too — the seeded log line is posted as
+    // events BEFORE the finish, not only the terminal state.
+    expect(api.posts.map((post) => post.url.split('/').pop())).toEqual(['events', 'finish'])
+    expect(api.posts[1]!.body).toMatchObject({ status: 'failed', exitCode: 1, error: 'boom' })
   })
 
   it('reports at once when no agent ever tailed the run (a direct CLI run)', async () => {
@@ -577,6 +713,155 @@ describe('run-log handshake (issue #56 review A1)', () => {
       exitCode: 1,
       error: 'scrape terminated by SIGTERM before it finished',
     })
-    expect(api.posts).toHaveLength(1)
+    // A failed run still posts its typed failure tail, then the finish (#105).
+    expect(api.posts.map((entry) => entry.url.split('/').pop())).toEqual(['events', 'finish'])
+  })
+})
+
+// Issue #105: the run's own final tail. The trigger is routine — a CI deploy
+// restarts the agent on every merge — and the operator summary is exactly what
+// the handshake exists to keep, so the run must be able to deliver it without
+// a live agent. The dedupe key is the Worker's: (command_id, seq), with seq the
+// log's line number, so a line the agent already posted is a no-op.
+describe('the run posts its own final tail (issue #105)', () => {
+  const SUMMARY = [
+    '2026-11-11T01:52:42.000Z [pipeline] superindo: 4 pages, 2 new, 18 items, 0 rejected',
+    '2026-11-11T01:52:42.100Z [pipeline] match: 12 exact, 3 embedding, 1 ai, 0 review',
+    '2026-11-11T01:52:42.500Z [pipeline] published 16 prices (FINAL SUMMARY)',
+  ]
+
+  /** A command whose run log holds the lines the agent stopped short of. */
+  async function seededTailLog(commandId: string, lines: string[]) {
+    const stateDir = await tempStateDir('rumaq-run-tail')
+    const paths = runLogPaths(stateDir, commandId)
+    await mkdir(path.dirname(paths.logPath), { recursive: true })
+    await writeFile(paths.logPath, `${lines.join('\n')}\n`)
+    return { stateDir, paths }
+  }
+
+  it('delivers the tail exactly once when the agent was restarted mid-run', async () => {
+    const { stateDir } = await seededTailLog(COMMAND_ID, SUMMARY)
+    // The agent posted line 0 before the restart took it away. The run owns
+    // the rest of the log; line 0 must not be duplicated.
+    const worker = fakeCommandWorker([lineToEvent(0, SUMMARY[0]!, 'stdout')])
+    const reporter = createCommandReporter({
+      commandId: COMMAND_ID,
+      stateDir,
+      env: ENV,
+      fetch: worker.fetch,
+      log: () => {},
+      drainTimeoutMs: 30,
+      pollMs: 5,
+    })!
+    expect(await reporter.finish({ status: 'success', exitCode: 0, error: null })).toBe(true)
+
+    // Exactly the three lines, each once: seq 0 was already there (ON CONFLICT
+    // DO NOTHING), seq 1 and 2 are the run's own batch.
+    expect([...worker.events.keys()].sort((a, b) => a - b)).toEqual([0, 1, 2])
+    expect(worker.events.get(0)!.message).toContain('superindo: 4 pages')
+    expect(worker.events.get(1)!.message).toContain('match: 12 exact')
+    expect(worker.events.get(2)!.message).toContain('published 16 prices')
+    expect(worker.finishes).toHaveLength(1)
+    // Events before the terminal finish (the Worker 409s events afterwards).
+    expect(
+      [...worker.events.values()].every((event) => event.order < worker.finishes[0]!.order)
+    ).toBe(true)
+  })
+
+  it('stays silent when the live agent acked the drain (no double post)', async () => {
+    const { stateDir, paths } = await seededTailLog(COMMAND_ID, SUMMARY)
+    const worker = fakeCommandWorker()
+    const reporter = createCommandReporter({
+      commandId: COMMAND_ID,
+      stateDir,
+      env: ENV,
+      fetch: worker.fetch,
+      log: () => {},
+      drainTimeoutMs: 5_000,
+      pollMs: 5,
+    })!
+    const finishing = reporter.finish({ status: 'success', exitCode: 0, error: null })
+    await waitFor(
+      async () => (await readRunEnd(paths)) !== null,
+      2_000,
+      'the run to announce `.end`'
+    )
+    // The agent is alive and draining: the run must not post anything, not
+    // even the idempotent batch, or a normal run would double the requests.
+    expect(worker.events.size).toBe(0)
+    expect(worker.finishes).toHaveLength(0)
+    await writeRunDrained(paths)
+    expect(await finishing).toBe(true)
+    // The ack landed: the agent owns both the events and the finish.
+    expect(worker.events.size).toBe(0)
+    expect(worker.finishes).toHaveLength(0)
+  })
+
+  it('posts a failed run’s typed failure tail before its finish', async () => {
+    const failure =
+      '2026-11-11T01:52:42.500Z [scraper] scoped run failed (exit 1): ' +
+      'PipelineFailure: Store failure(s): superindo: boom'
+    const { stateDir } = await seededTailLog(COMMAND_ID, [...SUMMARY.slice(0, 2), failure])
+    const worker = fakeCommandWorker()
+    const reporter = createCommandReporter({
+      commandId: COMMAND_ID,
+      stateDir,
+      env: ENV,
+      fetch: worker.fetch,
+      log: () => {},
+      drainTimeoutMs: 30,
+      pollMs: 5,
+    })!
+    const error = 'Store failure(s): superindo: boom'
+    expect(await reporter.finish({ status: 'failed', exitCode: 1, error })).toBe(true)
+
+    expect(worker.events.size).toBe(3)
+    expect(worker.events.get(2)!.message).toContain('scoped run failed (exit 1)')
+    expect(worker.events.get(2)!.level).toBe('error')
+    expect(worker.finishes).toHaveLength(1)
+    expect(worker.finishes[0]!.body).toMatchObject({ status: 'failed', exitCode: 1, error })
+    expect(worker.finishes[0]!.auth).toBe('Bearer s3cret')
+    expect(
+      [...worker.events.values()].every((event) => event.order < worker.finishes[0]!.order)
+    ).toBe(true)
+  })
+})
+
+describe('readRunLogTail (issue #105)', () => {
+  it('numbers tail lines by their line in the whole log, so a shared line dedupes', async () => {
+    const stateDir = await tempStateDir('rumaq-run-tail-numbering')
+    const logPath = path.join(stateDir, 'run.log')
+    await writeFile(logPath, 'zero\none\ntwo\n')
+    const tail = await readRunLogTail(logPath, 2)
+    expect(tail?.map((event) => event.seq)).toEqual([1, 2])
+    expect(tail?.map((event) => event.message)).toEqual(['one', 'two'])
+  })
+
+  it('is bounded by the contract batch cap and keeps the newest lines', async () => {
+    const stateDir = await tempStateDir('rumaq-run-tail-cap')
+    const logPath = path.join(stateDir, 'run.log')
+    const lines = Array.from({ length: 150 }, (_, index) => `line ${index}`)
+    await writeFile(logPath, `${lines.join('\n')}\n`)
+    const tail = await readRunLogTail(logPath)
+    expect(tail).toHaveLength(RUN_TAIL_MAX_EVENTS)
+    expect(tail![0]!.seq).toBe(50)
+    expect(tail![tail!.length - 1]!.message).toBe('line 149')
+  })
+
+  // The agent's `pumpLines` emits every newline-terminated line and the final
+  // unterminated remainder, never an extra empty line for a trailing newline.
+  // The seq numbering only matches if this split does too.
+  it('matches the agent line split exactly', async () => {
+    const stateDir = await tempStateDir('rumaq-run-tail-split')
+    const logPath = path.join(stateDir, 'run.log')
+    await writeFile(logPath, 'a\n\nb')
+    const tail = await readRunLogTail(logPath)
+    expect(tail?.map((event) => event.message)).toEqual(['a', '', 'b'])
+    expect(tail?.map((event) => event.seq)).toEqual([0, 1, 2])
+  })
+
+  it('is null when no log was tailed (a direct CLI run)', async () => {
+    const stateDir = await tempStateDir('rumaq-run-tail-missing')
+    expect(await readRunLogTail(path.join(stateDir, 'missing.log'))).toBeNull()
   })
 })
