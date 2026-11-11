@@ -5,34 +5,51 @@
 # Fitmee Beras Porang sells as a 280 g pack (62,700) and a 1 kg pack (206,100).
 # After the sizeless-key bug the local catalog's 1 kg entry kept the 280 g
 # price, so the 1 kg item's own anchor says 62,700. The anchor is gate 5's
-# price-ratio plausibility input: a 3.29x gap between the item and its own
-# anchor flags a *correct* match on the first post-guard run. This script
-# repairs exactly that anchor and nothing else.
+# price-ratio plausibility input and the verifier's price hint: a 3.29x gap
+# between the item and its own anchor flags a *correct* match on the first
+# post-guard run. This script repairs exactly that anchor and nothing else.
 #
 # The guard (all four must hold, or nothing is written and the exit is
 # non-zero — the script never guesses):
 #
-#   1. the entry is in the Fitmee Beras Porang family (by key or by name);
-#   2. the entry's key spells its unit segment "1kg" — the entry's own
+#   1. the entry is Fitmee Beras Porang: the full family (fitmee + beras +
+#      porang) must appear across the key, name, brand and nameVariants (for
+#      an index row: key, canonical name, brand and alias names). A same-brand
+#      different product — `fitmee-saus----1kg` — is reported, never repaired;
+#   2. the entry's key spells its unit segment exactly "1kg" — the entry's own
 #      spelling is printed, and any other 1 kg spelling (`1-kg`, `1000gram`,
 #      …) is reported, not rewritten: the publication uses the entry's own
 #      key, so accepting that spelling (or a re-key) is an owner decision;
 #   3. entry.unit === "1kg";
-#   4. entry.lastPrice === 62700 and lastEffectiveUnitPrice is 62700 or null.
+#   4. entry.lastPrice === 62700 and lastEffectiveUnitPrice is 62700 or null
+#      (a missing field is not null and is refused).
 #
 # It sets lastPrice and lastEffectiveUnitPrice to 206100. Values already at
 # 206100/206100 are a no-op (exit 0). Every other value (and a key/unit that
-# does not confirm the anchor) is reported with exit 5 and no write.
+# does not confirm the anchor) is reported with exit 5 and no write. The one
+# copy of these constants and the family predicate lives in the editor below;
+# the shell reads them from the plan instead of repeating them.
 #
 # Never touched: lastSeenAt, appearanceCount, firstSeenAt, storesFound, any
 # other entry (the sizeless `----` entry included), and the canonical index —
 # it is printed read-only for the Branch A/B evidence and never written.
 #
 # Write discipline (--apply): `flock -n` on <state-dir>/run.lock (refuse when a
-# nightly/on-demand run holds it), a `catalog.json.bak-<UTC>` backup, a temp
-# file in the same directory plus rename, owner/mode preserved, then a reload
-# that must show the same entry set with exactly the two fields changed.
+# nightly/on-demand run holds it), a `catalog.json.bak-<UTC>` backup, a random
+# `mktemp` temp file in the same directory, its mode set on the open
+# descriptor, then a rename whose inode is proved to be the file just
+# verified, and a reload that must show exactly the two fields changed.
 # Before/after sha256 are printed.
+#
+# Lock behavior: --apply creates <state-dir>/run.lock if it is missing (the
+# same file the nightly unit flocks) and neither mode ever removes it. A dry
+# run never creates a file: it takes the lock only when run.lock already
+# exists, read-only. Either way a held lock is refused, exit 3.
+#
+# Refuses to run as root locally: the state dir is owned by rumaq-scraper, and
+# a root local run would leave a root-owned catalog (breaking the next
+# saveCatalog) and turn the state-dir owner into a privilege boundary. Use
+# `--remote` (which runs as rumaq-scraper) or run as the state dir's owner.
 #
 # Usage:
 #   ./scripts/repair-catalog.sh --remote rumaq-vps             # dry run (default)
@@ -42,7 +59,11 @@
 # `--remote` ships THIS file over ssh and runs it as the scraper user
 # (`sudo -u rumaq-scraper`) against /var/lib/rumaq-scraper, so the bytes that
 # run are the bytes under test: nothing is installed on the box and nothing is
-# left behind. The sudo password prompt is the usual one over the TTY.
+# left behind. The host must be a plain `host` or `user@host` (an ssh alias is
+# fine); anything else, including a host that starts with `-`, is a usage
+# error, and `ssh` is still called with `--` before the destination so a
+# leading-dash value can never become an ssh option. The sudo password prompt
+# is the usual one over the TTY.
 #
 # The JSON is read and edited with the repo's runtime (bun, or node) — never
 # jq, which the box does not have. The editor is embedded below and written to
@@ -51,18 +72,19 @@
 #
 # Exit codes: 0 repaired / already repaired / dry run that would repair (no
 #             writes); 1 write or verification failure (the catalog is left, or
-#             restored, unchanged); 2 usage; 3 run.lock is held; 4 state error
-#             (missing state dir or catalog, corrupt JSON, no JS runtime);
-#             5 guard refusal (nothing written).
+#             restored, unchanged); 2 usage (including an invalid --remote host
+#             and a local run as root); 3 run.lock is held; 4 state error (a
+#             missing state dir or catalog, corrupt JSON, a catalog owned by
+#             another user, no JS runtime); 5 guard refusal (nothing written).
+#             In `--remote` mode the remote exit code is relayed; 255 means ssh
+#             itself failed and is named as such.
 set -euo pipefail
 
-# The box's state dir (ahaqqu/vps `dir|/var/lib/rumaq-scraper`), the user that
-# owns it, and the one anchor this script knows how to repair. The product is
-# deliberately one family: this is an anchor repair, not a catalog editor.
+# The box's state dir and the user that owns it (ahaqqu/vps
+# `dir|/var/lib/rumaq-scraper`). The product identity, the prices and the
+# target unit live in the editor below, once.
 DEFAULT_STATE_DIR=/var/lib/rumaq-scraper
 SERVICE_USER=rumaq-scraper
-DAMAGED_PRICE=62700
-ANCHOR_PRICE=206100
 
 MODE=dry-run
 MODE_SET=false
@@ -82,13 +104,15 @@ Usage: scripts/repair-catalog.sh --remote <host> [--apply]
   --apply      write the two anchor fields behind the guard (lock, backup,
                temp file + rename, reload verification)
   --state-dir  the state directory to read (tests, or a local copy of the box's)
-  --remote     ssh to <host> and run this same script as rumaq-scraper against
-               /var/lib/rumaq-scraper (read/write the remote state as that user)
+  --remote     ssh to <host> (host or user@host) and run this same script as
+               rumaq-scraper against /var/lib/rumaq-scraper
 
-Exactly one of --state-dir / --remote is required.
+Exactly one of --state-dir / --remote is required. A local run must be the
+state dir's owner (not root); --remote runs as rumaq-scraper.
 
-Exit codes: 0 ok / no-op / dry run · 1 write or verification failure · 2 usage ·
-            3 run.lock held · 4 state error · 5 guard refusal (nothing written)
+Exit codes: 0 ok / no-op / dry run · 1 write or verification failure · 2 usage
+(invalid --remote host, local root) · 3 run.lock held · 4 state error ·
+5 guard refusal (nothing written) · 255 ssh failed (--remote)
 USAGE
 }
 
@@ -151,13 +175,22 @@ if [ -z "$STATE_DIR" ] && [ -z "$HOST" ]; then
   die 2 "choose a target: --state-dir <dir> (local) or --remote <host> (the box)"
 fi
 
+# A `--remote` value becomes an ssh destination, so it may only be a host or
+# `user@host`: a leading `-` would be an ssh option (`-V` prints the version
+# and exits 0; `-oProxyCommand=…` would run a local command). `--` below is the
+# second line of defence.
+HOST_PART='[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?'
+if [ -n "$HOST" ] && ! [[ "$HOST" =~ ^($HOST_PART@)?$HOST_PART$ ]]; then
+  die 2 "invalid --remote host '$HOST' (expected host or user@host, an ssh alias is fine)"
+fi
+
 # --- remote mode: ship this file to the box and run it as the scraper user ---
 #
-# The remote state dir is owned rumaq-scraper:rumaq-scraper (mode 755), so a
-# root-owned write would break the next saveCatalog. The body is base64 (with a
-# marker the tests can find) because the sudo password prompt needs a TTY, and
-# a TTY would corrupt a script streamed on stdin. `env -u TMPDIR` keeps a local
-# caller's temp path from leaking into the remote run.
+# The remote state dir is owned rumaq-scraper:rumaq-scraper (mode 755), so the
+# body runs as that user: `sudo -u`. It is base64 on the ssh command line
+# (with a marker the tests can find) because the sudo password prompt needs a
+# TTY, and a TTY would corrupt a script streamed on stdin. `env -u TMPDIR`
+# keeps a local caller's temp path from leaking into the remote run.
 if [ -n "$HOST" ]; then
   command -v ssh >/dev/null 2>&1 || die 4 "ssh is required for --remote"
   command -v base64 >/dev/null 2>&1 || die 4 "base64 is required for --remote"
@@ -178,7 +211,7 @@ if [ -n "$HOST" ]; then
   printf '[repair] remote %s — %s %s as %s (sudo, one password prompt)\n' \
     "$HOST" "$MODE" "$DEFAULT_STATE_DIR" "$SERVICE_USER"
   status=0
-  ssh -t "$HOST" "$remote" || status=$?
+  ssh -t -- "$HOST" "$remote" || status=$?
   if [ "$status" -eq 255 ]; then
     printf '[repair] ssh to %s failed (see above)\n' "$HOST" >&2
   fi
@@ -186,6 +219,10 @@ if [ -n "$HOST" ]; then
 fi
 
 # --- local mode ------------------------------------------------------------
+if [ "$(id -u)" -eq 0 ]; then
+  die 2 "refusing to run as root: the state dir is owned by $SERVICE_USER, so a root run would leave a root-owned catalog (and run.lock) behind. Use --remote <host>, or run as the state dir's owner."
+fi
+
 STATE_DIR=$(cd -- "$STATE_DIR" 2>/dev/null && pwd) ||
   die 4 "state dir '${STATE_DIR}' does not exist or is not a directory"
 CATALOG="$STATE_DIR/catalog.json"
@@ -231,12 +268,30 @@ cat >"$PROG_FILE" <<'REPAIR_CATALOG_PROGRAM'
 // edit is parse -> guarded mutation -> re-serialize: no regex, no jq. Every
 // command prints its own report; the shell owns the write sequence (lock,
 // backup, temp file, rename) and the exit codes.
+//
+// This file is the ONE definition of the product identity, the prices, the
+// target unit and the family predicate: the shell reads them from the plan it
+// writes (`REPAIR_*` below) instead of repeating them, and both the catalog
+// path and the index report use the same predicate.
 import { createHash } from 'node:crypto'
-import { readFileSync, statSync, writeFileSync } from 'node:fs'
+import {
+  closeSync,
+  fchmodSync,
+  fstatSync,
+  ftruncateSync,
+  openSync,
+  readFileSync,
+  writeFileSync,
+  writeSync,
+} from 'node:fs'
 
-// The one product family this script knows: its key prefix and its readable
-// label for the report.
-const FAMILY_KEY_PREFIX = 'fitmee'
+// The family is a token set, not a key prefix: Fitmee Beras Porang is sold
+// under `fitmee-beras-porang----1kg` (name carries the brand) and, with the
+// brand scraped separately, `beras-porang--fitmee--1kg`. All three tokens must
+// appear somewhere in key/name/brand/nameVariants (catalog) or
+// key/canonicalName/brand/aliases (index) — a same-brand different product
+// such as `fitmee-saus----1kg` has only the first token and is refused.
+const FAMILY_TOKENS = ['fitmee', 'beras', 'porang']
 const FAMILY_LABEL = 'Fitmee Beras Porang'
 const TARGET_UNIT = '1kg'
 const DAMAGED_PRICE = 62700
@@ -261,13 +316,39 @@ function keyUnitSegment(key) {
   return at === -1 ? '' : key.slice(at + 2)
 }
 
-/** Lowercase, non-alphanumerics collapsed to `-` (a slug is the entry key's own alphabet). */
-function slugish(value) {
-  return String(value ?? '')
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
+/** Lowercase alphanumeric tokens; `-`, `--`, spaces and punctuation all split. */
+function tokensOf(value, tokens = new Set()) {
+  if (value === null || value === undefined) return tokens
+  for (const token of String(value).toLowerCase().split(/[^a-z0-9]+/)) {
+    if (token) tokens.add(token)
+  }
+  return tokens
 }
+
+/** Every identifying string of a catalog entry, tokenized once. */
+function entryTokens(key, entry) {
+  const tokens = tokensOf(key)
+  tokensOf(entry?.name, tokens)
+  tokensOf(entry?.brand, tokens)
+  for (const variant of Array.isArray(entry?.nameVariants) ? entry.nameVariants : []) {
+    tokensOf(variant, tokens)
+  }
+  return tokens
+}
+
+/** The same token set for a canonical-index row (key, name, brand, alias names). */
+function productTokens(product) {
+  const tokens = tokensOf(product?.productKey)
+  tokensOf(product?.canonicalName, tokens)
+  tokensOf(product?.brand, tokens)
+  for (const alias of Array.isArray(product?.aliases) ? product.aliases : []) {
+    tokensOf(alias?.name, tokens)
+  }
+  return tokens
+}
+
+const isFamily = (tokens) => FAMILY_TOKENS.every((token) => tokens.has(token))
+const sharesBrand = (tokens) => tokens.has(FAMILY_TOKENS[0])
 
 /** A 1 kg unit under any spelling: used to FIND the entry, never to accept one. */
 function isKgUnit(unit) {
@@ -276,11 +357,6 @@ function isKgUnit(unit) {
   return (
     code === '1kg' || code === '1kilo' || code === '1000g' || code === '1000gr' || code === '1000gram'
   )
-}
-
-function inFamily(key, entry) {
-  if (typeof key === 'string' && key.toLowerCase().startsWith(FAMILY_KEY_PREFIX)) return true
-  return slugish(entry?.name).includes(FAMILY_KEY_PREFIX)
 }
 
 function loadCatalog(file) {
@@ -307,44 +383,51 @@ function loadCatalog(file) {
  * needs; `code` 5 means "report and write nothing", 0 means apply or no-op.
  */
 function analyze(catalog) {
-  const entries = Object.entries(catalog.entries)
-  const family = entries.filter(([key, entry]) => isObject(entry) && inFamily(key, entry))
-  const kg = family.filter(([key, entry]) => isKgUnit(keyUnitSegment(key)) || isKgUnit(entry.unit))
-  const base = { family, entryCount: entries.length }
+  const rows = Object.entries(catalog.entries)
+    .filter(([, entry]) => isObject(entry))
+    .map(([key, entry]) => ({ key, entry, tokens: entryTokens(key, entry) }))
+  const family = rows.filter((row) => isFamily(row.tokens))
+  // Same brand, not this product: reported so a refusal names the near miss
+  // instead of looking like a missing entry.
+  const related = rows.filter((row) => !isFamily(row.tokens) && sharesBrand(row.tokens))
+  const kg = family.filter((row) => isKgUnit(keyUnitSegment(row.key)) || isKgUnit(row.entry.unit))
+  const base = { family, related, entryCount: Object.keys(catalog.entries).length }
+
+  const listed = (list) =>
+    list.map((row) => `${row.key} (unit ${fmt(row.entry.unit)})`).join(', ')
+  const relatedNote = related.length === 0 ? '' : ` — same-brand entries seen (not this anchor): ${listed(related)}`
 
   if (kg.length === 0) {
-    const seen = family.map(([key, entry]) => `${key} (unit ${fmt(entry.unit)})`).join(', ')
     return {
       ...base,
       code: 5,
       message:
         `no 1 kg ${FAMILY_LABEL} entry in the catalog` +
-        (family.length === 0 ? ' (no family entry at all)' : ` — family entries: ${seen}`) +
-        ' — nothing to repair; this script only repairs that anchor',
+        (family.length === 0 ? ' (no entry has all of the family tokens)' : ` — family entries: ${listed(family)}`) +
+        `${relatedNote} — nothing to repair; this script only repairs that anchor`,
     }
   }
   if (kg.length > 1) {
-    const seen = kg.map(([key, entry]) => `${key} (unit ${fmt(entry.unit)})`).join(', ')
     return {
       ...base,
       code: 5,
-      message: `more than one 1 kg ${FAMILY_LABEL} entry — refusing to guess which anchor to repair: ${seen}`,
+      message: `more than one 1 kg ${FAMILY_LABEL} entry — refusing to guess which anchor to repair: ${listed(kg)}`,
     }
   }
 
-  const [key, entry] = kg[0]
-  const segment = keyUnitSegment(key)
+  const row = kg[0]
+  const { key, entry } = row
   const effective = entry.lastEffectiveUnitPrice
-  const facts = { ...base, key, entry, effective }
+  const facts = { ...base, key, entry, effective, target: row }
 
   // The key spelling is the publication key: print it, and refuse to accept a
   // spelling the owner has not seen (DESIGN-116 §5.1: never hand-write a key).
-  if (segment !== TARGET_UNIT) {
+  if (keyUnitSegment(key) !== TARGET_UNIT) {
     return {
       ...facts,
       code: 5,
       message:
-        `entry "${key}" spells its 1 kg unit segment as "${segment}", not "${TARGET_UNIT}" — ` +
+        `entry "${key}" spells its 1 kg unit segment as "${keyUnitSegment(key)}", not "${TARGET_UNIT}" — ` +
         'the publication uses the entry\'s own key, so accepting that spelling (or a separate ' +
         're-key edit) is an owner decision; refusing to repair. Current values: ' +
         `lastPrice ${fmt(entry.lastPrice)}, lastEffectiveUnitPrice ${fmt(effective)}`,
@@ -363,9 +446,10 @@ function analyze(catalog) {
   if (entry.lastPrice === ANCHOR_PRICE && effective === ANCHOR_PRICE) {
     return { ...facts, code: 0, decision: 'noop' }
   }
+  // `null` is the documented damaged state (no effective price recorded); a
+  // missing field is not null and is refused like any other value.
   const damaged =
-    entry.lastPrice === DAMAGED_PRICE &&
-    (effective === DAMAGED_PRICE || effective === null || effective === undefined)
+    entry.lastPrice === DAMAGED_PRICE && (effective === DAMAGED_PRICE || effective === null)
   if (!damaged) {
     return {
       ...facts,
@@ -385,20 +469,26 @@ function sizeText(size) {
   return `${fmt(size.quantity)} ${size.unit ?? '?'}${pack > 1 ? ` x${pack}` : ''}`
 }
 
+function printRow(prefix, row) {
+  console.log(
+    `${prefix}  unit=${fmt(row.entry.unit)}  lastPrice=${fmt(row.entry.lastPrice)}  ` +
+      `lastEffectiveUnitPrice=${fmt(row.entry.lastEffectiveUnitPrice)}  ` +
+      `appearanceCount=${fmt(row.entry.appearanceCount)}  lastSeenAt=${fmt(row.entry.lastSeenAt)}  ` +
+      `lastStoreSlug=${fmt(row.entry.lastStoreSlug)}`
+  )
+}
+
 function printCatalog(catalogPath, text, catalog, result) {
   const count = Object.keys(catalog.entries).length
   console.log(`catalog: ${catalogPath} (${count} entries, sha256 ${sha256(text)})`)
   console.log(
     `family: ${FAMILY_LABEL} — ${result.family.length} entr${result.family.length === 1 ? 'y' : 'ies'}`
   )
-  const width = Math.max(0, ...result.family.map(([key]) => key.length))
-  for (const [key, entry] of result.family) {
-    console.log(
-      `  ${key.padEnd(width)}  unit=${fmt(entry.unit)}  lastPrice=${fmt(entry.lastPrice)}  ` +
-        `lastEffectiveUnitPrice=${fmt(entry.lastEffectiveUnitPrice)}  ` +
-        `appearanceCount=${fmt(entry.appearanceCount)}  lastSeenAt=${fmt(entry.lastSeenAt)}  ` +
-        `lastStoreSlug=${fmt(entry.lastStoreSlug)}`
-    )
+  const width = Math.max(0, ...result.family.map((row) => row.key.length))
+  for (const row of result.family) printRow(`  ${row.key.padEnd(width)}`, row)
+  if (result.related.length > 0) {
+    console.log(`same brand, not this product (${result.related.length}) — never repaired:`)
+    for (const row of result.related) printRow(`  ${row.key.padEnd(width)}`, row)
   }
   if (result.key !== undefined) {
     console.log(`target: ${result.key}`)
@@ -449,12 +539,8 @@ function printIndex(indexPath) {
     return
   }
   const products = index.products.filter(isObject)
-  const rows = products.filter(
-    (product) =>
-      String(product.productKey ?? '')
-        .toLowerCase()
-        .startsWith(FAMILY_KEY_PREFIX) || slugish(product.canonicalName).includes(FAMILY_KEY_PREFIX)
-  )
+  // The same predicate as the catalog path, over the index row's fields.
+  const rows = products.filter((product) => isFamily(productTokens(product)))
   const sizeless = products.filter((product) => keyUnitSegment(String(product.productKey ?? '')) === '')
   console.log(
     `index (read-only): ${indexPath} — indexVersion ${fmt(index.indexVersion)}, ` +
@@ -531,12 +617,16 @@ function main(argv) {
       REPAIR_BEFORE_SHA: sha256(loaded.text),
       REPAIR_LAST_PRICE: result.entry.lastPrice,
       REPAIR_EFFECTIVE: edge(result.effective),
+      // The shell prints these; they are defined here and nowhere else.
+      REPAIR_TARGET_UNIT: TARGET_UNIT,
+      REPAIR_DAMAGED_PRICE: String(DAMAGED_PRICE),
+      REPAIR_ANCHOR_PRICE: String(ANCHOR_PRICE),
     })
     return 0
   }
 
   if (command === 'write') {
-    const [catalogPath, tempPath, expectedSha] = rest
+    const [catalogPath, tempPath, expectedSha, rawMode] = rest
     const loaded = loadCatalog(catalogPath)
     if (loaded.error) {
       console.error(`[repair] ${loaded.error}`)
@@ -557,23 +647,40 @@ function main(argv) {
       )
       return 5
     }
+    const mode = Number.parseInt(rawMode, 8) // stat %a prints octal
+    if (!Number.isInteger(mode) || Number.isNaN(mode) || mode < 0 || mode > 0o7777) {
+      console.error(`[repair] invalid mode '${rawMode}' for the temp file`)
+      return 1
+    }
     result.entry.lastPrice = ANCHOR_PRICE
     result.entry.lastEffectiveUnitPrice = ANCHOR_PRICE
-    let mode = 0o600
+    const text = Buffer.from(`${JSON.stringify(loaded.catalog, null, 2)}\n`, 'utf8')
+
+    // The temp file is created by the shell with `mktemp` (a random, O_EXCL
+    // regular file in the state dir); the mode is applied to the OPEN
+    // DESCRIPTOR, so a swapped path can never redirect a chmod/chown. The
+    // shell then re-checks owner, group and mode against the catalog's and
+    // proves the renamed inode, which also covers a setgid state dir.
+    let fd
     try {
-      mode = statSync(catalogPath).mode & 0o7777
-    } catch {
-      // The shell restores the authoritative mode after this write.
-    }
-    try {
-      writeFileSync(tempPath, `${JSON.stringify(loaded.catalog, null, 2)}\n`, {
-        encoding: 'utf8',
-        flag: 'wx', // never overwrite (or follow) an existing path
-        mode,
-      })
+      fd = openSync(tempPath, 'r+')
+      const opened = fstatSync(fd)
+      if (!opened.isFile()) throw new Error(`${tempPath} is not a regular file`)
+      ftruncateSync(fd, 0)
+      let offset = 0
+      while (offset < text.length) {
+        offset += writeSync(fd, text, offset, text.length - offset)
+      }
+      fchmodSync(fd, mode)
+      const written = fstatSync(fd)
+      if ((written.mode & 0o7777) !== mode) {
+        throw new Error(`the temp file's mode is ${(written.mode & 0o7777).toString(8)}, not ${mode.toString(8)}`)
+      }
     } catch (cause) {
       console.error(`[repair] cannot write ${tempPath}: ${cause.message}`)
       return 1
+    } finally {
+      if (fd !== undefined) closeSync(fd)
     }
     return 0
   }
@@ -654,32 +761,31 @@ REPAIR_CATALOG_PROGRAM
 
 # --- lock: one repair at a time, and never during a run ---------------------
 #
-# A dry run only reads, so it opens an existing run.lock read-only (flock works
-# on any fd); --apply creates the file the nightly unit flocks. Either way a
-# held lock means a run is in progress, and a repair must not race it.
+# --apply creates run.lock (the file the nightly unit flocks); a dry run only
+# reads, so it takes the lock on an EXISTING run.lock and creates nothing. A
+# held lock means a run is in progress either way, and a repair must not race
+# it. fd 9 stays open for this process's lifetime: the lock is released on exit.
 LOCK_STATE=absent
 if [ -e "$LOCK" ]; then
   exec 9<"$LOCK" || die 4 "cannot open $LOCK"
 elif [ "$MODE" = apply ]; then
   exec 9>>"$LOCK" || die 4 "cannot create $LOCK"
 fi
-if [ -e "$LOCK" ] || [ "$MODE" = apply ]; then
+if [ -e "$LOCK" ]; then
   flock -n 9 || die 3 "$LOCK is held — a nightly or on-demand run is in progress; retry after it ends"
   LOCK_STATE=acquired
 fi
-# (fd 9 stays open for this process's lifetime: the lock is released on exit.)
 
 MODE_LABEL=$MODE
 if [ "$MODE" = dry-run ]; then
   MODE_LABEL="dry-run (no writes)"
 fi
 printf 'repair-catalog: %s — %s\n' "$MODE_LABEL" "$STATE_DIR"
-printf '  running as %s (uid %s, gid %s)\n' \
-  "$(id -un 2>/dev/null || id -u)" "$(id -u)" "$(id -g)"
+printf '  running as %s (uid %s, gid %s)\n' "$(id -un 2>/dev/null || id -u)" "$(id -u)" "$(id -g)"
 if [ "$LOCK_STATE" = acquired ]; then
   printf '  run.lock: acquired (flock -n, no run in progress)\n'
 else
-  printf '  run.lock: absent (no run in progress)\n'
+  printf '  run.lock: absent (no run in progress; a dry run never creates it)\n'
 fi
 
 # --- report + guard --------------------------------------------------------
@@ -697,7 +803,7 @@ esac
 
 if [ "$REPAIR_DECISION" = noop ]; then
   printf '[repair] no-op — %s is already %s/%s; nothing to write\n' \
-    "$REPAIR_KEY" "$ANCHOR_PRICE" "$ANCHOR_PRICE"
+    "$REPAIR_KEY" "$REPAIR_ANCHOR_PRICE" "$REPAIR_ANCHOR_PRICE"
   exit 0
 fi
 
@@ -711,6 +817,9 @@ fi
 uid=$(stat -c %u -- "$CATALOG") || die 1 "cannot stat $CATALOG"
 gid=$(stat -c %g -- "$CATALOG") || die 1 "cannot stat $CATALOG"
 mode=$(stat -c %a -- "$CATALOG") || die 1 "cannot stat $CATALOG"
+if [ "$uid" != "$(id -u)" ]; then
+  die 4 "catalog.json is owned by uid $uid but this run is uid $(id -u) — run as the state dir's owner, or use --remote"
+fi
 
 BACKUP="$CATALOG.bak-$(date -u +%Y%m%dT%H%M%SZ)"
 if [ -e "$BACKUP" ]; then
@@ -719,18 +828,14 @@ fi
 cp -p -- "$CATALOG" "$BACKUP" || die 1 "cannot write the backup $BACKUP"
 printf '[repair] backup: %s (sha256 %s)\n' "$BACKUP" "$REPAIR_BEFORE_SHA"
 
-# Same directory, same filesystem, and the pipeline's own atomic-temp shape
-# (<target>.tmp-<pid>-<ts>) so a crashed repair is reaped by the next save.
-TMP_FILE="$CATALOG.tmp-$$-$(date +%s)"
-"${RUNTIME[@]}" "$PROG_FILE" write "$CATALOG" "$TMP_FILE" "$REPAIR_BEFORE_SHA" </dev/null ||
+# A random, exclusively-created regular file in the same directory (same
+# filesystem, so the rename is atomic). `mktemp` is O_EXCL and unpredictable;
+# the mode is applied on the open descriptor in the editor, never by path.
+TMP_FILE=$(mktemp "$CATALOG.tmp-XXXXXX") || die 1 "cannot create a temp file beside $CATALOG"
+[ -f "$TMP_FILE" ] && [ ! -L "$TMP_FILE" ] || die 1 "the temp file $TMP_FILE is not a regular file"
+"${RUNTIME[@]}" "$PROG_FILE" write "$CATALOG" "$TMP_FILE" "$REPAIR_BEFORE_SHA" "$mode" </dev/null ||
   die 1 "writing the repaired temp file failed — catalog.json is untouched"
 
-# Preserve owner/mode: the temp was created by this user, so only the mode can
-# differ (a root-run repair still has to restore the scraper's ownership).
-chmod -- "$mode" "$TMP_FILE" || die 1 "cannot set mode $mode on the temp file"
-if [ "$(id -u)" -eq 0 ]; then
-  chown -- "$uid:$gid" "$TMP_FILE" || die 1 "cannot preserve owner $uid:$gid on the temp file"
-fi
 [ "$(stat -c %u -- "$TMP_FILE")" = "$uid" ] || die 1 "the temp file's owner is not uid $uid"
 [ "$(stat -c %g -- "$TMP_FILE")" = "$gid" ] || die 1 "the temp file's group is not gid $gid"
 [ "$(stat -c %a -- "$TMP_FILE")" = "$mode" ] || die 1 "the temp file's mode is not $mode"
@@ -739,8 +844,13 @@ printf '[repair] temp: %s (owner %s:%s, mode %s)\n' "$TMP_FILE" "$uid" "$gid" "$
 "${RUNTIME[@]}" "$PROG_FILE" verify "$BACKUP" "$TMP_FILE" "$REPAIR_KEY" "$REPAIR_BEFORE_SHA" </dev/null ||
   die 1 "the temp file failed verification — catalog.json is untouched"
 
+# Prove the file being renamed into place is the very inode just written and
+# verified: a swapped path shows up as a different inode after the rename.
+TMP_INO=$(stat -c %i -- "$TMP_FILE") || die 1 "cannot stat the temp file"
 mv -- "$TMP_FILE" "$CATALOG" || die 1 "renaming the temp file over $CATALOG failed"
 TMP_FILE=
+[ "$(stat -c %i -- "$CATALOG")" = "$TMP_INO" ] ||
+  die 1 "catalog.json is not the file that was written — refusing to trust it"
 printf '[repair] renamed: %s (owner %s:%s, mode %s preserved)\n' "$CATALOG" "$uid" "$gid" "$mode"
 
 if ! "${RUNTIME[@]}" "$PROG_FILE" verify "$BACKUP" "$CATALOG" "$REPAIR_KEY" "$REPAIR_BEFORE_SHA" </dev/null; then
@@ -751,4 +861,4 @@ if ! "${RUNTIME[@]}" "$PROG_FILE" verify "$BACKUP" "$CATALOG" "$REPAIR_KEY" "$RE
 fi
 
 printf '[repair] ok — %s: lastPrice %s → %s, lastEffectiveUnitPrice %s → %s\n' \
-  "$REPAIR_KEY" "$REPAIR_LAST_PRICE" "$ANCHOR_PRICE" "$REPAIR_EFFECTIVE" "$ANCHOR_PRICE"
+  "$REPAIR_KEY" "$REPAIR_LAST_PRICE" "$REPAIR_ANCHOR_PRICE" "$REPAIR_EFFECTIVE" "$REPAIR_ANCHOR_PRICE"
