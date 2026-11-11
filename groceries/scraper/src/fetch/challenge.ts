@@ -103,8 +103,12 @@ interface ChallengeFingerprint {
   readonly served: string
   /** Plain-tier copy: why the body is an access problem. */
   readonly reason: string
-  /** Hub-sentinel copy: what the hub served, article included. */
-  readonly hubServed: string
+  /**
+   * Store-sentinel copy: what the surface served, article included. Used by
+   * BOTH sentinels — the hub's zero-campaign backstop and each campaign
+   * page's zero-image backstop (issue #12 A2).
+   */
+  readonly sentinelServed: string
   /** The issue that introduced the fingerprint. */
   readonly issue: string
 }
@@ -131,7 +135,7 @@ const CHALLENGE_FINGERPRINTS: readonly ChallengeFingerprint[] = [
     servedArticle: 'a',
     served: 'a bot-challenge interstitial (Trend Micro TSP markers)',
     reason: 'the egress is challenged',
-    hubServed: 'a bot-challenge interstitial (Trend Micro TSP markers)',
+    sentinelServed: 'a bot-challenge interstitial (Trend Micro TSP markers)',
     issue: '#417',
   },
   {
@@ -149,7 +153,7 @@ const CHALLENGE_FINGERPRINTS: readonly ChallengeFingerprint[] = [
     servedArticle: 'an',
     served: 'an F5 "Request Rejected" policy-block page',
     reason: 'the egress is blocked by policy',
-    hubServed: 'an F5 "Request Rejected" policy block',
+    sentinelServed: 'an F5 "Request Rejected" policy block',
     issue: '#13',
   },
 ]
@@ -232,7 +236,7 @@ export function sniffSentinelChallengeVerdict(
   return {
     kind: row.kind,
     message:
-      `${servedBy} served ${row.hubServed} instead of ${insteadOf} — ` +
+      `${servedBy} served ${row.sentinelServed} instead of ${insteadOf} — ` +
       `${ACCESS_PROBLEM_COPY} (issue ${row.issue})`,
   }
 }
