@@ -292,6 +292,27 @@ describe('runCommand lifecycle', () => {
     })
   })
 
+  // Issue #90: the run's wait is progress-based, so the agent must publish
+  // progress while it drains — at once, before the first (possibly slow) POST.
+  it('publishes the drain heartbeat the run renews its wait on (issue #90)', async () => {
+    const dir = await tempStateDir('rumaq-agent-heartbeat')
+    const api = fakeApi()
+    const { spawn } = fakeSpawn(['2026-10-28T01:00:01Z [pipeline] starting'])
+    await runCommand(
+      { ...command, id: 'cmd-heartbeat' },
+      { ...baseConfig, stateDir: dir },
+      {
+        fetch: api.fetch,
+        spawn,
+        log: () => {},
+      }
+    )
+    const heartbeatPath = `${runLogPath(dir, 'cmd-heartbeat')}.draining`
+    await waitFor(() => existsSync(heartbeatPath), 2_000, 'the drain heartbeat')
+    // Content is a wall-clock stamp (a human `cat`s it); the run reads mtime.
+    expect((await readFile(heartbeatPath, 'utf8')).trim()).toMatch(/^\d+$/)
+  })
+
   it('classifies exit codes: 2 stays quota, a signal kill becomes 1', async () => {
     for (const [exit, expected] of [
       [2, { status: 'failed', exitCode: 2 }],
@@ -681,8 +702,8 @@ describe('run logs (issue #56)', () => {
     await expect(pruneRunLogs('/nonexistent/rumaq-runs', 2)).resolves.toBeUndefined()
   })
 
-  // The handshake markers (issue #56 A1) are not logs: they belong to a log
-  // and must go with it, or the run directory grows three files per run.
+  // The handshake markers (issue #56 A1, #90) are not logs: they belong to a
+  // log and must go with it, or the run directory grows four files per run.
   it('prunes the handshake markers with their log, and orphans without one', async () => {
     const dir = await tempStateDir('rumaq-run-markers')
     const base = Date.parse('2026-11-09T00:00:00Z')
@@ -691,12 +712,19 @@ describe('run logs (issue #56)', () => {
       await writeFile(file, 'x')
       await utimes(file, new Date(base + index * 1000), new Date(base + index * 1000))
       await writeFile(`${file}.end`, '{}')
+      await writeFile(`${file}.draining`, '0')
       await writeFile(`${file}.drained`, '')
     }
     // A marker left behind by a log that is already gone.
     await writeFile(path.join(dir, 'gone.log.end'), '{}')
+    await writeFile(path.join(dir, 'gone.log.draining'), '0')
     await pruneRunLogs(dir, 1)
-    expect((await readdir(dir)).sort()).toEqual(['run-2.log', 'run-2.log.drained', 'run-2.log.end'])
+    expect((await readdir(dir)).sort()).toEqual([
+      'run-2.log',
+      'run-2.log.drained',
+      'run-2.log.draining',
+      'run-2.log.end',
+    ])
   })
 
   // The marker write is atomic (`writeRunEnd`: write `<marker>.<pid>.tmp`,
@@ -715,10 +743,12 @@ describe('run logs (issue #56)', () => {
       await writeFile(file, 'x')
       await utimes(file, new Date(base + index * 1000), new Date(base + index * 1000))
       await writeFile(runLogMarkerTempPath(`${file}.end`, 4100 + index), '{}')
+      await writeFile(runLogMarkerTempPath(`${file}.draining`, 4100 + index), '0')
       await writeFile(runLogMarkerTempPath(`${file}.drained`, 4100 + index), '')
     }
     // Temps left behind by a log that is already gone.
     await writeFile(runLogMarkerTempPath(path.join(dir, 'gone.log.end'), 4242), '{}')
+    await writeFile(runLogMarkerTempPath(path.join(dir, 'gone.log.draining'), 4242), '0')
     await writeFile(runLogMarkerTempPath(path.join(dir, 'gone.log.drained'), 4242), '')
     // Not a marker temp: the temp tail alone must never be enough to delete a
     // file — the one class of bug this rule can introduce.
@@ -728,6 +758,7 @@ describe('run logs (issue #56)', () => {
       'notes.4242.tmp',
       'run-4102.log',
       'run-4102.log.drained.4102.tmp',
+      'run-4102.log.draining.4102.tmp',
       'run-4102.log.end.4102.tmp',
     ])
   })
@@ -752,7 +783,10 @@ type RecordedEvent = { seq: number; message: string; order: number }
  * must never overtake the agent's last event post, because the refusal is
  * silent and the line is gone from the admin's log.
  */
-async function startFakeWorker(commandId: string): Promise<{
+async function startFakeWorker(
+  commandId: string,
+  options: { eventsDelayMs?: number } = {}
+): Promise<{
   url: string
   finishes: RecordedFinish[]
   accepted: RecordedEvent[]
@@ -795,14 +829,22 @@ async function startFakeWorker(commandId: string): Promise<{
       if (url.endsWith('/events')) {
         const events = ((JSON.parse(raw || '{}') as { events?: Array<Record<string, unknown>> })
           .events ?? []) as Array<{ seq: number; message: string }>
-        if (terminal) {
-          refused.push(...events.map((event) => ({ ...event, order: order++ })))
-          response.statusCode = 409
-          response.end('{"error":"command already terminal"}')
-          return
+        // The terminal guard is applied when the request is ANSWERED, and
+        // `eventsDelayMs` stalls that answer (issue #81's reproduction: a
+        // Worker that only notices a finish posted while a batch is in flight
+        // once the batch has been outstanding past the run's ack window).
+        const answer = () => {
+          if (terminal) {
+            refused.push(...events.map((event) => ({ ...event, order: order++ })))
+            response.statusCode = 409
+            response.end('{"error":"command already terminal"}')
+            return
+          }
+          accepted.push(...events.map((event) => ({ ...event, order: order++ })))
+          response.end('{"ok":true}')
         }
-        accepted.push(...events.map((event) => ({ ...event, order: order++ })))
-        response.end('{"ok":true}')
+        if (options.eventsDelayMs === undefined) answer()
+        else setTimeout(answer, options.eventsDelayMs)
         return
       }
       response.statusCode = 404
@@ -1042,6 +1084,104 @@ describe('deploy safety (issue #56)', () => {
         }
         const finishOrder = worker.finishes[0]!.order
         expect(worker.accepted.every((event) => event.order < finishOrder)).toBe(true)
+      } finally {
+        if (isAlive(agent.pid)) agent.kill('SIGKILL')
+        await worker.close()
+      }
+    },
+    30_000
+  )
+
+  // Issue #90 (the gap #81 found): the Worker applies its terminal guard only
+  // once the events POST has been outstanding past the run's ack window. With
+  // a wall-clock ack the run gave up mid-POST, posted its own finish, and the
+  // late events were refused — the tail was lost by a slow but ALIVE agent.
+  // The agent renews a drain heartbeat while it works, so the run keeps
+  // waiting and nothing is refused.
+  it.skipIf(!canRun)(
+    'keeps the tail when the agent is slow but alive (issue #90)',
+    async () => {
+      const dir = await tempStateDir('rumaq-agent-slow-drain')
+      const runStateDir = path.join(dir, 'state')
+      const distDir = path.join(dir, 'dist')
+      await mkdir(distDir, { recursive: true })
+      const commandId = '5d26b362-1c6f-4d2a-9a4e-6f5f2f1d0c11'
+      const summary = [
+        'superindo: 4 pages, 2 new, 18 items, 0 rejected',
+        'match: 12 exact, 3 embedding, 1 ai, 0 review',
+        'published 16 prices (FINAL SUMMARY)',
+      ]
+      // The drain window (3 s) is shorter than the stalled POST below (4 s) and
+      // longer than the heartbeat cadence (1 s): only progress can bridge it.
+      await writeFile(
+        path.join(distDir, 'index.js'),
+        [
+          `const { createCommandReporter } = await import('${REPORTER_MODULE}')`,
+          `const args = process.argv.slice(2)`,
+          `const arg = (prefix) => {`,
+          `  const found = args.find((value) => value.startsWith(prefix))`,
+          `  return found === undefined ? undefined : found.slice(prefix.length)`,
+          `}`,
+          `const commandId = arg('--command-id=')`,
+          `for (const line of ${JSON.stringify(summary)}) {`,
+          `  process.stdout.write(new Date().toISOString() + ' [pipeline] ' + line + '\\n')`,
+          `}`,
+          `const reporter = createCommandReporter({`,
+          `  commandId,`,
+          `  stateDir: arg('--state-dir='),`,
+          `  drainTimeoutMs: 3000,`,
+          `})`,
+          `await reporter.finish({ status: 'success', exitCode: 0, error: null })`,
+          `process.exit(0)`,
+        ].join('\n')
+      )
+
+      const bun = BUN!
+      const worker = await startFakeWorker(commandId, { eventsDelayMs: 4000 })
+      let agentOutput = ''
+      const agent = spawn(bun, [AGENT_ENTRY], {
+        env: {
+          ...process.env,
+          RUMAQ_INGEST_URL: `${worker.url}/api/internal/ingest/prices`,
+          RUMAQ_INGEST_SECRET: 'slow-secret',
+          RUMAQ_SCRAPER_STATE_DIR: runStateDir,
+          RUMAQ_SCRAPER_DIST_DIR: distDir,
+          RUMAQ_SCRAPER_BUN_PATH: bun,
+        },
+        stdio: ['ignore', 'pipe', 'pipe'],
+      })
+      agent.stdout?.on('data', (chunk) => {
+        agentOutput += String(chunk)
+      })
+      agent.stderr?.on('data', (chunk) => {
+        agentOutput += String(chunk)
+      })
+      try {
+        try {
+          await waitFor(
+            () => agentOutput.includes(': finished success'),
+            20_000,
+            'the agent to drive the stalled run to a terminal state'
+          )
+        } catch (cause) {
+          throw new Error(
+            `${String(cause)}\n--- agent output ---\n${agentOutput}\n` +
+              `--- refused events ---\n${JSON.stringify(worker.refused, null, 2)}`
+          )
+        }
+        // The acceptance of #90: the run did not beat the agent to the finish,
+        // so the whole tail landed — the old wall clock expired at 3 s, the
+        // Worker's guard then refused this 4 s POST.
+        expect(worker.refused).toEqual([])
+        expect(worker.finishes).toHaveLength(1)
+        expect(worker.finishes[0]!.body).toMatchObject({ status: 'success', exitCode: 0 })
+        const messages = worker.accepted.map((event) => event.message)
+        expect(messages).toHaveLength(summary.length)
+        for (const [index, line] of summary.entries()) {
+          expect(messages[index]).toContain(line)
+        }
+        // Every event precedes the single finish, still in order.
+        expect(worker.accepted.every((event) => event.order < worker.finishes[0]!.order)).toBe(true)
       } finally {
         if (isAlive(agent.pid)) agent.kill('SIGKILL')
         await worker.close()
