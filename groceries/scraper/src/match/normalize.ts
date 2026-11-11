@@ -3,6 +3,8 @@
 // memoized where beneficial. Ported faithfully (including the UNIT_TYPE_MAP
 // suffix-scan order) so diff-tests against the Python original hold.
 
+import type { IngestSize } from '@rumaq/contract'
+
 import { parseUnit as parseCanonicalUnit } from '../units/parse.js'
 import { hasFractionalSize } from './fraction.js'
 import { rawSizeEvidenceOf } from './raw-size.js'
@@ -180,6 +182,60 @@ export interface SizeCarrier {
 
 // `hasFractionalSize` lives in ./fraction.ts so the canonical-index item guard
 // and the raw detector can share it without a cycle through this module.
+
+/**
+ * The payload's canonical base unit per size type. A `Record` (not a ternary)
+ * so a future `UnitType` fails to compile here instead of silently falling
+ * through to `pcs`.
+ */
+const PAYLOAD_SIZE_UNIT: Record<UnitType, IngestSize['unit']> = {
+  weight: 'g',
+  volume: 'ml',
+  count: 'pcs',
+}
+
+/**
+ * The identity slice of a product's size as the ingest payload carries it
+ * (RumaQ contract §4.2, pipeline #116). Built with the exact same
+ * `parseSizeTuple` + `hasFractionalSize` pair the canonical index's item
+ * evidence uses (`index-match.ts`'s `itemSizeEvidence`), so the tuple the
+ * wire writes can never drift from the tuple the index tier compares.
+ *
+ * Source discipline: the structured `unit` field only. A size token in the
+ * name is deliberately not parsed here — a name-borne size (Alfamart) keeps a
+ * sizeless key, and deriving a payload size from it would contradict the key
+ * exactly as design §2.4 forbids.
+ *
+ * Shape: `quantity` is ONE pack in the base unit, never `parseUnit`'s listed
+ * total ("6 x 200 ml" is 200 ml × 6, not 1200 ml); `packCount` stays explicit
+ * because it is part of the identity. `type` maps weight→`g`, volume→`ml`,
+ * count→`pcs`. No range bounds: the item parser returns none (§2.4), so a
+ * range-only product stays a backfill concern. `undefined` means no provable
+ * size — absent unit, fraction notation ("1/2 kg") or a unit the parser cannot
+ * read ("10 butir") — and the payload then omits the field entirely.
+ *
+ * Values the strict `ingestSizeSchema` would reject are also `undefined`
+ * (review A2): one bad item fails the WHOLE payload at `assertPayloadValid`
+ * and a replayed outbox line would replay that failure every night. The
+ * parser is best-effort, so refuse anything that is not a provable identity —
+ * non-positive or non-finite `quantity` (JSON turns Infinity into null, which
+ * the schema then 400s), non-integer or `< 1` `packCount` ("2.5 x 200 ml",
+ * "0 x 200 ml"), and a fractional count size ("2.5 s": half a piece is not an
+ * identity).
+ */
+export function sizeForPayload(unit: string | null | undefined): IngestSize | undefined {
+  if (hasFractionalSize(unit)) return undefined
+  const tuple = parseSizeTuple(unit)
+  if (tuple === null) return undefined
+  if (!Number.isFinite(tuple.perPack) || tuple.perPack <= 0) return undefined
+  if (!Number.isInteger(tuple.packCount) || tuple.packCount < 1) return undefined
+  if (tuple.type === 'count' && !Number.isInteger(tuple.perPack)) return undefined
+  return {
+    quantity: tuple.perPack,
+    unit: PAYLOAD_SIZE_UNIT[tuple.type],
+    packCount: tuple.packCount,
+  }
+}
 
 // Size evidence is pure per (unit, name) and gate 0 asks for both sides of every
 // candidate pair. Memoize like normalizeName: catalogue values repeat across

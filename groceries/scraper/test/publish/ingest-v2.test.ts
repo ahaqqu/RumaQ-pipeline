@@ -13,7 +13,12 @@ import { Effect } from 'effect'
 import { safeParse } from 'valibot'
 import { tempStateDir } from '../support/temp-dir.js'
 
-import { canonicalIndexSchema, ingestReceiptSchema } from '@rumaq/contract'
+import {
+  canonicalIndexSchema,
+  ingestItemV2Schema,
+  ingestPayloadV2Schema,
+  ingestReceiptSchema,
+} from '@rumaq/contract'
 
 import {
   INGEST_ITEM_CAPS,
@@ -70,6 +75,11 @@ function built(): IngestPayloadV2 {
 describe('shared fixtures — the producer uses the same validation', () => {
   it('accepts the shared valid ingest-v2 fixture with assertPayloadValid', () => {
     expect(() => assertPayloadValid(fixture('valid/ingest-v2.json'))).not.toThrow()
+    // pipeline #116: the synced fixture pins the size tuple the producer sends.
+    const parsed = safeParse(ingestPayloadV2Schema, fixture('valid/ingest-v2.json'))
+    expect(parsed.success).toBe(true)
+    if (!parsed.success) throw new Error('the valid ingest-v2 fixture must parse')
+    expect(parsed.output.items[0]!.size).toEqual({ quantity: 2000, unit: 'ml', packCount: 1 })
   })
 
   it('accepts the builder output with the same validation and schema', () => {
@@ -94,6 +104,8 @@ describe('shared fixtures — the producer uses the same validation', () => {
       'invalid/ingest-unknown-field.json',
       'invalid/ingest-missing-raw-name.json',
       'invalid/ingest-undeclared-store.json',
+      // pipeline #116: a size without its required `unit` is a 400.
+      'invalid/ingest-size-invalid.json',
     ]) {
       expect(() => assertPayloadValid(fixture(name)), name).toThrow(/failed validation/)
     }
@@ -110,6 +122,43 @@ describe('shared fixtures — the producer uses the same validation', () => {
     expect(
       safeParse(ingestReceiptSchema, fixture('invalid/receipt-missing-product-id.json')).success
     ).toBe(false)
+  })
+})
+
+// pipeline #116 (design §6.4): the tuple the producer builds must be what the
+// ingest item actually receives — through the JSON body the POST carries, not
+// just in the producer's memory — and it must re-validate on the far side of
+// that boundary.
+describe('payload round-trip — the size tuple reaches the ingest item', () => {
+  function ingestItem(wire: unknown): unknown {
+    return (wire as { items: unknown[] }).items[0]
+  }
+
+  it('survives the JSON wire round trip with the tuple intact', () => {
+    // The exact body `postChunk` sends: JSON.stringify of the built payload.
+    const wire: unknown = JSON.parse(JSON.stringify(built()))
+    expect(() => assertPayloadValid(wire)).not.toThrow()
+    const parsed = safeParse(ingestItemV2Schema, ingestItem(wire))
+    expect(parsed.success).toBe(true)
+    if (!parsed.success) throw new Error('the round-tripped item must validate')
+    expect(parsed.output.size).toEqual({ quantity: 2000, unit: 'ml', packCount: 1 })
+  })
+
+  it('keeps an absent size absent — no null-filled key on the wire', () => {
+    const [validated] = validateProduct(
+      { name: 'Beras Ramos', brand: null, unit: null, price: 89000 },
+      'page-1.jpg'
+    )
+    if (!validated) throw new Error('sizeless product failed validation')
+    const payload = buildPayload({
+      stores: [storeBySlug(loadConfig(), 'superindo')!],
+      images: [{ storeSlug: 'superindo', brochureUrl: null, products: [validated] }],
+      scrapedAt: '2026-11-05T23:00:05Z',
+    })
+    const wire: unknown = JSON.parse(JSON.stringify(payload))
+    const item = ingestItem(wire)
+    expect(Object.hasOwn(item as object, 'size')).toBe(false)
+    expect(safeParse(ingestItemV2Schema, item).success).toBe(true)
   })
 })
 
