@@ -46,13 +46,21 @@ export function hasTspChallengeMarkers(html: string): boolean {
  */
 const F5_BLOCK_MARKERS = ['Request Rejected', 'Your support ID is'] as const
 
-/** Generous ceiling for the F5 verdict template (issue #15 A2; ≥16x the real ~246-byte page). */
-const F5_MAX_TEMPLATE_BYTES = 4096
+/**
+ * Generous ceiling for the F5 verdict template (issue #15 A2; ≥16x the real
+ * ~246-byte page).
+ *
+ * Counted in CHARS, not bytes: the gate reads `html.length`, i.e. UTF-16 code
+ * units (issue #15 S1 — the name used to say BYTES and invite an operator to
+ * reason in the wrong unit). The distinction is academic at 4096 for the
+ * ASCII template, so the name is what changed, not the bound.
+ */
+const F5_MAX_TEMPLATE_CHARS = 4096
 
 /** True when the HTML carries F5's "Request Rejected" policy-block template text. */
 export function hasF5BlockPageMarkers(html: string): boolean {
   return (
-    html.length <= F5_MAX_TEMPLATE_BYTES &&
+    html.length <= F5_MAX_TEMPLATE_CHARS &&
     F5_BLOCK_MARKERS.every((marker) => html.includes(marker))
   )
 }

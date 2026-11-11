@@ -126,7 +126,7 @@ describe('challengeSelfResolves (issue #15 C1: settle is opt-in)', () => {
   })
 })
 
-describe('hasF5BlockPageMarkers size bound (issue #15 A2)', () => {
+describe('hasF5BlockPageMarkers size bound (issue #15 A2, unit per S1)', () => {
   /** The block template's verbatim text, as a quoting page would carry it. */
   const template =
     '<html><head><title>Request Rejected</title></head><body>The requested URL was rejected. ' +
@@ -158,5 +158,15 @@ describe('hasF5BlockPageMarkers size bound (issue #15 A2)', () => {
 
   it('still requires the full conjunction regardless of size', () => {
     expect(hasF5BlockPageMarkers(template.replace('Your support ID is: 123456', ''))).toBe(false)
+  })
+
+  it('counts UTF-16 code units, not bytes (issue #15 S1)', () => {
+    // The bound reads `html.length` — code units. This 4096-char body is
+    // 8192 UTF-8 bytes, so a BYTE gate would reject it; the name now says
+    // CHAR so a reader reasons in the unit the code actually counts.
+    const nonAscii = (template + 'é'.repeat(8192)).slice(0, 4096)
+    expect(nonAscii.length).toBe(4096)
+    expect(new TextEncoder().encode(nonAscii).byteLength).toBeGreaterThan(4096)
+    expect(hasF5BlockPageMarkers(nonAscii)).toBe(true)
   })
 })
