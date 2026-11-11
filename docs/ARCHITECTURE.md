@@ -324,13 +324,28 @@ page whose scrolling is slow loses the warm-up, never every crop.
   prune owns that seam. The 0.55–0.80 embedding band still goes to the
   verifier, which can still attach the pair; a guard rejection emits no review
   record, so the split appears as a solo/new entry in the run report and the
-  catalogue diff. An unreadable size
-  (`400 s`, `butir`, `dus`, `sachet`) is also "no evidence", so two different
-  unreadable sizes can still match after `normalizeName` strips the token, and
-  pack notation may be read as the pack count rather than the per-pack volume
-  (`Pack 24 x 330 ml` → 24 pcs). That third state is #119; one-sided
-  unreadable-vs-sized stays a duplicate. Only confident candidates match
-  automatically.
+  catalogue diff. The **third size state** (issue #119) is a size present in the
+  listing but dropped or flattened by the canonical parser: `400 s` vs `220 s`
+  are both "no evidence" (the `s` count is not in its table), and
+  `Pack 24 x 330 ml` vs `Pack 24 x 600 ml` are both `24 pcs` (the pack count wins
+  over the per-pack volume). A narrow raw detector in `match/raw-size.ts` reads
+  those tokens — `N s` / `N sheets` / `N lembar`, `N butir` / `dus` / `sachet` /
+  `renceng` / `karton` / `pack`, and the `N x M unit` pack shape — and the
+  size-evidence check refuses the pair when **both** sides carry raw evidence
+  that visibly disagrees (unit, pack count, or per-pack quantity beyond the
+  gate tolerance), even though the canonical parse said "no evidence" or "same
+  pcs". Gate 3 then does not match and gate 4's 0.8+ branch returns `no_match`;
+  the item founds its own key, visible as a solo/new entry in the run report and
+  the catalogue diff. One-sided raw evidence stays compatible — #117's
+  one-sided refusal belongs to the canonical evidence, and a token only one
+  side spells must not split a genuinely sizeless pair — and two sides with no
+  raw size token stay compatible. The detector never changes `unitQty` /
+  `unitPrice`: `parseUnit` remains the canonical publisher. On the committed
+  82-pair variant sample this moves the survivors from 8 to 5, refusing
+  `Hansaplast … 100 s` vs `10 s`, `Alfamart Tisu Wajah 400 s` vs `220 s`, and
+  `Crystalin … Pack 24 x 330 ml` vs `24 x 600 ml`; the mutation check in
+  `size-sample.test.ts` pins the pre-#119 8-survivor rule beside it. Only
+  confident candidates match automatically.
 - Embeddings are a hard dependency of the local matcher, not a best-effort
   fallback. A provider quota/insufficient-quota response, or a 429 that
   survives the bounded retry, aborts the run before the gate sweep and before

@@ -264,6 +264,95 @@ describe('sizeEvidenceCompatible', () => {
 })
 
 // ---------------------------------------------------------------------------
+// Raw third state — sizes present but dropped/flattened by parseUnit (#119)
+// ---------------------------------------------------------------------------
+
+describe('sizeEvidenceCompatible — raw third state', () => {
+  // The canonical parse says "no evidence" on both sides (the `s` count is not
+  // in parseUnit's table), and normalizeName strips the token, so gate 3 used
+  // to match different real sizes at 1.0.
+  it('rejects the live Alfamart sheet pair (400 s vs 220 s)', () => {
+    expect(
+      sizeEvidenceCompatible(
+        { name: 'Alfamart Tisu Wajah 400 s', unit: null },
+        { name: 'Alfamart Tisu Wajah 220 s', unit: null }
+      )
+    ).toBe(false)
+  })
+
+  it('rejects visibly different butir/dus/sachet/renceng/karton counts', () => {
+    const pairs = [
+      ['Telur Ayam Negeri 30 butir', 'Telur Ayam Negeri 10 butir'],
+      ['Sabun Mandi 1 dus', 'Sabun Mandi 2 dus'],
+      ['Kopi Kapal Api 10 sachet', 'Kopi Kapal Api 6 sachet'],
+      ['Air Mineral 1 renceng', 'Air Mineral 2 renceng'],
+      ['Indomie Goreng 1 karton', 'Indomie Goreng 2 karton'],
+    ] as const
+    for (const [a, b] of pairs) {
+      expect(sizeEvidenceCompatible({ name: a }, { name: b })).toBe(false)
+      expect(sizeEvidenceCompatible({ name: b }, { name: a })).toBe(false)
+    }
+  })
+
+  // The canonical parse says "same pcs" (24) on both sides because PACK_RE wins
+  // over the N x M volume; the per-pack 330 ml vs 600 ml difference is lost.
+  it('rejects the live flattened pack pair (24 x 330 ml vs 24 x 600 ml)', () => {
+    expect(
+      sizeEvidenceCompatible(
+        { name: 'Crystalin Air Mineral Botol Pack 24 x 330 ml', unit: null },
+        { name: 'Crystalin Air Mineral Botol Pack 24 x 600 ml', unit: null }
+      )
+    ).toBe(false)
+  })
+
+  it('keeps identical raw sizes compatible', () => {
+    expect(
+      sizeEvidenceCompatible(
+        { name: 'Alfamart Tisu Wajah 400 s' },
+        { name: 'Alfamart Tisu Wajah 400 s' }
+      )
+    ).toBe(true)
+    expect(
+      sizeEvidenceCompatible(
+        { name: 'Crystalin Air Mineral Botol Pack 24 x 330 ml' },
+        { name: 'Crystalin Air Mineral Botol Pack 24 x 330 ml' }
+      )
+    ).toBe(true)
+  })
+
+  // #117's one-sided rule belongs to the canonical evidence: a raw token only
+  // one side spells is the safe-duplicate direction, not a refusal. This is the
+  // Kapsul/10s shape pinned above, now with a real unreadable count.
+  it('keeps one-sided raw evidence compatible (the #117 safe-duplicate direction)', () => {
+    expect(
+      sizeEvidenceCompatible(
+        { name: 'Alfamart Tisu Wajah 400 s', unit: null },
+        { name: 'Alfamart Tisu Wajah', unit: null }
+      )
+    ).toBe(true)
+  })
+
+  it('still refuses canonical one-sided evidence', () => {
+    // Raw evidence cannot overrule the canonical one-sided rule.
+    expect(
+      sizeEvidenceCompatible(
+        { name: 'Fitmee Beras Porang', unit: '280gram' },
+        { name: 'Fitmee Beras Porang', unit: null }
+      )
+    ).toBe(false)
+  })
+
+  it('keeps genuinely sizeless pairs compatible', () => {
+    expect(
+      sizeEvidenceCompatible(
+        { name: 'Bawang Merah', unit: null },
+        { name: 'Bawang Merah', unit: '' }
+      )
+    ).toBe(true)
+  })
+})
+
+// ---------------------------------------------------------------------------
 // Size tuples (§6.4)
 // ---------------------------------------------------------------------------
 

@@ -196,6 +196,41 @@ describe('gate3ExactMatch', () => {
     expect(gate3ExactMatch(a, b, cfg())).toBe('match')
   })
 
+  // Issue #119: both sides carry a size parseUnit cannot read, so the canonical
+  // evidence is null on both sides and the names normalize to the same tokens.
+  // Only the raw detector sees the 400 vs 220 difference.
+  it('passes the live Alfamart sheet pair (400 s vs 220 s)', () => {
+    expect(
+      gate3ExactMatch(
+        { name: 'Alfamart Tisu Wajah 400 s', unit: null },
+        { name: 'Alfamart Tisu Wajah 220 s', unit: null },
+        cfg()
+      )
+    ).toBe('pass')
+  })
+
+  // Issue #119: the canonical parse reads both as "24 pcs"; the per-pack 330
+  // vs 600 ml is what differs.
+  it('passes the live Crystalin pack pair (24 x 330 ml vs 24 x 600 ml)', () => {
+    expect(
+      gate3ExactMatch(
+        { name: 'Crystalin Air Mineral Botol Pack 24 x 330 ml', unit: null },
+        { name: 'Crystalin Air Mineral Botol Pack 24 x 600 ml', unit: null },
+        cfg()
+      )
+    ).toBe('pass')
+  })
+
+  it('still matches two unreadable sizes that agree', () => {
+    expect(
+      gate3ExactMatch(
+        { name: 'Alfamart Tisu Wajah 400 s', unit: null },
+        { name: 'Alfamart Tisu Wajah 400 s', unit: null },
+        cfg()
+      )
+    ).toBe('match')
+  })
+
   it('passes everything when disabled', () => {
     const c = gatesOff('gate3ExactMatch')
     const a = { name: 'Indomie Goreng', unit: '85 g' }
@@ -287,6 +322,50 @@ describe('gate4Embedding', () => {
       gate4Embedding(
         { name: 'Bawang Merah', unit: null },
         { name: 'Bawang Merah', unit: null },
+        cfg(),
+        0.958
+      )
+    ).toBe('match')
+  })
+
+  // Issue #119: a both-sided size the canonical parser drops is a
+  // contradiction even though the embedding score is in the auto band.
+  it('high similarity with both-sided unreadable sizes is no_match', () => {
+    const cases = [
+      ['Alfamart Tisu Wajah 400 s', 'Alfamart Tisu Wajah 220 s'],
+      [
+        'Hansaplast Junior Fun Plester Luka Anak Elastis Motif Karakter 100 s',
+        'Hansaplast Junior Fun Plester Luka Anak Elastis Motif Karakter 10 s',
+      ],
+      ['Telur Ayam Negeri 30 butir', 'Telur Ayam Negeri 10 butir'],
+      ['Sabun Mandi 1 dus', 'Sabun Mandi 2 dus'],
+      ['Kopi Kapal Api 10 sachet', 'Kopi Kapal Api 6 sachet'],
+    ] as const
+    for (const [a, b] of cases) {
+      expect(gate4Embedding({ name: a, unit: null }, { name: b, unit: null }, cfg(), 0.99)).toBe(
+        'no_match'
+      )
+    }
+  })
+
+  it('high similarity with a flattened pack volume is no_match', () => {
+    expect(
+      gate4Embedding(
+        { name: 'Crystalin Air Mineral Botol Pack 24 x 330 ml', unit: null },
+        { name: 'Crystalin Air Mineral Botol Pack 24 x 600 ml', unit: null },
+        cfg(),
+        0.99
+      )
+    ).toBe('no_match')
+  })
+
+  // One-sided raw evidence is #117's safe-duplicate direction, not a refusal:
+  // only the canonical one-sided rule refuses.
+  it('high similarity with one-sided raw evidence still matches', () => {
+    expect(
+      gate4Embedding(
+        { name: 'Alfamart Tisu Wajah 400 s', unit: null },
+        { name: 'Alfamart Tisu Wajah', unit: null },
         cfg(),
         0.958
       )
