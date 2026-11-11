@@ -19,7 +19,12 @@ export {
 
 import { createHash } from 'node:crypto'
 
-import { type IngestItemV2, type IngestPayloadV2, validateIngestV2 } from '@rumaq/contract'
+import {
+  type IngestItemV2,
+  type IngestPayloadV2,
+  type IngestSize,
+  validateIngestV2,
+} from '@rumaq/contract'
 import type { StoreConfig } from '../config.js'
 import type { ValidatedProduct } from '../ocr/parse.js'
 import { parsePeriod, parsePromo } from '../match/promo.js'
@@ -86,6 +91,50 @@ export function makeProductKey(name: string, brand: string | null, unit: string 
       .replace(/[^a-z0-9]+/g, '-')
       .replace(/^-+|-+$/g, '') ?? ''
   return `${slug(name)}--${slug(brand)}--${slug(unit)}`
+}
+
+/**
+ * The unit strings a product key's last segment can be read back as.
+ * `makeProductKey` collapses every non-alphanumeric run to '-', so the plain
+ * reading is the segment with '-' → ' '; a digit-hyphen-digit run also gets a
+ * decimal reading, because "1-5-l" is "1,5 L" (the slug flattened the comma),
+ * while a range keeps its plain form ("450-550gram" → "450 550gram" → the
+ * parser's trailing bound, the same reading the raw unit gives). Both readings
+ * are only returned when they differ. No segments → no readings.
+ */
+function keyUnitReadings(productKey: string): string[] {
+  const cut = productKey.lastIndexOf('--')
+  if (cut < 0) return []
+  const segment = productKey.slice(cut + 2)
+  const plain = segment.replace(/-/g, ' ')
+  const decimal = segment.replace(/(?<=\d)-(?=\d)/g, ',').replace(/-/g, ' ')
+  return plain === decimal ? [plain] : [plain, decimal]
+}
+
+/**
+ * True when the size identity encoded in a matched product key's unit segment
+ * is exactly `size` (review A1). The key is the identity ingest writes the
+ * tuple under, and the sighting's structured unit can disagree with it inside
+ * the gates' tolerance ("900 ml" pairs with the 1 L key at 10%) or be
+ * unreadable (#119: "400 s" pairs with a "220-s" key). Sending that tuple
+ * would let ingest's first fill persist a size contradicting the key — the
+ * 1 L product would then lose its exact-size tier. So a matched-key item
+ * carries a size only when the keyed segment parses to the same tuple; on a
+ * disagreement the field is omitted (ingest is a no-op), never guessed. The
+ * comparison goes through `sizeForPayload` — same parser, same guards — so the
+ * two sides are read identically. Item-derived keys (a new/solo entry) have no
+ * separate identity to contradict and always emit.
+ */
+function keyedSizeMatches(productKey: string, size: IngestSize): boolean {
+  return keyUnitReadings(productKey).some((reading) => {
+    const keyed = sizeForPayload(reading)
+    return (
+      keyed !== undefined &&
+      keyed.quantity === size.quantity &&
+      keyed.unit === size.unit &&
+      (keyed.packCount ?? 1) === (size.packCount ?? 1)
+    )
+  })
 }
 
 export { parsePeriod }
@@ -187,10 +236,21 @@ export function buildPayload(input: {
       const promo = parsePromo(product.promo, product.price)
       const outcome = input.outcomes?.get(product)
       const parsedUnit = parseUnit(product.unit, product.name)
-      // pipeline #116: the structured unit's identity tuple for ingest's
-      // size write. Same parser pair as the index item evidence; undefined
-      // when the unit proves no size (the field is then omitted).
+      // pipeline #116: the structured unit's identity tuple for ingest's size
+      // write. Same parser pair as the index item evidence; undefined when the
+      // unit proves no size (the field is then omitted). A MATCHED key is the
+      // identity the backend stores the tuple under, so the tuple must agree
+      // with the key's unit segment (review A1): a tolerance-tier pair like
+      // "900 ml" ↔ "…--1-l" must not make 900 ml the identity of the 1 L
+      // product. An item-derived key (solo/new entry) has no separate identity
+      // to contradict and always carries its own tuple.
       const size = sizeForPayload(product.unit)
+      const matchedKey =
+        outcome !== undefined && outcome.matchMethod !== 'solo' ? outcome.productKey : null
+      const payloadSize =
+        size === undefined || (matchedKey !== null && !keyedSizeMatches(matchedKey, size))
+          ? undefined
+          : size
       const taxonomy = input.categories?.get(product)
       items.push({
         // The key is derived from the FULL source strings (identity), then
@@ -219,12 +279,13 @@ export function buildPayload(input: {
         unitPrice: parsedUnit ? computeUnitPrice(product.price, parsedUnit) : null,
         // pipeline #116 (contract §4.2): the identity slice of the product's
         // size, so ingest can write `price_products.size_*` on creation or
-        // first sight. Sent only when the structured unit proves a tuple —
-        // never derived from the name, which would let a name-borne size
-        // (Alfamart) contradict its sizeless key (design §2.4). `unitQty`
-        // above stays the listed total ("6 x 200 ml" → 1200 ml); this tuple
-        // is the per-pack identity (200 ml × 6).
-        ...(size === undefined ? {} : { size }),
+        // first sight. Sent only when the structured unit proves a tuple that
+        // the matched key agrees with — never derived from the name, which
+        // would let a name-borne size (Alfamart) contradict its sizeless key
+        // (design §2.4). `unitQty` above stays the listed total
+        // ("6 x 200 ml" → 1200 ml); this tuple is the per-pack identity
+        // (200 ml × 6).
+        ...(payloadSize === undefined ? {} : { size: payloadSize }),
         promoType: promo.promoType === 'single' ? null : promo.promoType,
         promoLabel: product.promo
           ? clamp(product.promo.join('; '), INGEST_ITEM_CAPS.promoLabel)
