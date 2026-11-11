@@ -35,10 +35,18 @@
 //   backward NTP step flattens the feed's time column. That is inherent to
 //   "ts never moves backwards"; seq stays the order.
 
-import { readFile } from 'node:fs/promises'
+import { open, type FileHandle } from 'node:fs/promises'
 
 /** The contract's `scrapeEventsPostSchema.events` cap (and the agent's batch). */
 export const RUN_TAIL_MAX_EVENTS = 100
+
+/**
+ * Bytes per chunk of the tail reader's streaming pass (issue #111 A4). The
+ * reader's memory is this chunk, plus at most the one line that spans a chunk
+ * boundary, plus the `maxEvents`-line window — never the whole file. Reading a
+ * 19.5 MB log whole cost 41 ms and +23 MB RSS; the log is unbounded.
+ */
+export const RUN_TAIL_READ_CHUNK_BYTES = 64 * 1024
 
 /** One event as the agent has always shaped it (contract `scrapeEventSchema`). */
 export type RunLogEvent = {
@@ -165,26 +173,20 @@ export function lineToEvent(
 }
 
 /**
- * Split a complete run log into the lines the agent would have seen. The
- * agent's `pumpLines` emits every `\n`-terminated line and the final unterminated
- * remainder (if any), and never an extra empty line for a trailing newline;
- * this is that rule, so line N here is event seq N there.
- */
-export function splitRunLogLines(text: string): string[] {
-  if (text.length === 0) return []
-  const lines = text.split('\n')
-  if (lines[lines.length - 1] === '') lines.pop()
-  return lines
-}
-
-/**
  * Read the last `maxEvents` lines of a run log as events, numbered from the
  * file's first line so they collide with the agent's copies on `(command, seq)`.
  *
- * The whole file is read because the seq of a tail line is its line number — a
- * byte-offset seek could not number it without counting the head anyway. The
- * log is one operator-sized file per run, read exactly once at finish, and
- * `RUN_TAIL_MAX_EVENTS` bounds what is held.
+ * One forward streaming pass (issue #111 A4). The file still has to be walked
+ * end to end — a tail line's seq is its line number, and the timestamp floor
+ * starts at the log's FIRST line — so a reverse read would save no I/O; it
+ * would only add offset arithmetic. What is bounded here is MEMORY: one
+ * `RUN_TAIL_READ_CHUNK_BYTES` chunk, one line spanning a chunk boundary, and
+ * the `maxEvents`-line window (each entry carrying the floor it starts from).
+ * The whole-file read this replaces held every line plus the file text.
+ *
+ * The line rule is the agent's `pumpLines` rule: every `\n`-terminated line,
+ * plus the final unterminated remainder (if any), and never an extra empty line
+ * for a trailing newline. Line N here is therefore event seq N there.
  *
  * Issue #106: the timestamp clamp also starts at the log's FIRST line, not at
  * the window's first line, so a line that both reporters carry gets the same
@@ -201,24 +203,73 @@ export async function readRunLogTail(
   maxEvents: number = RUN_TAIL_MAX_EVENTS,
   now: () => Date = () => new Date()
 ): Promise<RunLogEvent[] | null> {
-  let text: string
+  let handle: FileHandle
   try {
-    text = await readFile(logPath, 'utf8')
+    handle = await open(logPath, 'r')
   } catch {
     return null
   }
-  const lines = splitRunLogLines(text)
-  const start = Math.max(0, lines.length - maxEvents)
-  const head: StampChain = { floorTs: undefined }
-  for (let index = 0; index < start; index++) {
-    // Prefixless lines contribute nothing to the floor and must not consult
-    // the finish clock: see the module header.
-    logStamp(lines[index]!, head)
+  try {
+    const limit = Math.max(0, maxEvents)
+    const chain: StampChain = { floorTs: undefined }
+    // seq is the file's line index: every line advances it, including the head
+    // lines that only exist for their timestamp floor.
+    let seq = 0
+    // The last `limit` lines: each entry remembers the floor BEFORE its line,
+    // so the finished window can be stamped exactly as the old two-phase walk
+    // stamped it. `shift` is cheap here — production's window is 100 lines.
+    const window: Array<{ seq: number; line: string; floorTs: string | undefined }> = []
+    // Bytes of the line that is still unterminated at the end of a chunk.
+    // Newline bytes are ASCII and never appear inside a UTF-8 sequence, so
+    // lines can be split on bytes and decoded whole.
+    let pending: Buffer[] = []
+    const consume = (line: string): void => {
+      const floorTs = chain.floorTs
+      logStamp(line, chain)
+      if (limit > 0) {
+        window.push({ seq, line, floorTs })
+        if (window.length > limit) window.shift()
+      }
+      seq++
+    }
+    const chunk = Buffer.allocUnsafe(RUN_TAIL_READ_CHUNK_BYTES)
+    for (;;) {
+      const { bytesRead } = await handle.read(chunk, 0, chunk.length, null)
+      if (bytesRead === 0) break
+      const view = chunk.subarray(0, bytesRead)
+      let start = 0
+      for (;;) {
+        const newline = view.indexOf(0x0a, start)
+        if (newline === -1) break
+        const piece = view.subarray(start, newline)
+        if (pending.length === 0) {
+          consume(piece.toString('utf8'))
+        } else {
+          // The chunk buffer is reused by the next read, so the tail of this
+          // line must be copied before it is joined with the previous chunks.
+          pending.push(Buffer.from(piece))
+          consume(Buffer.concat(pending).toString('utf8'))
+          pending = []
+        }
+        start = newline + 1
+      }
+      if (start < bytesRead) pending.push(Buffer.from(view.subarray(start)))
+    }
+    // An unterminated final line is still a line (the agent's `pumpLines`
+    // emits the remainder too); a file ending in `\n` adds no empty line.
+    if (pending.length > 0) consume(Buffer.concat(pending).toString('utf8'))
+    if (window.length === 0) return []
+    const events: RunLogEvent[] = []
+    const stamper = createEventStamper(now, window[0]!.floorTs)
+    for (const entry of window) {
+      events.push(stamper.stamp(entry.seq, entry.line, 'stdout'))
+    }
+    return events
+  } catch {
+    // An unreadable log is "nothing to tail", exactly as the whole-file read
+    // treated it; the fallback must never take the run down.
+    return null
+  } finally {
+    await handle.close().catch(() => undefined)
   }
-  const stamper = createEventStamper(now, head.floorTs)
-  const events: RunLogEvent[] = []
-  for (let index = start; index < lines.length; index++) {
-    events.push(stamper.stamp(index, lines[index]!, 'stdout'))
-  }
-  return events
 }

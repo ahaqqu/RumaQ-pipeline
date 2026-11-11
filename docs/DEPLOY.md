@@ -846,7 +846,7 @@ not renew — and then **posts the tail and the finish itself**. The same
 fallback owns a drain that never settles: the wait is also cut off at an
 absolute `DRAIN_MAX_WAIT_MS` (120 s) even while the heartbeat keeps moving
 (issue #102), and the run appends the typed warning
-`tail abandoned after N s of unbroken heartbeats` to its log before posting.
+`tail abandoned after <ms> ms of unbroken heartbeats` to its log before posting.
 That warning is written after `.end` (the run can only know the wait was
 capped once it is over), and the run's own final batch carries it.
 The ack is written only when BOTH halves the agent owns are in: every
@@ -876,15 +876,16 @@ the second bounds how long a live-but-never-settling drain can hold the run.
   reproduced (`accepted=0 refused=2` with a terminal guard applied after the
   window): the run's finish overtook the agent's batch and the Worker refused
   the late events. The progress-based ack is issue #90; the slow-agent case is
-  pinned in `groceries/scraper/test/agent.test.ts`, and the 120 s cap is
-  deliberately above one 30 s events-POST retry chain (3 attempts ≈ 93 s), so
-  a single stalled batch never trips it. The cap is not above the agent's
-  whole drain: events chain + finish chain is ≈186 s worst case. A drain whose
-  events flush is clean but whose finish is still in flight at 120 s falls
-  back — safe, because every event is already in and the run's fallback batch
-  dedupes against them. A drain whose events flush is NOT clean is the lossy
-  mode: the agent withholds the ack and the finish (review A2) and the run can
-  only post the last ≤100 lines (see the accepted trade-off below).
+  pinned in `groceries/scraper/test/agent.test.ts`. The cap is sized so a
+  single stalled events batch never trips it, while the agent's whole drain
+  (events chain + finish chain) can — `DRAIN_MAX_WAIT_MS`'s doc-comment in
+  `groceries/scraper/src/command-report.ts` is the one place that arithmetic
+  lives. A drain whose events flush is clean but whose finish is still in
+  flight when the cap expires falls back — safe, because every event is
+  already in and the run's fallback batch dedupes against them. A drain whose
+  events flush is NOT clean is the lossy mode: the agent withholds the ack and
+  the finish (review A2) and the run can only post the last ≤100 lines (see
+  the accepted trade-off below).
 - **A dead or wedged agent is bounded at the quiet window.** The heartbeat is
   written from the same event loop that does the draining, so it is evidence
   that loop is still turning — not merely that the pid exists. When it stops,
@@ -896,8 +897,8 @@ the second bounds how long a live-but-never-settling drain can hold the run.
   agent's whole drain — the events flush and the finish — not one POST. On
   expiry the run logs the typed warning and proceeds exactly as the
   dead-agent fallback does — no silent hang, and the operator sees a bound in
-  the run log. 120 s is 8× the quiet window and far below `RUN_DEADLINE_MS`
-  (90 min), so it cannot become the run's real deadline.
+  the run log. The sizing (why 120 s, the quiet-window multiple, the run
+  deadline) is stated once, on `DRAIN_MAX_WAIT_MS`.
 - **The run owns the final tail (issue #105).** On every fallback — quiet
   window, cap, or a withheld ack — the run reads the last ≤100 lines of its
   own log (the contract's batch cap), posts them to the same
@@ -905,9 +906,17 @@ the second bounds how long a live-but-never-settling drain can hold the run.
   finish. Every event is numbered by its zero-based line in the log —
   the same numbering the agent used — so the Worker's
   `ON CONFLICT (command_id, seq) DO NOTHING` keeps a line both reporters sent
-  exactly once. A deploy that restarts the agent mid-run therefore no longer
-  loses the per-store summary, match summary or `published N prices` line: the
-  finished run delivers them itself.
+  exactly once. The read is a streaming pass with bounded memory (one 64 KiB
+  chunk plus the 100-line window, issue #111 A4), not a whole-file read, so an
+  unbounded log cannot cost the finish its memory. The rescue batch uses the
+  agent's own POST policy — 30 s per attempt, 3 attempts (issue #111 A3) —
+  because it only fires when the network is already degraded, the one moment a
+  single short attempt is least likely to land; the signal path keeps one
+  short attempt instead (systemd kills the cgroup at its stop timeout, so a
+  long tail there would trade the finish for a tail that cannot land). A
+  deploy that restarts the agent mid-run therefore no longer loses the
+  per-store summary, match summary or `published N prices` line: the finished
+  run delivers them itself.
 - **Not fixed here.** Without `KillMode=process` in
   [ahaqqu/vps](https://github.com/ahaqqu/vps) the run still dies with the
   agent's cgroup (the row is closed, the night's work is not), and a run that

@@ -91,7 +91,7 @@ import {
   type RunLogEvent,
 } from './run-tail.js'
 import { createLog, type LogFn } from './util/log.js'
-import { postJson, type FetchLike } from './util/post.js'
+import { POST_TIMEOUT_MS, postJson, type FetchLike } from './util/post.js'
 
 export { deriveScrapeBase, lineToEvent, runLogPath }
 export type { FetchLike }
@@ -168,7 +168,7 @@ export function agentConfigFromEnv(env: NodeJS.ProcessEnv = process.env): AgentC
     maxBufferEvents: 5000,
     flushIntervalMs: 2_000,
     flushBatchLines: 25,
-    postTimeoutMs: 30_000,
+    postTimeoutMs: POST_TIMEOUT_MS,
   }
 }
 
