@@ -650,6 +650,7 @@ describe('item-card evidence (issue #29)', () => {
             brand: null,
             unit: null,
             price: 12000,
+            memberPrice: null,
             originalPrice: null,
             promo: null,
             period: null,

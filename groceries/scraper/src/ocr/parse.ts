@@ -24,6 +24,15 @@ export interface RawOcrItem {
    */
   priceText?: string | number | null
   /**
+   * Issue #627 (part 2): the member/app/loyalty price the model emits when a
+   * tile prints one beside the shelf price. Model-controlled output: it flows
+   * through parseOcrJson untouched and is sanitized in validateProduct (null
+   * when absent or unusable). The contract carries it additively and the
+   * backend compares on the lower of member and shelf — the pipeline never
+   * substitutes it for `price` at the source.
+   */
+  memberPrice?: number | string | null
+  /**
    * Set by the catalog stores (issue #363): the price comes from the site's
    * rendered card text, not OCR, so the OCR digit-misread bounds (MAX_PRICE)
    * do not apply — a genuine premium SKU above 1M IDR validates.
@@ -38,6 +47,8 @@ export interface OcrItem {
   brand: string | null
   unit: string | null
   price: number
+  /** Issue #627 (part 2): the printed member/app price, null when absent. */
+  memberPrice: number | null
   originalPrice: number | null
   promo: string[] | null
   period: string | null
@@ -58,9 +69,10 @@ export function parseOcrJson(rawText: string): RawOcrItem[] {
   // Review A1 (PR #366): priceFromDom is set by the catalog adaptation only
   // (pipeline.ts catalogItemToRaw). The OCR path parses MODEL output here, so
   // a hallucinated flag must not survive — it would let the OCR path waive
-  // its own MAX_PRICE misread guard. originalPrice (issue #367) is
-  // model-controlled too but must FLOW THROUGH — it is the measured field,
-  // sanitized downstream in validateProduct.
+  // its own MAX_PRICE misread guard. originalPrice (issue #367) and
+  // memberPrice (issue #627 part 2) are model-controlled too but must FLOW
+  // THROUGH — they are the measured fields, sanitized downstream in
+  // validateProduct.
   for (const item of items) delete item.priceFromDom
   return items
 }
@@ -409,6 +421,17 @@ export function validateProduct(
   const originalValue = parseIdrValue(raw.originalPrice ?? null)
   const originalPrice = originalValue !== null && originalValue >= 0 ? originalValue : null
 
+  // Issue #627 (part 2): the member/app price printed beside the shelf price.
+  // Sanitized like originalPrice — a junk value becomes null and NEVER rejects
+  // the row: the shelf price still publishes, and the backend's lower-of rule
+  // means a bogus HIGH value cannot raise the payable price. The printed-price
+  // floor (MIN_PRICE) does apply: a 0/50 "member price" is a misread, and a 0
+  // would otherwise win the lower-of comparison and become the headline. No
+  // MAX cap is needed — a member price above the 1M OCR ceiling is above the
+  // shelf price, so the backend never uses it as the payable price.
+  const memberValue = parseIdrValue(raw.memberPrice ?? null)
+  const memberPrice = memberValue !== null && memberValue >= MIN_PRICE ? memberValue : null
+
   const brand = raw.brand ? String(raw.brand).trim() : null
   return [
     {
@@ -416,6 +439,7 @@ export function validateProduct(
       brand: brand && brand.length > 0 ? brand : null,
       unit: cleanUnit(raw.unit),
       price,
+      memberPrice,
       originalPrice,
       promo: normalizePromo(raw.promo),
       period: raw.period ? String(raw.period).trim() : null,

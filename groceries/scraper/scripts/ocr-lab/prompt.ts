@@ -42,7 +42,9 @@ export function promptHash(prompt: string): string {
  * Deliberately the SAME item shape the parser already accepts, plus the
  * grounding field `priceText` (the quoted Rupiah string). `price` is nullable
  * because a brochure tile can legitimately show no price — the current prompt
- * forbids that, which is where the 0-price rejects come from.
+ * forbids that, which is where the 0-price rejects come from. `memberPrice`
+ * (issue #627 part 2) is nullable for the same reason: most tiles print no
+ * member/app price.
  */
 export const ITEM_JSON_SCHEMA = {
   type: 'array',
@@ -62,6 +64,9 @@ export const ITEM_JSON_SCHEMA = {
       priceText: {
         anyOf: [{ type: 'string' }, { type: 'null' }],
       },
+      memberPrice: {
+        anyOf: [{ type: 'integer' }, { type: 'null' }],
+      },
       originalPrice: {
         anyOf: [{ type: 'integer' }, { type: 'null' }],
       },
@@ -75,7 +80,7 @@ export const ITEM_JSON_SCHEMA = {
         anyOf: [{ type: 'string' }, { type: 'null' }],
       },
     },
-    required: ['name', 'price', 'priceText', 'priceQty'],
+    required: ['name', 'price', 'priceText', 'memberPrice', 'priceQty'],
     additionalProperties: false,
   },
 } as const

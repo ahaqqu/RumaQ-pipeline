@@ -304,6 +304,7 @@ function ocrProduct(over: Partial<ValidatedProduct> = {}): ValidatedProduct {
     brand: null,
     unit: '2 L',
     price: 34500,
+    memberPrice: null,
     originalPrice: null,
     promo: null,
     period: null,

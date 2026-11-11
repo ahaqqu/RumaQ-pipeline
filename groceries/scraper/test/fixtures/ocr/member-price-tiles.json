@@ -1,0 +1,63 @@
+{
+  "bothPrices": [
+    {
+      "name": "Minyak Goreng Sania 2 L",
+      "brand": "Sania",
+      "unit": "2 L",
+      "price": 34900,
+      "priceText": "Rp 34.900",
+      "memberPrice": 32900,
+      "promo": null,
+      "period": "14 - 20 Nov 2026"
+    }
+  ],
+  "memberOnly": [
+    {
+      "name": "Susu Ultra UHT Cokelat 1 L",
+      "brand": "Ultra",
+      "unit": "1 L",
+      "price": 18900,
+      "priceText": "Rp 18.900",
+      "memberPrice": null,
+      "promo": ["Harga Member"],
+      "period": "14 - 20 Nov 2026"
+    }
+  ],
+  "shelfOnly": [
+    {
+      "name": "Beras Pandan Wangi 5 kg",
+      "brand": null,
+      "unit": "5 kg",
+      "price": 69900,
+      "priceText": "Rp 69.900",
+      "memberPrice": null,
+      "promo": null,
+      "period": "14 - 20 Nov 2026"
+    }
+  ],
+  "memberPremium": [
+    {
+      "name": "Bimoli Minyak Goreng 2 L",
+      "brand": "Bimoli",
+      "unit": "2 L",
+      "price": 39900,
+      "priceText": "Rp 39.900",
+      "memberPrice": 42900,
+      "promo": null,
+      "period": "14 - 20 Nov 2026"
+    }
+  ],
+  "discountAndMember": [
+    {
+      "name": "Frisian Flag Susu Kental Manis 545 g",
+      "brand": "Frisian Flag",
+      "unit": "545 g",
+      "price": 42000,
+      "priceText": "Rp 42.000",
+      "memberPrice": 39900,
+      "originalPrice": 52000,
+      "promo": ["Diskon 20%"],
+      "period": "14 - 20 Nov 2026"
+    }
+  ]
+}

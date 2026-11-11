@@ -73,6 +73,7 @@ function queuedItem(product: { productKey: string; name: string }): ClassifyItem
       brand: null,
       unit: null,
       price: 0,
+      memberPrice: null,
       originalPrice: null,
       promo: null,
       period: null,

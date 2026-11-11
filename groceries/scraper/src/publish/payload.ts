@@ -269,6 +269,13 @@ export function buildPayload(input: {
         taxoVersion: taxonomy?.taxoVersion ?? null,
         storeSlug: image.storeSlug,
         price: product.price,
+        // Issue #627 (part 2): the printed member/app price rides the payload
+        // additively (null when the tile printed none). `price` stays the
+        // shelf price; the backend compares on the lower of the two, so this
+        // is measurement data, not a price substitution. A legacy outbox line
+        // predates the field and replays as explicit null (the payload
+        // convention), never `undefined`.
+        memberPrice: product.memberPrice ?? null,
         // Issue #367: the sanitized strikethrough/original price rides the
         // payload additively (null when the source showed none) — measurement
         // data; the backend stores nothing for it yet (phase 2 decision).

@@ -45,11 +45,19 @@ import { classifyQuotaError, QuotaExhausted, withQuotaPolicy } from '../util/ret
 //     the shelf price). The verdict's "put the member price in promo" half is
 //     deliberately NOT shipped: promo is published as promoLabel and parsed
 //     into unitPrice (src/match/promo.ts), so a member price there is a
-//     published number — the rule records it in no field instead. The
-//     candidate prompt's `priceQty` and its "package size only" unit wording
-//     were deliberately NOT adopted — one was a verified wrong claim
-//     (Rp 27.900/pc stored as covering 2) and the other nulled printed
-//     Pack/Pcs/Ekor units.
+//     published number. The candidate prompt's `priceQty` and its "package
+//     size only" unit wording were deliberately NOT adopted — one was a
+//     verified wrong claim (Rp 27.900/pc stored as covering 2) and the other
+//     nulled printed Pack/Pcs/Ekor units.
+//   - issue #627 part 2: the member/app price now has its own `memberPrice`
+//     field (the contract's additive optional field, Worker-first), so the
+//     earlier "record it in NO field" rule is deliberately replaced. It still
+//     must NOT go in `promo` (published/parsed) or `originalPrice`; when both
+//     prices are printed `price` stays the shelf price and `priceText` quotes
+//     the shelf string. `memberPrice` is null when absent, and when only a
+//     member price is printed `price` holds it (the contract still requires
+//     `price`) with `memberPrice` null — a member-only representation is a
+//     later part.
 const PROMPT_BODY = `Return ONLY a valid JSON array. No explanation. No markdown. Start with [ and end with ].
 
 Each item must follow this exact structure:
@@ -59,6 +67,7 @@ Each item must follow this exact structure:
   "unit": "size as shown (e.g. '85 g', '1.5 L', '6 x 45 ml'), else null",
   "price": <integer in IDR, numbers only, as shown in brochure as per definition in rules below>,
   "priceText": "the printed Rupiah string exactly as printed (e.g. 'Rp 6.550'), or null",
+  "memberPrice": <integer in IDR, numbers only, when a member/app price is printed separately from the shelf price, else null>,
   "promo": <an array of promo texts if shown (e.g. 'MAX 1', 'LOTTE MART Point SPECIAL PRICE', 'Dapat 5 pcs', 'BUY 1 GET 1'), else null>,
   "period": "validity dates if shown, else null"
 }
@@ -73,7 +82,9 @@ Rules:
 - DO NOT include both "original_price" and "discounted_price" in "promo"
 - Field "price" MUST be an integer. Indonesian '.' separator: "Rp 8.500" → 8500. Exactly as shown in brochure, do not convert to per-unit price or apply any discount calculation.
 - "priceText" MUST quote the printed Rupiah string, digits and separators unchanged. "price" MUST equal that string parsed as Indonesian rupiah (8.500 → 8500). If they disagree, the extraction is wrong: omit the item.
-- The shelf price is the NON-member price. A loyalty, app or membership badge (e.g. OVO, "harga member", "harga khusus", app-only price) is NOT the shelf price. When a tile prints both a shelf price and a member/app price, "price" is the shelf price; the member/app price is recorded in NO field — not "price", not "promo", not "originalPrice". When only a member/app price is printed, use it as "price" — do not invent a shelf price.
+- When a tile prints both a shelf price and a member/app price, "priceText" MUST quote the shelf price string — never the member/app price.
+- The shelf price is the NON-member price. A loyalty, app or membership badge (e.g. OVO, "harga member", "harga khusus", app-only price) is NOT the shelf price. When a tile prints both a shelf price and a member/app price, "price" is the shelf price and "memberPrice" is the member/app price (integer in IDR, same rule as "price"); do NOT put the member/app price in "promo", "originalPrice" or "price". When only a member/app price is printed, put it in "price" and set "memberPrice" to null — do not invent a shelf price.
+- "memberPrice" is only a price actually printed on the tile: never calculate it from a percentage, a bundle or a discount.
 - Extract EVERY product visible, including small items.`
 
 const PROMPTS: Record<string, string> = {
@@ -99,7 +110,7 @@ const PROMPTS: Record<string, string> = {
  * The hash is computed from the text that is actually sent, so a prompt edit
  * moves it without a second place to remember.
  */
-export const OCR_PROMPT_ID = 'ocr-brochure-v1'
+export const OCR_PROMPT_ID = 'ocr-brochure-v2'
 export const OCR_PROMPT_HASH = `sha256:${createHash('sha256')
   .update(PROMPT_BODY)
   .digest('hex')

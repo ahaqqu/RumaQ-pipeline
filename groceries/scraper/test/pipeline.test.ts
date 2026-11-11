@@ -2476,6 +2476,7 @@ describe('shadow-OCR audit (issue #367)', () => {
       brand: null,
       unit: '1 kg',
       price: 17000,
+      memberPrice: 16500,
       originalPrice: 25000,
       promo: null,
       period: '22 - 28 Okt 2026',
@@ -2571,6 +2572,7 @@ describe('shadow-OCR audit (issue #367)', () => {
       // originalPrice rides, the shadow's misread price never does.
       const item = posted[0]!.items.find((entry) => entry.rawName === 'Gula Pasir')!
       expect(item.price).toBe(17000)
+      expect(item.memberPrice).toBe(16500)
       expect(item.originalPrice).toBe(25000)
     } finally {
       restoreAudit()
