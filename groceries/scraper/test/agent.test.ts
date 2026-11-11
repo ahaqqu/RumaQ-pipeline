@@ -29,6 +29,7 @@ import {
   runCommand,
   runLogPath,
   RUN_EXIT_GRACE_MS,
+  RUN_KILL_WAIT_MS,
   type AgentChild,
   type AgentConfig,
   type AgentSpawn,
@@ -226,6 +227,10 @@ describe('agentConfigFromEnv', () => {
       POST_ATTEMPTS * FINISH_POST_TIMEOUT_MS +
       backoffMs(POST_ATTEMPTS)
     expect(RUN_EXIT_GRACE_MS).toBeGreaterThanOrEqual(fallbackReportMs)
+    // The post-kill wait is a separate bound, not a second grace: if it ever
+    // grew past the grace, a run that ignores SIGTERM would hold the agent's
+    // poll loop longer after the kill than before it.
+    expect(RUN_KILL_WAIT_MS).toBeLessThan(RUN_EXIT_GRACE_MS)
   })
 
   it('derives the stale-lock threshold and child kill from RUN_DEADLINE_MS', () => {

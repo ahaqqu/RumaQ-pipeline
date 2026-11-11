@@ -245,7 +245,7 @@ export const RUN_EXIT_GRACE_MS = 150_000
  * `RUN_EXIT_GRACE_MS`: that one is sized for a run's fallback REPORT and must
  * not also double how long a truly wedged run can hold the agent's poll loop.
  */
-const RUN_KILL_WAIT_MS = 30_000
+export const RUN_KILL_WAIT_MS = 30_000
 
 /** Create the run-log directory; best effort (a read-only state dir still runs). */
 export async function ensureRunLogDir(logPath: string): Promise<boolean> {

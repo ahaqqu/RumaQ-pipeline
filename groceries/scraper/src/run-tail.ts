@@ -246,6 +246,13 @@ export async function readRunLogTail(
     let lineChunks: Buffer[] = []
     let lineBytes = 0
     let lineErrorToken = false
+    // The last <= 4 bytes of the RETAINED prefix, rolled across pieces. A
+    // token straddling the cap cut can have at most 4 chars retained, and the
+    // cut is not aligned to the 64 KiB read chunk, so those chars may sit in
+    // an earlier piece — or the cap may be filled exactly at a chunk boundary,
+    // where no partial piece exists at all (issue #111 review A1').
+    const retainedTail: number[] = []
+    let scanSeeded = false
     // Rolling ASCII match state for the dropped bytes. `byte | 0x20` folds
     // A-Z onto a-z; every non-letter stays non-matching (bytes >= 0x80 can
     // never spell an ASCII token), so this is the agent's /error|fail/i test.
@@ -255,28 +262,51 @@ export async function readRunLogTail(
       lineChunks = []
       lineBytes = 0
       lineErrorToken = false
+      retainedTail.length = 0
+      scanSeeded = false
       errorMatch = 0
       failMatch = 0
     }
+    const scanByte = (byte: number): void => {
+      if (lineErrorToken) return
+      const folded = byte | 0x20
+      if (folded === 0x65 /* e */) errorMatch = 1
+      else if (errorMatch === 1 && folded === 0x72 /* r */) errorMatch = 2
+      else if (errorMatch === 2 && folded === 0x72 /* r */) errorMatch = 3
+      else if (errorMatch === 3 && folded === 0x6f /* o */) errorMatch = 4
+      else if (errorMatch === 4 && folded === 0x72 /* r */) lineErrorToken = true
+      else errorMatch = 0
+      if (folded === 0x66 /* f */) failMatch = 1
+      else if (failMatch === 1 && folded === 0x61 /* a */) failMatch = 2
+      else if (failMatch === 2 && folded === 0x69 /* i */) failMatch = 3
+      else if (failMatch === 3 && folded === 0x6c /* l */) lineErrorToken = true
+      else failMatch = 0
+    }
     const scanBytes = (bytes: Buffer): void => {
       for (let index = 0; index < bytes.length && !lineErrorToken; index++) {
-        const byte = bytes[index]! | 0x20
-        if (byte === 0x65 /* e */) errorMatch = 1
-        else if (errorMatch === 1 && byte === 0x72 /* r */) errorMatch = 2
-        else if (errorMatch === 2 && byte === 0x72 /* r */) errorMatch = 3
-        else if (errorMatch === 3 && byte === 0x6f /* o */) errorMatch = 4
-        else if (errorMatch === 4 && byte === 0x72 /* r */) lineErrorToken = true
-        else errorMatch = 0
-        if (byte === 0x66 /* f */) failMatch = 1
-        else if (failMatch === 1 && byte === 0x61 /* a */) failMatch = 2
-        else if (failMatch === 2 && byte === 0x69 /* i */) failMatch = 3
-        else if (failMatch === 3 && byte === 0x6c /* l */) lineErrorToken = true
-        else failMatch = 0
+        scanByte(bytes[index]!)
       }
+    }
+    /** Remember the last <= 4 bytes kept, across pieces. */
+    const noteRetained = (bytes: Buffer): void => {
+      for (let index = Math.max(0, bytes.length - 4); index < bytes.length; index++) {
+        retainedTail.push(bytes[index]!)
+        if (retainedTail.length > 4) retainedTail.shift()
+      }
+    }
+    /** Feed the rolled lookback to the scan, once, before the first dropped byte. */
+    const seedScan = (): void => {
+      if (scanSeeded) return
+      scanSeeded = true
+      for (const byte of retainedTail) scanByte(byte)
     }
     const appendLine = (piece: Buffer): void => {
       const room = RUN_TAIL_MAX_LINE_BYTES - lineBytes
       if (room <= 0) {
+        // The cap was already reached — possibly exactly at a chunk boundary,
+        // so the tail from the last retained piece is all the lookback there
+        // is (the `piece.length > room` branch below never ran).
+        seedScan()
         scanBytes(piece)
         return
       }
@@ -284,14 +314,16 @@ export async function readRunLogTail(
         const keep = piece.subarray(0, room)
         lineChunks.push(Buffer.from(keep))
         lineBytes = RUN_TAIL_MAX_LINE_BYTES
-        // A token may straddle the cut: feed the retained tail's <= 4 chars
-        // through the same state machine before the dropped bytes.
-        scanBytes(keep.subarray(Math.max(0, keep.length - 4)))
+        // The retained tail as it stands AT the cut: earlier pieces + the kept
+        // prefix of this one.
+        noteRetained(keep)
+        seedScan()
         scanBytes(piece.subarray(room))
         return
       }
       lineChunks.push(Buffer.from(piece))
       lineBytes += piece.length
+      noteRetained(piece)
     }
     const consume = (line: string, errorToken: boolean): void => {
       const floorTs = chain.floorTs

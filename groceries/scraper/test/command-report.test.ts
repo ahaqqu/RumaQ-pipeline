@@ -1043,6 +1043,33 @@ describe('readRunLogTail (issue #105)', () => {
     expect(tail?.map((event) => event.seq)).toEqual([0, 1, 2])
   })
 
+  // Issue #111 review A1': the cap cut is NOT aligned to the 64 KiB read
+  // chunk, so the <= 4 retained bytes a straddling token needs may sit in an
+  // earlier piece — or the cap may be filled exactly at a chunk boundary,
+  // where no partial piece is ever seen. The scan's lookback must roll across
+  // pieces, or the level silently flips to info for those alignments.
+  for (const room of [0, 1, 2, 3]) {
+    it(`keeps a truncated line’s level when the cap cut leaves ${room} byte(s) in its piece`, async () => {
+      const stateDir = await tempStateDir(`rumaq-run-tail-cap-${room}`)
+      const logPath = path.join(stateDir, 'run.log')
+      // The truncated line starts `room` bytes past the second read chunk's
+      // start minus 32 KiB, so its 32 KiB cap cut lands `room` bytes INTO the
+      // second chunk: room = 0 is the exact chunk boundary.
+      const lineStart = RUN_TAIL_READ_CHUNK_BYTES / 2 + room
+      const first = 'a'.repeat(lineStart - 1)
+      // The token straddles the cut with room + 1 chars retained, so the old
+      // <= 4-bytes-of-this-piece lookback is always one char short.
+      const tokenStart = RUN_TAIL_MAX_LINE_BYTES - (room + 1)
+      const huge = `${'x'.repeat(tokenStart)}error${'y'.repeat(1_000)}`
+      await writeFile(logPath, `${first}\n${huge}\nafter\n`)
+      const tail = await readRunLogTail(logPath, 2)
+      expect(tail?.map((event) => event.seq)).toEqual([1, 2])
+      expect(tail![0]!.message).toBe(huge.slice(0, 8000))
+      expect(tail![0]!.level).toBe('error')
+      expect(tail![1]!.message).toBe('after')
+    })
+  }
+
   it('is null when no log was tailed (a direct CLI run)', async () => {
     const stateDir = await tempStateDir('rumaq-run-tail-missing')
     expect(await readRunLogTail(path.join(stateDir, 'missing.log'))).toBeNull()
