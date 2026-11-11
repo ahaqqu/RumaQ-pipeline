@@ -8,10 +8,13 @@
 // (`400 s`, `30 butir`, `1 dus`, `10 sachet`) or flattened by its leftmost
 // scan (`Pack 24 x 330 ml` → `24 pcs`, the per-pack volume lost). Two such
 // listings then normalize to the same tokens — `normalizeName` strips the
-// token — and gate 3 can auto-attach different real sizes at confidence 1.0.
+// token — and gate 3 can auto-attach different real sizes at confidence 1.0,
+// or the canonical index's unique stripped-name tier can resolve the wrong
+// target before the gates ever run.
 //
 // This detector only ever REFUSES a pair the canonical evidence already
-// allows (see `rawSizeEvidenceCompatible` in normalize.ts): one side alone is
+// allows (see `rawSizeEvidenceCompatible` in normalize.ts, applied by gates 3
+// and 4 and by the canonical index's stripped tier): one side alone is
 // not evidence enough to refuse (the #117 one-sided rule stays canonical-only,
 // and a token only one side spells must not split a sizeless pair), and
 // nothing here can turn a refused pair into a match. It is deliberately
@@ -26,10 +29,16 @@
 // Mass/volume tokens (`100 g`, `2 L`) are already read by `parseUnit`; leaving
 // them out keeps this a third-state detector rather than a second parser. A
 // bare `pack N` prefix is likewise already canonical (`PACK_RE`), so only the
-// `N pack` suffix is repeated here.
+// `N pack` suffix is repeated here. A fractional source (`1/2 dus`, `3/4 s`,
+// `1/2 x 200 g`) is NO evidence, the same rule as `sizeEvidenceOf` and the
+// canonical-index item guard: the parser would read the trailing "2" as a
+// count, so a fraction must not create a refusal the pre-#119 rule did not
+// have.
 //
 // Like the canonical size evidence, the result is memoized by `(unit, name)`:
 // gates 3 and 4 ask for the same catalogue values across items and entries.
+
+import { hasFractionalSize } from './fraction.js'
 
 export type RawSizeUnit = 'g' | 'ml' | 'pcs'
 
@@ -121,7 +130,12 @@ function countEvidence(text: string): RawSizeEvidence | null {
 }
 
 function field(value: string | null | undefined): string {
-  return typeof value === 'string' ? value.slice(0, MAX_SCAN) : ''
+  // A fractional source carries no provable size: `parseUnit` would scan the
+  // trailing "2" in "1/2 dus", and so would the patterns below. Dropping only
+  // the fractional field still lets a clean other field carry evidence, like
+  // `sizeEvidenceOf`.
+  if (typeof value !== 'string' || hasFractionalSize(value)) return ''
+  return value.slice(0, MAX_SCAN)
 }
 
 // Raw evidence is pure per (unit, name) and gates 3/4 ask for the same
@@ -136,7 +150,14 @@ const rawSizeCache = new Map<string, RawSizeEvidence | null>()
  * `N x M unit` pack identity wins over a bare count token in either field,
  * because it is the only shape that carries a per-pack quantity; otherwise
  * the structured `unit` field is authoritative (like `parseUnit`) and the name
- * is the fallback.
+ * is the fallback. A fractional field is skipped entirely.
+ *
+ * One evidence token per side is returned, chosen by that precedence — the
+ * tokens a side carries are not intersected. A listing with two different raw
+ * counts (`unit: "10 pack"`, name `400 s`) is therefore read as the unit token;
+ * the second count is not compared (pinned as a documented limitation in the
+ * tests). Ambiguous multi-token listings are rare and refusing on a partial
+ * read would be the wrong direction.
  *
  * Null means no raw evidence; it never means "this pair is compatible". The
  * caller in normalize.ts only refuses when BOTH sides carry raw evidence.

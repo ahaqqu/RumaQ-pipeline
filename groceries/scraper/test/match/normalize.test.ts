@@ -342,6 +342,34 @@ describe('sizeEvidenceCompatible — raw third state', () => {
     ).toBe(false)
   })
 
+  it('treats a fractional raw size as unprovable, not as a count', () => {
+    // A fraction is no evidence (the canonical and index rule), so it must not
+    // manufacture a refusal the pre-#119 rule did not have: the trailing "2"
+    // in "1/2 dus" is not a 2-dus size.
+    for (const [a, b] of [
+      ['Sabun 1/2 dus', 'Sabun 1 dus'],
+      ['Sabun 1/2 dus', 'Sabun 2 dus'],
+      ['Sabun 1/2 dus', 'Sabun 3 dus'],
+      ['Sabun ½ dus', 'Sabun 3 dus'],
+      ['Tisu 3/4 s', 'Tisu 4 s'],
+    ] as const) {
+      expect(sizeEvidenceCompatible({ name: a }, { name: b })).toBe(true)
+      expect(sizeEvidenceCompatible({ name: b }, { name: a })).toBe(true)
+    }
+  })
+
+  it('compares one raw token per side (a second name count is not intersected)', () => {
+    // Documented limitation (#119 review F3): the unit field wins, so this pair
+    // reads 10 pack vs 10 pack and stays compatible; a multi-token detector
+    // would also compare the 400 s / 220 s names.
+    expect(
+      sizeEvidenceCompatible(
+        { unit: '10 pack', name: 'Alfamart Tisu Wajah 400 s' },
+        { unit: '10 pack', name: 'Alfamart Tisu Wajah 220 s' }
+      )
+    ).toBe(true)
+  })
+
   it('keeps genuinely sizeless pairs compatible', () => {
     expect(
       sizeEvidenceCompatible(

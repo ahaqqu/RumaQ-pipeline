@@ -4,7 +4,12 @@
 // suffix-scan order) so diff-tests against the Python original hold.
 
 import { parseUnit as parseCanonicalUnit } from '../units/parse.js'
+import { hasFractionalSize } from './fraction.js'
 import { rawSizeEvidenceOf } from './raw-size.js'
+
+// Re-exported: the matcher and the canonical index share this guard, and every
+// existing import goes through normalize.
+export { hasFractionalSize } from './fraction.js'
 
 // ---------------------------------------------------------------------------
 // Brand normalization
@@ -173,20 +178,8 @@ export interface SizeCarrier {
   unit?: string | null
 }
 
-// Fraction notation ("1/2 kg", "½ kg") has no grammar here: `parseUnit` would
-// scan the trailing "2 kg" and invent a size. A fraction makes that source
-// unprovable — no evidence at all — exactly like the canonical index's item
-// guard. The matcher and the index must agree on what "no size" means.
-const FRACTION_SIZE_RE = /\d\s*\/\s*\d|[½¼¾⅓⅔]/
-
-/**
- * Fraction notation is unprovable size, not a size: `parseUnit` would scan the
- * trailing "2 kg" and invent one. Shared with the canonical-index item guard so
- * both tiers agree on what "no size" means.
- */
-export function hasFractionalSize(value: string | null | undefined): boolean {
-  return typeof value === 'string' && FRACTION_SIZE_RE.test(value)
-}
+// `hasFractionalSize` lives in ./fraction.ts so the canonical-index item guard
+// and the raw detector can share it without a cycle through this module.
 
 // Size evidence is pure per (unit, name) and gate 0 asks for both sides of every
 // candidate pair. Memoize like normalizeName: catalogue values repeat across

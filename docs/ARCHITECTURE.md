@@ -297,7 +297,12 @@ page whose scrolling is slow loses the warm-up, never every crop.
   matcher, which founds or matches its sized key (issue #116). The rule is
   deliberately asymmetric: a sizeless item may still resolve a unique **sized**
   target, which preserves stores whose size lives only in the name (Alfamart)
-  because a single target is not a size family. The index also enforces the
+  because a single target is not a size family. It does not resolve a unique
+  target whose canonical **name** carries a different raw size, though: the raw
+  third-state guard below applies on this tier too, so the v22 sizeless-key row
+  `…-220-s----` cannot capture a `400 s` listing at confidence 1.0 (issue
+  #119). A raw-less sizeless item keeps resolving the unique target. The index
+  also enforces the
   **keyed-size authority**: `productKey` ends with the keyed unit
   (`name--brand--unit`), so a product whose unit segment is empty is sizeless
   by identity and is never a sized target, even if a rename, a legacy backfill
@@ -335,17 +340,25 @@ page whose scrolling is slow loses the warm-up, never every crop.
   that visibly disagrees (unit, pack count, or per-pack quantity beyond the
   gate tolerance), even though the canonical parse said "no evidence" or "same
   pcs". Gate 3 then does not match and gate 4's 0.8+ branch returns `no_match`;
-  the item founds its own key, visible as a solo/new entry in the run report and
-  the catalogue diff. One-sided raw evidence stays compatible — #117's
-  one-sided refusal belongs to the canonical evidence, and a token only one
-  side spells must not split a genuinely sizeless pair — and two sides with no
-  raw size token stay compatible. The detector never changes `unitQty` /
-  `unitPrice`: `parseUnit` remains the canonical publisher. On the committed
-  82-pair variant sample this moves the survivors from 8 to 5, refusing
-  `Hansaplast … 100 s` vs `10 s`, `Alfamart Tisu Wajah 400 s` vs `220 s`, and
-  `Crystalin … Pack 24 x 330 ml` vs `24 x 600 ml`; the mutation check in
-  `size-sample.test.ts` pins the pre-#119 8-survivor rule beside it. Only
-  confident candidates match automatically.
+  the item falls through to the local matcher, which founds or matches its own
+  key, visible as a solo/new entry in the run report and the catalogue diff. The
+  same both-sided guard runs on the canonical index's unique stripped-name tier,
+  so the v22 sizeless-key rows whose names carry the size (`…-220-s----`,
+  `…-24-x-600-ml----`) no longer resolve a different raw size at 1.0. One-sided
+  raw evidence stays compatible — #117's one-sided refusal belongs to the
+  canonical evidence, and a token only one side spells must not split a
+  genuinely sizeless pair — and two sides with no raw size token stay
+  compatible. Fraction notation (`1/2 dus`, `3/4 s`, `1/2 x 200 g`) is no
+  evidence, the same rule as `parseUnit` and the index item guard, so a
+  fraction never manufactures a refusal. The detector reads one token per side
+  by precedence (explicit pack identity, then the unit field, then the name); a
+  listing carrying two different raw counts is not intersected — documented in
+  `raw-size.ts`. The detector never changes `unitQty` / `unitPrice`: `parseUnit`
+  remains the canonical publisher. On the committed 82-pair variant sample this
+  moves the survivors from 8 to 5, refusing `Hansaplast … 100 s` vs `10 s`,
+  `Alfamart Tisu Wajah 400 s` vs `220 s`, and `Crystalin … Pack 24 x 330 ml` vs
+  `24 x 600 ml`; the mutation check in `size-sample.test.ts` pins the pre-#119
+  8-survivor rule beside it. Only confident candidates match automatically.
 - Embeddings are a hard dependency of the local matcher, not a best-effort
   fallback. A provider quota/insufficient-quota response, or a 429 that
   survives the bounded retry, aborts the run before the gate sweep and before

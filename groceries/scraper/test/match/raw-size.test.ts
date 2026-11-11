@@ -95,6 +95,33 @@ describe('rawSizeEvidenceOf', () => {
     expect(rawSizeEvidenceOf({ name: '0562 s' })).toBeNull()
   })
 
+  it('treats fractional notation as no evidence (canonical/index parity)', () => {
+    // The parser would scan the trailing "2" in "1/2 dus" as a count; a
+    // fraction is unprovable, exactly like sizeEvidenceOf and the index guard.
+    expect(rawSizeEvidenceOf({ name: 'Sabun 1/2 dus' })).toBeNull()
+    expect(rawSizeEvidenceOf({ name: 'Sabun ½ dus' })).toBeNull()
+    expect(rawSizeEvidenceOf({ name: 'Tisu 3/4 s' })).toBeNull()
+    expect(rawSizeEvidenceOf({ name: '1/2 x 200 g' })).toBeNull()
+    // A clean field still carries evidence, like sizeEvidenceOf.
+    expect(rawSizeEvidenceOf({ unit: '10 pack', name: 'Tisu 1/2 s' })).toEqual({
+      unit: 'pcs',
+      perPack: 10,
+      packCount: 1,
+    })
+  })
+
+  it('reads one token per side: the unit field wins over a second name count', () => {
+    // Documented limitation (#119 review F3): a listing can carry two raw
+    // counts; the unit field is authoritative like parseUnit, so the name's
+    // second count is not compared. Pinned so a multi-token detector is a
+    // deliberate change, not silent drift.
+    expect(rawSizeEvidenceOf({ unit: '10 pack', name: 'Alfamart Tisu Wajah 400 s' })).toEqual({
+      unit: 'pcs',
+      perPack: 10,
+      packCount: 1,
+    })
+  })
+
   // Same scan window as units/parse.ts (thermos A1 / PR #372): product names
   // are untrusted OCR text and the quantity patterns backtrack digit runs.
   // These complete in milliseconds only while the 1,024-char cap holds.
