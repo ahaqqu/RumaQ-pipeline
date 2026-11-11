@@ -134,6 +134,18 @@ describe('parseUnitToBase', () => {
 // ---------------------------------------------------------------------------
 
 describe('sizeEvidenceOf', () => {
+  it('memoizes by (unit, name) without mixing the two fields', () => {
+    const first = sizeEvidenceOf({ unit: '85 g', name: 'Indomie Goreng' })
+    expect(sizeEvidenceOf({ unit: '85 g', name: 'Indomie Goreng' })).toBe(first)
+    // A cache keyed only by `unit` would return the 85 g result for both.
+    expect(sizeEvidenceOf({ unit: '85 g', name: 'Indomie Goreng 100 g' })).toMatchObject({
+      value: 85,
+    })
+    expect(sizeEvidenceOf({ unit: null, name: 'Indomie Goreng 100 g' })).toMatchObject({
+      value: 100,
+    })
+  })
+
   it('reads a structured unit through parseUnit', () => {
     expect(sizeEvidenceOf({ unit: '85 g' })).toMatchObject({ value: 85, type: 'weight' })
     expect(sizeEvidenceOf({ unit: '2L' })).toMatchObject({ value: 2000, type: 'volume' })

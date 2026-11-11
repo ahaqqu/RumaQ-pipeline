@@ -114,7 +114,13 @@ export function gate2TokenJaccard(
 // Gate 3 — Exact token-set match
 // ---------------------------------------------------------------------------
 
-/** Gate 3: Match if canonical tokens are equal AND size evidence agrees. */
+/**
+ * Gate 3: Match if canonical tokens are equal AND size evidence agrees.
+ *
+ * Known third state (#119): an unreadable size is null on both sides, so two
+ * different unreadable sizes can still match after normalizeName strips the
+ * token (`400 s` vs `220 s`). Not fixed here; the one-sided case is.
+ */
 export function gate3ExactMatch(
   a: MatchableItem,
   b: MatchableItem,

@@ -187,6 +187,13 @@ export function hasFractionalSize(value: string | null | undefined): boolean {
   return typeof value === 'string' && FRACTION_SIZE_RE.test(value)
 }
 
+// Size evidence is pure per (unit, name) and gate 0 asks for both sides of every
+// candidate pair. Memoize like normalizeName: catalogue values repeat across
+// items and entries, so the canonical parse is paid once per distinct field
+// pair instead of once per pair comparison.
+const SIZE_EVIDENCE_CACHE_LIMIT = 4096
+const sizeEvidenceCache = new Map<string, ParsedUnit | null>()
+
 /** Map the canonical parser's `{ qty, unit }` onto the gates' size shape. */
 function toMatchSize(parsed: { qty: number; unit: 'g' | 'ml' | 'pcs' }): ParsedUnit {
   return {
@@ -195,6 +202,12 @@ function toMatchSize(parsed: { qty: number; unit: 'g' | 'ml' | 'pcs' }): ParsedU
     perPack: parsed.qty,
     packCount: 1,
   }
+}
+
+function sizeEvidenceKey(item: SizeCarrier): string {
+  const unit = typeof item.unit === 'string' ? item.unit : ''
+  const name = typeof item.name === 'string' ? item.name : ''
+  return `${unit}\u0000${name}`
 }
 
 /**
@@ -209,13 +222,31 @@ function toMatchSize(parsed: { qty: number; unit: 'g' | 'ml' | 'pcs' }): ParsedU
  *
  * A fractional string is no evidence: the source is dropped before parsing, so
  * a clean unit can still be used when the name carries the fraction (and vice
- * versa). Null = no size evidence.
+ * versa).
+ *
+ * Null means no **readable** size evidence, which is not the same as no size:
+ * a size the canonical grammar cannot read (`400 s`, `butir`, `dus`, `sachet`)
+ * also yields null; pack notation can instead be read as the pack count
+ * (`Pack 24 x 330 ml` → 24 pcs), hiding the per-pack volume. If both sides are
+ * unreadable, normalizeName strips the token and gate 3 can still match
+ * different real sizes (e.g. `Alfamart Tisu Wajah 400 s` vs `… 220 s`). That
+ * third state is issue #119; one-sided unreadable-vs-sized stays a duplicate,
+ * the safe direction. The returned object is shared with the cache: treat it
+ * as read-only.
  */
 export function sizeEvidenceOf(item: SizeCarrier): ParsedUnit | null {
+  const key = sizeEvidenceKey(item)
+  const cached = sizeEvidenceCache.get(key)
+  if (cached !== undefined) return cached
+
   const unit = typeof item.unit === 'string' && !hasFractionalSize(item.unit) ? item.unit : ''
   const name = typeof item.name === 'string' && !hasFractionalSize(item.name) ? item.name : ''
   const parsed = parseCanonicalUnit(unit, name)
-  return parsed === null ? null : toMatchSize(parsed)
+  const evidence = parsed === null ? null : toMatchSize(parsed)
+
+  if (sizeEvidenceCache.size >= SIZE_EVIDENCE_CACHE_LIMIT) sizeEvidenceCache.clear()
+  sizeEvidenceCache.set(key, evidence)
+  return evidence
 }
 
 /**
@@ -225,11 +256,13 @@ export function sizeEvidenceOf(item: SizeCarrier): ParsedUnit | null {
  * or stale entry cannot auto-match a sized item. The verifier may still attach
  * such a pair in the embedding-ambiguous band, and a guard rejection emits no
  * review record — the split appears as a solo/new entry in the run report and
- * the catalogue diff. A pair with NO size evidence on either side stays
- * compatible — there is nothing to contradict, and the gates must not break
- * legitimate sizeless listings. Both names and structured units count as
+ * the catalogue diff. A pair with NO readable size evidence on either side
+ * stays compatible — there is nothing to contradict, and the gates must not
+ * break legitimate sizeless listings. Both names and structured units count as
  * evidence, so Alfamart's name-borne sizes still match a sized unit from
- * another store.
+ * another store. Caveat: an unreadable size is also null, so two different
+ * unreadable sizes can still match once normalizeName strips the token; that
+ * third state is #119, not fixed here.
  */
 export function sizeEvidenceCompatible(a: SizeCarrier, b: SizeCarrier, tolerance = 0.15): boolean {
   const p1 = sizeEvidenceOf(a)

@@ -283,8 +283,13 @@ page whose scrolling is slow loses the warm-up, never every crop.
   auto-match a sized item. Two sizeless listings remain matchable. The
   0.55–0.80 embedding band still goes to the verifier, which can still attach
   the pair; a guard rejection emits no review record, so the split appears as a
-  solo/new entry in the run report and the catalogue diff. Only confident
-  candidates match automatically.
+  solo/new entry in the run report and the catalogue diff. An unreadable size
+  (`400 s`, `butir`, `dus`, `sachet`) is also "no evidence", so two different
+  unreadable sizes can still match after `normalizeName` strips the token, and
+  pack notation may be read as the pack count rather than the per-pack volume
+  (`Pack 24 x 330 ml` → 24 pcs). That third state is #119; one-sided
+  unreadable-vs-sized stays a duplicate. Only confident candidates match
+  automatically.
 - Embeddings are a hard dependency of the local matcher, not a best-effort
   fallback. A provider quota/insufficient-quota response, or a 429 that
   survives the bounded retry, aborts the run before the gate sweep and before
