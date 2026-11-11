@@ -58,8 +58,10 @@
 // events are read from the run's log file (stdout and stderr are merged
 // there, so a line's `level` is content-derived: stderr itself is not a
 // signal the agent can see any more). If the agent is restarted mid-run the
-// events stop — the run keeps writing the file and still reports its finish —
-// and nothing is lost from the run's point of view.
+// events stop — the run keeps writing the file and still reports its finish,
+// and (issue #105) posts the last 100 lines itself as its final event batch
+// before that finish, numbered by log line so a line the agent already posted
+// dedupes. From the run's point of view nothing is lost.
 
 import { spawn as nodeSpawn } from 'node:child_process'
 import { closeSync, existsSync, openSync } from 'node:fs'
@@ -82,11 +84,14 @@ import {
 } from './command-report.js'
 import { POST_DEADLINE_HEADROOM_MS, resolveDeadlines } from './deadlines.js'
 import { breakStaleRunLock, type StaleLockOptions, type StaleLockResult } from './run-lock.js'
+import { lineToEvent, type RunLogEvent } from './run-tail.js'
 import { createLog, type LogFn } from './util/log.js'
 import { postJson, type FetchLike } from './util/post.js'
 
-export { deriveScrapeBase, runLogPath }
+export { deriveScrapeBase, lineToEvent, runLogPath }
 export type { FetchLike }
+/** The agent's historical name for the shared event shape (run-tail.ts). */
+export type AgentEvent = RunLogEvent
 
 export type AgentConfig = {
   scrapeBase: string
@@ -403,37 +408,6 @@ export type ClaimedCommand = {
   id: string
   stores: string[]
   createdAt: string
-}
-
-export type AgentEvent = {
-  seq: number
-  ts: string
-  level: 'info' | 'error'
-  message: string
-}
-
-const ISO_PREFIX = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?/
-
-/** One captured output line = one event (docs/plan/scrape-now.md §2). */
-export function lineToEvent(
-  seq: number,
-  line: string,
-  source: 'stdout' | 'stderr',
-  now: () => Date = () => new Date()
-): AgentEvent {
-  const trimmed = line.replace(/\r$/, '')
-  const parsed = ISO_PREFIX.test(trimmed)
-    ? trimmed.slice(0, ISO_PREFIX.exec(trimmed)![0].length)
-    : null
-  const level: AgentEvent['level'] =
-    source === 'stderr' || /error|fail/i.test(trimmed) ? 'error' : 'info'
-  return {
-    seq,
-    ts: parsed ?? now().toISOString(),
-    level,
-    // Contract cap; a longer line is truncated, never rejected.
-    message: trimmed.slice(0, 8000),
-  }
 }
 
 type EventBuffer = {

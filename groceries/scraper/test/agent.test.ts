@@ -852,6 +852,9 @@ async function startFakeWorker(
   const finishes: RecordedFinish[] = []
   const accepted: RecordedEvent[] = []
   const refused: RecordedEvent[] = []
+  // The Worker's event key is (command_id, seq) with ON CONFLICT DO NOTHING:
+  // a run self-post that overlaps the agent's batch adds no second row (#105).
+  const acceptedSeqs = new Set<number>()
   let terminal = false
   let order = 0
   const server: Server = createServer((request, response) => {
@@ -896,7 +899,11 @@ async function startFakeWorker(
             response.end('{"error":"command already terminal"}')
             return
           }
-          accepted.push(...events.map((event) => ({ ...event, order: order++ })))
+          for (const event of events) {
+            if (acceptedSeqs.has(event.seq)) continue
+            acceptedSeqs.add(event.seq)
+            accepted.push({ ...event, order: order++ })
+          }
           response.end('{"ok":true}')
         }
         if (options.eventsDelayMs === undefined) answer()
@@ -1029,6 +1036,17 @@ describe('deploy safety (issue #56)', () => {
         const log = await readFile(logPath, 'utf8')
         expect(log).toContain('[pipeline] started')
         expect(log).toContain('scrape finished after the agent died')
+        // Issue #105: the run posted its own final tail, so the line written
+        // after the agent died is in the feed exactly once and before the
+        // finish — the deploy no longer loses the operator's summary.
+        const messages = worker.accepted.map((event) => event.message)
+        expect(messages).toHaveLength(2)
+        expect(messages[0]).toContain('[pipeline] started')
+        expect(
+          messages.filter((message) => message.includes('scrape finished after the agent died'))
+        ).toHaveLength(1)
+        expect(worker.accepted.map((event) => event.seq).sort((a, b) => a - b)).toEqual([0, 1])
+        expect(worker.accepted.every((event) => event.order < worker.finishes[0]!.order)).toBe(true)
         fixturePid = Number((await readFile(path.join(runStateDir, 'fixture.pid'), 'utf8')).trim())
         await waitFor(() => !isAlive(fixturePid), 5000, 'the run to exit')
       } finally {

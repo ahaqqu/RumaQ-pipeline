@@ -26,6 +26,14 @@
 // ends its log with `<log>.end`, waits for the agent's `<log>.drained` ack, and
 // only reports itself when no agent answers. See `handOff` below.
 //
+// Issue #105: when the run does report itself it now owns the final EVENT
+// batch too, not only the finish. A deploy that restarts the agent mid-run
+// used to leave the tail in the file only; the run reads the last lines of its
+// own log and posts them through the same ingest channel before its finish.
+// Both reporters number a line by its zero-based index in the log, so a line
+// both of them posted dedupes on the Worker's `(command_id, seq)` key
+// (run-tail.ts is the shared definition).
+//
 // Only the command-queue path opts in: the nightly unit passes no
 // `--command-id`, so `createCommandReporter` returns null and the nightly's
 // behaviour is untouched. The base URL and bearer are derived from the same
@@ -36,6 +44,7 @@
 import { access, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 
+import { readRunLogTail } from './run-tail.js'
 import { postJson, type FetchLike } from './util/post.js'
 import type { LogFn } from './util/log.js'
 
@@ -72,6 +81,11 @@ export function commandFinishUrl(ingestUrl: string, commandId: string): string {
   return `${deriveScrapeBase(ingestUrl)}/commands/${commandId}/finish`
 }
 
+/** The events route the agent tailed into; the run owns the final batch (#105). */
+export function commandEventsUrl(ingestUrl: string, commandId: string): string {
+  return `${deriveScrapeBase(ingestUrl)}/commands/${commandId}/events`
+}
+
 /** The pipeline-clamp rule: only 0 (ok) and 2 (quota) survive, the rest is 1. */
 export function clampScrapeExitCode(code: number | null | undefined): 0 | 1 | 2 {
   if (code === 0) return 0
@@ -95,7 +109,10 @@ export function clampScrapeError(error: string | null | undefined): string | nul
 //
 //   <log>.end      written by the RUN once it has finished writing the log
 //                  (content: its terminal outcome) — the agent stops tailing
-//                  there, drains, and posts; the run is still alive
+//                  there, drains, and posts; the run is still alive. The one
+//                  exception is the #102 cap warning, which can only be known
+//                  after the wait: it is written after `.end` and the run's
+//                  own fallback batch (issue #105) carries it to the feed.
 //   <log>.draining written by the AGENT while the drain makes progress (a
 //                  heartbeat, issue #90) — the run renews its wait while this
 //                  file keeps moving, so a live but slow agent (a 30 s POST)
@@ -106,7 +123,10 @@ export function clampScrapeError(error: string | null | undefined): string | nul
 // With no agent (a deploy killed it, a direct CLI run) `<log>.drained` never
 // appears and the heartbeat stops moving, so the run reports itself after a
 // bounded stall — not after a fixed wall clock. The wait is what keeps the
-// ordering on every path: events, then the terminal state.
+// ordering on every path: events, then the terminal state. Issue #102 adds the
+// other bound: an agent that keeps beating but never settles is cut off at
+// DRAIN_MAX_WAIT_MS, and issue #105 makes the run the owner of the final event
+// batch whenever it has to report itself.
 
 /** Marker suffixes beside `<stateDir>/runs/<command>.log`. */
 export const RUN_LOG_END_SUFFIX = '.end'
@@ -147,6 +167,22 @@ export function runLogMarkerOwner(name: string): string | null {
 
 /** How long a finished run waits for the agent's ack before reporting itself. */
 export const DEFAULT_DRAIN_TIMEOUT_MS = 15_000
+
+/**
+ * The absolute ceiling on the drain wait, however healthy the heartbeat looks
+ * (issue #102). The quiet window above bounds a DEAD agent; before this cap a
+ * live agent whose drain never settled (an outbox flush that never reaches the
+ * terminal ack, an events POST retry loop) could keep the run waiting for ever
+ * while beating.
+ *
+ * 120 s is deliberately generous: production's per-POST timeout is 30 s and a
+ * single events batch gets 3 attempts (≈93 s including the 1 s/2 s backoff), so
+ * anything below that would cut off a legitimately slow POST chain — the exact
+ * #81/#90 case this handshake exists to protect. It is 8× the quiet window, so
+ * a dead agent is still bounded by silence long before it, and far below
+ * RUN_DEADLINE_MS (90 min): the cap can never become the run's real deadline.
+ */
+export const DRAIN_MAX_WAIT_MS = 120_000
 
 /** A stopping run (SIGTERM/SIGINT) waits less: its supervisor is often the one stopping. */
 export const SIGNAL_DRAIN_TIMEOUT_MS = 5_000
@@ -294,7 +330,16 @@ export type DrainWaitOptions = {
    * that wait stays a hard bound.
    */
   progress?: boolean
+  /**
+   * The absolute ceiling on the whole wait, heartbeat or not (default
+   * `DRAIN_MAX_WAIT_MS`, issue #102). The quiet window bounds a dead agent;
+   * this bounds a live one whose drain never settles.
+   */
+  maxWaitMs?: number
 }
+
+/** How the drain wait ended: the ack, a quiet window, or the absolute cap. */
+export type DrainWaitOutcome = 'drained' | 'quiet' | 'capped'
 
 /**
  * The drain heartbeat's mtime, or null when the agent has not beaten yet (or
@@ -313,20 +358,26 @@ async function heartbeatMtimeMs(paths: RunLogPaths): Promise<number | null> {
  * (issue #90): every advance of `<log>.draining` renews the wait, so a live
  * agent whose events POST is stalled (production's 30 s post timeout) still
  * wins the argument and keeps the tail. A dead or wedged agent stops beating,
- * so the run still reports itself after `timeoutMs` of silence — the bound is
- * on genuine stalls, never on how long a working agent takes.
+ * so the run still reports itself after `timeoutMs` of silence.
+ *
+ * Issue #102 adds the missing other half: a heartbeat that never stops but
+ * never acks is cut off at `maxWaitMs` (`DRAIN_MAX_WAIT_MS`) from the start of
+ * the wait. The caller distinguishes `capped` to log the typed "tail
+ * abandoned" warning; a dead agent still ends as `quiet`.
  */
 export async function waitForRunDrained(
   paths: RunLogPaths,
   timeoutMs: number,
   pollMs: number = RUN_HANDSHAKE_POLL_MS,
   options: DrainWaitOptions = {}
-): Promise<boolean> {
+): Promise<DrainWaitOutcome> {
   const renew = options.progress ?? true
-  let lastProgress = Date.now()
+  const maxWaitMs = options.maxWaitMs ?? DRAIN_MAX_WAIT_MS
+  const startedAt = Date.now()
+  let lastProgress = startedAt
   let lastBeat = renew ? await heartbeatMtimeMs(paths) : null
   for (;;) {
-    if (await isFile(paths.drainedPath)) return true
+    if (await isFile(paths.drainedPath)) return 'drained'
     if (renew) {
       const beat = await heartbeatMtimeMs(paths)
       // Strictly newer: a heartbeat that was already there when the wait began
@@ -336,7 +387,12 @@ export async function waitForRunDrained(
         lastProgress = Date.now()
       }
     }
-    if (Date.now() - lastProgress >= timeoutMs) return false
+    const now = Date.now()
+    // The cap is checked first so it is truly absolute: no heartbeat and no
+    // quiet-window arithmetic can postpone it. With the shipped values (120 s
+    // cap, 15 s window) a dead agent still ends on silence long before this.
+    if (now - startedAt >= maxWaitMs) return 'capped'
+    if (now - lastProgress >= timeoutMs) return 'quiet'
     await new Promise((resolve) => setTimeout(resolve, pollMs))
   }
 }
@@ -379,6 +435,12 @@ export type CommandReporterOptions = {
    * 0 disables the handshake.
    */
   drainTimeoutMs?: number
+  /**
+   * The absolute ceiling on that wait, even while the heartbeat keeps moving
+   * (default `DRAIN_MAX_WAIT_MS`, issue #102). The seam exists so the cap can
+   * be tested without two minutes of heartbeats.
+   */
+  drainMaxWaitMs?: number
   /** Handshake poll cadence (default 100 ms). */
   pollMs?: number
 }
@@ -408,28 +470,65 @@ export function createCommandReporter(options: CommandReporterOptions): CommandR
     return null
   }
   const url = commandFinishUrl(ingestUrl, commandId)
+  const eventsUrl = commandEventsUrl(ingestUrl, commandId)
   const fetchFn: FetchLike = options.fetch ?? ((target, init) => fetch(target, init))
   const paths = options.stateDir === undefined ? null : runLogPaths(options.stateDir, commandId)
   const drainTimeoutMs = options.drainTimeoutMs ?? DEFAULT_DRAIN_TIMEOUT_MS
+  const drainMaxWaitMs = options.drainMaxWaitMs ?? DRAIN_MAX_WAIT_MS
   const pollMs = options.pollMs ?? RUN_HANDSHAKE_POLL_MS
   /**
    * Give the terminal state to the agent, which owns the event stream, and
-   * wait to be told the log is drained. Returns true when the agent confirmed
-   * it posted the events AND the finish — the run then just exits.
+   * wait to be told the log is drained. Returns `drained` when the agent
+   * confirmed it posted the events AND the finish — the run then just exits.
    *
-   * Skipped when there is no run log: nothing is tailing this process (a
-   * direct CLI run, the nightly), so the wait could only ever be a timeout.
+   * Skipped (`none`) when there is no run log: nothing is tailing this process
+   * (a direct CLI run, the nightly), so the wait could only ever be a timeout.
    */
   const handOff = async (
     outcome: ScrapeCommandFinish,
     waitMs: number,
     progress: boolean
-  ): Promise<boolean> => {
-    if (paths === null) return false
-    if (!(await isFile(paths.logPath))) return false
-    if (!(await writeRunEnd(paths, outcome))) return false
-    if (waitMs <= 0) return false
-    return waitForRunDrained(paths, waitMs, pollMs, { progress })
+  ): Promise<DrainWaitOutcome | 'none'> => {
+    if (paths === null) return 'none'
+    if (!(await isFile(paths.logPath))) return 'none'
+    if (!(await writeRunEnd(paths, outcome))) return 'none'
+    if (waitMs <= 0) return 'none'
+    return waitForRunDrained(paths, waitMs, pollMs, { progress, maxWaitMs: drainMaxWaitMs })
+  }
+  /** The typed #102 warning when the cap — not the agent — ended the wait. */
+  const logCapWarning = (): void => {
+    const seconds = drainMaxWaitMs / 1000
+    const label = Number.isInteger(seconds) ? String(seconds) : seconds.toFixed(2)
+    log(
+      `[scraper] drain wait capped: tail abandoned after ${label} s of unbroken heartbeats ` +
+        `(DRAIN_MAX_WAIT_MS=${drainMaxWaitMs}ms) — the run posts its own tail and finish`
+    )
+  }
+  /**
+   * The run's own final event batch (issue #105). Posted only when the agent
+   * did NOT ack: on the normal path the agent owns the events and the run must
+   * stay silent. Line seqs are the log's own line numbers, so anything the
+   * agent already posted (before it was restarted, or while it stalled) is
+   * deduped by the Worker's `(command_id, seq)` key instead of duplicated.
+   *
+   * One attempt: this runs after a drain wait that has already failed to get
+   * an ack, and the finish — the terminal state — must still go out promptly.
+   * A failed batch is logged by postJson and the file/journal keeps the tail.
+   */
+  const postTail = async (): Promise<void> => {
+    if (paths === null) return
+    const events = await readRunLogTail(paths.logPath)
+    if (events === null || events.length === 0) return
+    await postJson({
+      fetch: fetchFn,
+      url: eventsUrl,
+      secret,
+      body: { events },
+      timeoutMs: options.timeoutMs ?? FINISH_POST_TIMEOUT_MS,
+      attempts: 1,
+      tag: 'scraper',
+      log,
+    })
   }
   const post = (body: ScrapeCommandFinish, attempts: number): Promise<boolean> =>
     postJson({
@@ -445,7 +544,12 @@ export function createCommandReporter(options: CommandReporterOptions): CommandR
   return {
     commandId,
     finish: async (outcome, attempts) => {
-      if (await handOff(outcome, drainTimeoutMs, true)) return true
+      const handoff = await handOff(outcome, drainTimeoutMs, true)
+      if (handoff === 'drained') return true
+      if (handoff === 'capped') logCapWarning()
+      // Events before the terminal state: the Worker refuses events for a
+      // finished command, and the tail is what #105 exists to keep.
+      await postTail()
       return post(outcome, attempts ?? options.attempts ?? 3)
     },
     // One attempt: a stopping run must not hold the box (or the deploy) for a
@@ -458,10 +562,15 @@ export function createCommandReporter(options: CommandReporterOptions): CommandR
         error: `scrape terminated by ${signal} before it finished`,
       }
       // A stopping run does not renew on progress: the supervisor stopping it
-      // is the deadline, so this stay a hard 5 s.
-      if (await handOff(outcome, Math.min(drainTimeoutMs, SIGNAL_DRAIN_TIMEOUT_MS), false)) {
-        return true
-      }
+      // is the deadline, so this stays a hard 5 s.
+      const handoff = await handOff(
+        outcome,
+        Math.min(drainTimeoutMs, SIGNAL_DRAIN_TIMEOUT_MS),
+        false
+      )
+      if (handoff === 'drained') return true
+      if (handoff === 'capped') logCapWarning()
+      await postTail()
       return post(outcome, 1)
     },
   }

@@ -726,7 +726,9 @@ Two halves keep the restart from leaving a stuck row:
 - **The run reports its own `finish`** — the agent passes `--command-id=<id>`
   (the run already inherits `RUMAQ_INGEST_URL`/`RUMAQ_INGEST_SECRET`), so the
   end of the run posts `{status, exitCode, error}` itself, including on
-  SIGTERM/SIGINT (`scrape terminated by … before it finished`). The agent's
+  SIGTERM/SIGINT (`scrape terminated by … before it finished`). When no agent
+  acks the drain it also posts its own final event batch first (issue #105,
+  below), so the operator's closing summary survives the restart. The agent's
   post stays as the backstop for a run that died before it could report; the
   Worker only accepts `running → terminal`, so the two are idempotent.
 
@@ -742,11 +744,11 @@ first — were refused on **every** normal run, with `logTruncated` false.
 So the run hands the terminal state over instead of racing for it, through
 markers beside its log:
 
-| marker                        | written by | meaning                                                  |
-| ----------------------------- | ---------- | -------------------------------------------------------- |
-| `runs/<command>.log.end`      | the run    | "my log is complete"; content is its outcome             |
-| `runs/<command>.log.draining` | the agent  | "I am draining" — renewed while the drain makes progress |
-| `runs/<command>.log.drained`  | the agent  | "my events and the finish are in" — the run may exit     |
+| marker                        | written by | meaning                                                               |
+| ----------------------------- | ---------- | --------------------------------------------------------------------- |
+| `runs/<command>.log.end`      | the run    | "my log is complete"; the agent stops tailing; content is its outcome |
+| `runs/<command>.log.draining` | the agent  | "I am draining" — renewed while the drain makes progress              |
+| `runs/<command>.log.drained`  | the agent  | "my events and the finish are in" — the run may exit                  |
 
 The sequence: the run writes `.end` and **keeps running**; the agent's tailer
 stops at `.end`, drains the file, posts the events, posts the finish from the
@@ -754,15 +756,22 @@ run's own outcome, and only then writes `.drained`; the run sees the ack and
 exits without posting. While it drains, the agent renews `.draining` — at once
 when the drain starts, then every second — and the run renews its wait while
 that file keeps moving. If no ack arrives (a deploy killed the agent) the run
-posts the finish itself once the heartbeat has been quiet for 15 s (5 s on
-SIGTERM/SIGINT, and that wait does not renew). A successful post is what
-triggers the ack: if the Worker refused the finish, the run retries on its
-own. A run with no log file (a direct CLI run, the nightly) never waits:
-nothing is tailing it.
+waits out one quiet window — 15 s, 5 s on SIGTERM/SIGINT, and that wait does
+not renew — and then **posts the tail and the finish itself**. The same
+fallback owns a drain that never settles: the wait is also cut off at an
+absolute `DRAIN_MAX_WAIT_MS` (120 s) even while the heartbeat keeps moving
+(issue #102), and the run appends the typed warning
+`tail abandoned after N s of unbroken heartbeats` to its log before posting.
+That warning is the one line written after `.end` — the run can only know the
+wait was capped once the wait is over — and its own final batch carries it.
+A successful post is what triggers the ack: if the Worker refused the finish,
+the run retries on its own. A run with no log file (a direct CLI run, the
+nightly) never waits: nothing is tailing it.
 
-**What is guaranteed, precisely.** The wait is a _stall bound, not a wall
-clock_ (issue #90): the timeout measures how long the agent has been **silent**,
-not how long it has been working.
+**What is guaranteed, precisely.** The wait has two bounds: a _stall window_
+that a moving heartbeat renews (issue #90), and an absolute cap that nothing
+renews (issue #102). The first measures how long the agent has been **silent**;
+the second bounds how long a live-but-never-settling drain can hold the run.
 
 - **On every path: the terminal state, in order and exactly once.** The run
   stops writing its log before any finish is posted (`.end` first), the Worker
@@ -777,13 +786,30 @@ not how long it has been working.
   with a terminal guard applied after the window): the run's finish overtook
   the agent's batch and the Worker refused the late events. The progress-based
   ack is issue #90; the slow-agent case is pinned in
-  `groceries/scraper/test/agent.test.ts`.
-- **A dead or wedged agent is still bounded.** The heartbeat is written from
-  the same event loop that does the draining, so it is evidence that loop is
-  still turning — not merely that the pid exists. When it stops, the run waits
-  out one quiet window (15 s, 5 s on a signal) and reports itself, exactly as
-  it did before: a run does not hang on a dead supervisor. Nothing is
-  reordered or duplicated; what is lost is the unposted tail.
+  `groceries/scraper/test/agent.test.ts`, and the 120 s cap is deliberately
+  above one 30 s POST retry chain (3 attempts ≈ 93 s) so it never cuts this
+  case off.
+- **A dead or wedged agent is bounded at the quiet window.** The heartbeat is
+  written from the same event loop that does the draining, so it is evidence
+  that loop is still turning — not merely that the pid exists. When it stops,
+  the run waits out one quiet window (15 s, 5 s on a signal) and reports
+  itself: a run does not hang on a dead supervisor.
+- **A live agent that never settles is bounded at the absolute cap (issue
+  #102).** Unbroken heartbeats renew the quiet window but not
+  `DRAIN_MAX_WAIT_MS` (120 s, measured from `.end`). On expiry the run logs the
+  typed warning and proceeds exactly as the dead-agent fallback does — no
+  silent hang, and the operator sees a bound in the run log. 120 s is 8× the
+  quiet window and far below `RUN_DEADLINE_MS` (90 min), so it cannot become
+  the run's real deadline.
+- **The run owns the final tail (issue #105).** On both fallbacks the run
+  reads the last ≤100 lines of its own log (the contract's batch cap), posts
+  them to the same `…/commands/:id/events` route the agent used, and only then
+  posts the finish. Every event is numbered by its zero-based line in the log —
+  the same numbering the agent used — so the Worker's
+  `ON CONFLICT (command_id, seq) DO NOTHING` keeps a line both reporters sent
+  exactly once. A deploy that restarts the agent mid-run therefore no longer
+  loses the per-store summary, match summary or `published N prices` line: the
+  finished run delivers them itself.
 - **Not fixed here.** Without `KillMode=process` in
   [ahaqqu/vps](https://github.com/ahaqqu/vps) the run still dies with the
   agent's cgroup (the row is closed, the night's work is not), and a run that
@@ -811,11 +837,13 @@ lands, a restart still kills the run — but the run's SIGTERM handler closes
 its row instead of leaving it `running`, so there is no stuck command and no 409.
 
 Accepted trade-off: if the agent is restarted mid-run, the live event stream
-stops (nothing adopts the run) while the run keeps writing its log file and
-still reports its finish. The admin sees the finished row; the tail of the log
-is in the run's file and in the journal. Those unstreamed lines are NOT marked
-`logTruncated` — that flag means the agent's event buffer dropped lines, and a
-restart is a different loss (the admin can read the file).
+stops (nothing adopts the run) while the run keeps writing its log file and,
+at its finish, posts the last 100 lines itself (issue #105). The operator
+summary — per-store, match, publish — reaches the feed. Any line the dead
+agent did not post and that falls outside that window is in the run's file and
+the journal only. Those unstreamed lines are NOT marked `logTruncated` — that
+flag means the agent's event buffer dropped lines, and a restart is a
+different loss (the admin can read the file).
 
 ## Shadow-OCR audit (opt-in — enabling it is a HOST change)
 
