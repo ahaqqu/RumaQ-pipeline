@@ -25,6 +25,7 @@ import { Effect } from 'effect'
 import { readFile, rm, utimes, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 
+import { deadPid } from '../support/dead-pid.js'
 import { tempStateDir } from '../support/temp-dir.js'
 import { cosineSimilarity } from '../../src/match/embedding.js'
 import {
@@ -468,9 +469,15 @@ describe('embedding cache identity and corruption', () => {
     try {
       const file = path.join(dir, 'embeddings.json')
       await Effect.runPromise(saveEmbeddingCache(cacheWith('m', ['A'], 2), file))
-      const stale = path.join(dir, 'embeddings.json.tmp-999-1')
-      const young = path.join(dir, 'embeddings.json.tmp-999-2')
-      const other = path.join(dir, 'catalog.json.tmp-999-3')
+      // A REAL dead pid, not a literal: the shared sweep (issue #91) keeps a
+      // temp whose writer is alive, so a hardcoded pid that happens to exist on
+      // the host (999 did on the CI runner) is kept for the right reason and
+      // this case reads as a reaping bug. Each candidate is kept for exactly
+      // one reason — age, target ownership — never liveness.
+      const dead = deadPid()
+      const stale = path.join(dir, `embeddings.json.tmp-${dead}-1`)
+      const young = path.join(dir, `embeddings.json.tmp-${dead}-2`)
+      const other = path.join(dir, `catalog.json.tmp-${dead}-3`)
       await writeFile(other, 'not ours')
       await writeFile(young, 'a save still in flight')
       await writeFile(stale, 'crashed mid-save')
