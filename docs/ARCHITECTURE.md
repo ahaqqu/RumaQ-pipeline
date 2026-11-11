@@ -290,9 +290,10 @@ page whose scrolling is slow loses the warm-up, never every crop.
   (`name--brand--unit`), so a product whose unit segment is empty is sizeless
   by identity and is never a sized target, even if a rename, a legacy backfill
   or a stray write puts a size in its columns or its canonical name. It is
-  therefore kept out of the exact tier too, and a sized listing cannot publish
-  under a sizeless key. The exact tier reads the `size_*` columns first and
-  falls back to a size token in the canonical name for rows without them.
+  therefore kept out of the exact tier too, so a sized item cannot resolve the
+  product through the index and publish under its sizeless key. The exact tier
+  reads the `size_*` columns first and falls back to a size token in the
+  canonical name for rows without them.
   Otherwise deterministic brand, size-evidence and name checks,
   then name similarity, then price plausibility. Size evidence comes from the
   canonical `parseUnit(unit, name)`: the structured unit **or** a size token in

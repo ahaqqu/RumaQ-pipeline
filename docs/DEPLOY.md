@@ -271,8 +271,8 @@ the vendored schema + fixtures are in `contract/`).
   a `productKey` is `name--brand--unit`, and an empty unit segment means the
   product is sizeless by identity and can never be a sized target, even if
   its `size_*` columns or canonical name carry a size; it is kept out of the
-  exact tier too, so a sized item cannot publish under a sizeless key
-  (issue #116). Anything still ambiguous is dropped to the local
+  exact tier too, so a sized item cannot resolve that product through the
+  index and publish under its sizeless key (issue #116). Anything still ambiguous is dropped to the local
   matcher, never guessed. The `[index]` log line and the `status.json`
   `canonicalIndex` block report the honest split (`matchable`,
   `exactSizeKeys`, `rangeNames`, `uniqueNames`, `ambiguousKeys`), and
