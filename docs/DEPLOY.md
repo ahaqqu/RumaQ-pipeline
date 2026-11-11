@@ -272,24 +272,27 @@ the vendored schema + fixtures are in `contract/`).
   product is sizeless by identity and can never be a sized target, even if
   its `size_*` columns or canonical name carry a size; it is kept out of the
   exact tier too, so a sized item cannot resolve that product through the
-  index and publish under its sizeless key (issue #116). Until the R1/P3
-  follow-ups write the size columns (ingest size write + payload size), most
-  sized-key products have no tuple and produce no exact key, so sized items
-  fall to the local matcher — the owner-accepted coverage trade-off (#116
-  §10-A). Anything still ambiguous is dropped there, never guessed. The
+  index and publish under its sizeless key (issue #116). The payload carries
+  the tuple (P3) and ingest writes the size columns on creation or first sight
+  (R1); a sized-key product still without one (not yet seen with a size since
+  R1, or a range-only unit) produces no exact key, so its sized sightings fall
+  to the local matcher — the owner-accepted coverage trade-off (#116 §10-A).
+  Anything still ambiguous is dropped there, never guessed. The
   `[index]` log line and the `status.json` `canonicalIndex` block report the
   honest split (`matchable`, `exactSizeKeys`, `rangeNames`, `uniqueNames`,
   `ambiguousKeys`), and `match.indexMatches` reports how many items the index
   actually resolved this run.
 - **Chunking ceiling.** The backend refuses a payload above its per-invocation
   query budget: 649 items cold (the first run after the operator reset — every
-  product new) and 900 warm both cost exactly the 50-query budget, so 650+ is
-  refused before any product or observation write (only the idempotent store
-  metadata upserts precede the check). The publisher sends chunks of at most
-  **400** items — 33 of the 50 queries at the cold worst case, 34% query
-  headroom — each declaring only the stores its items use, and merges the
-  per-chunk receipts. A chunk failure fails the run, so staged items are
-  retired only after every chunk succeeded.
+  product new), 647 warm when every item carries a size and every stored size
+  is null (one fill statement each), or 900 warm once the sizes are stored.
+  Each of those costs exactly the 50-query budget, so one item past the
+  relevant ceiling is refused before any product or observation write (only
+  the idempotent store metadata upserts precede the check). The publisher
+  sends chunks of at most **400** items — 33 of the 50 queries on both the cold
+  and the sized warm paths, 34% query headroom — each declaring only the
+  stores its items use, and merges the per-chunk receipts. A chunk failure
+  fails the run, so staged items are retired only after every chunk succeeded.
 - **Aliases.** Every run consults the canonical index's approved aliases in
   the name+size lookup — there is no env gate, so a leftover
   `RUMAQ_ALIAS_MATCHING` in the operator file changes nothing. An alias obeys

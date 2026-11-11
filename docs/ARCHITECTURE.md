@@ -305,10 +305,11 @@ page whose scrolling is slow loses the warm-up, never every crop.
   therefore kept out of the exact tier too, so a sized item cannot resolve the
   product through the index and publish under its sizeless key. The exact tier
   reads the `size_*` columns first and falls back to a size token in the
-  canonical name for rows without them. Until the R1/P3 follow-ups write the
-  size columns (ingest size write + payload size), most sized-key products
-  have no tuple, so the guard sends their sized sightings to the local matcher
-  — the owner-accepted coverage trade-off (#116 §10-A).
+  canonical name for rows without them. The payload now carries the tuple (P3)
+  and ingest writes it on creation or first sight (R1); a sized-key product
+  still without one (not yet seen with a size since R1, or a range-only unit)
+  produces no exact key, so its sized sightings fall to the local matcher —
+  the owner-accepted coverage trade-off (#116 §10-A).
   Otherwise deterministic brand, size-evidence and name checks,
   then name similarity, then price plausibility. Size evidence comes from the
   canonical `parseUnit(unit, name)`: the structured unit **or** a size token in
@@ -442,10 +443,11 @@ page whose scrolling is slow loses the warm-up, never every crop.
   both its fetch time and generation time are within 48 hours. A lower backend
   index version is a failed run, never a downgrade.
 - The backend refuses a payload above its per-invocation 50-query budget
-  (exactly 50 queries at 649 items on a cold reset and at 900 warm). The
-  publisher splits a run into chunks of at most 400 items — 33 queries at the
-  cold worst case — each declaring only the stores it uses, and merges the
-  per-chunk receipts; any chunk failure fails the run.
+  (exactly 50 queries at 649 items on a cold reset, at 900 warm once sizes are
+  stored, and at 647 warm when every item needs a size fill). The publisher
+  splits a run into chunks of at most 400 items — 33 queries at the cold worst
+  case — each declaring only the stores it uses, and merges the per-chunk
+  receipts; any chunk failure fails the run.
 - A live publish retires staged items only after every chunk succeeded. A
   dry-run never consumes staged items.
 - A failed store keeps its staged items for the next run; healthy stores still

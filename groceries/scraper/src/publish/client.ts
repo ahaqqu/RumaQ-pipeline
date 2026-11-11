@@ -16,15 +16,29 @@
 //   version read                                                   1
 //
 // 400 items → 1+1+5+25+1 = 33 of 50 (66%), i.e. 17 queries spare; the cold
-// ceiling lands at exactly 50 for 649 items and 50 for 900 warm (650/901 are
-// refused). INGEST_CHUNK_SIZE is 400, deliberately below the cold ceiling so
-// store/query growth cannot re-cross the refusal line, bounds each request's
-// retry cost, and keeps every chunk declaring only the stores its items use
-// (the backend 400s an undeclared store, §4.3). The refusal happens before any
-// product or observation write (only the idempotent store metadata upserts
-// precede the budget check). Each chunk is validated before its POST; any
-// chunk failure fails the run, so the caller retires the outbox only after
-// every chunk succeeded.
+// ceiling lands at exactly 50 for 649 items (650 is refused). A created
+// product writes its size columns in the same INSERT (pipeline #116), so a
+// sized payload leaves the cold ceiling unchanged.
+//
+// A WARM chunk (every product existing) spends one alias and one observation
+// per item, plus one size-fill UPDATE per product whose stored size columns
+// are all null and whose item carries a `size`, plus the shared-timestamp
+// batches (one per 90 products) and the version bump:
+//
+//   batches ceil((items aliases + items obs + items fills
+//                  + ceil(items/90) timestamp batches + 1 bump)/50)
+//
+// 400 sized items → 1+1+5+25+1 = 33 of 50 (25 batches over 1206 statements);
+// 900 unsized items → 1+1+10+37+1 = 50, 901 refused; with a size on every item
+// and every stored size null (the worst case, one fill each) 647 items →
+// 1+1+8+39+1 = 50, 648 refused. INGEST_CHUNK_SIZE is 400, deliberately below
+// every ceiling so store/query growth cannot re-cross the refusal line, bounds
+// each request's retry cost, and keeps every chunk declaring only the stores
+// its items use (the backend 400s an undeclared store, §4.3). The refusal
+// happens before any product or observation write (only the idempotent store
+// metadata upserts precede the budget check). Each chunk is validated before
+// its POST; any chunk failure fails the run, so the caller retires the outbox
+// only after every chunk succeeded.
 
 import { mkdir, writeFile } from 'node:fs/promises'
 import path from 'node:path'
@@ -45,10 +59,12 @@ export type FetchLike = (url: string, init?: RequestInit) => Promise<Response>
 
 /**
  * Maximum items per ingest POST. The backend's measured ceiling is 649 cold
- * (first run after the reset: every product new) / 900 warm; 650+ is refused
- * before any product or observation write (the header carries the arithmetic).
- * 400 sits comfortably below the cold ceiling and is the single constant both
- * the producer and its tests use.
+ * (first run after the reset: every product new), 900 warm unsized, and 647
+ * warm when every item carries a size and every stored size is null (one fill
+ * statement each); one item past any of those is refused before any product
+ * or observation write (the header carries the arithmetic). 400 sits
+ * comfortably below every ceiling and is the single constant both the
+ * producer and its tests use.
  */
 export const INGEST_CHUNK_SIZE = 400
 

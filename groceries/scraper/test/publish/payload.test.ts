@@ -293,6 +293,127 @@ describe('buildPayload — unit normalization (issue #368 phase A)', () => {
   })
 })
 
+describe('buildPayload — size tuple (pipeline #116)', () => {
+  const config = loadConfig()
+  const superindo = storeBySlug(config, 'superindo')!
+
+  const build = (products: RawOcrItem[]) =>
+    buildPayload({
+      stores: [superindo],
+      images: [
+        {
+          storeSlug: 'superindo',
+          brochureUrl: null,
+          products: products
+            .map((raw) => validateProduct(raw, 'promo.jpg')[0])
+            .filter((p) => p != null),
+        },
+      ],
+      scrapedAt: '2026-11-11T23:00:05Z',
+    })
+
+  // Design §8.2: the tuple is per-pack, base unit, packCount explicit. The
+  // parser pair is shared with the index item evidence, so `pcs` and
+  // `400 s` pin the actual shared behaviour (see the correction note below).
+  it.each([
+    ['280gram', { quantity: 280, unit: 'g', packCount: 1 }],
+    ['1kg', { quantity: 1000, unit: 'g', packCount: 1 }],
+    ['1 kg', { quantity: 1000, unit: 'g', packCount: 1 }],
+    ['6 x 200 ml', { quantity: 200, unit: 'ml', packCount: 6 }],
+    ['2 L', { quantity: 2000, unit: 'ml', packCount: 1 }],
+    ['2000 ml', { quantity: 2000, unit: 'ml', packCount: 1 }],
+    // §8.2's table correction: `400 s` reads as the count family in the
+    // shared tuple parser ('s' is a count token), so it carries 400 pcs.
+    ['400 s', { quantity: 400, unit: 'pcs', packCount: 1 }],
+  ])('carries the per-pack identity tuple for %s', (unit, size) => {
+    const payload = build([{ name: 'Fitmee Beras Porang', brand: null, unit, price: 62700 }])
+    expect(payload.items[0]!.size).toEqual(size)
+  })
+
+  it('keeps the tuple per-pack while unitQty stays the listed total', () => {
+    const payload = build([
+      { name: 'Minyak Goreng', brand: null, unit: '6 x 200 ml', price: 60000 },
+    ])
+    expect(payload.items[0]!.unitQty).toBe(1200) // unit-price math uses the total
+    expect(payload.items[0]!.size).toEqual({ quantity: 200, unit: 'ml', packCount: 6 })
+  })
+
+  it('omits the field when the structured unit proves no size', () => {
+    const payload = build([
+      { name: 'Beras Ramos', brand: null, unit: null, price: 89000 },
+      // Fraction notation is unprovable, not a size: without the shared
+      // guard the parser would scan the trailing "2 kg" and invent 2000 g.
+      { name: 'Gula Pasir', brand: null, unit: '1/2 kg', price: 15000 },
+      { name: 'Tepung Terigu', brand: null, unit: '½ kg', price: 14000 },
+      // The tuple parser has no grammar for "butir"; #119 stays out of P3.
+      { name: 'Telur Ayam', brand: null, unit: '10 butir', price: 30000 },
+      // §8.2's table correction: a bare count token carries no number, so the
+      // shared tuple parser has no quantity for it. Sending a tuple here that
+      // the index item evidence cannot reproduce would break the symmetry
+      // between the wire and the exact-size tier (that needs a matcher change).
+      { name: 'Ayam Pejantan', brand: null, unit: 'pcs', price: 60000 },
+    ])
+    for (const item of payload.items) expect(item).not.toHaveProperty('size')
+    // Absent is not a validation failure: the field is additive-nullish.
+    expect(() => assertPayloadValid(payload)).not.toThrow()
+  })
+
+  it('never derives the tuple from the name (a name-borne size keeps a sizeless key)', () => {
+    // Alfamart shape: the size lives only in the name, the structured unit is
+    // null. The unit price still normalizes from the name, but the payload
+    // size must not — the key stays sizeless by construction (design §2.4).
+    const payload = build([
+      { name: 'FILMA Minyak Goreng Pouch 2 L', brand: 'Filma', unit: null, price: 34500 },
+    ])
+    expect(payload.items[0]!.unitQty).toBe(2000)
+    expect(payload.items[0]!.productKey).toBe('filma-minyak-goreng-pouch-2-l--filma--')
+    expect(payload.items[0]).not.toHaveProperty('size')
+  })
+
+  it('gives the two Fitmee items distinct keys and distinct tuples', () => {
+    const payload = build([
+      { name: 'Fitmee Beras Porang', brand: null, unit: '280gram', price: 62700 },
+      { name: 'Fitmee Beras Porang', brand: null, unit: '1kg', price: 206100 },
+    ])
+    expect(payload.items.map((item) => item.productKey)).toEqual([
+      'fitmee-beras-porang----280gram',
+      'fitmee-beras-porang----1kg',
+    ])
+    expect(payload.items.map((item) => item.size)).toEqual([
+      { quantity: 280, unit: 'g', packCount: 1 },
+      { quantity: 1000, unit: 'g', packCount: 1 },
+    ])
+  })
+
+  it('the built payload with sizes validates against the synced contract', () => {
+    const payload = build([
+      { name: 'Fitmee Beras Porang', brand: null, unit: '280gram', price: 62700 },
+      { name: 'Minyak Goreng', brand: null, unit: '6 x 200 ml', price: 60000 },
+      { name: 'Beras Ramos', brand: null, unit: null, price: 89000 },
+    ])
+    expect(() => assertPayloadValid(payload)).not.toThrow()
+    expect(v.safeParse(ingestPayloadV2Schema, payload).success).toBe(true)
+  })
+
+  it('rejects an invalid size shape (the contract stays the boundary)', () => {
+    const payload = build([
+      { name: 'Fitmee Beras Porang', brand: null, unit: '280gram', price: 62700 },
+    ])
+    for (const override of [
+      { size: { quantity: 280, packCount: 1 } }, // missing unit
+      { size: { quantity: 0, unit: 'g', packCount: 1 } }, // non-positive
+      { size: { quantity: 280, unit: 'kg', packCount: 1 } }, // not a base unit
+      { size: { quantity: 280, unit: 'g', packCount: 0 } }, // packCount < 1
+      { size: { quantity: 280, unit: 'g', packCount: 1.5 } }, // non-integer
+      { size: { quantity: 280, unit: 'g', packCount: 1, extra: true } }, // strict
+    ]) {
+      expect(v.safeParse(ingestItemV2Schema, { ...payload.items[0]!, ...override }).success).toBe(
+        false
+      )
+    }
+  })
+})
+
 describe('buildPayload — sourceUrl (issue #380)', () => {
   const config = loadConfig()
   const superindo = storeBySlug(config, 'superindo')!

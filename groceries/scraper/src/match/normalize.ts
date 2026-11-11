@@ -3,6 +3,8 @@
 // memoized where beneficial. Ported faithfully (including the UNIT_TYPE_MAP
 // suffix-scan order) so diff-tests against the Python original hold.
 
+import type { IngestSize } from '@rumaq/contract'
+
 import { parseUnit as parseCanonicalUnit } from '../units/parse.js'
 
 // ---------------------------------------------------------------------------
@@ -185,6 +187,37 @@ const FRACTION_SIZE_RE = /\d\s*\/\s*\d|[½¼¾⅓⅔]/
  */
 export function hasFractionalSize(value: string | null | undefined): boolean {
   return typeof value === 'string' && FRACTION_SIZE_RE.test(value)
+}
+
+/**
+ * The identity slice of a product's size as the ingest payload carries it
+ * (RumaQ contract §4.2, pipeline #116). Built with the exact same
+ * `parseSizeTuple` + `hasFractionalSize` pair the canonical index's item
+ * evidence uses (`index-match.ts`'s `itemSizeEvidence`), so the tuple the
+ * wire writes can never drift from the tuple the index tier compares.
+ *
+ * Source discipline: the structured `unit` field only. A size token in the
+ * name is deliberately not parsed here — a name-borne size (Alfamart) keeps a
+ * sizeless key, and deriving a payload size from it would contradict the key
+ * exactly as design §2.4 forbids.
+ *
+ * Shape: `quantity` is ONE pack in the base unit, never `parseUnit`'s listed
+ * total ("6 x 200 ml" is 200 ml × 6, not 1200 ml); `packCount` stays explicit
+ * because it is part of the identity. `type` maps weight→`g`, volume→`ml`,
+ * count→`pcs`. No range bounds: the item parser returns none (§2.4), so a
+ * range-only product stays a backfill concern. `undefined` means no provable
+ * size — absent unit, fraction notation ("1/2 kg") or a unit the parser cannot
+ * read ("10 butir") — and the payload then omits the field entirely.
+ */
+export function sizeForPayload(unit: string | null | undefined): IngestSize | undefined {
+  if (hasFractionalSize(unit)) return undefined
+  const tuple = parseSizeTuple(unit)
+  if (tuple === null) return undefined
+  return {
+    quantity: tuple.perPack,
+    unit: tuple.type === 'weight' ? 'g' : tuple.type === 'volume' ? 'ml' : 'pcs',
+    packCount: tuple.packCount,
+  }
 }
 
 // Size evidence is pure per (unit, name) and gate 0 asks for both sides of every

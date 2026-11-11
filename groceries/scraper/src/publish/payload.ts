@@ -23,6 +23,7 @@ import { type IngestItemV2, type IngestPayloadV2, validateIngestV2 } from '@ruma
 import type { StoreConfig } from '../config.js'
 import type { ValidatedProduct } from '../ocr/parse.js'
 import { parsePeriod, parsePromo } from '../match/promo.js'
+import { sizeForPayload } from '../match/normalize.js'
 import type { MatchOutcome } from '../match/matcher.js'
 import { computeUnitPrice, parseUnit } from '../units/parse.js'
 
@@ -186,6 +187,10 @@ export function buildPayload(input: {
       const promo = parsePromo(product.promo, product.price)
       const outcome = input.outcomes?.get(product)
       const parsedUnit = parseUnit(product.unit, product.name)
+      // pipeline #116: the structured unit's identity tuple for ingest's
+      // size write. Same parser pair as the index item evidence; undefined
+      // when the unit proves no size (the field is then omitted).
+      const size = sizeForPayload(product.unit)
       const taxonomy = input.categories?.get(product)
       items.push({
         // The key is derived from the FULL source strings (identity), then
@@ -212,6 +217,14 @@ export function buildPayload(input: {
         unitQty: parsedUnit?.qty ?? null,
         unitQtyUnit: parsedUnit?.unit ?? null,
         unitPrice: parsedUnit ? computeUnitPrice(product.price, parsedUnit) : null,
+        // pipeline #116 (contract §4.2): the identity slice of the product's
+        // size, so ingest can write `price_products.size_*` on creation or
+        // first sight. Sent only when the structured unit proves a tuple —
+        // never derived from the name, which would let a name-borne size
+        // (Alfamart) contradict its sizeless key (design §2.4). `unitQty`
+        // above stays the listed total ("6 x 200 ml" → 1200 ml); this tuple
+        // is the per-pack identity (200 ml × 6).
+        ...(size === undefined ? {} : { size }),
         promoType: promo.promoType === 'single' ? null : promo.promoType,
         promoLabel: product.promo
           ? clamp(product.promo.join('; '), INGEST_ITEM_CAPS.promoLabel)
