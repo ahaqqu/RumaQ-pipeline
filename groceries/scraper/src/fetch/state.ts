@@ -197,6 +197,11 @@ export function saveXState(state: XRunState, stateFile: string): Effect.Effect<v
  * raw basename instead of throwing), then every char outside the charset
  * becomes `_` (runs collapsed). Parentheses survive — real store fixtures
  * carry them (e.g. "HEMAT_E_20_(1)_DKI").
+ *
+ * The result also fits the pattern's LENGTH bound (issue #15 F3): the Worker
+ * refuses `{1,200}`, so an over-long basename 404'd with the same error class
+ * the charset fix closed. The stem yields, keeping the md5 anchor and the
+ * extension.
  */
 export function filenameFromUrl(url: string, md5Prefix = ''): string {
   let name = /^[a-z][a-z0-9+.-]*:\/\//i.test(url)
@@ -209,14 +214,45 @@ export function filenameFromUrl(url: string, md5Prefix = ''): string {
     // stray `%` below.
   }
   name = name.replace(/[^A-Za-z0-9._()-]+/g, '_')
-  if (!name || !name.includes('.')) {
-    name = `promo_${new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14)}.jpg`
+  // A degenerate name takes the timestamped fallback: empty, extensionless —
+  // or DOT-ONLY (issue #15 F1). `.` and `..` are inside the charset and do
+  // contain a dot, so the "has a dot" test alone let them through, and the
+  // guarded decode above turns `%2E`/`%2E%2E` into exactly those. Production
+  // always composes an md5 anchor (which anchors `..` to `.._a1b2c3d4`), but
+  // the guard must hold for every caller, prefix or not.
+  if (!name || name === '.' || name === '..' || !name.includes('.')) {
+    name = `${fallbackStem()}.jpg`
   }
-  if (md5Prefix) {
-    const ext = path.extname(name)
-    name = `${path.basename(name, ext)}_${md5Prefix.slice(0, 8)}${ext}`
-  }
-  return name
+  const ext = path.extname(name)
+  const suffix = md5Prefix ? `_${md5Prefix.slice(0, 8)}` : ''
+  return composeFilename(path.basename(name, ext), ext, suffix)
+}
+
+/**
+ * The Worker's filename length bound — `FILENAME_PATTERN`'s `{1,200}` (see
+ * filenameFromUrl). An over-long name is rejected on the PUT exactly like a
+ * charset violation, so the scraper satisfies the WHOLE pattern (issue #15
+ * F3), not just its charset.
+ */
+const WORKER_MAX_FILENAME_CHARS = 200
+
+/** The fallback name's stem: a fixed shape that fits any bound. */
+function fallbackStem(): string {
+  return `promo_${new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14)}`
+}
+
+/**
+ * Compose `stem + <md5 anchor> + ext`, capped at the Worker's bound (issue
+ * #15 F3): the stem gives way so the anchor and the extension survive, which
+ * keeps "the same basename with different content never overwrites" true even
+ * for an over-long name. A "stem" with no room left means what followed the
+ * last dot is not an extension at all — a dot inside a 300-char basename, not
+ * a file type — so the timestamped fallback is the only bounded shape left.
+ */
+function composeFilename(stem: string, ext: string, suffix: string): string {
+  const stemBudget = WORKER_MAX_FILENAME_CHARS - suffix.length - ext.length
+  if (stemBudget < 1) return `${fallbackStem()}${suffix}.jpg`
+  return `${stem.slice(0, stemBudget)}${suffix}${ext}`
 }
 
 export interface ImageDimensions {
