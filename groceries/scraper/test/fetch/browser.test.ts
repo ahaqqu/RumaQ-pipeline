@@ -453,6 +453,91 @@ describe('createBrowserFetcher', () => {
     await fetcher.close()
   })
 
+  it('caps an optional anchor wait at the caller timeout (issue #114)', async () => {
+    // Alfamart pays ~30.7 s per empty campaign page when the optional product
+    // anchor wait inherits the 30 s navigation timeout; 9 s keeps a healthy
+    // page's paint window (~1.4–2.2 s) several times over while bounding an
+    // all-empty cycle. The fake records the timeout the fetcher hands the
+    // page, so the cap is asserted on the wire, not on a constant.
+    const waits: number[] = []
+    const launcher: BrowserLauncher = {
+      launch: async () => ({
+        newPage: async () => ({
+          goto: async () => {},
+          waitFor: async (_selector: string, timeoutMs: number) => {
+            waits.push(timeoutMs)
+            throw new Error(`Timeout ${timeoutMs}ms exceeded`)
+          },
+          content: async () => '<html><body>teaser shell</body></html>',
+          close: async () => {},
+        }),
+        close: async () => {},
+      }),
+    }
+    const logs: string[] = []
+    const outcomes: { selector: string; timedOut: boolean; waitedMs: number }[] = []
+    const fetcher = createBrowserFetcher(browserStore, {
+      launcher,
+      retries: 2,
+      backoffMs: 1,
+      sleep: async () => {},
+      log: (message) => logs.push(message),
+    })
+    const html = await Effect.runPromise(
+      fetcher.fetchRendered('https://alfagift.id/promo/UCOllect', {
+        waitForSelector: 'a[href^="/p/"]',
+        waitForSelectorOptional: true,
+        waitForSelectorTimeoutMs: 9_000,
+        onWait: (outcome) => outcomes.push(outcome),
+      })
+    )
+    expect(html).toContain('teaser shell')
+    // The cap applies to the WAIT only — one swallowed wait, no retry ladder.
+    expect(waits).toEqual([9_000])
+    expect(
+      logs.some((line) => line.includes('anchor "a[href^="/p/"]" did not appear within 9000ms'))
+    ).toBe(true)
+    // Review A2: the swallowed wait is REPORTED as a timeout, so a caller can
+    // carry "this DOM may be incomplete" instead of a site verdict.
+    expect(outcomes).toEqual([
+      { selector: 'a[href^="/p/"]', timedOut: true, waitedMs: expect.any(Number) },
+    ])
+    expect(outcomes[0]!.waitedMs).toBeGreaterThanOrEqual(0)
+    await fetcher.close()
+  })
+
+  it('reports a resolved anchor wait to the observer (issue #114 review A2)', async () => {
+    const outcomes: { selector: string; timedOut: boolean; waitedMs: number }[] = []
+    const launcher: BrowserLauncher = {
+      launch: async () => ({
+        newPage: async () => ({
+          goto: async () => {},
+          waitFor: async () => {},
+          content: async () => '<html><body><a href="/p/x-1">Rp 1.000</a></body></html>',
+          close: async () => {},
+        }),
+        close: async () => {},
+      }),
+    }
+    const fetcher = createBrowserFetcher(browserStore, {
+      launcher,
+      retries: 2,
+      backoffMs: 1,
+      sleep: async () => {},
+      log: () => {},
+    })
+    await Effect.runPromise(
+      fetcher.fetchRendered('https://alfagift.id/promo/x', {
+        waitForSelector: 'a[href^="/p/"]',
+        onWait: (outcome) => outcomes.push(outcome),
+      })
+    )
+    expect(outcomes).toEqual([
+      { selector: 'a[href^="/p/"]', timedOut: false, waitedMs: expect.any(Number) },
+    ])
+    await fetcher.close()
+  })
+
   it('an optional anchor wait still escalates challenge content to Tier 3', async () => {
     // The flag only downgrades the anchor timeout — the Incapsula verdict
     // after the content read stays fatal, exactly as on strict waits.

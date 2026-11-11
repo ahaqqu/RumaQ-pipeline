@@ -17,6 +17,8 @@ import { tempStateDir } from '../support/temp-dir.js'
 import type { IngestPayloadV2 } from '@rumaq/contract'
 
 import { runPipeline } from '../../src/pipeline.js'
+import type { BrowserLauncher } from '../../src/fetch/browser.js'
+import { parsePromoCampaigns } from '../../src/stores/alfamart.js'
 import { fakeBrowserLauncher, exitError, fakeChatClient } from '../helpers.js'
 import {
   canonicalIndexFixture,
@@ -31,6 +33,51 @@ import {
 } from './stubs.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
+
+/**
+ * The plain Nuxt shell: zero campaign header, zero product anchors — what a
+ * plain curl gets and what a gateway-blanked campaign page leaves behind
+ * (live 2026-11-11: 4,398 bytes, no h1, no /p/ anchors). Served by the fake
+ * for every campaign page in the churn tests: the failure mode issue #114 is
+ * about.
+ */
+const BARE_SHELL = '<html><body><div id="__nuxt"></div></body></html>'
+
+/** The /promo listing for its exact URL, `campaign` for every other page. */
+function listingThen(listing: string, campaign: string): (url: string) => string {
+  return (url) => (url === 'https://alfagift.id/promo' ? listing : campaign)
+}
+
+/**
+ * Delay the goto for URLs the predicate selects — a campaign page that paints
+ * slowly (issue #114 review B1: a store must still be budget-cut mid-cycle
+ * when the signature has not been reached yet).
+ */
+function slowPages(
+  html: (url: string) => string,
+  slow: (url: string) => boolean,
+  delayMs: number
+): BrowserLauncher {
+  const base = fakeBrowserLauncher(html)
+  return {
+    async launch() {
+      const session = await base.launcher.launch()
+      return {
+        async newPage() {
+          const page = await session.newPage()
+          return {
+            ...page,
+            async goto(url: string, timeoutMs: number): Promise<void> {
+              await page.goto(url, timeoutMs)
+              if (slow(url)) await new Promise<void>((resolve) => setTimeout(resolve, delayMs))
+            },
+          }
+        },
+        close: () => session.close(),
+      }
+    },
+  }
+}
 
 describe('alfamart catalog E2E (issue #322)', () => {
   it('runs the catalog store through the browser tier — launcher forwarded, items land without OCR', async () => {
@@ -164,11 +211,16 @@ describe('alfamart catalog E2E (issue #322)', () => {
       path.join(__dirname, '../fixtures/alfamart/promo-detail.html'),
       'utf8'
     )
-    // The first listed campaign (Nestle Super Brand Day) renders zero cards —
-    // the scheduled-teaser shape. Its fragment maps BEFORE '/promo/' so it
-    // wins the fake's per-URL serving.
+    // The REAL promotions/undefined page (issue #114 fixture): campaign h1
+    // hydrated, product grid empty. The first listed campaign (Nestle Super
+    // Brand Day) renders it — the scheduled-teaser shape. Its fragment maps
+    // BEFORE '/promo/' so it wins the fake's per-URL serving.
+    const teaserHtml = await readFile(
+      path.join(__dirname, '../fixtures/alfamart/promo-teaser.html'),
+      'utf8'
+    )
     const teaserBrowser = fakeBrowserLauncher({
-      'Nestle-Super-Brand-Day': '<html><body>teaser</body></html>',
+      'Nestle-Super-Brand-Day': teaserHtml,
       '/promo/': detailHtml,
       'alfagift.id/promo': listingHtml,
     })
@@ -212,20 +264,31 @@ describe('alfamart catalog E2E (issue #322)', () => {
     // The strict run-report schema carries the same warnings to the monitor.
     expect(reported[0]!.status).toBe('success')
     expect(reported[0]!.perStore['alfamart']!.warnings).toEqual(alfamart.warnings)
+    // Issue #114: the typed signal names the teaser as HYDRATED-but-empty (the
+    // site's content), and the store-level summary counts 1 of 40 visits.
+    expect(alfamart.scrapeSignal!.emptyCampaigns).toBe('1/40')
+    expect(alfamart.scrapeSignal!.pages).toHaveLength(40)
+    expect(alfamart.scrapeSignal!.pages[0]).toMatchObject({
+      hydrated: true,
+      productAnchors: 0,
+    })
     // The 3 healthy items published despite the teaser.
     expect(posted[0]!.items.filter((item) => item.storeSlug === 'alfamart')).toHaveLength(3)
   })
 
-  it('sentinels when the whole cycle renders zero cards — nothing published (issue #322 A4)', async () => {
+  it('sentinels when the whole cycle renders zero cards — nothing published (issue #322 A4, fail-fast #114)', async () => {
     const stateDir = await tempStateDir('rumaq-pipeline')
     const listingHtml = await readFile(
       path.join(__dirname, '../fixtures/alfamart/promo.html'),
       'utf8'
     )
-    // Only the listing serves content — every campaign page falls through to
-    // the fake's empty default (the gateway-401 shape, 40/40 empty).
-    const gatedBrowser = fakeBrowserLauncher({ 'alfagift.id/promo': listingHtml })
+    // Only the listing serves content — every campaign page is the bare shell
+    // (the gateway-401 shape, all-empty). The function form is required: every
+    // campaign URL contains `alfagift.id/promo`, so a fragment record would
+    // serve the listing as the campaign page.
+    const gatedBrowser = fakeBrowserLauncher(listingThen(listingHtml, BARE_SHELL))
     const { reported, posted, publishFetch } = makeReportCapture()
+    const logs: string[] = []
 
     const failure = await Effect.runPromiseExit(
       runPipeline({
@@ -246,19 +309,171 @@ describe('alfamart catalog E2E (issue #322)', () => {
         ingestSecret: 's3cret',
         sleep: noSleep,
         now: () => new Date('2026-10-31T23:00:05Z'),
-        log: () => {},
+        log: (line) => logs.push(line),
       })
     )
 
-    // The churn signature (every visited campaign empty) still reds the store
-    // — partial data is untrustworthy, so the cycle discards.
+    // The churn signature reds the store — partial data is untrustworthy, so
+    // the cycle discards. Issue #114: the verdict lands at the floor, not
+    // after the 40-page budget, so the typed error is the outcome the
+    // operator sees (not `fetch_timed_out`).
     expect(failure._tag).toBe('Failure')
     const error = exitError(failure) as Error
     expect(error.message).toContain('alfamart')
-    expect(error.message).toContain('40/40 visited campaign pages rendered 0 product cards')
+    expect(error.message).toContain('3/3 visited campaign pages rendered 0 product cards')
+    expect(error.message).toContain('discarding the cycle')
+    // Fail-fast: 1 listing + the 3-page floor, never the whole plan.
+    const navigations = gatedBrowser.state.navigations.filter((url) => url.includes('alfagift.id'))
+    expect(navigations.length).toBeLessThanOrEqual(4)
     // The publish went out (per-store isolation) with no alfamart items at all.
     expect(posted[0]!.items).toHaveLength(0)
     expect(reported[0]!.status).toBe('failed')
     expect(reported[0]!.perStore['alfamart']!.error).toContain('ScrapeStructureError')
+    // The typed signal rides status.json (three bare shells — the gateway
+    // blanked every page) and is STRIPPED from the report: the strict contract
+    // above parsed the same POST, and the store entry carries no such field.
+    const persisted = JSON.parse(await readFile(path.join(stateDir, 'status.json'), 'utf8'))
+    expect(persisted.stores['alfamart'].scrapeSignal).toMatchObject({ emptyCampaigns: '3/3' })
+    expect(persisted.stores['alfamart'].scrapeSignal.pages).toHaveLength(3)
+    expect(
+      persisted.stores['alfamart'].scrapeSignal.pages.every(
+        (page: { hydrated: boolean }) => page.hydrated === false
+      )
+    ).toBe(true)
+    expect(reported[0]!.perStore['alfamart']).not.toHaveProperty('scrapeSignal')
+    // The journal carries the store-level summary too (one line, on the
+    // failure path as well) — the operator does not need ssh to read status.json.
+    expect(
+      logs.some((line) =>
+        line.includes(
+          '[pipeline] alfamart: empty campaigns 3/3 visited ' +
+            '(0 hydrated but empty, 0 grid rendered but unparsed, 3 bare shell)'
+        )
+      )
+    ).toBe(true)
+  })
+
+  it('keeps the typed churn verdict when a fetch budget is armed but the signature lands first (issue #114 precedence)', async () => {
+    const stateDir = await tempStateDir('rumaq-pipeline')
+    const listingHtml = await readFile(
+      path.join(__dirname, '../fixtures/alfamart/promo.html'),
+      'utf8'
+    )
+    // Every campaign page is a bare shell. The budget is real but far below
+    // any healthy cycle (1 s): its poll runs while the store visits, and the
+    // store still reaches the floored verdict first because the visits are
+    // instant and the check runs BEFORE the next fetch (never only after the
+    // loop). A real-time clock makes the poll observe genuine fetch time —
+    // the reviewer's point: a fixed `now` froze the spend at 0.
+    const wallStart = Date.now()
+    const startedAt = Date.parse('2026-10-31T23:00:05Z')
+    const now = () => new Date(startedAt + (Date.now() - wallStart))
+    const gatedBrowser = fakeBrowserLauncher(listingThen(listingHtml, BARE_SHELL))
+    const { reported, posted, publishFetch } = makeReportCapture()
+
+    const failure = await Effect.runPromiseExit(
+      runPipeline({
+        launcher: gatedBrowser.launcher,
+        embedClient: stubEmbedClient,
+        verifyClient: stubVerifyClient,
+        decisionClient: stubDecisionClient,
+        stateDir,
+        stores: ['alfamart'],
+        dryRun: false,
+        fetch: async () => new Response('<html><body></body></html>', { status: 200 }),
+        renderPdf: silentIndomaretRender,
+        ocrClient: fakeChatClient(() => {
+          throw new Error('OCR must not run for catalog stores')
+        }),
+        publishFetch,
+        ingestUrl: 'https://api.example.com/api/internal/ingest/prices',
+        ingestSecret: 's3cret',
+        sleep: noSleep,
+        now,
+        log: () => {},
+        deadlines: { storeFetchTimeoutMs: 1_000, runDeadlineMs: 60_000 },
+      })
+    )
+
+    // The run reddens on the STRUCTURAL verdict — the budget (armed, and cut
+    // in the sibling test below) never got to relabel it.
+    expect(failure._tag).toBe('Failure')
+    const error = exitError(failure) as Error
+    expect(error.message).toContain('ScrapeStructureError')
+    expect(error.message).not.toContain('fetch timed out')
+    const persisted = JSON.parse(await readFile(path.join(stateDir, 'status.json'), 'utf8'))
+    const alfamart = persisted.stores['alfamart']
+    expect(persisted.deadlines.storeFetchTimeoutMs).toBe(1_000)
+    expect(alfamart.failureClass).toBeUndefined()
+    expect(alfamart.failure).toMatchObject({ store: 'alfamart', code: 'other' })
+    expect(alfamart.error).toContain('ScrapeStructureError')
+    expect(persisted.deadlines.fetchTimedOutStores).toEqual([])
+    expect(alfamart.scrapeSignal.emptyCampaigns).toBe('3/3')
+    // Per-store isolation is unchanged: the run reddens, the report posts.
+    expect(reported[0]!.status).toBe('failed')
+    expect(reported[0]!.perStore['alfamart']!.failure!.code).toBe('other')
+    expect(posted[0]!.items).toHaveLength(0)
+  })
+
+  it('lets the fetch budget own the cut before the signature is reached (issue #114 review B1)', async () => {
+    const stateDir = await tempStateDir('rumaq-pipeline')
+    const listingHtml = await readFile(
+      path.join(__dirname, '../fixtures/alfamart/promo.html'),
+      'utf8'
+    )
+    // The SECOND campaign page paints for 750 ms; the first is instant and is
+    // recorded. The 40 ms budget's 250 ms poll then sees ~250 ms of fetch work
+    // and cuts the store mid-cycle. This is the honest timeout the fix does
+    // NOT relabel — proof that the poll can fire, and that "the signature wins"
+    // is a real ordering, not a budget that never runs.
+    const slowUrl = parsePromoCampaigns(listingHtml)[1]!
+    const wallStart = Date.now()
+    const startedAt = Date.parse('2026-10-31T23:00:05Z')
+    const now = () => new Date(startedAt + (Date.now() - wallStart))
+    const launcher = slowPages(listingThen(listingHtml, BARE_SHELL), (url) => url === slowUrl, 750)
+    const { reported, posted, publishFetch } = makeReportCapture()
+
+    const failure = await Effect.runPromiseExit(
+      runPipeline({
+        launcher,
+        embedClient: stubEmbedClient,
+        verifyClient: stubVerifyClient,
+        decisionClient: stubDecisionClient,
+        stateDir,
+        stores: ['alfamart'],
+        dryRun: false,
+        fetch: async () => new Response('<html><body></body></html>', { status: 200 }),
+        renderPdf: silentIndomaretRender,
+        ocrClient: fakeChatClient(() => {
+          throw new Error('OCR must not run for catalog stores')
+        }),
+        publishFetch,
+        ingestUrl: 'https://api.example.com/api/internal/ingest/prices',
+        ingestSecret: 's3cret',
+        sleep: noSleep,
+        now,
+        log: () => {},
+        deadlines: { storeFetchTimeoutMs: 40, runDeadlineMs: 60_000 },
+      })
+    )
+
+    // Before the signature, the budget is authoritative: a fetch timeout.
+    expect(failure._tag).toBe('Failure')
+    const error = exitError(failure) as Error
+    expect(error.message).toContain('fetch timed out')
+    expect(error.message).not.toContain('ScrapeStructureError')
+    const persisted = JSON.parse(await readFile(path.join(stateDir, 'status.json'), 'utf8'))
+    const alfamart = persisted.stores['alfamart']
+    expect(alfamart.failureClass).toBe('fetch timed out')
+    expect(alfamart.failure).toMatchObject({ store: 'alfamart', code: 'fetch_timed_out' })
+    expect(persisted.deadlines.fetchTimedOutStores).toEqual(['alfamart'])
+    // The incremental signal survived the cut: the first (instant) bare shell
+    // was recorded before the slow page, so status.json still names what the
+    // cycle saw instead of dying as a bare timeout.
+    expect(alfamart.scrapeSignal.emptyCampaigns).toBe('1/1')
+    expect(alfamart.scrapeSignal.pages).toHaveLength(1)
+    expect(reported[0]!.status).toBe('failed')
+    expect(reported[0]!.perStore['alfamart']!.failure!.code).toBe('fetch_timed_out')
+    expect(posted[0]!.items).toHaveLength(0)
   })
 })

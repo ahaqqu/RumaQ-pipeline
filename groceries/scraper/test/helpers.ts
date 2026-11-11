@@ -20,7 +20,7 @@ import { errorStatus } from '../src/util/retry.js'
 
 import type { BrowserLauncher, BrowserPage } from '../src/fetch/browser.js'
 import type { CardCapture, CardCaptureOptions } from '../src/fetch/card-capture.js'
-import type { FetchContext } from '../src/stores/types.js'
+import type { FetchContext, ScrapeSignal } from '../src/stores/types.js'
 
 /** Zero usage for fakes that do not care about accounting. */
 export const TEST_USAGE: OpenRouterUsage = { promptTokens: 0, completionTokens: 0, cost: null }
@@ -173,10 +173,16 @@ export function fullFetchContext(
         | 'fetchDocument'
         | 'renderPdf'
         | 'warn'
+        | 'recordScrapeSignal'
       >
     >
-): FetchContext & { warnings: string[] } {
+): FetchContext & { warnings: string[]; signals: ScrapeSignal[] } {
   const warnings: string[] = []
+  // Issue #114: the typed scrape signal collects by default (it is an
+  // observation sink, not a fetch capability), so a store test can assert the
+  // per-page reads and the `emptyCampaigns: n/visited` summary without owning
+  // the sink. A test that fakes it keeps its own assertions.
+  const signals: ScrapeSignal[] = []
   return {
     ...base,
     fetchHtml:
@@ -199,14 +205,24 @@ export function fullFetchContext(
     renderPdf:
       base.renderPdf ?? (() => Effect.die(new Error('unexpected renderPdf in this store test'))),
     warn: base.warn ?? ((message: string) => void warnings.push(message)),
+    recordScrapeSignal:
+      base.recordScrapeSignal ??
+      ((signal: ScrapeSignal) => {
+        signals.push(signal)
+      }),
     warnings,
+    signals,
   }
 }
 
 /**
- * Fake Tier-2 launcher: every navigation resolves to `html` — or, given a
- * record, to the entry whose key the URL includes (issue #322: the Alfamart
- * pipeline test serves the /promo listing vs /promo/{slug} detail pages).
+ * Fake Tier-2 launcher: every navigation resolves to `html` — a fixed page, a
+ * record keyed by a URL fragment (issue #322: the Alfamart pipeline test
+ * serves the /promo listing vs /promo/{slug} detail pages), or a function of
+ * the navigated URL (issue #114: the listing plus bare-shell campaign pages).
+ * The function form exists because every Alfamart campaign URL contains
+ * `alfagift.id/promo`, so a fragment record cannot serve the listing AND a
+ * campaign fall-through that must not be the listing.
  * `state` is live — pages counts tabs, closed flips on session close, waits
  * counts waitForSelector calls, navigations records every goto URL, and
  * captures records the card-capture options each page was asked for.
@@ -217,7 +233,7 @@ export function fullFetchContext(
  * a tier that cannot screenshot.
  */
 export function fakeBrowserLauncher(
-  html: string | Record<string, string>,
+  html: string | Record<string, string> | ((url: string) => string),
   options: { cards?: CardCapture[] | ((url: string) => CardCapture[]) } = {}
 ): {
   launcher: BrowserLauncher
@@ -240,6 +256,7 @@ export function fakeBrowserLauncher(
   // context, so the per-URL mapping rides goto.
   let lastUrl = ''
   const htmlFor = (url: string): string => {
+    if (typeof html === 'function') return html(url)
     if (typeof html === 'string') return html
     for (const [fragment, pageHtml] of Object.entries(html)) {
       if (url.includes(fragment)) return pageHtml

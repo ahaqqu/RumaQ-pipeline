@@ -14,17 +14,37 @@
 //     product anchor's card is found by a bounded ancestor climb (≤ 5
 //     levels) to the nearest container that also carries an Rp price.
 // Teaser/event campaigns render zero product anchors by design (issue
-// #360) — the detail-page anchor wait is optional, so they ride the
-// zero-card warning channel below, never a transport kill.
+// #360) — the detail-page anchor wait is optional and CAPPED (issue #114:
+// ~9 s instead of the navigation's 30 s), so they ride the zero-card warning
+// channel below, never a transport kill.
 // Sentinels (issue #322, A4): structural churn goes red, never silently
 // zero — the listing showing zero campaigns fails immediately, and so does
-// the cycle-wide churn signature (≥ half of the visited campaigns rendered
-// zero product cards, e.g. a gateway 401 leaving no cards anywhere; the red
-// store is the ops signal, ALFAMART_PROXY_URL the day-one fix). A single
-// zero-card campaign is NOT churn on its own — a scheduled/future-dated
-// teaser page legitimately renders zero cards today — so it is recorded as
-// a warning (URL in status.json + the run report) and the loop continues,
+// the churn signature (empty ≥ 3 AND empty × 2 ≥ visited, e.g. a gateway 401
+// leaving no cards anywhere; the red store is the ops signal,
+// ALFAMART_PROXY_URL the day-one fix). Issue #114: the signature is evaluated
+// after EVERY visit and fails the cycle immediately — the old post-loop
+// check was unreachable when the per-store fetch budget cut the loop first,
+// and the store died as `fetch_timed_out`: the operator lost the typed
+// "0 product cards — the site structure changed or the gateway gated the
+// browser" verdict, and the last warnings never reached the event feed. A
+// single zero-card campaign is NOT churn on its own — a scheduled/future-dated
+// teaser page legitimately renders zero cards today — so it is recorded as a
+// warning (URL in status.json + the run report) and the loop continues,
 // keeping the already-scraped items publishable.
+// Issue #114 review A1: a COMPLETED all-empty cycle (every visited page empty,
+// including a listing that shrank to 1–2 campaigns, below the ratio floor)
+// still fails — a green store with zero items is exactly the silent zero the
+// sentinel exists to prevent.
+// Typed signal (issue #114): every visit records `{url, hydrated,
+// productAnchors, waitTimedOut, waitedMs}` through `ctx.recordScrapeSignal`,
+// so status.json names the empty campaigns and classifies each empty read:
+// a hydrated-but-empty teaser (campaign h1 rendered — the site's content), a
+// bare shell (no heading — the gateway blanked the page), or a rendered grid
+// whose anchors did not match the card grammar. Pipeline-local: the
+// run-report contract is untouched (status.json only, stripped before the
+// report POSTs). The wait outcome rides the signal so a capped read (issue
+// #114 review A2) is visible as "may be incomplete", never as a site verdict
+// for a slow-but-healthy page.
 //
 // Probed 2026-10-30/31 (322-research §1): the shell and static assets serve
 // to plain curl, but promo content exists only post-hydration — browser
@@ -51,13 +71,66 @@ import {
   settlePageEvidence,
   warnCaptureGap,
 } from './evidence.js'
-import type { CatalogItem, CatalogStorePlugin, FetchContext } from './types.js'
+import {
+  campaignPageClass,
+  campaignPageClassCounts,
+  describeCampaignPageClass,
+  describeCampaignPageSplit,
+} from './types.js'
+import type {
+  CampaignPageClass,
+  CampaignPageRead,
+  CatalogItem,
+  CatalogStorePlugin,
+  FetchContext,
+} from './types.js'
 
 export const PROMO_LISTING_URL = 'https://alfagift.id/promo'
 
 // The waitForSelector anchors ARE the URL grammar (churn-proof by design).
 export const CAMPAIGN_ANCHOR_SELECTOR = 'a[href^="/promo/"]'
 export const PRODUCT_ANCHOR_SELECTOR = 'a[href^="/p/"]'
+
+/**
+ * Issue #114: the campaign-detail anchor wait is capped well below the
+ * navigation's 30 s timeout. The optional wait exists to catch a healthy page
+ * whose cards paint late (~1.4–2.2 s observed), while a teaser/undefined page
+ * never renders the anchor at all: before the cap, each empty page burned the
+ * full 30 s window for a DOM the plugin reads anyway (5/7 empty pages ≈ 30.7 s
+ * each vs 8.5 s for a healthy 50-card page). 9 s is ~4× the slowest healthy
+ * paint and bounds a 40-page all-empty day to ~440 s — inside the store
+ * budget, so the fail-fast churn verdict below always gets to fire first.
+ *
+ * Residual risk (issue #114 review A2): the cap is a TIMING bound, not proof
+ * the page was empty. A page whose cards paint after 9 s is recorded as
+ * `waitTimedOut` in the per-page signal, and the zero-card warning plus the
+ * churn verdict name how many empty reads hit the cap — an operator must
+ * weigh that before treating such a cycle as a site change (three capped
+ * reads would still trip the churn floor). The healthy-paint window has been
+ * ~1.4–2.2 s across probes, so this is a narrow residual risk, not a normal
+ * path; the alternative (no cap) is the 30 s/page churn day that hid the
+ * verdict behind `fetch_timed_out` in the first place.
+ */
+export const DETAIL_ANCHOR_WAIT_MS = 9_000
+
+/**
+ * Issue #114: the churn floor. The ratio alone (`empty × 2 ≥ visited`) is
+ * true from page 1 on an all-empty day, so a fail-fast version must not judge
+ * a single (or two) legitimately empty teaser page. Three empty pages with at
+ * least half of the visits empty is the smallest signature that still
+ * distinguishes the gateway-gated cycle (5/7 on the 2026-11-11 QA run) from a
+ * healthy run with one or two scheduled teasers.
+ */
+export const CHURN_MIN_EMPTY = 3
+
+/**
+ * Issue #114: the churn signature — `empty ≥ 3 AND empty × 2 ≥ visited`.
+ * Evaluated after EVERY campaign visit (fail-fast) and exported so the
+ * predicate has one definition the tests and the plugin share.
+ */
+export function isCampaignChurn(empty: number, visited: number): boolean {
+  return empty >= CHURN_MIN_EMPTY && empty * 2 >= visited
+}
 
 // Scraped hrefs are external input: only alfagift.id or a subdomain of it
 // is followed (verbatim isAllowedImageUrl pattern from superindo.ts).
@@ -153,7 +226,15 @@ function parseIdr(match: string): number {
  * price is rejected, never guessed.
  */
 export function parseProductCards(html: string): AlfamartCard[] {
-  const $ = cheerio.load(html)
+  return parseCardsFrom(cheerio.load(html))
+}
+
+/**
+ * The cards from an ALREADY-loaded document — the parse half of
+ * `analyzeCampaignPage`, so one visit loads the DOM once (the page is ~150 KB
+ * and every visit would otherwise pay a second parse for the signal).
+ */
+function parseCardsFrom($: ReturnType<typeof cheerio.load>): AlfamartCard[] {
   type Node = ReturnType<typeof $>
   const cards: AlfamartCard[] = []
   const seen = new Set<string>()
@@ -221,6 +302,58 @@ export function parseProductCards(html: string): AlfamartCard[] {
   return cards
 }
 
+/** One campaign page's parse plus the typed churn signal (issue #114). */
+export interface CampaignPageAnalysis {
+  cards: AlfamartCard[]
+  /**
+   * Raw product anchors in the rendered DOM — `PRODUCT_ANCHOR_SELECTOR`, the
+   * same selector the browser tier waits on. Unlike `cards.length` it counts
+   * anchors the card grammar rejected, so "the grid rendered but the card
+   * shape changed" is distinguishable from "the grid never rendered".
+   */
+  productAnchors: number
+  /**
+   * Whether the page hydrated: true with any product anchor, or with a
+   * non-empty `h1`. The plain Nuxt shell — what a plain curl gets, and what a
+   * gateway-blanked page leaves behind — carries no h1 at all (verified
+   * 2026-11-11: the 4,398-byte shell has zero h1 and zero product anchors),
+   * so `hydrated: false` with zero anchors is a bare shell, not a teaser.
+   */
+  hydrated: boolean
+}
+
+/**
+ * A non-empty document heading, the cheapest class-name-free hydration
+ * signal. Deliberately NOT scoped to a campaign header: the store's contract
+ * is "a page that rendered its own chrome", and the observed bare shell has
+ * no heading at all. A future generic page h1 would weaken the distinction,
+ * which is why the per-page signal keeps the anchor count next to it (a page
+ * with anchors is classed by the anchors, not by this proxy).
+ */
+function hasPageHeading($: ReturnType<typeof cheerio.load>): boolean {
+  return $('h1')
+    .toArray()
+    .some((element) => $(element).text().trim().length >= 3)
+}
+
+/**
+ * Issue #114: parse a campaign page once and return the cards plus the typed
+ * per-page signal. One cheerio load per visit: the anchor count and hydration
+ * check ride the same document as the card parse.
+ */
+export function analyzeCampaignPage(html: string): CampaignPageAnalysis {
+  const $ = cheerio.load(html)
+  const cards = parseCardsFrom($)
+  // Issue #114 review B3: the SAME constant the browser tier waits on — a
+  // selector change must move both or the signal counts a different grid.
+  const productAnchors = $(PRODUCT_ANCHOR_SELECTOR).length
+  return {
+    cards,
+    productAnchors,
+    hydrated: productAnchors > 0 || hasPageHeading($),
+  }
+}
+
 /** AlfamartCard → the catalog item the pipeline validates (astro semantics). */
 export function toCatalogItem(card: AlfamartCard, campaignUrl: string): CatalogItem {
   return {
@@ -262,30 +395,60 @@ export function createAlfamartPlugin(config: StoreConfig): CatalogStorePlugin {
         // campaigns are live.
         const items: CatalogItem[] = []
         const seenHrefs = new Set<string>()
-        const visited = campaigns.slice(0, config.maxPages)
+        const plan = campaigns.slice(0, config.maxPages)
         // Issue #29: a tier that cannot screenshot (the plain tier) keeps
         // today's page-URL evidence and gets no capture warnings.
         const canCapture = typeof ctx.captureCards === 'function'
         const emptyCampaignUrls: string[] = []
-        for (const campaignUrl of visited) {
+        // Issue #114: the typed per-page signal, reported after every visit so
+        // an interrupted store (a budget cut, a crash) still leaves status.json
+        // naming what the cycle saw. The classes (issue #114 review A3) are
+        // part of the signal: a hydrated-but-empty page is a teaser (site
+        // content), a bare shell is the gateway blanking the page, and a
+        // rendered grid whose cards did not parse is a card-grammar problem.
+        const campaignPages: CampaignPageRead[] = []
+        // The class split of the EMPTY reads, counted once here and shared by
+        // the warning, the churn error and the pipeline's journal line
+        // (issue #114 review B2).
+        const emptyClasses = campaignPageClassCounts()
+        for (const campaignUrl of plan) {
           // One navigation per campaign, exactly as before: when the tier can
           // screenshot, the visit ALSO crops each /p/ card while the page is
           // live (issue #29) — the card is the review evidence; the plugin
           // never re-visits a page for it.
+          // Issue #114: the detail anchor wait is capped at 9 s (an optional
+          // wait on a page that will never render the anchor otherwise burns
+          // the navigation's 30 s for a DOM that is read anyway). Review A2:
+          // the wait outcome is carried into the per-page signal, so a capped
+          // read is never presented as a site verdict without its timing.
+          let waitOutcome: { timedOut: boolean; waitedMs: number } | undefined
+          const detailOptions = {
+            waitForSelector: PRODUCT_ANCHOR_SELECTOR,
+            waitForSelectorOptional: true,
+            waitForSelectorTimeoutMs: DETAIL_ANCHOR_WAIT_MS,
+            onWait: (outcome: { timedOut: boolean; waitedMs: number }) => {
+              waitOutcome = outcome
+            },
+          }
           const visit: RenderedCards = canCapture
             ? yield* ctx.captureCards!(campaignUrl, {
-                waitForSelector: PRODUCT_ANCHOR_SELECTOR,
-                waitForSelectorOptional: true,
+                ...detailOptions,
                 capture: itemCardCapture(PRODUCT_ANCHOR_SELECTOR),
               })
             : {
-                html: yield* ctx.fetchRendered(campaignUrl, {
-                  waitForSelector: PRODUCT_ANCHOR_SELECTOR,
-                  waitForSelectorOptional: true,
-                }),
+                html: yield* ctx.fetchRendered(campaignUrl, detailOptions),
                 cards: [] as CardCapture[],
               }
-          const parsed = parseProductCards(visit.html)
+          const analysis = analyzeCampaignPage(visit.html)
+          const parsed = analysis.cards
+          const pageRead: CampaignPageRead = {
+            url: campaignUrl,
+            hydrated: analysis.hydrated,
+            productAnchors: analysis.productAnchors,
+            waitTimedOut: waitOutcome?.timedOut ?? false,
+            waitedMs: waitOutcome?.waitedMs ?? 0,
+          }
+          campaignPages.push(pageRead)
           if (parsed.length === 0) {
             // Not a churn verdict on its own — and genuinely reachable since
             // issue #360: teaser/event campaigns (e.g. /promo/UCOllect, whose
@@ -296,13 +459,49 @@ export function createAlfamartPlugin(config: StoreConfig): CatalogStorePlugin {
             // teaser lands here instead of killing the store as FetchTransport.
             // Record it, keep going — the churn signature below decides the
             // cycle's fate (A4).
+            const kind = campaignPageClass(pageRead)
+            emptyClasses[kind] += 1
             emptyCampaignUrls.push(campaignUrl)
+            // Issue #114: the warning carries the typed class, so the operator
+            // reading the log/status can tell a hydrated teaser, a rendered
+            // grid whose card grammar broke, and a gateway-blanked bare shell
+            // apart without a live probe (review A3). A capped wait says so:
+            // the page may simply have painted after the cap (review A2).
+            const timing = pageRead.waitTimedOut
+              ? `; the product-anchor wait timed out after ${pageRead.waitedMs}ms`
+              : ''
             ctx.warn(
-              `Alfamart campaign page rendered 0 product cards — skipped as a possible ` +
-                `teaser: ${campaignUrl}`
+              (kind === 'unparsed-grid'
+                ? `Alfamart campaign page rendered 0 priced cards from ` +
+                  `${pageRead.productAnchors} product anchor(s) — the card grammar changed`
+                : 'Alfamart campaign page rendered 0 product cards — skipped as a possible teaser') +
+                `: ${campaignUrl} (${describeCampaignPageClass(kind)}${timing})`
             )
-            continue
           }
+          // Issue #114: the typed signal, refreshed after EVERY visit.
+          ctx.recordScrapeSignal?.({
+            visited: campaignPages.length,
+            empty: emptyCampaignUrls.length,
+            emptyClasses: { ...emptyClasses },
+            pages: [...campaignPages],
+          })
+          // Issue #114: fail-fast churn verdict, evaluated after every visit
+          // (never only after the loop). The check runs BEFORE the next fetch
+          // — the loop cannot be cut by the store budget with the signature
+          // already established — and the capped wait above keeps a churn day
+          // well inside the budget, so this typed verdict, not
+          // `fetch_timed_out`, is the outcome the operator sees. A budget cut
+          // before the signature is reached is still an honest timeout.
+          if (isCampaignChurn(emptyCampaignUrls.length, campaignPages.length)) {
+            return yield* campaignChurnError(
+              emptyCampaignUrls,
+              emptyClasses,
+              campaignPages,
+              plan.length,
+              'churn-signature'
+            )
+          }
+          if (parsed.length === 0) continue
           // One index for the page (thermos B1, PR #30): resolving a card key
           // to its crop is a map lookup, not a fresh URL parse per item.
           const evidenceByPath = indexCaptures(visit.cards, (key) =>
@@ -347,24 +546,62 @@ export function createAlfamartPlugin(config: StoreConfig): CatalogStorePlugin {
           // the campaign URL — never a failed store.
           items.push(...(yield* settlePageEvidence(ctx.uploadEvidence, campaignUrl, pageItems)))
         }
-        // The churn signature: at least half of the visited campaigns in the
-        // cycle yielded nothing (e.g. a gateway 401 leaves no cards on any
-        // page). That is structural churn — partial data is untrustworthy —
-        // so the whole cycle discards and the store reddens (issue #322
-        // sentinel: never a silent zero). Below the threshold the healthy
-        // items publish with the empty campaigns surfaced as warnings.
-        if (visited.length > 0 && emptyCampaignUrls.length * 2 >= visited.length) {
-          return yield* new ScrapeStructureError({
-            url: PROMO_LISTING_URL,
-            message:
-              `Alfamart ${emptyCampaignUrls.length}/${visited.length} visited campaign pages ` +
-              'rendered 0 product cards — the site structure changed or the gateway gated ' +
-              `the browser; discarding the cycle (empty: ${emptyCampaignUrls.slice(0, 5).join(', ')}` +
-              `${emptyCampaignUrls.length > 5 ? ', …' : ''})`,
-          })
+        // Issue #114 review A1: a COMPLETED all-empty cycle must never publish
+        // as a green store with zero items — including a cycle too small for
+        // the ratio floor (a /promo listing that shrank to 1–2 campaigns, the
+        // production shape the floor cannot judge: 1-of-1 and 2-of-2 are
+        // exactly 100 % empty). The floor still guards 1–2 empty pages among
+        // many; this guard restores the zero-item invariant for the cycle that
+        // finished with nothing at all. Fail-fast already owns ≥ 3.
+        if (campaignPages.length > 0 && emptyCampaignUrls.length === campaignPages.length) {
+          return yield* campaignChurnError(
+            emptyCampaignUrls,
+            emptyClasses,
+            campaignPages,
+            plan.length,
+            'all-empty-cycle'
+          )
         }
         return items
       })
     },
   }
+}
+
+/**
+ * Issue #114: the churn verdict. The message keeps the pre-#114 opening
+ * (`N/M visited campaign pages rendered 0 product cards … discarding the
+ * cycle`) so the operator's search and the monitor's prose still match, and
+ * adds WHICH rule tripped, how far into the plan it tripped, the class split
+ * the typed signal distinguishes, and how many empty reads were capped (a
+ * slow-but-healthy page must not masquerade as a site change).
+ */
+function campaignChurnError(
+  emptyCampaignUrls: string[],
+  emptyClasses: Record<CampaignPageClass, number>,
+  campaignPages: CampaignPageRead[],
+  planned: number,
+  trigger: 'churn-signature' | 'all-empty-cycle'
+): ScrapeStructureError {
+  const empty = emptyCampaignUrls.length
+  const visited = campaignPages.length
+  const emptySet = new Set(emptyCampaignUrls)
+  const capped = campaignPages.filter((page) => emptySet.has(page.url) && page.waitTimedOut).length
+  const shown = emptyCampaignUrls.slice(0, 5).join(', ')
+  const why =
+    trigger === 'churn-signature'
+      ? `the churn signature (empty ≥ ${CHURN_MIN_EMPTY} and empty × 2 ≥ visited) tripped ` +
+        `after ${visited} of ${planned} planned pages`
+      : `every visited campaign page was empty — a completed all-empty cycle ` +
+        `(${visited} of ${planned} planned pages)`
+  const timing =
+    capped > 0 ? `; ${capped} hit the ${DETAIL_ANCHOR_WAIT_MS}ms product-anchor cap` : ''
+  return new ScrapeStructureError({
+    url: PROMO_LISTING_URL,
+    message:
+      `Alfamart ${empty}/${visited} visited campaign pages rendered 0 product cards — ` +
+      `the site structure changed or the gateway gated the browser; ${why} — discarding ` +
+      `the cycle (${describeCampaignPageSplit(emptyClasses)}; empty: ${shown}` +
+      `${empty > 5 ? ', …' : ''}${timing})`,
+  })
 }
