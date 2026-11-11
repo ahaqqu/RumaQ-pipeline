@@ -4,8 +4,8 @@
 // `flock` child is spawned. The one real filesystem path is a temp state dir
 // (mkdtemp), which is exactly what the sidecar is.
 
-import { openSync, closeSync } from 'node:fs'
-import { readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { closeSync, existsSync, openSync } from 'node:fs'
+import { readFile, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 
 import { describe, expect, it } from 'vite-plus/test'
@@ -16,7 +16,6 @@ import {
   clearRunLockMetadataSync,
   extendRunLockLease,
   holdRunLockMetadata,
-  isProcessAlive,
   lockMetadataPath,
   parseFlockOwnerPid,
   processHoldsLockFile,
@@ -25,6 +24,9 @@ import {
   writeRunLockMetadata,
 } from '../src/run-lock.js'
 
+import { isProcessAlive } from '../src/util/atomic-temp.js'
+
+import { deadPid } from './support/dead-pid.js'
 import { tempStateDir } from './support/temp-dir.js'
 
 const NOW = Date.parse('2026-11-08T13:00:00Z')
@@ -563,6 +565,43 @@ describe('isProcessAlive', () => {
       const raw = await readFile(lockMetadataPath(lockPath), 'utf8')
       expect(raw).toContain('"pid"')
       expect((await stat(lockPath)).isFile()).toBe(true)
+    } finally {
+      await cleanup()
+    }
+  })
+})
+
+describe('sidecar atomic-write temps (issue #91)', () => {
+  it('sweeps a crashed writer’s sidecar temp before writing and keeps a live one', async () => {
+    const { dir, lockPath, cleanup } = await tempLock()
+    try {
+      const target = lockMetadataPath(lockPath)
+      const crashed = `${target}.tmp-${deadPid()}-1`
+      const inFlight = `${target}.tmp-${process.pid}-2`
+      // A temp of a DIFFERENT target in the same directory: not this writer's.
+      const other = path.join(dir, `run.lock.tmp-${deadPid()}-3`)
+      const longAgo = new Date(Date.now() - 60 * 60 * 1000)
+      for (const temp of [crashed, inFlight, other]) {
+        await writeFile(temp, 'half-written sidecar')
+        await utimes(temp, longAgo, longAgo)
+      }
+
+      // The next sidecar write is the sweep point: the crashed writer's temp
+      // must go, while a live writer's temp and another target's temp stay.
+      await seed(lockPath)
+
+      expect(existsSync(crashed)).toBe(false)
+      expect(existsSync(inFlight)).toBe(true)
+      expect(existsSync(other)).toBe(true)
+      expect(JSON.parse(await readFile(target, 'utf8')).pid).toBe(4242)
+      expect((await readdir(dir)).sort()).toEqual(
+        [
+          path.basename(lockPath),
+          path.basename(target),
+          path.basename(inFlight),
+          path.basename(other),
+        ].sort()
+      )
     } finally {
       await cleanup()
     }

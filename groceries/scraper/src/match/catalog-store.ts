@@ -19,11 +19,12 @@
 // typed `EmbeddingCacheTooLarge`: re-embedding it would cost money and
 // re-create the OOM that #63 exists to end.
 
-import { mkdir, open, readFile, readdir, rm, stat } from 'node:fs/promises'
+import { mkdir, open, readFile } from 'node:fs/promises'
 import path from 'node:path'
 
 import { Data, Effect } from 'effect'
 
+import { pruneStaleAtomicTemps } from '../util/atomic-temp.js'
 import { writeFileAtomic, writeFileAtomicParts, wrapIo } from '../util/io.js'
 import {
   allocateEmbeddingCache,
@@ -375,36 +376,20 @@ const STALE_EMBEDDING_CACHE_TEMP_MS = 10 * 60 * 1000
 
 /**
  * Remove `embeddings.json.tmp-*` siblings left behind by a crashed or
- * OOM-killed atomic write (review A5). The writer removes its own temp file
- * when its catch runs; a SIGKILL cannot. Ten minutes is far longer than a save
- * (sub-second) yet short enough that one orphan per crash cannot accumulate.
- * Best-effort by design: a temp file this loader cannot inspect or remove is
- * never a reason to fail the run.
+ * OOM-killed atomic save (review A5), returning their file names for the log.
+ * The writer removes its own temp when its catch runs; a SIGKILL cannot.
+ *
+ * The rule is the shared one (issue #91, `util/atomic-temp.ts`): only this
+ * cache's own temps, only ones older than the bound, and never one whose
+ * writer pid is still live — a save in flight must not lose its temp to the
+ * loader. Best-effort by design: a temp this loader cannot inspect or remove
+ * is never a reason to fail the run.
  */
 async function reapStaleEmbeddingCacheTemps(cacheFile: string): Promise<string[]> {
-  const dir = path.dirname(cacheFile)
-  const prefix = `${path.basename(cacheFile)}.tmp-`
-  let entries: string[]
-  try {
-    entries = await readdir(dir)
-  } catch {
-    return [] // no state dir yet (or unreadable): nothing to reap
-  }
-  const cutoff = Date.now() - STALE_EMBEDDING_CACHE_TEMP_MS
-  const removed: string[] = []
-  for (const entry of entries.sort()) {
-    if (!entry.startsWith(prefix)) continue
-    const candidate = path.join(dir, entry)
-    try {
-      const info = await stat(candidate)
-      if (!info.isFile() || info.mtimeMs > cutoff) continue
-      await rm(candidate, { force: true })
-      removed.push(entry)
-    } catch {
-      // An orphan we cannot remove is not worth a run.
-    }
-  }
-  return removed
+  const removed = await pruneStaleAtomicTemps(cacheFile, {
+    olderThanMs: STALE_EMBEDDING_CACHE_TEMP_MS,
+  })
+  return removed.map((candidate) => path.basename(candidate))
 }
 
 /**

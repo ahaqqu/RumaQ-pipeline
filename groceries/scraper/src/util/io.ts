@@ -9,6 +9,8 @@ import { open, rename, rm } from 'node:fs/promises'
 
 import { Effect } from 'effect'
 
+import { atomicTempPath, pruneStaleAtomicTemps } from './atomic-temp.js'
+
 /** Fields every wrapIo-produced tagged error carries. */
 export interface IoErrorArgs {
   op: string
@@ -23,7 +25,8 @@ export interface IoErrorArgs {
  * mid-save leaves the temp file behind — never a truncated target — so the
  * pipeline's durable state (catalog, embeddings, novelty state) cannot be
  * bricked by an interrupted write. The temp file is best-effort removed if
- * the rename fails.
+ * the rename fails, and a leftover from an earlier crash is swept by the next
+ * write of the same file (issue #91).
  */
 export async function writeFileAtomic(file: string, data: string): Promise<void> {
   return writeFileAtomicParts(file, [data])
@@ -38,7 +41,12 @@ export async function writeFileAtomic(file: string, data: string): Promise<void>
  * and leaves the previous target untouched.
  */
 export async function writeFileAtomicParts(file: string, parts: Iterable<string>): Promise<void> {
-  const temp = `${file}.tmp-${process.pid}-${Date.now()}`
+  // Issue #91: the writer is the cleanup owner. A crash between the write and
+  // the rename leaves this file's temp behind, and nothing else sweeps the
+  // state dir — `pruneRunLogs` owns run logs only. Sweep this target's OWN
+  // stale temps first, pid-checked, so a live writer's temp is kept.
+  await pruneStaleAtomicTemps(file)
+  const temp = atomicTempPath(file)
   let handle: Awaited<ReturnType<typeof open>> | undefined
   try {
     handle = await open(temp, 'w')

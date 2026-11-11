@@ -58,6 +58,7 @@ import {
 import os from 'node:os'
 import path from 'node:path'
 
+import { atomicTempPath, isProcessAlive, pruneStaleAtomicTemps } from './util/atomic-temp.js'
 import type { LogFn } from './util/log.js'
 
 /** The sidecar suffix appended to the flock path (`run.lock` → `run.lock.json`). */
@@ -154,7 +155,11 @@ export async function writeRunLockMetadata(
 ): Promise<void> {
   const target = lockMetadataPath(lockPath)
   await mkdir(path.dirname(target), { recursive: true })
-  const temp = `${target}.tmp-${process.pid}-${Date.now()}`
+  // Issue #91: a crash between the temp write and the rename used to leave one
+  // `<sidecar>.tmp-<pid>-<ts>` inode per crash, and nothing swept it. Sweep the
+  // sidecar's own stale temps first — a live writer's is kept.
+  await pruneStaleAtomicTemps(target)
+  const temp = atomicTempPath(target)
   try {
     await writeFile(temp, JSON.stringify(metadata, null, 2) + '\n', 'utf8')
     await rename(temp, target)
@@ -218,20 +223,6 @@ export function clearRunLockMetadataSync(lockPath: string, pid?: number): void {
     unlinkSync(target)
   } catch {
     // Missing/sidecar raced away — nothing to clean.
-  }
-}
-
-/**
- * True when `pid` exists and we may signal it. `EPERM` means a process
- * exists under another uid — alive for our purposes (the breaker runs as the
- * same service user in production and will surface a failed kill instead).
- */
-export function isProcessAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0)
-    return true
-  } catch (cause) {
-    return (cause as NodeJS.ErrnoException).code === 'EPERM'
   }
 }
 
