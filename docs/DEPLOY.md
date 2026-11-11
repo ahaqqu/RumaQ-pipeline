@@ -764,9 +764,14 @@ absolute `DRAIN_MAX_WAIT_MS` (120 s) even while the heartbeat keeps moving
 `tail abandoned after N s of unbroken heartbeats` to its log before posting.
 That warning is written after `.end` (the run can only know the wait was
 capped once it is over), and the run's own final batch carries it.
-A successful post is what triggers the ack: if the Worker refused the finish,
-the run retries on its own. A run with no log file (a direct CLI run, the
-nightly) never waits: nothing is tailing it.
+The ack is written only when BOTH halves the agent owns are in: every
+captured event flushed and the finish accepted. A finish-only ack would let
+the run stay silent while an events POST that failed permanently kept the tail
+out of the feed (issue #105 review A2). If that flush failed while the run is
+still alive, the agent withholds the FINISH too — posting it first would make
+the command terminal and the Worker would refuse the run's tail (409) — so the
+run's fallback owns both the final batch and the terminal state. A run with no
+log file (a direct CLI run, the nightly) never waits: nothing is tailing it.
 
 **What is guaranteed, precisely.** The wait has two bounds: a _stall window_
 that a moving heartbeat renews (issue #90), and an absolute cap that nothing
@@ -779,16 +784,22 @@ the second bounds how long a live-but-never-settling drain can hold the run.
   finish and a second finish is a no-op. A deploy no longer leaves a stuck row:
   the run closes its own row, or reports it from SIGTERM as `failed`, instead of
   leaving it `running` for the Worker's 2 h sweep.
-- **Through a slow agent: the whole tail.** The agent is alive but its events
-  POST is stalled — production `postTimeoutMs` is 30 s — and the heartbeat
-  still moves, so the run keeps waiting, the batch is accepted, and the tail
-  lands. This is the gap #81's delta review reproduced (`accepted=0 refused=2`
-  with a terminal guard applied after the window): the run's finish overtook
-  the agent's batch and the Worker refused the late events. The progress-based
-  ack is issue #90; the slow-agent case is pinned in
-  `groceries/scraper/test/agent.test.ts`, and the 120 s cap is deliberately
-  above one 30 s POST retry chain (3 attempts ≈ 93 s) so it never cuts this
-  case off.
+- **Through a slow agent: the whole tail — while the flush is clean.** The
+  agent is alive but its events POST is stalled — production `postTimeoutMs`
+  is 30 s — and the heartbeat still moves, so the run keeps waiting, the batch
+  is accepted, and the tail lands. This is the gap #81's delta review
+  reproduced (`accepted=0 refused=2` with a terminal guard applied after the
+  window): the run's finish overtook the agent's batch and the Worker refused
+  the late events. The progress-based ack is issue #90; the slow-agent case is
+  pinned in `groceries/scraper/test/agent.test.ts`, and the 120 s cap is
+  deliberately above one 30 s events-POST retry chain (3 attempts ≈ 93 s), so
+  a single stalled batch never trips it. The cap is not above the agent's
+  whole drain: events chain + finish chain is ≈186 s worst case. A drain whose
+  events flush is clean but whose finish is still in flight at 120 s falls
+  back — safe, because every event is already in and the run's fallback batch
+  dedupes against them. A drain whose events flush is NOT clean is the lossy
+  mode: the agent withholds the ack and the finish (review A2) and the run can
+  only post the last ≤100 lines (see the accepted trade-off below).
 - **A dead or wedged agent is bounded at the quiet window.** The heartbeat is
   written from the same event loop that does the draining, so it is evidence
   that loop is still turning — not merely that the pid exists. When it stops,
@@ -796,15 +807,17 @@ the second bounds how long a live-but-never-settling drain can hold the run.
   itself: a run does not hang on a dead supervisor.
 - **A live agent that never settles is bounded at the absolute cap (issue
   #102).** Unbroken heartbeats renew the quiet window but not
-  `DRAIN_MAX_WAIT_MS` (120 s, measured from `.end`). On expiry the run logs the
-  typed warning and proceeds exactly as the dead-agent fallback does — no
-  silent hang, and the operator sees a bound in the run log. 120 s is 8× the
-  quiet window and far below `RUN_DEADLINE_MS` (90 min), so it cannot become
-  the run's real deadline.
-- **The run owns the final tail (issue #105).** On both fallbacks the run
-  reads the last ≤100 lines of its own log (the contract's batch cap), posts
-  them to the same `…/commands/:id/events` route the agent used, and only then
-  posts the finish. Every event is numbered by its zero-based line in the log —
+  `DRAIN_MAX_WAIT_MS` (120 s, measured from `.end`), and the cap covers the
+  agent's whole drain — the events flush and the finish — not one POST. On
+  expiry the run logs the typed warning and proceeds exactly as the
+  dead-agent fallback does — no silent hang, and the operator sees a bound in
+  the run log. 120 s is 8× the quiet window and far below `RUN_DEADLINE_MS`
+  (90 min), so it cannot become the run's real deadline.
+- **The run owns the final tail (issue #105).** On every fallback — quiet
+  window, cap, or a withheld ack — the run reads the last ≤100 lines of its
+  own log (the contract's batch cap), posts them to the same
+  `…/commands/:id/events` route the agent used, and only then posts the
+  finish. Every event is numbered by its zero-based line in the log —
   the same numbering the agent used — so the Worker's
   `ON CONFLICT (command_id, seq) DO NOTHING` keeps a line both reporters sent
   exactly once. A deploy that restarts the agent mid-run therefore no longer
@@ -844,6 +857,14 @@ agent did not post and that falls outside that window is in the run's file and
 the journal only. Those unstreamed lines are NOT marked `logTruncated` — that
 flag means the agent's event buffer dropped lines, and a restart is a
 different loss (the admin can read the file).
+
+The same window bounds the other loss mode: the events flush itself never
+completes. A permanently failing events POST exhausts 3 attempts (≈93 s); the
+agent withholds the ack (review A2) and the run takes over — on the quiet
+window once the heartbeat stops, or at the 120 s cap if the finish/timing
+carries it that far — and can then post only the last ≤100 lines. The earlier
+unposted lines stay in the run's file and the journal, and `logTruncated`
+remains false there too, for the same flag-meaning reason.
 
 ## Shadow-OCR audit (opt-in — enabling it is a HOST change)
 

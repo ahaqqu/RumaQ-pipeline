@@ -32,7 +32,7 @@ import {
   type AgentConfig,
   type AgentSpawn,
 } from '../src/agent.js'
-import { runLogMarkerTempPath } from '../src/command-report.js'
+import { createCommandReporter, runLogMarkerTempPath } from '../src/command-report.js'
 import {
   clearRunLockMetadataSync,
   defaultLockProbe,
@@ -1388,6 +1388,90 @@ describe('the handshake guards around a run (issue #56 review)', () => {
     )
     expect(api.finishes).toHaveLength(0)
     expect(existsSync(`${logPath}.drained`)).toBe(false)
+  })
+
+  // Issue #105 review (A2): the ack tells the run it may stay silent, so it
+  // must not be written on finish-success alone. If the final events flush
+  // failed permanently, the finish must not be posted either: the Worker
+  // refuses events for a terminal command, so the row would close before the
+  // run could deliver the tail — the exact #105 loss through another door.
+  // The run owns both when its events flush is not clean.
+  it('leaves the tail and finish to the run when the events flush failed', async () => {
+    const commandId = 'tail-owner-cmd'
+    const { logPath, config } = await seededRunLog(commandId)
+    const lines = [
+      '2026-11-11T01:52:42.000Z [pipeline] superindo: 4 pages, 2 new',
+      '2026-11-11T01:52:42.500Z [pipeline] published 16 prices (FINAL SUMMARY)',
+    ]
+    await writeFile(logPath, `${lines.join('\n')}\n`)
+    let eventCalls = 0
+    const finishes: Array<Record<string, unknown>> = []
+    const agentFetch = (async (url: string, init?: RequestInit) => {
+      if (String(url).endsWith('/events')) {
+        eventCalls += 1
+        // Permanent: a 4xx is not retried, so the batch stays pending.
+        return new Response('{"error":"rejected"}', { status: 400 })
+      }
+      if (String(url).endsWith('/finish')) {
+        // If this were posted, the Worker would make the command terminal and
+        // the run's fallback events POST would be refused with 409.
+        finishes.push(JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>)
+        return new Response('{"ok":true}')
+      }
+      return new Response('{}', { status: 404 })
+    }) as typeof globalThis.fetch
+    const command = { id: commandId, stores: ['superindo'], createdAt: '2026-11-11T01:00:00Z' }
+    const agentLog: string[] = []
+
+    const running = runCommand(
+      command,
+      { ...config, postReportGraceMs: 100 },
+      {
+        fetch: agentFetch,
+        spawn: () => {
+          // The run announced `.end` and is waiting for the drain ack; its
+          // stdout (the same lines) is what the agent tries to flush.
+          writeFileSync(`${logPath}.end`, '{"status":"success","exitCode":0,"error":null}')
+          return {
+            stdout: textStream(lines),
+            stderr: textStream([]),
+            exited: Promise.resolve(0),
+            kill: () => {},
+          }
+        },
+        log: (message) => agentLog.push(message),
+      }
+    )
+    // Start the real run-side reporter once the agent's drain is beating: it
+    // is now waiting on exactly the ack the agent must withhold.
+    await waitFor(() => existsSync(`${logPath}.draining`), 5_000, 'the agent drain heartbeat')
+    const runApi = fakeApi()
+    const reporter = createCommandReporter({
+      commandId,
+      stateDir: config.stateDir,
+      env: {
+        RUMAQ_INGEST_URL: 'https://api.example.com/api/internal/ingest/prices',
+        RUMAQ_INGEST_SECRET: 'secret',
+      },
+      fetch: runApi.fetch,
+      log: () => {},
+      drainTimeoutMs: 100,
+      pollMs: 5,
+    })!
+    expect(await reporter.finish({ status: 'success', exitCode: 0, error: null })).toBe(true)
+    await running
+
+    // The agent tried the events route and then left BOTH the finish and the
+    // ack to the run: no `.drained`, and no terminal post that would 409 the
+    // run's tail.
+    expect(eventCalls).toBeGreaterThan(0)
+    expect(finishes).toEqual([])
+    expect(agentLog.join('\n')).toContain('leaving the finish and the drain ack to the run')
+    expect(existsSync(`${logPath}.drained`)).toBe(false)
+    // The run took the fallback: its own tail events, then its finish.
+    expect(runApi.posts.map((post) => post.url.split('/').pop())).toEqual(['events', 'finish'])
+    const posted = (runApi.posts[0]!.body as { events: Array<{ message: string }> }).events
+    expect(posted.map((event) => event.message)).toEqual(lines)
   })
 
   // "A run that hangs after its report is killed" (docs/DEPLOY.md) had no

@@ -181,6 +181,12 @@ export const DEFAULT_DRAIN_TIMEOUT_MS = 15_000
  * #81/#90 case this handshake exists to protect. It is 8× the quiet window, so
  * a dead agent is still bounded by silence long before it, and far below
  * RUN_DEADLINE_MS (90 min): the cap can never become the run's real deadline.
+ *
+ * The cap bounds the agent's WHOLE drain (events chain + finish chain), so a
+ * clean events flush followed by a slow finish can hit it; that case is safe
+ * (the events are already in and the fallback batch dedupes). The lossy mode,
+ * spelled out in docs/DEPLOY.md, is an events flush that has not completed:
+ * the run can then only post the last RUN_TAIL_MAX_EVENTS lines.
  */
 export const DRAIN_MAX_WAIT_MS = 120_000
 

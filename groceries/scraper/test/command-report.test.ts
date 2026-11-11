@@ -3,7 +3,7 @@
 // plain, bounded POST whose failure is never fatal — the run is already over
 // when it happens, and the agent's backstop covers a miss.
 
-import { existsSync } from 'node:fs'
+import { appendFileSync, existsSync } from 'node:fs'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 
@@ -545,16 +545,22 @@ describe('run-log handshake (issue #56 review A1)', () => {
     expect(elapsed).toBeLessThan(2_000)
   })
 
-  it('logs the typed "tail abandoned" warning when the cap ends the wait', async () => {
+  it('logs the typed "tail abandoned" warning before the fallback tail', async () => {
     const { stateDir, paths } = await seededRun(COMMAND_ID)
-    const api = fakeApi()
+    // The production `log` is stderr, which the agent redirects into this same
+    // file, so writing the captured line back is what makes the ordering
+    // observable: `postTail` must read a log that already contains it.
     const lines: string[] = []
+    const api = fakeApi()
     const reporter = createCommandReporter({
       commandId: COMMAND_ID,
       stateDir,
       env: ENV,
       fetch: api.fetch,
-      log: (message) => lines.push(message),
+      log: (message) => {
+        lines.push(message)
+        appendFileSync(paths.logPath, `${message}\n`)
+      },
       // The heartbeat keeps the quiet window from ever expiring; only the cap
       // can end this wait.
       drainTimeoutMs: 50,
@@ -574,8 +580,14 @@ describe('run-log handshake (issue #56 review A1)', () => {
     const logged = lines.join('\n')
     expect(logged).toContain('tail abandoned after')
     expect(logged).toContain('of unbroken heartbeats')
-    // The run then owns the tail and the terminal state (issue #105).
+    // The run then owns the tail and the terminal state (issue #105), and the
+    // warning is IN that tail: it was logged before `postTail` read the file.
     expect(api.posts.map((entry) => entry.url.split('/').pop())).toEqual(['events', 'finish'])
+    const fallback = (api.posts[0]!.body as { events: Array<{ message: string }> }).events
+    expect(fallback.map((event) => event.message)).toEqual([
+      '2026-11-09T01:52:41.000Z [pipeline] started',
+      logged,
+    ])
   })
 
   it('keeps the report with the agent when its events POST is slow (issue #90)', async () => {

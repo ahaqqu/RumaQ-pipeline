@@ -463,10 +463,12 @@ page whose scrolling is slow loses the warm-up, never every crop.
   On every path it guarantees the terminal state, in order and exactly once:
   the run stops writing before any finish, the events a row records precede
   that finish, and a repeat finish is a no-op. An alive agent keeps the whole
-  tail through a stalled POST (production's `postTimeoutMs` is 30 s); when the
-  heartbeat goes quiet — a dead or wedged agent — the run reports itself after
-  one quiet window (15 s, 5 s on a signal, whose wait does not renew), and on
-  either fallback it posts the last ≤100 lines of its own log before its finish
+  tail through a stalled POST (production's `postTimeoutMs` is 30 s) while its
+  events flush completes and it acks — the ack requires both a clean flush and
+  an accepted finish, so a failed flush withholds it. When the heartbeat goes
+  quiet — a dead or wedged agent — the run reports itself after one quiet
+  window (15 s, 5 s on a signal, whose wait does not renew), and on any
+  fallback it posts the last ≤100 lines of its own log before its finish
   (issue #105), numbered by log line so the Worker's `(command_id, seq)` upsert
   dedupes whatever the agent already sent. Only unposted lines older than that
   window remain in the file and journal, unmarked. Not fixed here: without

@@ -84,7 +84,7 @@ import {
 } from './command-report.js'
 import { POST_DEADLINE_HEADROOM_MS, resolveDeadlines } from './deadlines.js'
 import { breakStaleRunLock, type StaleLockOptions, type StaleLockResult } from './run-lock.js'
-import { lineToEvent, type RunLogEvent } from './run-tail.js'
+import { RUN_TAIL_MAX_EVENTS, lineToEvent, type RunLogEvent } from './run-tail.js'
 import { createLog, type LogFn } from './util/log.js'
 import { postJson, type FetchLike } from './util/post.js'
 
@@ -572,7 +572,7 @@ export async function runCommand(
   // exact; a failed POST puts its batch back at the head for the retry.
   let flushChain: Promise<void> = Promise.resolve()
   const takeBatch = (): AgentEvent[] => {
-    const batch = buffer.pending.splice(0, 100)
+    const batch = buffer.pending.splice(0, RUN_TAIL_MAX_EVENTS)
     for (const event of batch) buffer.bytes -= event.message.length
     return batch
   }
@@ -686,18 +686,37 @@ export async function runCommand(
     // it reports FIRST (from the run's own `.end` outcome) and then acks, so
     // the events above are never refused for a terminal command. The Worker
     // only accepts `running → terminal`, so a second post is a no-op.
-    const posted = await post(
-      deps.fetch,
-      config,
-      finishUrl,
-      { status, exitCode: reportedExit, error, logTruncated: buffer.truncated },
-      log
-    )
-    if (reported !== null && posted) {
-      // The ack is the run's cue to exit without reporting itself. Only after
-      // a successful post: if the Worker refused it, the run retries on its
-      // own, which is the whole point of having two reporters.
-      await writeRunDrained(paths)
+    //
+    // Issue #105 review (A2): the ack is the run's cue to stay silent, so it
+    // must cover BOTH halves this agent owns. A finish-only ack would let the
+    // run take the drained early return while a permanently failing events
+    // POST kept the tail out of the feed — the exact loss #105 exists to
+    // prevent. Posting the finish alone is no better: the Worker refuses
+    // events for a terminal command (409), so the run could never deliver the
+    // tail afterwards. A run that is still alive (`reported !== null`) and
+    // whose final flush could not post a batch therefore keeps BOTH: the run's
+    // fallback owns the final tail and the terminal state. `pending` is
+    // non-empty exactly when that flush failed.
+    const eventsFlushed = buffer.pending.length === 0
+    if (reported !== null && !eventsFlushed) {
+      log(
+        `[agent] command ${command.id}: ${buffer.pending.length} event(s) unposted — ` +
+          'leaving the finish and the drain ack to the run'
+      )
+    } else {
+      const posted = await post(
+        deps.fetch,
+        config,
+        finishUrl,
+        { status, exitCode: reportedExit, error, logTruncated: buffer.truncated },
+        log
+      )
+      if (reported !== null && posted) {
+        // The ack is the run's cue to exit without reporting itself. Only
+        // after a successful post: if the Worker refused it, the run retries
+        // on its own, which is the whole point of having two reporters.
+        await writeRunDrained(paths)
+      }
     }
     // The drain is over (acked or not): stop claiming progress. The run's wait
     // then ends on its own ack or after a quiet window, exactly as documented.
