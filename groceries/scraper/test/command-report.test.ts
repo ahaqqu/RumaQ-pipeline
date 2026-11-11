@@ -34,8 +34,8 @@ import {
 } from '../src/command-report.js'
 import {
   RUN_TAIL_MAX_EVENTS,
+  createEventStamper,
   lineToEvent,
-  normalizeEventBatch,
   readRunLogTail,
 } from '../src/run-tail.js'
 
@@ -872,12 +872,10 @@ describe('readRunLogTail (issue #105)', () => {
 })
 
 describe('event timestamp ordering (issue #106)', () => {
-  const event = (seq: number, ts: string, message = `line ${seq}`) => ({
-    seq,
-    ts,
-    level: 'info' as const,
-    message,
-  })
+  // The fallback reads the log at FINISH time — later than every prefix it
+  // contains. A floor seeded from this clock would pin the whole tail, so the
+  // tests pass it deliberately (review A1).
+  const finishClock = () => new Date('2026-11-11T03:00:00Z')
 
   it('clamps the tail ts monotonic with seq, carrying the floor from the log head', async () => {
     const stateDir = await tempStateDir('rumaq-run-tail-ts')
@@ -896,7 +894,7 @@ describe('event timestamp ordering (issue #106)', () => {
         '2026-11-11T01:52:42.700Z [pipeline] tail-two',
       ].join('\n') + '\n'
     )
-    const tail = await readRunLogTail(logPath, 2)
+    const tail = await readRunLogTail(logPath, 2, finishClock)
     expect(tail?.map((line) => line.seq)).toEqual([2, 3])
     expect(tail?.map((line) => line.ts)).toEqual([
       '2026-11-11T01:52:42.600Z',
@@ -904,33 +902,107 @@ describe('event timestamp ordering (issue #106)', () => {
     ])
   })
 
-  it('normalises a batch: ordered by seq, ts non-decreasing in that order', () => {
-    const normalised = normalizeEventBatch([
-      event(2, '2026-11-11T01:52:42.700Z'),
-      event(0, '2026-11-11T01:52:42.600Z'),
-      event(1, '2026-11-11T01:52:42.596Z'),
-    ])
-    expect(normalised.map((line) => line.seq)).toEqual([0, 1, 2])
-    expect(normalised.map((line) => line.ts)).toEqual([
+  // Review A1: a prefixless FIRST line used to become the floor via now() (the
+  // finish clock), which then re-stamped every later line — including lines the
+  // agent had already posted — to the finish instant.
+  it('never seeds the fallback floor from the finish clock (prefixless first line)', async () => {
+    const stateDir = await tempStateDir('rumaq-run-tail-prefixless-first')
+    const logPath = path.join(stateDir, 'run.log')
+    await writeFile(
+      logPath,
+      [
+        'warn: runtime warning before the first log line',
+        '2026-11-11T01:52:42.600Z [pipeline] three',
+        '2026-11-11T01:52:42.596Z [pipeline] four (flushed late)',
+        '2026-11-11T01:52:43.100Z [pipeline] five',
+      ].join('\n') + '\n'
+    )
+    const tail = await readRunLogTail(logPath, 100, finishClock)
+    // The leading line has no log stamp: it takes the reporter clock and does
+    // NOT raise the floor.
+    expect(tail?.[0]!.ts).toBe('2026-11-11T03:00:00.000Z')
+    // Every prefixed line keeps its REAL stamp. Before the fix all four ts were
+    // 03:00:00.000Z.
+    expect(tail?.slice(1).map((line) => line.ts)).toEqual([
       '2026-11-11T01:52:42.600Z',
       '2026-11-11T01:52:42.600Z',
-      '2026-11-11T01:52:42.700Z',
+      '2026-11-11T01:52:43.100Z',
     ])
-    // The line content and level are untouched — only the stamp is clamped.
-    expect(normalised[1]!.message).toBe('line 1')
-    expect(normalised[1]!.level).toBe('info')
   })
 
-  it('does not mutate the input and leaves an ordered batch alone', () => {
-    const input = [event(0, '2026-11-11T01:52:42.600Z'), event(1, '2026-11-11T01:52:42.700Z')]
-    const normalised = normalizeEventBatch(input)
-    expect(normalised).toEqual(input)
-    expect(normalised[0]).toBe(input[0]) // untouched events are passed through
-    // A failed POST re-buffers the original events; normalising must not have
-    // rewritten them in place.
-    expect(input.map((line) => line.ts)).toEqual([
+  it('keeps a per-line reporter clock for a fully prefixless log', async () => {
+    const stateDir = await tempStateDir('rumaq-run-tail-prefixless-all')
+    const logPath = path.join(stateDir, 'run.log')
+    await writeFile(logPath, 'warn: one\nwarn: two\nwarn: three\n')
+    // No line has a log stamp, so there is no floor to propagate: each line
+    // takes the reporter clock as read, never one shared stamp.
+    const times = ['2026-11-11T01:00:00Z', '2026-11-11T01:00:01Z', '2026-11-11T01:00:02Z']
+    let index = 0
+    const tail = await readRunLogTail(logPath, 100, () => new Date(times[index++] ?? times[2]!))
+    expect(tail?.map((line) => line.ts)).toEqual([
+      '2026-11-11T01:00:00.000Z',
+      '2026-11-11T01:00:01.000Z',
+      '2026-11-11T01:00:02.000Z',
+    ])
+  })
+
+  it('keeps the real floor when the prefixless line sits only in the skipped head', async () => {
+    const stateDir = await tempStateDir('rumaq-run-tail-prefixless-head')
+    const logPath = path.join(stateDir, 'run.log')
+    await writeFile(
+      logPath,
+      [
+        'warn: runtime warning before the first log line',
+        '2026-11-11T01:52:42.600Z [pipeline] head',
+        '2026-11-11T01:52:42.500Z [pipeline] tail-one',
+        '2026-11-11T01:52:43.100Z [pipeline] tail-two',
+      ].join('\n') + '\n'
+    )
+    // The window is the last two lines; the old head walk consulted the finish
+    // clock on the prefixless head line and pinned every window event.
+    const tail = await readRunLogTail(logPath, 2, finishClock)
+    expect(tail?.map((line) => line.seq)).toEqual([2, 3])
+    expect(tail?.map((line) => line.ts)).toEqual([
       '2026-11-11T01:52:42.600Z',
-      '2026-11-11T01:52:42.700Z',
+      '2026-11-11T01:52:43.100Z',
+    ])
+  })
+
+  // The cross-reporter claim this PR makes — "a line both reporters carry gets
+  // the same ts" — had no test, which is how A1 slipped through. The agent
+  // recursion (one stamper from line 0 on its READ clock) and the run's finish
+  // fallback (head floor + window on the FINISH clock) must agree on a shared
+  // log, including through prefixless lines and a zone-offset prefix.
+  it('stamps every line identically to the agent recursion on the same log', async () => {
+    const stateDir = await tempStateDir('rumaq-run-tail-identity')
+    const logPath = path.join(stateDir, 'run.log')
+    const lines = [
+      '2026-11-11T01:52:42.600Z [pipeline] three',
+      'warn: prefixless line after a floor inherits it',
+      '2026-11-11T01:52:42.596Z [pipeline] four (flushed late)',
+      '2026-11-11T01:52:43.100Z [pipeline] five',
+      '2026-11-11T08:52:44+07:00 [pipeline] six (offset = 01:52:44Z)',
+      'warn: another prefixless line',
+    ]
+    await writeFile(logPath, lines.join('\n') + '\n')
+    const agent = createEventStamper(() => new Date('2026-11-11T01:52:45Z'))
+    const agentEvents = lines.map((line, index) => agent.stamp(index, line, 'stdout'))
+    const tail = await readRunLogTail(logPath, lines.length, finishClock)
+    expect(tail).toHaveLength(lines.length)
+    for (const [index, event] of (tail ?? []).entries()) {
+      expect(event.seq).toBe(index)
+      expect(event.ts).toBe(agentEvents[index]!.ts)
+      expect(event.message).toBe(agentEvents[index]!.message)
+    }
+    // The log-derived chain is monotonic with seq (the offset line included)
+    // and the prefixless lines inherit the stamp of the line before them.
+    expect(tail?.map((line) => line.ts)).toEqual([
+      '2026-11-11T01:52:42.600Z',
+      '2026-11-11T01:52:42.600Z',
+      '2026-11-11T01:52:42.600Z',
+      '2026-11-11T01:52:43.100Z',
+      '2026-11-11T08:52:44+07:00',
+      '2026-11-11T08:52:44+07:00',
     ])
   })
 })

@@ -15,15 +15,25 @@
 // therefore the ONE definition of "a log line is an event": the run and the
 // agent must number alike, and they must derive `ts`/`level` alike.
 //
-// Issue #106: `seq` is authoritative, and `ts` is now stamped monotonic with
-// it. The log is one file both of the run's stdio streams are redirected into,
-// and stdout is buffered while stderr is not — so a line stamped 4 ms earlier
-// can reach the file after a line stamped later (QA #103: seq 17 carried a
-// timestamp 4 ms BEFORE seq 14–16). seq is the file order and stays the
-// ordering key; the emitted `ts` never moves backwards (see `effectiveTs`), so
-// a consumer that renders the feed in seq order never shows time running
-// backwards. `normalizeEventBatch` is the same rule enforced at the emission
-// boundary.
+// Issue #106: `seq` is authoritative, and `ts` is stamped monotonic with it
+// wherever the log itself carries a timestamp. The log is one file both of the
+// run's stdio streams are redirected into, and stdout is buffered while stderr
+// is not — so a line stamped 4 ms earlier can reach the file after a line
+// stamped later (QA #103: seq 17 carried a timestamp 4 ms BEFORE seq 14–16).
+// seq is the file order and stays the ordering key; a line's timestamp is
+// clamped forward to the newest ISO prefix already seen (see `logStamp`).
+//
+// Two deliberate limits of that clamp, both documented in docs/DEPLOY.md:
+//
+// - Only a line's OWN ISO prefix may become the clamp floor. A prefixless line
+//   (a runtime warning, a raw stderr write) inherits the floor when one exists,
+//   but takes the reporter's clock when the log has no prefix yet and NEVER
+//   raises the floor. The fallback runs at finish time, so letting its clock
+//   become the floor would pin every later line to the finish instant.
+// - The clamp is unbounded forward (a forward clock step or a third-party line
+//   parsed later pins subsequent events until the clock catches up) and a
+//   backward NTP step flattens the feed's time column. That is inherent to
+//   "ts never moves backwards"; seq stays the order.
 
 import { readFile } from 'node:fs/promises'
 
@@ -38,56 +48,111 @@ export type RunLogEvent = {
   message: string
 }
 
-const ISO_PREFIX = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?/
+/**
+ * A line's leading ISO timestamp, including its zone designator when it has
+ * one (`Z`, `+07:00`, `-0700`) so the emitted `ts` denotes the real instant and
+ * ordering compares instants, not wall-clock digits. A prefix without a zone
+ * is treated as UTC by `tsMs`.
+ */
+const ISO_PREFIX = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?/
+
+/** Does a stamp carry an explicit zone? (The prefix regex allows it to be absent.) */
+const ZONED = /(?:Z|[+-]\d{2}:?\d{2})$/
 
 /**
- * Parse an event timestamp for ORDERING, not for display. The prefix regex
- * above cannot capture a zone offset, so a stamp without a trailing `Z`
- * (a third-party line, not the pipeline's own `toISOString`) is compared as
- * UTC rather than as the host's local time.
+ * Parse an event timestamp for ORDERING, not for display. A stamp without a
+ * zone designator (a third-party line, not the pipeline's own `toISOString`)
+ * is compared as UTC rather than as the host's local time.
  */
 function tsMs(ts: string): number {
-  return Date.parse(ts.endsWith('Z') ? ts : `${ts}Z`)
+  return Date.parse(ZONED.test(ts) ? ts : `${ts}Z`)
 }
 
 /**
- * The effective timestamp of one log line (issue #106), never earlier than the
- * previous event's `ts` (`floorTs`).
- *
- * - A line with an ISO prefix carries its own stamp — the pipeline writes
- *   `<toISOString()> [label] message`, so the prefix is the instant the line
- *   was logged.
- * - A line WITHOUT a prefix inherits `floorTs` when the feed has one. Those
- *   are the raw stderr lines (a CLI guard, a signal report) written in the
- *   same breath as the line before them; inheriting keeps the stamp derived
- *   from the log content alone, so the agent's live batch and the run's
- *   fallback tail stamp the same line identically. With no earlier event (the
- *   log's first line) it falls back to `now()`.
- * - A prefix EARLIER than the floor is clamped forward to the floor. That is
- *   the QA #103 case: stderr is unbuffered while stdout is buffered, so a line
- *   stamped 4 ms earlier can be written after one stamped later. Its seq (the
- *   file order) is unchanged — seq stays authoritative — and the emitted
- *   timestamp simply cannot precede its predecessor's.
+ * The monotonic stamp chain of one feed (issue #106). `floorTs` is the newest
+ * ISO timestamp the LOG has carried — never a reporter clock.
  */
-function effectiveTs(line: string, now: () => Date, floorTs: string | undefined): string {
+type StampChain = { floorTs: string | undefined }
+
+/**
+ * The log-derived stamp for one line, or null when the line carries no ISO
+ * prefix. A line whose prefix predates the floor is clamped forward to it; a
+ * newer prefix becomes the new floor. Only this function may raise `floorTs`,
+ * which is what keeps the chain derived from the log content alone — so the
+ * agent's live batch and the run's finish fallback stamp a shared line alike.
+ *
+ * Uncomparable stamps (`Date.parse` failures) stand as stamped and replace the
+ * floor: the contract's ISO regex makes that unreachable in practice, and a bad
+ * clock format must never silently rewrite a timestamp.
+ */
+function logStamp(line: string, chain: StampChain): string | null {
   const own = ISO_PREFIX.exec(line)?.[0] ?? null
-  if (own === null) return floorTs ?? now().toISOString()
-  if (floorTs === undefined) return own
+  if (own === null) return null
+  const floorTs = chain.floorTs
+  if (floorTs === undefined) {
+    chain.floorTs = own
+    return own
+  }
   const ownMs = tsMs(own)
   const floorMs = tsMs(floorTs)
-  // Uncomparable stamps keep the line's own value: the contract's ISO regex
-  // makes this unreachable in practice, and a bad clock format must never
-  // silently rewrite a timestamp.
-  if (Number.isNaN(ownMs) || Number.isNaN(floorMs) || ownMs >= floorMs) return own
+  if (Number.isNaN(ownMs) || Number.isNaN(floorMs) || ownMs >= floorMs) {
+    chain.floorTs = own
+    return own
+  }
   return floorTs
+}
+
+/** Build one event from a line, stamped through `chain` (issue #106 rules). */
+function eventFor(
+  seq: number,
+  line: string,
+  source: 'stdout' | 'stderr',
+  now: () => Date,
+  chain: StampChain
+): RunLogEvent {
+  const trimmed = line.replace(/\r$/, '')
+  const level: RunLogEvent['level'] =
+    source === 'stderr' || /error|fail/i.test(trimmed) ? 'error' : 'info'
+  return {
+    seq,
+    // A prefixless line inherits the last log stamp; with no prefix seen yet it
+    // takes the reporter's own clock and (crucially) does not become the floor.
+    ts: logStamp(trimmed, chain) ?? chain.floorTs ?? now().toISOString(),
+    level,
+    // Contract cap; a longer line is truncated, never rejected.
+    message: trimmed.slice(0, 8000),
+  }
+}
+
+/** One event stamper per feed: the agent's running floor, and the run's tail. */
+export type EventStamper = {
+  /** Stamp the next log line. `seq` is the caller's line number. */
+  stamp: (seq: number, line: string, source: 'stdout' | 'stderr') => RunLogEvent
+}
+
+/**
+ * Create the monotonic stamper for one command feed (issue #106).
+ *
+ * `initialFloorTs` seeds the chain when the caller already stamped a prefix of
+ * the log (`readRunLogTail` derives its head floor that way); it must be
+ * log-derived. The agent uses one stamper per command, so the floor carries
+ * across batches.
+ */
+export function createEventStamper(
+  now: () => Date = () => new Date(),
+  initialFloorTs?: string
+): EventStamper {
+  const chain: StampChain = { floorTs: initialFloorTs }
+  return { stamp: (seq, line, source) => eventFor(seq, line, source, now, chain) }
 }
 
 /**
  * One captured output line = one event (docs/plan/scrape-now.md §2).
  *
- * `floorTs` is the previous event's effective `ts` (issue #106). Pass it on
- * every line of a stream so `ts` stays monotonic with `seq`; omit it for a
- * one-off line (a fresh feed).
+ * A one-shot convenience over `createEventStamper`: no running floor. Pass
+ * `floorTs` — the previous event's LOG-DERIVED timestamp — to clamp this line
+ * against it; omit it for a fresh feed. Long-lived feeds should keep a stamper
+ * instead, so a prefixless line can never be mistaken for a floor.
  */
 export function lineToEvent(
   seq: number,
@@ -96,54 +161,7 @@ export function lineToEvent(
   now: () => Date = () => new Date(),
   floorTs?: string
 ): RunLogEvent {
-  const trimmed = line.replace(/\r$/, '')
-  const level: RunLogEvent['level'] =
-    source === 'stderr' || /error|fail/i.test(trimmed) ? 'error' : 'info'
-  return {
-    seq,
-    ts: effectiveTs(trimmed, now, floorTs),
-    level,
-    // Contract cap; a longer line is truncated, never rejected.
-    message: trimmed.slice(0, 8000),
-  }
-}
-
-/**
- * Normalise an event batch at the emission boundary (issue #106).
- *
- * Orders the batch by `seq` (stable for equal seqs, which the producer never
- * generates) and clamps `ts` to be non-decreasing in that order. The
- * producers already stamp monotonically, so this is the belt-and-braces rule
- * the contract leaves implicit: whatever a batch carries, what leaves this
- * process is ordered by seq and its timestamps never disagree with that order.
- * `seq` itself is untouched — it is the dedupe key and stays authoritative.
- *
- * Returns a new array; the input is left alone (a failed POST re-buffers the
- * original events and the next attempt normalises again).
- */
-export function normalizeEventBatch(events: readonly RunLogEvent[]): RunLogEvent[] {
-  const ordered = events
-    .map((event, index) => ({ event, index }))
-    .sort((a, b) => a.event.seq - b.event.seq || a.index - b.index)
-    .map(({ event }) => event)
-  let floorTs: string | undefined
-  let floorMs = Number.NaN
-  return ordered.map((event) => {
-    // The first event, and any stamp that cannot be compared, stands as
-    // stamped and becomes the next floor.
-    if (floorTs === undefined || Number.isNaN(floorMs)) {
-      floorTs = event.ts
-      floorMs = tsMs(event.ts)
-      return event
-    }
-    const ownMs = tsMs(event.ts)
-    if (Number.isNaN(ownMs) || ownMs >= floorMs) {
-      floorTs = event.ts
-      floorMs = ownMs
-      return event
-    }
-    return { ...event, ts: floorTs }
-  })
+  return eventFor(seq, line, source, now, { floorTs })
 }
 
 /**
@@ -170,9 +188,10 @@ export function splitRunLogLines(text: string): string[] {
  *
  * Issue #106: the timestamp clamp also starts at the log's FIRST line, not at
  * the window's first line, so a line that both reporters carry gets the same
- * `ts` from each (the running floor depends on the log content alone). Only
- * the skipped head is walked for its floor — no event objects are allocated
- * for lines outside the window.
+ * `ts` from each (the running floor depends on the log content alone). Only the
+ * skipped head is walked for its floor — no event objects are allocated for
+ * lines outside the window, and a prefixless head line is skipped without even
+ * reading the clock (it can never raise the floor).
  *
  * Null when the file cannot be read: no log, nothing tailed this run (a direct
  * CLI run), so there is no tail to own.
@@ -190,15 +209,16 @@ export async function readRunLogTail(
   }
   const lines = splitRunLogLines(text)
   const start = Math.max(0, lines.length - maxEvents)
-  let floorTs: string | undefined
+  const head: StampChain = { floorTs: undefined }
   for (let index = 0; index < start; index++) {
-    floorTs = effectiveTs(lines[index]!, now, floorTs)
+    // Prefixless lines contribute nothing to the floor and must not consult
+    // the finish clock: see the module header.
+    logStamp(lines[index]!, head)
   }
+  const stamper = createEventStamper(now, head.floorTs)
   const events: RunLogEvent[] = []
   for (let index = start; index < lines.length; index++) {
-    const event = lineToEvent(index, lines[index]!, 'stdout', now, floorTs)
-    floorTs = event.ts
-    events.push(event)
+    events.push(stamper.stamp(index, lines[index]!, 'stdout'))
   }
   return events
 }

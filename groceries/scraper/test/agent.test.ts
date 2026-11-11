@@ -33,6 +33,7 @@ import {
   type AgentSpawn,
 } from '../src/agent.js'
 import { createCommandReporter, runLogMarkerTempPath } from '../src/command-report.js'
+import { createEventStamper } from '../src/run-tail.js'
 import {
   clearRunLockMetadataSync,
   defaultLockProbe,
@@ -283,6 +284,46 @@ describe('lineToEvent', () => {
     expect(event.ts).toBe('2026-11-11T01:52:42.600Z')
     expect(event.level).toBe('error')
   })
+
+  // Issue #106 review A1: only a line's OWN ISO prefix may become the clamp
+  // floor. A prefixless line takes the reporter clock and must never raise the
+  // floor — the run's fallback reads the log at FINISH time, later than every
+  // prefix, so seeding the floor from `now()` would pin the whole tail.
+  it('never lets a prefixless line become the clamp floor', () => {
+    const stamper = createEventStamper(() => new Date('2026-11-11T03:00:00Z'))
+    const warning = stamper.stamp(0, 'warn: runtime warning before the first log line', 'stderr')
+    // No prefix has been seen yet: the line takes the reporter clock...
+    expect(warning.ts).toBe('2026-11-11T03:00:00.000Z')
+    // ...and the next prefixed line keeps its own real stamp, not the finish
+    // clock. This is the exact A1 reproduction.
+    expect(stamper.stamp(1, '2026-11-11T01:52:42.600Z [pipeline] three', 'stdout').ts).toBe(
+      '2026-11-11T01:52:42.600Z'
+    )
+    expect(stamper.stamp(2, '2026-11-11T01:52:42.596Z [pipeline] four', 'stdout').ts).toBe(
+      '2026-11-11T01:52:42.600Z'
+    )
+    expect(stamper.stamp(3, '2026-11-11T01:52:43.100Z [pipeline] five', 'stdout').ts).toBe(
+      '2026-11-11T01:52:43.100Z'
+    )
+  })
+
+  it('orders a zone-offset prefix by its real instant, not its wall-clock digits', () => {
+    // `2026-11-11T08:52:41+07:00` IS 01:52:41Z. A truncated prefix parsed as
+    // UTC would look ~7 h later than the Z lines and pin them (review A1's
+    // second trigger).
+    const stamper = createEventStamper()
+    expect(stamper.stamp(0, '2026-11-11T08:52:41+07:00 [x] a', 'stdout').ts).toBe(
+      '2026-11-11T08:52:41+07:00'
+    )
+    expect(stamper.stamp(1, '2026-11-11T01:52:42.000Z [x] b', 'stdout').ts).toBe(
+      '2026-11-11T01:52:42.000Z'
+    )
+    // 08:52:40+07:00 is 01:52:40Z — EARLIER than the floor, so it is clamped
+    // forward instead of looking ~7 h later.
+    expect(stamper.stamp(2, '2026-11-11T08:52:40+07:00 [x] c', 'stdout').ts).toBe(
+      '2026-11-11T01:52:42.000Z'
+    )
+  })
 })
 
 describe('runCommand lifecycle', () => {
@@ -343,6 +384,10 @@ describe('runCommand lifecycle', () => {
     const dir = await tempStateDir('rumaq-agent-ts-order')
     const api = fakeApi()
     const { spawn } = fakeSpawn([
+      // Review A1: a prefixless line before the first ISO prefix takes the
+      // reporter clock and must not become the floor (which would pin the rest
+      // of the feed to it).
+      'warn: runtime warning before the first log line',
       '2026-11-11T01:52:42.600Z [pipeline] three',
       '2026-11-11T01:52:42.596Z [pipeline] four (buffered stdout)',
       '2026-11-11T01:52:42.600Z [pipeline] five',
@@ -360,15 +405,18 @@ describe('runCommand lifecycle', () => {
       }
     )
     const events = api.eventsBatches.flat()
-    expect(events.map((event) => event.seq)).toEqual([0, 1, 2])
+    expect(events.map((event) => event.seq)).toEqual([0, 1, 2, 3])
     expect(events.map((event) => event.ts)).toEqual([
+      // Prefixless, no floor yet: the agent's own clock — and seq 1 keeps its
+      // real prefix instead of inheriting this.
+      '2026-11-11T02:00:00.000Z',
       '2026-11-11T01:52:42.600Z',
-      // Its own prefix is .596Z; the floor from seq 0 (.600Z) wins.
+      // Its own prefix is .596Z; the floor from seq 1 (.600Z) wins.
       '2026-11-11T01:52:42.600Z',
       '2026-11-11T01:52:42.600Z',
     ])
     // The clamp never rewrites seq (the dedupe key) or the line itself.
-    expect(events[1]!.seq).toBe(1)
+    expect(events[2]!.seq).toBe(2)
   })
 
   // Issue #90: the run's wait is progress-based, so the agent must publish

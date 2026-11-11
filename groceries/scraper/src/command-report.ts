@@ -44,7 +44,7 @@
 import { access, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 
-import { normalizeEventBatch, readRunLogTail } from './run-tail.js'
+import { readRunLogTail } from './run-tail.js'
 import { postJson, type FetchLike } from './util/post.js'
 import type { LogFn } from './util/log.js'
 
@@ -529,10 +529,10 @@ export function createCommandReporter(options: CommandReporterOptions): CommandR
       fetch: fetchFn,
       url: eventsUrl,
       secret,
-      // Issue #106: the same ordered-by-seq, monotonic-ts rule the agent
-      // applies — whichever reporter posts a line, the feed's clock agrees
-      // with seq.
-      body: { events: normalizeEventBatch(events) },
+      // Issue #106: `readRunLogTail` stamps the batch with the same
+      // log-derived, monotonic rule the agent applies, so whichever reporter
+      // posts a line, the feed's clock agrees with seq.
+      body: { events },
       timeoutMs: options.timeoutMs ?? FINISH_POST_TIMEOUT_MS,
       attempts: 1,
       tag: 'scraper',

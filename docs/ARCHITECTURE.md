@@ -485,10 +485,11 @@ page whose scrolling is slow loses the warm-up, never every crop.
   fallback it posts the last ≤100 lines of its own log before its finish
   (issue #105), numbered by log line so the Worker's `(command_id, seq)` upsert
   dedupes whatever the agent already sent. Events are ordered by `seq` — the
-  only ordering key — and their timestamps never move backwards relative to it
-  (issue #106): a buffered line whose own ISO prefix predates its predecessor's
-  is clamped forward, so the feed's clock agrees with seq whichever reporter
-  posted it. Only unposted lines older than that
+  only ordering key — and a line's timestamp never moves backwards relative to
+  the newest ISO prefix already seen (issue #106): a buffered line whose prefix
+  predates its predecessor's is clamped forward, only the line's own prefix may
+  raise that floor (so the run's finish clock cannot pin the tail), and a zone
+  offset is ordered by its real instant. Only unposted lines older than that
   window remain in the file and journal, unmarked. Not fixed here: without
   `KillMode=process` on the agent unit (host configuration in
   [ahaqqu/vps](https://github.com/ahaqqu/vps)) the run still dies with the
