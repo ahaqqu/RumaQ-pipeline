@@ -16,7 +16,14 @@ import { Effect } from 'effect'
 import { tempStateDir } from './support/temp-dir.js'
 import type { DecisionClient } from '../src/categorize/decision.js'
 import { runPipeline, type PipelineOptions, type PipelineStatus } from '../src/pipeline.js'
-import { exitError, fakeBrowserLauncher, fakeChatClient, fakeEmbeddingClient } from './helpers.js'
+import {
+  challengeHtml,
+  exitError,
+  f5BlockHtml,
+  fakeBrowserLauncher,
+  fakeChatClient,
+  fakeEmbeddingClient,
+} from './helpers.js'
 import { POST_DEADLINE_HEADROOM_MS } from '../src/deadlines.js'
 import { readRunLockMetadata, writeRunLockMetadata } from '../src/run-lock.js'
 import { OCR_PROMPT_HASH, OCR_PROMPT_ID } from '../src/ocr/vision.js'
@@ -1257,10 +1264,7 @@ describe('runPipeline', () => {
     // store, until the per-store proxy env var is configured.
     const stateDir = await tempStateDir('rumaq-pipeline')
     const { reported, publishFetch } = makeReportCapture()
-    const challengeHtml = await readFile(
-      path.join(__dirname, 'fixtures/challenge/tsp-interstitial.html'),
-      'utf8'
-    )
+    const challengeBody = challengeHtml()
     const previousProxy = process.env.SUPERINDO_PROXY_URL
     delete process.env.SUPERINDO_PROXY_URL
     try {
@@ -1271,7 +1275,7 @@ describe('runPipeline', () => {
             publishFetch,
             ingestUrl: 'https://api.example.com/api/internal/ingest/prices',
             ingestSecret: 's3cret',
-            fetch: async () => new Response(challengeHtml, { status: 200 }),
+            fetch: async () => new Response(challengeBody, { status: 200 }),
           })
         )
       )
@@ -1302,10 +1306,7 @@ describe('runPipeline', () => {
     // store row marked until the per-store proxy env var is configured.
     const stateDir = await tempStateDir('rumaq-pipeline')
     const { reported, publishFetch } = makeReportCapture()
-    const f5BlockHtml = await readFile(
-      path.join(__dirname, 'fixtures/challenge/f5-request-rejected.html'),
-      'utf8'
-    )
+    const f5BlockBody = f5BlockHtml()
     const previousProxy = process.env.SUPERINDO_PROXY_URL
     delete process.env.SUPERINDO_PROXY_URL
     try {
@@ -1316,7 +1317,7 @@ describe('runPipeline', () => {
             publishFetch,
             ingestUrl: 'https://api.example.com/api/internal/ingest/prices',
             ingestSecret: 's3cret',
-            fetch: async () => new Response(f5BlockHtml, { status: 200 }),
+            fetch: async () => new Response(f5BlockBody, { status: 200 }),
           })
         )
       )

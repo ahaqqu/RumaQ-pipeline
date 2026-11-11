@@ -23,7 +23,7 @@ import {
 } from '../../src/stores/yogya.js'
 import { AntiBotChallenge, ScrapeStructureError } from '../../src/fetch/errors.js'
 import { loadConfig, storeBySlug } from '../../src/config.js'
-import { exitError, fullFetchContext } from '../helpers.js'
+import { challengeHtml, exitError, f5BlockHtml, fullFetchContext } from '../helpers.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
@@ -202,13 +202,7 @@ describe('yogya plugin', () => {
     // never wear the "structure changed" disguise. The synthetic fixture
     // pins the interstitial shape (window["bobcmn"] + /TSPD/, no title).
     const plugin = createYogyaPlugin(storeBySlug(loadConfig(), 'yogya')!)
-    const challengeHtml = readFileSync(
-      path.join(__dirname, '../fixtures/challenge/tsp-interstitial.html'),
-      'utf8'
-    )
-    const exit = await Effect.runPromiseExit(
-      plugin.listBrochurePages(contextWith(() => challengeHtml))
-    )
+    const exit = await Effect.runPromiseExit(plugin.listBrochurePages(contextWith(challengeHtml)))
     const error = exitError(exit)
     expect(error instanceof AntiBotChallenge).toBe(true)
     expect((error as AntiBotChallenge).message).toContain('bot-challenge interstitial')
@@ -223,13 +217,7 @@ describe('yogya plugin', () => {
     // ScrapeStructureError("0 promo campaigns … site structure changed").
     // The fixture is the REAL 246-byte body (support ID sanitized).
     const plugin = createYogyaPlugin(storeBySlug(loadConfig(), 'yogya')!)
-    const f5BlockHtml = readFileSync(
-      path.join(__dirname, '../fixtures/challenge/f5-request-rejected.html'),
-      'utf8'
-    )
-    const exit = await Effect.runPromiseExit(
-      plugin.listBrochurePages(contextWith(() => f5BlockHtml))
-    )
+    const exit = await Effect.runPromiseExit(plugin.listBrochurePages(contextWith(f5BlockHtml)))
     const error = exitError(exit)
     expect(error instanceof AntiBotChallenge).toBe(true)
     expect(error instanceof ScrapeStructureError).toBe(false)

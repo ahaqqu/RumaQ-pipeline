@@ -1,9 +1,5 @@
 // Tier-2 browser ladder tests — fake launcher, no chromium needed.
 
-import { readFileSync } from 'node:fs'
-import path from 'node:path'
-import { fileURLToPath } from 'node:url'
-
 import { describe, expect, it, vi } from 'vite-plus/test'
 import { Effect } from 'effect'
 
@@ -20,10 +16,8 @@ import {
   type CardCaptureTarget,
 } from '../../src/fetch/browser.js'
 import { FetchTransport } from '../../src/fetch/errors.js'
-import { exitError } from '../helpers.js'
+import { challengeHtml, exitError, f5BlockHtml } from '../helpers.js'
 import type { StoreConfig } from '../../src/config.js'
-
-const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
 const browserStore: StoreConfig = {
   slug: 'lotte-mart',
@@ -32,19 +26,6 @@ const browserStore: StoreConfig = {
   strategy: 'browser',
   region: 'jakarta',
   maxPages: 40,
-}
-
-/** The synthetic Trend Micro TSP interstitial (issue #417). */
-function challengeHtml(): string {
-  return readFileSync(path.join(__dirname, '../fixtures/challenge/tsp-interstitial.html'), 'utf8')
-}
-
-/** The REAL F5 "Request Rejected" policy block, support ID sanitized (issue #13). */
-function f5BlockHtml(): string {
-  return readFileSync(
-    path.join(__dirname, '../fixtures/challenge/f5-request-rejected.html'),
-    'utf8'
-  )
 }
 
 /** Scripted launcher: each goto either throws (transport) or returns html. */

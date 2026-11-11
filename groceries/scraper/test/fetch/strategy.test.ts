@@ -9,27 +9,13 @@ import { fileURLToPath } from 'node:url'
 import { describe, expect, it, vi } from 'vite-plus/test'
 import { Effect } from 'effect'
 
-import { fakeBrowserLauncher } from '../helpers.js'
+import { challengeHtml, exitError, f5BlockHtml, fakeBrowserLauncher } from '../helpers.js'
 
 import { createFetcher, createStoreFetcher, DEFAULT_HEADERS } from '../../src/fetch/strategy.js'
 import { AntiBotChallenge, NotPdfContent } from '../../src/fetch/errors.js'
-import { exitError } from '../helpers.js'
 import type { StoreConfig } from '../../src/config.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
-
-/** The synthetic Trend Micro TSP interstitial (issue #417). */
-function challengeHtml(): string {
-  return readFileSync(path.join(__dirname, '../fixtures/challenge/tsp-interstitial.html'), 'utf8')
-}
-
-/** The REAL F5 "Request Rejected" policy block, support ID sanitized (issue #13). */
-function f5BlockHtml(): string {
-  return readFileSync(
-    path.join(__dirname, '../fixtures/challenge/f5-request-rejected.html'),
-    'utf8'
-  )
-}
 
 const plainStore: StoreConfig = {
   slug: 'superindo',
