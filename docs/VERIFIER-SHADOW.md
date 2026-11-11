@@ -40,11 +40,16 @@ identity disagreement — only the production prompt's price/store lines differ.
   reply is parsed by the exported `parseVerifyAnswer()`, and the call goes
   through the production OpenRouter client with `temperature 0` / `seed 42`
   (`deterministicConfig()`), **one attempt per pair** (`retries: 0`). The run
-  header records the prompt template's identity (`id` + `sha256`, imported from
-  the production constants beside the template rather than re-derived here) so a
-  production prompt edit makes the stored run visibly stale. The same constants
-  are what the run report emits as `ai.verifierPrompt` (pipeline #83), so a
-  shadow run and a live night name the same prompt version + hash.
+  header records the prompt template's identity — `id`, `sha256` and the
+  resolving `version`, imported from the production constants beside the
+  template rather than re-derived here — so a production prompt edit makes the
+  stored run visibly stale. The same constants are what the run report emits as
+  `ai.verifierPrompt` (pipeline #83), so a shadow run and a live night name the
+  same prompt version + hash. The version is part of the file, not a label
+  resolved from the hash at read time (pipeline #93): the store refuses a header
+  whose version disagrees with the registry's version for that `(arm, hash)`, so
+  a run cannot be relabelled between two known identities, and runs written
+  before the field existed are backfilled from the registry on read.
 - **`decider`** — `perplexity/pplx-decider-v1.2` through OpenRouter's alpha
   **decisions** endpoint: `state` = the two product names (brand and unit folded
   in only when the name does not already contain them), one question with two

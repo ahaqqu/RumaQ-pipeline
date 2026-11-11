@@ -9,7 +9,11 @@
 //   3. a file is parsed, never cast: a hand-edited or truncated run fails as a
 //      `bench:` error naming the offending field, not as a report crash;
 //   4. serialization is deterministic (sorted keys, trailing newline, atomic
-//      write), so regenerating a report never changes a run file.
+//      write), so regenerating a report never changes a run file;
+//   5. a run's prompt identity is `{ id, hash, version }`, and the version must
+//      be the registry's version for that `(arm, hash)` (issue #93). A file
+//      written before the field existed is backfilled from the registry on
+//      read; a file that carries a different KNOWN version is a hard error.
 //
 // A run's file identity is its model id (the same rule as the decision store);
 // the arm it measured is in the header and is cross-checked against the
@@ -28,6 +32,7 @@ import {
   nullable,
   number,
   object,
+  optional,
   pipe,
   record,
   safeParse,
@@ -152,7 +157,15 @@ const verifierRunSchema = object({
     version: pipe(number(), integer(), minValue(1)),
     manifestHash: string(),
   }),
-  prompt: object({ id: pipe(string(), minLength(1)), hash: pipe(string(), minLength(1)) }),
+  prompt: object({
+    id: pipe(string(), minLength(1)),
+    hash: pipe(string(), minLength(1)),
+    // Issue #93: every run written by this code carries the resolving version.
+    // A pre-#93 file has no such field; the store backfills it from the
+    // registry on read, below (the version is not guessed — the registry pins
+    // one version per `(arm, id, hash)`).
+    version: optional(pipe(number(), integer(), minValue(1))),
+  }),
   generation: nullable(object({ temperature: number(), seed: number() })),
   transport: union([literal('chat'), literal('decisions')]),
   endpoint: pipe(string(), minLength(1)),
@@ -225,6 +238,27 @@ export function parseVerifierRunFile(raw: unknown, filePath: string): VerifierRu
       `${filePath} records prompt ${run.prompt.id} (${run.prompt.hash}), which is not a known ` +
         `${run.arm} prompt identity (current: ${expectedPrompt.id} ${expectedPrompt.hash}). ` +
         'Restore the file or re-run the arm against a prompt this code knows.'
+    )
+  }
+  // Issue #93: the header now records the version TOGETHER with the hash, and
+  // the registry pins that hash to exactly one version. A header whose version
+  // is a different (also known) version of the same arm is a run relabelled
+  // between two legitimate identities — refuse it instead of letting the report
+  // quote it as evidence for a prompt nothing was measured with. A pre-#93
+  // file has no such field, so it is read through its schema type.
+  const recordedVersion: number | undefined = (run.prompt as { version?: number }).version
+  if (recordedVersion === undefined) {
+    // Written before #93: backfill from the registry. Not a guess — rule 4 of
+    // `verifierPromptProblems` (one prompt text, one version) is what makes the
+    // answer unique, and the identity was just proven registered.
+    run.prompt = { ...run.prompt, version: knownVersion }
+  } else if (recordedVersion !== knownVersion) {
+    throw new BenchError(
+      `${filePath} records the ${run.arm} prompt ${run.prompt.hash} as v${recordedVersion}, ` +
+        `but the registry holds ${run.arm} ${run.prompt.hash} as v${knownVersion}. The run header ` +
+        'must name the version that was measured with that hash; a relabelled header is a hard ' +
+        'error, not a warning. Restore the file from git, or re-run the arm if it is genuinely a ' +
+        'new prompt.'
     )
   }
   const seen = new Set<string>()

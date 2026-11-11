@@ -3,6 +3,8 @@
 // is filesystem-only; no model call, no key.
 
 import { readFileSync, writeFileSync } from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 import { describe, expect, it } from 'vite-plus/test'
 
@@ -15,7 +17,13 @@ import {
   verifierCommittedSpend,
   writeVerifierRun,
 } from './verifier-store.js'
-import { VERIFIER_PROMPT_HISTORY, type VerifierRun } from './verifier.js'
+import {
+  VERIFIER_DECIDER_PROMPT_VERSION,
+  VERIFIER_PROMPT_HISTORY,
+  VERIFIER_PROMPT_VERSION,
+  verifierPromptVersion,
+  type VerifierRun,
+} from './verifier.js'
 import { makeVerifierRepo, verifierRunFixture } from './verifier-test-helpers.js'
 
 function storedRun(root: string, slug: string): VerifierRun {
@@ -41,7 +49,11 @@ describe('verifier run store', () => {
         'google-gemini-3-8-flash',
       ])
       expect(verifierCommittedSpend(repo.root)).toBeCloseTo(run.totals.usage.cost, 10)
-      expect(storedRun(repo.root, 'google-gemini-3-8-flash').arm).toBe('production-gemini')
+      const stored = storedRun(repo.root, 'google-gemini-3-8-flash')
+      expect(stored.arm).toBe('production-gemini')
+      // Issue #93: the version is part of the written artifact, not resolved
+      // by the reader from the hash.
+      expect(stored.prompt.version).toBe(VERIFIER_PROMPT_VERSION)
     } finally {
       repo.cleanup()
     }
@@ -76,7 +88,7 @@ describe('verifier run store', () => {
     const repo = makeVerifierRepo()
     try {
       const run = verifierRunFixture({ samples: repo.samples })
-      run.prompt = { id: 'copied.prompt', hash: 'sha256:deadbeef' }
+      run.prompt = { id: 'copied.prompt', hash: 'sha256:deadbeef', version: 1 }
       expect(() => parseVerifierRunFile(run, 'run.json')).toThrow(/records prompt copied.prompt/)
     } finally {
       repo.cleanup()
@@ -90,14 +102,99 @@ describe('verifier run store', () => {
       const v1 = VERIFIER_PROMPT_HISTORY.find(
         (entry) => entry.arm === 'production-gemini' && entry.version === 1
       )!
-      run.prompt = { id: v1.id, hash: v1.hash }
+      run.prompt = { id: v1.id, hash: v1.hash, version: 1 }
       expect(() => parseVerifierRunFile(run, 'run.json')).not.toThrow()
       // An unknown hash for the same id is still refused.
-      run.prompt = { id: v1.id, hash: 'sha256:deadbeef' }
+      run.prompt = { id: v1.id, hash: 'sha256:deadbeef', version: 1 }
       expect(() => parseVerifierRunFile(run, 'run.json')).toThrow(/not a known/)
     } finally {
       repo.cleanup()
     }
+  })
+
+  it('refuses a run relabelled between two known prompt identities (issue #93)', () => {
+    const repo = makeVerifierRepo()
+    try {
+      const v1 = VERIFIER_PROMPT_HISTORY.find(
+        (entry) => entry.arm === 'production-gemini' && entry.version === 1
+      )!
+      const v2 = VERIFIER_PROMPT_HISTORY.find(
+        (entry) => entry.arm === 'production-gemini' && entry.version === 2
+      )!
+      const run = verifierRunFixture({ samples: repo.samples })
+
+      // BOTH halves are legitimate history entries — hash v1, version v2 —
+      // which is exactly the relabel the hash alone could not tell apart. The
+      // store must name the pair and refuse the file.
+      run.prompt = { id: v1.id, hash: v1.hash, version: 2 }
+      expect(() => parseVerifierRunFile(run, 'run.json')).toThrow(
+        new RegExp(
+          `records the production-gemini prompt ${v1.hash} as v2, but the registry holds ` +
+            `production-gemini ${v1.hash} as v1`,
+          'u'
+        )
+      )
+
+      // The mirror: the current hash under the historical version is refused.
+      run.prompt = { id: v2.id, hash: v2.hash, version: 1 }
+      expect(() => parseVerifierRunFile(run, 'run.json')).toThrow(
+        new RegExp(`as v1, but the registry holds production-gemini ${v2.hash} as v2`, 'u')
+      )
+
+      // The same hash under its OWN version stays accepted (v1 is committed
+      // evidence; the store keeps historical runs readable, never relabels).
+      run.prompt = { id: v1.id, hash: v1.hash, version: 1 }
+      expect(() => parseVerifierRunFile(run, 'run.json')).not.toThrow()
+    } finally {
+      repo.cleanup()
+    }
+  })
+
+  it('loads a pre-#93 file and backfills its version from the registry', () => {
+    const repo = makeVerifierRepo()
+    try {
+      for (const arm of ['production-gemini', 'decider'] as const) {
+        const run = verifierRunFixture({ samples: repo.samples, arm })
+        const legacy = JSON.parse(stableJson(run)) as { prompt: { version?: number } }
+        delete legacy.prompt.version
+        writeJsonAtomic(verifierRunFile(repo.root, run.modelSlug), legacy)
+      }
+      // Nothing rewrote the committed evidence: the files on disk still carry
+      // no version, and the loader supplies it from the registry.
+      for (const slug of ['google-gemini-3-8-flash', 'perplexity-pplx-decider-v1-2']) {
+        expect(
+          readJson<{ prompt: { version?: number } }>(verifierRunFile(repo.root, slug)).prompt
+            .version
+        ).toBeUndefined()
+      }
+      const loaded = listVerifierRuns(repo.root)
+      expect(loaded).toHaveLength(2)
+      const byArm = new Map(loaded.map((run) => [run.arm, run]))
+      expect(byArm.get('production-gemini')!.prompt.version).toBe(VERIFIER_PROMPT_VERSION)
+      expect(byArm.get('decider')!.prompt.version).toBe(VERIFIER_DECIDER_PROMPT_VERSION)
+    } finally {
+      repo.cleanup()
+    }
+  })
+
+  it('still loads the committed verifier runs (issue #93 backwards compatibility)', () => {
+    // The evidence in benchmarks/verifier/runs/ predates the header field. CI's
+    // report freshness and `bench.sh status` read it through this same parser,
+    // so the committed files must keep loading — with the version the registry
+    // holds for their hash, not the current version.
+    const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../..')
+    const runs = listVerifierRuns(repoRoot)
+    expect(runs.length).toBeGreaterThan(0)
+    for (const run of runs) {
+      // The version is the one the registry pins for that arm + hash — never
+      // today's version.
+      expect(run.prompt.version).toBe(verifierPromptVersion(run.arm, run.prompt))
+    }
+    // The committed gemini run is the pre-#80 v1 evidence; backfilling it to
+    // today's v2 would silently re-label what that run measured. A deliberate
+    // re-run that replaces it at v2 must update this line.
+    const gemini = runs.find((run) => run.arm === 'production-gemini')
+    expect(gemini?.prompt.version).toBe(1)
   })
 
   it('refuses an arm/transport mismatch and a generation config on the decisions wire', () => {

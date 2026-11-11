@@ -199,6 +199,15 @@ export function verifierPairPrompt(pair: VerifierPairData): string {
 export { VERIFIER_PROMPT_VERSION }
 
 /**
+ * The bench-local decider question's version — the mirror of production's
+ * `VERIFIER_PROMPT_VERSION` for the one prompt that exists only here. It is a
+ * literal with the same append-only rule: change the question text, bump this,
+ * and APPEND the new identity to `VERIFIER_PROMPT_HISTORY` (issue #93 records
+ * it in the run header, so a stored run and the registry must agree).
+ */
+export const VERIFIER_DECIDER_PROMPT_VERSION = 1
+
+/**
  * Every prompt identity this bench recognises, newest last. A run file is
  * append-only evidence: it keeps the identity it was measured with, and the
  * store accepts a HISTORICAL identity instead of calling the run corrupt.
@@ -218,7 +227,7 @@ export interface VerifierPromptHistoryEntry {
   note: string
 }
 
-export const VERIFIER_PROMPT_HISTORY: readonly VerifierPromptHistoryEntry[] = [
+const PROMPT_HISTORY_ENTRIES: readonly VerifierPromptHistoryEntry[] = [
   {
     version: 1,
     arm: 'production-gemini',
@@ -249,22 +258,29 @@ export const VERIFIER_PROMPT_HISTORY: readonly VerifierPromptHistoryEntry[] = [
 ]
 
 /**
- * The prompt identities this build sends, each with the version production
- * reports it under (`null` for the bench-local decider, which has no production
- * version). Read through `verifierPromptIdentity`, so the registry is checked
- * against the SAME values the run header records — not against a second copy.
+ * `PROMPT_HISTORY_ENTRIES`, frozen (issue #93): the array and every entry are
+ * `Object.freeze`d, so append-only is true at runtime and not only a review
+ * convention — nothing can rewrite the entry a committed run resolves through.
+ * Append to the literal above; never rewrite an existing entry.
+ */
+export const VERIFIER_PROMPT_HISTORY: readonly VerifierPromptHistoryEntry[] = Object.freeze(
+  PROMPT_HISTORY_ENTRIES.map((entry) => Object.freeze(entry))
+)
+
+/**
+ * The prompt identities this build sends, each with the version it records in
+ * the run header (production's `VERIFIER_PROMPT_VERSION`; the bench-local
+ * decider's own literal, issue #93). Read through `verifierPromptIdentity`, so
+ * the registry is checked against the SAME values the run header records — not
+ * against a second copy.
  */
 function currentPrompts(): {
   arm: VerifierArm
-  version: number | null
+  version: number
   id: string
   hash: string
 }[] {
-  return VERIFIER_ARMS.map((arm) => ({
-    arm,
-    version: arm === 'production-gemini' ? VERIFIER_PROMPT_VERSION : null,
-    ...verifierPromptIdentity(arm),
-  }))
+  return VERIFIER_ARMS.map((arm) => ({ arm, ...verifierPromptIdentity(arm) }))
 }
 
 /**
@@ -278,8 +294,9 @@ function currentPrompts(): {
  * The rules:
  * 1. every hash is a literal `sha256:` + 64 lowercase hex;
  * 2. every prompt this build sends is registered for its arm;
- * 3. production's `(version, hash)` pair is the one registered — a version
- *    bumped alone, or a historical hash re-versioned, is refused (pipeline #83);
+ * 3. each current identity's `(version, hash)` pair is the one registered — a
+ *    version bumped alone, or a historical hash re-versioned, is refused
+ *    (pipeline #83; #93 makes this pair what the run header stores);
  * 4. one version names exactly ONE prompt text, and one text has one version.
  *    Rule 3 alone does not close the mirror hole: changing the prompt text and
  *    its hash while appending the entry under the SAME version passes every
@@ -288,7 +305,7 @@ function currentPrompts(): {
  */
 export function verifierPromptProblems(
   history: readonly VerifierPromptHistoryEntry[],
-  current: readonly { arm: VerifierArm; version: number | null; id: string; hash: string }[]
+  current: readonly { arm: VerifierArm; version: number; id: string; hash: string }[]
 ): string[] {
   const problems: string[] = []
   for (const entry of history) {
@@ -338,14 +355,15 @@ export function verifierPromptProblems(
       )
       continue
     }
-    // A bench-local prompt has no production version to agree with; production
-    // sends BOTH values on every run report, so both must be the measured pair.
-    if (prompt.version !== null && registered.version !== prompt.version) {
+    // Every arm has a version to agree with (production's constant or the
+    // bench-local literal): the run header stores the version and the hash
+    // together, so both must be the measured pair.
+    if (prompt.version !== registered.version) {
       problems.push(
-        `verifier: the production identity is v${prompt.version} ${prompt.hash}, but ` +
-          `VERIFIER_PROMPT_HISTORY records that hash as v${registered.version}. The run report ` +
-          'sends the version and the hash together; bump both, and append the new pair rather than ' +
-          'editing an existing entry.'
+        `verifier: the current ${prompt.arm} identity is v${prompt.version} ${prompt.hash}, but ` +
+          `VERIFIER_PROMPT_HISTORY records that hash as v${registered.version}. The run header ` +
+          'and the run report send the version and the hash together; bump both, and append the ' +
+          'new pair rather than editing an existing entry.'
       )
     }
   }
@@ -373,25 +391,42 @@ export function assertVerifierPromptHistory(): void {
 assertVerifierPromptHistory()
 
 /**
- * The prompt identity each arm sends, recorded in the run header (the bench's
- * store format keeps the `sha256:` display prefix; the run report strips it
- * because the contract's field is bare hex).
+ * The prompt identity each arm sends, recorded in the run header as
+ * `{ id, hash, version }` (issue #93: the version is part of the artifact, not
+ * resolved from the hash at read time, so a header relabelled between two KNOWN
+ * identities is refused by the store). The bench's store format keeps the
+ * `sha256:` display prefix; the run report strips it because the contract's
+ * field is bare hex.
  *
  * `production-gemini` reads production's constants — the same ones the run
  * report emits — so a shadow run and a live run of the same build name the
  * same prompt. `decider` stays bench-local: it is not a production prompt.
  */
-export function verifierPromptIdentity(arm: VerifierArm): { id: string; hash: string } {
+export function verifierPromptIdentity(arm: VerifierArm): {
+  id: string
+  hash: string
+  version: number
+} {
   if (arm === 'decider') {
     return {
       id: 'bench.verifier.sama_question',
       hash: `sha256:${sha256(JSON.stringify(verifierQuestion()))}`,
+      version: VERIFIER_DECIDER_PROMPT_VERSION,
     }
   }
-  return { id: VERIFIER_PROMPT_ID, hash: `sha256:${VERIFIER_PROMPT_HASH}` }
+  return {
+    id: VERIFIER_PROMPT_ID,
+    hash: `sha256:${VERIFIER_PROMPT_HASH}`,
+    version: VERIFIER_PROMPT_VERSION,
+  }
 }
 
-/** The known version of a recorded prompt identity, or null when it is unknown. */
+/**
+ * The known version of a recorded prompt identity, or null when it is unknown.
+ * The store compares a run header's own `version` against this (issue #93); it
+ * is also how a pre-#93 file, which recorded only `{ id, hash }`, gets its
+ * version back on read.
+ */
 export function verifierPromptVersion(
   arm: VerifierArm,
   prompt: { id: string; hash: string }
@@ -885,7 +920,13 @@ export interface VerifierRunHeader {
   /** Serving provider (lexicographically first; records keep the per-call value). */
   provider: string | null
   samples: { version: number; manifestHash: string }
-  prompt: { id: string; hash: string }
+  /**
+   * The prompt identity the arm sent — `id`, `sha256` and the resolving
+   * `version` (issue #93). The version is written with the hash and checked by
+   * the store against the registry's `(arm, hash)` entry, so a header that
+   * relabels a known prompt with another known version is a hard error.
+   */
+  prompt: { id: string; hash: string; version: number }
   /**
    * The generation config the chat arm sent. Null for the decisions arm: the
    * decisions wire has no temperature/seed field (the provider's own defaults

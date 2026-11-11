@@ -24,6 +24,7 @@ import {
   deciderState,
   parseVerifierDecisionBody,
   runVerifier,
+  VERIFIER_DECIDER_PROMPT_VERSION,
   VERIFIER_PROMPT_HISTORY,
   verifierDecisionBody,
   verifierPairPrompt,
@@ -31,6 +32,7 @@ import {
   verifierPromptProblems,
   verifierPromptVersion,
   verifierQuestion,
+  type VerifierPromptHistoryEntry,
   type VerifierRecord,
 } from './verifier.js'
 import type { FetchLike } from './decision.js'
@@ -139,16 +141,19 @@ describe('the production arm uses the production path', () => {
     expect(expected).toContain('Reply with exactly one word: YES or NO')
   })
 
-  it('records the prompt identity as the production template hash', () => {
+  it('records the prompt identity as the production template hash and version', () => {
     // Pipeline #83: the arm reads the production id/hash constants and only
     // re-adds the bench's store prefix, so the shadow and the run report name
     // the same prompt. The digest is taken from the text the arm SENDS (a
     // prompt edit must move the identity, and this makes the bench suite say
     // so too); the bare-hex == text equality the report needs is asserted once,
-    // in src/ocr/verify.test.ts.
+    // in src/ocr/verify.test.ts. Issue #93: the version rides with them into
+    // the run header, so it must be the production constant, not a label the
+    // store has to infer.
     expect(verifierPromptIdentity('production-gemini')).toEqual({
       id: VERIFIER_PROMPT_ID,
       hash: `sha256:${sha256(AI_PROMPT_TEMPLATE)}`,
+      version: VERIFIER_PROMPT_VERSION,
     })
   })
 
@@ -184,6 +189,10 @@ describe('the production arm uses the production path', () => {
       expect(run.attemptsPerCall).toBe(1)
       expect(run.endpoint).toBe('https://openrouter.ai/api/v1/chat/completions')
       expect(run.timeoutMs).toBeNull()
+      // Issue #93: the resolving version is written INTO the header, so the
+      // artifact does not depend on re-resolving a hash later.
+      expect(run.prompt).toEqual(verifierPromptIdentity('production-gemini'))
+      expect(run.prompt.version).toBe(VERIFIER_PROMPT_VERSION)
       expect(run.totals.answered).toBe(repo.samples.pairs.length)
       expect(run.totals.verdicts).toEqual({ yes: 4, no: 0, unresolved: 0 })
       expect(run.totals.usage.cost).toBeCloseTo(0.000123 * 4, 10)
@@ -265,7 +274,10 @@ describe('the decider arm', () => {
     expect(question.criteria.sama).toContain('Same brand, same variant')
     expect(question.criteria.sama).toContain('OCR spelling typos')
     expect(question.criteria.beda).toContain('Different pack sizes are different')
-    expect(verifierPromptIdentity('decider').id).toBe('bench.verifier.sama_question')
+    expect(verifierPromptIdentity('decider')).toMatchObject({
+      id: 'bench.verifier.sama_question',
+      version: VERIFIER_DECIDER_PROMPT_VERSION,
+    })
   })
 
   it('folds brand and unit into the state without duplicating them', () => {
@@ -380,6 +392,8 @@ describe('the decider arm', () => {
       expect(bodies).toHaveLength(4)
       expect(run.generation).toBeNull()
       expect(run.transport).toBe('decisions')
+      expect(run.prompt).toEqual(verifierPromptIdentity('decider'))
+      expect(run.prompt.version).toBe(VERIFIER_DECIDER_PROMPT_VERSION)
       expect(run.timeoutMs).toBe(30_000)
       expect(run.records[0]).toMatchObject({
         id: 'p001',
@@ -653,6 +667,25 @@ describe('prompt identity registry', () => {
     }
   })
 
+  it('freezes the registry so append-only is true at runtime (issue #93)', () => {
+    // Append-only was convention + review: nothing stopped a module (or a test)
+    // from rewriting the entry a committed run resolves through. The registry
+    // and every entry are frozen now, so the rule holds at runtime too.
+    expect(Object.isFrozen(VERIFIER_PROMPT_HISTORY)).toBe(true)
+    for (const entry of VERIFIER_PROMPT_HISTORY) expect(Object.isFrozen(entry)).toBe(true)
+    const first = VERIFIER_PROMPT_HISTORY[0]!
+    expect(Reflect.set(first, 'version', 99)).toBe(false)
+    expect(first.version).toBe(1)
+    expect(() =>
+      (VERIFIER_PROMPT_HISTORY as VerifierPromptHistoryEntry[]).push({
+        ...first,
+        version: 99,
+        hash: `sha256:${'0'.repeat(64)}`,
+      })
+    ).toThrow(TypeError)
+    expect(VERIFIER_PROMPT_HISTORY).toHaveLength(3)
+  })
+
   // Pipeline #83's pair guard, exercised instead of only observed passing: the
   // module-load call above can never show a failure, so without these a refactor
   // could drop a rule with the whole suite green.
@@ -660,8 +693,10 @@ describe('prompt identity registry', () => {
     const problems = verifierPromptProblems(VERIFIER_PROMPT_HISTORY, [
       {
         arm: 'production-gemini',
-        version: VERIFIER_PROMPT_VERSION + 1,
         ...verifierPromptIdentity('production-gemini'),
+        // After the spread: the identity now carries the version too (#93), so
+        // a bumped version must be the LAST word or the case would not test.
+        version: VERIFIER_PROMPT_VERSION + 1,
       },
     ])
     // The old hole: the hash was registered, so only the version was wrong and
