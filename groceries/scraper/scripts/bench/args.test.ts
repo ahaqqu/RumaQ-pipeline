@@ -279,7 +279,20 @@ describe('verifier task', () => {
       kind: 'report-verifier',
       baseline: [],
       out: null,
+      labels: null,
     })
+    expect(parseCommand(['report', '--task', 'verifier', '--labels', 'labels/x.json'])).toEqual({
+      kind: 'report-verifier',
+      baseline: [],
+      out: null,
+      labels: 'labels/x.json',
+    })
+    expect(() =>
+      parseCommand(['report', '--task', 'decision', '--labels', 'labels/x.json'])
+    ).toThrow(/--labels applies only to --task verifier/)
+    expect(() => parseCommand(['report', '--labels', 'labels/x.json'])).toThrow(
+      /--labels applies only to --task verifier/
+    )
     expect(
       parseCommand(['samples', '--task', 'verifier', '--version', '1', '--source', 'd1.json'])
     ).toEqual({

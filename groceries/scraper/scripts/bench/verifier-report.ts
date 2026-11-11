@@ -6,18 +6,35 @@
 //   - verdict distribution per arm, split into identity pairs and self-pair
 //     controls (the queue's taxonomy flags, issue #373);
 //   - the disagreement list, with both product names and both verdicts;
+//   - when a committed owner-label file exists: ACCURACY per arm on the labelled
+//     identity set and on the self-pair controls, the miss list, and the prompt
+//     version behind each score (the committed run's version versus the shipped
+//     prompt's version, both read from the run/prompt identities; the #80 probe's
+//     price-instruction variant is the historical v2 measurement);
 //   - cost per 1,000 pairs and p50/p95 latency, from measured usage;
 //   - a plain recommendation (switch / keep / needs labels first) with the
 //     reasoning printed, never just the verdict.
 //
-// The hard caveat is structural: `match_review_items` has ZERO decided rows, so
-// this measures AGREEMENT BETWEEN MODELS, NOT ACCURACY. The report prints the
-// zero-label counts it loaded from the frozen manifest, the 95% Wilson interval
-// around every agreement rate (a point estimate on a small identity set reads
-// as more precise than it is), and what would be needed to settle the
-// disagreement set (a human verdict per pair).
+// The hard caveat is structural: `match_review_items` still has ZERO decided
+// rows, so the committed label files are human verdicts, not DB labels, and the
+// report says so beside every accuracy table. Without a label file the report
+// measures AGREEMENT BETWEEN MODELS, NOT ACCURACY: it prints the zero-label
+// counts it loaded from the frozen manifest, the 95% Wilson interval around
+// every rate (a point estimate on a small identity set reads as more precise
+// than it is), and what would be needed to settle the disagreement set.
 
 import { wilsonInterval } from './decision-report.js'
+import { loadVerifierLabels, type VerifierLabelSet } from './verifier-labels.js'
+import {
+  accuracyInterval,
+  accuracyProgress,
+  accuracyRate,
+  buildAccuracy,
+  priceProbeInput,
+  VERIFIER_PROBE_PROMPT_VERSION,
+  type VerifierAccuracy,
+  type VerifierProbeVerdictInput,
+} from './verifier-accuracy.js'
 import {
   isSelfPair,
   type VerifierProbe,
@@ -26,6 +43,7 @@ import {
   type VerifierSamples,
 } from './verifier-samples.js'
 import { listVerifierRuns } from './verifier-store.js'
+import { loadPriceAnchoringProbe } from './verifier-probe.js'
 import {
   verifierPromptIdentity,
   verifierQuestion,
@@ -45,6 +63,8 @@ export interface VerifierArmSummary {
   resolvedModel: string | null
   provider: string | null
   transport: VerifierRun['transport']
+  /** The prompt identity the run header records (a run keeps what it measured). */
+  prompt: { id: string; hash: string; version: number }
   calls: number
   answered: number
   failed: number
@@ -116,12 +136,30 @@ export interface VerifierRecommendation {
   choice: 'switch' | 'keep' | 'needs-labels-first'
   headline: string
   reasons: string[]
+  /**
+   * The conditions that would justify reopening the decision. Empty when there
+   * is no labelled decision yet (the report then prints the label batch instead).
+   */
+  revisitTriggers: string[]
 }
+
+// The accuracy model and its types live in verifier-accuracy.ts; re-exported
+// here so the report's public surface stays one import for callers/tests.
+export type {
+  VerifierAccuracy,
+  VerifierAccuracyMiss,
+  VerifierAccuracySet,
+  VerifierArmAccuracy,
+  VerifierProbeAccuracy,
+  VerifierProbeVerdictInput,
+} from './verifier-accuracy.js'
 
 export interface VerifierReport {
   samples: {
     version: number
     manifestHash: string
+    /** `samples/pairs.json` sha256: the bytes the labels and runs attach to. */
+    pairsHash: string
     created: string
     pairs: number
     identityPairs: number
@@ -148,6 +186,10 @@ export interface VerifierReport {
    * without reading the source.
    */
   question: { id: string; hash: string; criteria: Record<string, string> } | null
+  /** The prompt production ships today, so the renderer can flag a stale run. */
+  productionPrompt: { id: string; hash: string; version: number }
+  /** Labelled accuracy; null when no label file exists ("needs labels first"). */
+  accuracy: VerifierAccuracy | null
   recommendation: VerifierRecommendation
   /** The report's own caveat numbers, so the renderer never hard-codes them. */
   labels: { decidedRows: number; aiVerdictRows: number; unresolvedPairs: number }
@@ -173,6 +215,7 @@ function armSummary(run: VerifierRun): VerifierArmSummary {
     resolvedModel: run.resolvedModel,
     provider: run.provider,
     transport: run.transport,
+    prompt: run.prompt,
     calls: run.totals.calls,
     answered: run.totals.answered,
     failed: run.totals.failed,
@@ -317,11 +360,8 @@ function disagreementFor(
   }
 }
 
-function recommend(
-  arms: readonly VerifierArmSummary[],
-  agreement: VerifierReport['agreement'],
-  identityDisagreements: readonly VerifierDisagreement[]
-): VerifierRecommendation {
+/** Cost and coverage evidence shared by both recommendation modes. */
+function evidenceReasons(arms: readonly VerifierArmSummary[]): string[] {
   const reasons: string[] = []
   const answered = arms.filter((arm) => arm.answered > 0)
   const cheapest = [...answered].sort(
@@ -345,6 +385,230 @@ function recommend(
         `unresolved ${arm.verdicts.unresolved}.`
     )
   }
+  return reasons
+}
+
+/**
+ * The recommendation, in two modes:
+ *  - labels committed: the owner's keep decision (#88), justified by the
+ *    labelled accuracy and honest about the prompt versions it compares;
+ *  - no label file: the original "needs labels first" rule, unchanged, so a
+ *    checkout that predates the owner labels still reports the same thing.
+ */
+function recommend(
+  arms: readonly VerifierArmSummary[],
+  agreement: VerifierReport['agreement'],
+  identityDisagreements: readonly VerifierDisagreement[],
+  accuracy: VerifierAccuracy | null,
+  productionPrompt: VerifierReport['productionPrompt']
+): VerifierRecommendation {
+  const reasons = evidenceReasons(arms)
+  return accuracy === null
+    ? recommendUnlabelled(arms, agreement, identityDisagreements, reasons)
+    : recommendLabelled(accuracy, productionPrompt, reasons)
+}
+
+/** The labelled decision: keep the production arm, with rate-aware reasoning. */
+function recommendLabelled(
+  accuracy: VerifierAccuracy,
+  productionPrompt: VerifierReport['productionPrompt'],
+  reasons: string[]
+): VerifierRecommendation {
+  const incumbent = accuracy.arms.find((arm) => arm.arm === 'production-gemini')
+  const challenger = accuracy.arms.find((arm) => arm.arm === 'decider')
+  const labelled = accuracy.labels.same + accuracy.labels.different
+  reasons.push(
+    `The owner labelled all ${labelled} frozen identity pairs ` +
+      `(${accuracy.labels.different} different, ${accuracy.labels.same} same) in ` +
+      `\`${accuracy.labels.file}\` (${accuracy.labels.decidedBy}, ${accuracy.labels.decidedAt}). ` +
+      'These are committed owner labels, not `match_review_items` rows: the table still holds 0 ' +
+      'decided rows, so the zero-DB-label caveat stands.'
+  )
+  if (incumbent !== undefined && challenger !== undefined) {
+    reasons.push(
+      'Scored yes=same / no=different: ' +
+        `\`${incumbent.arm}\` (prompt v${incumbent.prompt.version}) is ` +
+        `${accuracyProgress(incumbent.identity)} identity, ${accuracyProgress(incumbent.self)} ` +
+        `self-pair controls and ${accuracyProgress(incumbent.all)} total; ` +
+        `\`${challenger.arm}\` is ${accuracyProgress(challenger.identity)} identity, ` +
+        `${accuracyProgress(challenger.self)} controls and ${accuracyProgress(challenger.all)} total.`
+    )
+  }
+  for (const arm of accuracy.arms) {
+    const identityMisses = arm.misses.filter((miss) => !miss.selfPair)
+    const selfMisses = arm.misses.filter((miss) => miss.selfPair)
+    reasons.push(
+      `\`${arm.arm}\` misses: ${identityMisses.length} identity` +
+        (identityMisses.length > 0
+          ? ` (${identityMisses.map((miss) => miss.pairId).join(', ')})`
+          : '') +
+        `, ${selfMisses.length} self-pair control(s)` +
+        (selfMisses.length > 0 ? ` (${selfMisses.map((miss) => miss.pairId).join(', ')})` : '') +
+        '.'
+    )
+  }
+  if (accuracy.probe !== null) {
+    const probe = accuracy.probe
+    const probeIds = new Set(probe.ids)
+    const probeMissIds = new Set(probe.misses.map((miss) => miss.pairId))
+    const coveredRunMisses =
+      incumbent === undefined ? [] : incumbent.misses.filter((miss) => probeIds.has(miss.pairId))
+    const fixedMisses = coveredRunMisses.filter((miss) => !probeMissIds.has(miss.pairId))
+    const fixedOnSelection =
+      probe.all.unresolved === 0 &&
+      coveredRunMisses.length > 0 &&
+      fixedMisses.length === coveredRunMisses.length
+    const runVersion = incumbent?.prompt.version
+    const stale = incumbent !== undefined && runVersion !== productionPrompt.version
+    const measuredBy =
+      incumbent === undefined
+        ? `No committed \`production-gemini\` run is scored here. The #80 probe measured the ` +
+          `v${VERIFIER_PROBE_PROMPT_VERSION} price-instruction variant`
+        : stale
+          ? `The committed \`production-gemini\` run is prompt v${runVersion} ` +
+            `(\`${incumbent.prompt.hash}\`), not the shipped prompt v${productionPrompt.version} ` +
+            `(\`${productionPrompt.hash}\`). The #80 probe measured the ` +
+            `v${VERIFIER_PROBE_PROMPT_VERSION} price-instruction variant, not this run`
+          : `The committed \`production-gemini\` run records the shipped prompt ` +
+            `v${productionPrompt.version} (\`${productionPrompt.hash}\`). The #80 probe measured ` +
+            `the v${VERIFIER_PROBE_PROMPT_VERSION} price-instruction variant`
+    const fixedSentence = fixedOnSelection
+      ? ` The probe re-ran ${coveredRunMisses.length} of the committed run's ` +
+        `${coveredRunMisses.length === 1 ? 'miss' : 'misses'} and answered every one correctly; ` +
+        `the other ${(incumbent?.all.total ?? probe.all.total) - probe.all.total} frozen pairs ` +
+        'were not re-measured, so ' +
+        (stale
+          ? 'this is a subset fix, not a full-arm total.'
+          : 'this is run-to-run variance on the same prompt version, not a version fix.')
+      : probe.all.unresolved > 0
+        ? ` ${probe.all.unresolved} of its selected pairs have no answered verdict, so it does not ` +
+          'support an "every miss fixed" claim.'
+        : ''
+    reasons.push(
+      `${measuredBy}: over its ${probe.all.total} labelled pairs it scored ` +
+        `${accuracyProgress(probe.all)} (identity ${accuracyProgress(probe.identity)}, controls ` +
+        `${accuracyProgress(probe.self)}).${fixedSentence}`
+    )
+  } else if (incumbent === undefined) {
+    reasons.push(
+      'No committed `production-gemini` run is scored here; no complete #80 probe is committed, ' +
+        `so this report has no accuracy measurement for the shipped prompt ` +
+        `v${productionPrompt.version}.`
+    )
+  } else {
+    const stale = incumbent.prompt.version !== productionPrompt.version
+    reasons.push(
+      stale
+        ? `The committed \`production-gemini\` run is prompt v${incumbent.prompt.version}, not ` +
+            `the shipped v${productionPrompt.version}; no complete #80 probe is committed, so this ` +
+            'report has no accuracy measurement for the shipped prompt.'
+        : `No complete #80 probe is committed; the committed \`production-gemini\` run records ` +
+            `the shipped prompt v${productionPrompt.version}, and its score above is that ` +
+            'prompt.'
+    )
+  }
+  if (incumbent !== undefined && challenger !== undefined) {
+    const sameDenominator = incumbent.identity.scored === challenger.identity.scored
+    const ratesComparable = incumbent.identity.rate !== null && challenger.identity.rate !== null
+    const ratesEqual = ratesComparable && incumbent.identity.rate === challenger.identity.rate
+    const incumbentLeads =
+      ratesComparable && (incumbent.identity.rate as number) > (challenger.identity.rate as number)
+    const leader = !ratesComparable
+      ? 'one arm has no scored identity answer, so no rate comparison is stated'
+      : ratesEqual
+        ? 'the arms tie on the labelled identity rate'
+        : incumbentLeads
+          ? 'the production arm leads the labelled identity rate on this sample'
+          : 'the decider leads the labelled identity rate on this sample, which is a revisit ' +
+            'trigger, not a switch'
+    reasons.push(
+      'Decision: ' +
+        `keep \`production-gemini\` on prompt v${productionPrompt.version}. The labelled identity ` +
+        `rates are ${accuracyRate(incumbent.identity)} for the incumbent and ` +
+        `${accuracyRate(challenger.identity)} for the decider` +
+        (sameDenominator
+          ? ''
+          : ` (different denominators: ${incumbent.identity.scored} vs ` +
+            `${challenger.identity.scored} answered, so this compares rates, not raw counts)`) +
+        `; ${leader}. The decider is cheaper, but cost is not the deciding evidence: the ` +
+        'production arm holds the asymmetric risk (a false yes creates a wrong link).'
+    )
+    if (incumbent.identity.interval !== null && challenger.identity.interval !== null) {
+      reasons.push(
+        (sameDenominator
+          ? `The identity set is ${incumbent.identity.scored} pairs: `
+          : `The identity sets are ${incumbent.identity.scored} and ` +
+            `${challenger.identity.scored} pairs answered: `) +
+          `${accuracyRate(incumbent.identity)} has a 95% Wilson interval of ` +
+          `${accuracyInterval(incumbent.identity)} and ${accuracyRate(challenger.identity)} one of ` +
+          `${accuracyInterval(challenger.identity)}. A one-pair difference does not rank the arms` +
+          (sameDenominator
+            ? ''
+            : ', and unequal denominators make the point rates even less comparable') +
+          '.' +
+          (incumbent.prompt.version !== productionPrompt.version
+            ? ` The totals differ on the self-pair controls, where the measured arm is prompt ` +
+              `v${incumbent.prompt.version} and the shipped prompt is v${productionPrompt.version}.`
+            : '') +
+          ' That is why the revisit trigger is a larger labelled identity sample, not a switch.'
+      )
+    }
+  } else {
+    reasons.push(
+      `Decision: keep \`production-gemini\` on prompt v${productionPrompt.version} (owner ` +
+        'decision, #88). At least one arm has no committed run at this sample, so the labelled ' +
+        'comparison is incomplete; the production prompt stays.'
+    )
+  }
+  const identityMissIds =
+    challenger === undefined
+      ? []
+      : challenger.misses.filter((miss) => !miss.selfPair).map((miss) => miss.pairId)
+  const p330Explanation = identityMissIds.includes('p330')
+    ? " p330 was labelled `different` because astro did not capture the item's size, not because " +
+      'the products are visibly different.'
+    : ''
+  const revisitTriggers = [
+    'When the astro missing-size fix (#108) lands: re-check the identity miss(es) ' +
+      (identityMissIds.length > 0 ? `${identityMissIds.join(', ')} ` : '') +
+      'with the size/pack captured.' +
+      p330Explanation,
+    `When a larger labelled identity sample exists: ${labelled} labelled pairs cannot rank a ` +
+      'one-pair difference (the intervals overlap); label a new frozen version before claiming a ' +
+      'ranking. This is the revisit trigger the owner named for #88.',
+    `If a later production prompt ships (v${productionPrompt.version + 1}+): re-run both arms ` +
+      'and re-score; a run at an earlier prompt is not evidence for a later prompt.',
+    'If the decider beats the production arm on the identity set of a larger labelled sample: ' +
+      'revisit the decision, not the total-pair arithmetic.',
+  ]
+  const headline =
+    incumbent !== undefined && challenger !== undefined
+      ? `Keep \`production-gemini\` on prompt v${productionPrompt.version} (owner decision, #88). ` +
+        `The labelled identity rates are ${accuracyRate(incumbent.identity)} for the production ` +
+        `arm and ${accuracyRate(challenger.identity)} for the decider` +
+        (incumbent.identity.scored === challenger.identity.scored
+          ? ''
+          : '; the arms scored different denominators, so this compares rates, not raw counts') +
+        '; ' +
+        (incumbent.identity.rate === null || challenger.identity.rate === null
+          ? 'one arm has no scored identity answer, so no rate comparison is stated.'
+          : incumbent.identity.rate === challenger.identity.rate
+            ? 'they tie on this sample; the production arm keeps the asymmetric risk profile.'
+            : incumbent.identity.rate > challenger.identity.rate
+              ? 'the production arm has the higher labelled identity rate on this sample.'
+              : 'the decider leads this sample, which is a revisit trigger, not a switch.')
+      : `Keep \`production-gemini\` on prompt v${productionPrompt.version} (owner decision, #88). ` +
+        'The labelled comparison is incomplete at this sample, so the production prompt stays.'
+  return { choice: 'keep', headline, reasons, revisitTriggers }
+}
+
+/** The no-label decision: unchanged "needs labels first" behaviour. */
+function recommendUnlabelled(
+  arms: readonly VerifierArmSummary[],
+  agreement: VerifierReport['agreement'],
+  identityDisagreements: readonly VerifierDisagreement[],
+  reasons: string[]
+): VerifierRecommendation {
   reasons.push(
     `On the ${agreement.identity.total} identity pairs the arms are comparable on ` +
       `${agreement.identity.comparable}, agree on ${agreement.identity.agreed}` +
@@ -388,6 +652,7 @@ function recommend(
         `${agreement.identity.comparable} comparable identity pairs; without a human verdict on ` +
         'those, neither "switch" nor "keep" is evidence-based.',
       reasons,
+      revisitTriggers: [],
     }
   }
   if (agreement.identity.comparable === 0) {
@@ -400,6 +665,7 @@ function recommend(
         'Needs labels first. No identity pair was answered by every arm, so there is nothing to ' +
         'compare; a larger or healthier sample is required before any model decision.',
       reasons,
+      revisitTriggers: [],
     }
   }
   if (failedArm !== undefined) {
@@ -422,6 +688,7 @@ function recommend(
       'identity pair, so this sample measures no quality difference; the production model stays ' +
       'because a switch would not be supported by accuracy evidence.',
     reasons,
+    revisitTriggers: [],
   }
 }
 
@@ -434,6 +701,10 @@ export function buildVerifierReport(options: {
   samples: VerifierSamples
   runs: VerifierRun[]
   probes: VerifierProbe[]
+  /** The committed owner labels; null/absent keeps the "needs labels first" report. */
+  labels?: VerifierLabelSet | null
+  /** The #80 probe's price-instruction verdicts; scored only when labels exist. */
+  priceProbe?: VerifierProbeVerdictInput | null
 }): VerifierReport {
   const { samples } = options
   // The report renders the decisions question-shape probe only; the
@@ -480,13 +751,26 @@ export function buildVerifierReport(options: {
   const unresolvedPairs = covered.filter((entry) =>
     entry.verdicts.some((verdict) => verdict === 'unresolved')
   ).length
+  const labels = options.labels ?? null
+  const accuracy =
+    labels === null
+      ? null
+      : buildAccuracy({
+          samples,
+          arms,
+          covered,
+          labels,
+          priceProbe: options.priceProbe ?? null,
+        })
   const deciderRun = options.runs.find((run) => run.arm === 'decider')
   const deciderQuestion = verifierQuestion().verdict
   const deciderPrompt = verifierPromptIdentity('decider')
+  const productionPrompt = verifierPromptIdentity('production-gemini')
   return {
     samples: {
       version: samples.version,
       manifestHash: samples.manifestHash,
+      pairsHash: samples.pairsHash,
       created: samples.created,
       pairs: samples.counts.pairs,
       identityPairs: samples.counts.identityPairs,
@@ -509,7 +793,13 @@ export function buildVerifierReport(options: {
       deciderRun === undefined
         ? null
         : { id: deciderPrompt.id, hash: deciderPrompt.hash, criteria: deciderQuestion.criteria },
-    recommendation: recommend(arms, agreement, identityDisagreements),
+    productionPrompt: {
+      id: productionPrompt.id,
+      hash: productionPrompt.hash,
+      version: productionPrompt.version,
+    },
+    accuracy,
+    recommendation: recommend(arms, agreement, identityDisagreements, accuracy, productionPrompt),
     labels: {
       decidedRows: samples.source.decided,
       aiVerdictRows: samples.source.aiVerdicts,
@@ -522,7 +812,18 @@ export function buildVerifierReport(options: {
 export function loadVerifierReport(
   root: string,
   samples: VerifierSamples,
-  probes: VerifierProbe[]
+  probes: VerifierProbe[],
+  options: { labels?: string | null } = {}
 ): VerifierReport {
-  return buildVerifierReport({ samples, runs: listVerifierRuns(root), probes })
+  const labels = loadVerifierLabels(root, samples, { file: options.labels ?? null })
+  // The probe evidence is the #80 artifact, never a run: load it only when there
+  // is a label set to score it against.
+  const priceProbe = labels === null ? null : loadPriceAnchoringProbe(root)
+  return buildVerifierReport({
+    samples,
+    runs: listVerifierRuns(root),
+    probes,
+    labels,
+    priceProbe: priceProbe === null ? null : priceProbeInput(priceProbe),
+  })
 }

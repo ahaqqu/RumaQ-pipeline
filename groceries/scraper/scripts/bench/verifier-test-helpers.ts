@@ -3,7 +3,7 @@
 // generator from a fake D1 dump) and run files, so the real loader, store
 // guards and report are exercised without touching the committed evidence.
 
-import { writeFileSync } from 'node:fs'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 
 import { deterministicConfig } from '../../src/ocr/generation.js'
@@ -12,6 +12,7 @@ import { makeRepo } from './test-helpers.js'
 import {
   generateVerifierSamples,
   loadVerifierSamples,
+  VERIFIER_LABELS_DIR,
   type VerifierPairData,
   type VerifierSamples,
 } from './verifier-samples.js'
@@ -287,4 +288,54 @@ export function verifierRunFixture(options: VerifierRunFixtureOptions): Verifier
     records,
     totals,
   }
+}
+
+export interface VerifierLabelsFixtureOptions {
+  /** pair id -> verdict for the identity pairs; unlisted pairs default to `different`. */
+  verdicts?: Record<string, 'same' | 'different'>
+  /** An explicit label array (for the refusal tests); overrides `verdicts`. */
+  labels?: Array<{ id: string; verdict: string; note?: string | null }>
+  fileName?: string
+  /** Override the pin to exercise the wrong-sample refusal. */
+  sampleManifestSha256?: string
+  identityPairs?: number
+  decidedBy?: string
+  decidedAt?: string
+}
+
+/**
+ * Write a label file under `benchmarks/verifier/labels/`, shaped like the
+ * committed owner file. Default: every identity pair labelled `different`,
+ * pinned to the fixture sample's pairs hash.
+ */
+export function writeVerifierLabels(
+  root: string,
+  samples: VerifierSamples,
+  options: VerifierLabelsFixtureOptions = {}
+): string {
+  const identity = samples.pairs.filter(
+    (pair) => pair.pair.itemProductKey !== pair.pair.entryProductKey
+  )
+  const labels =
+    options.labels ??
+    identity.map((pair) => ({
+      id: pair.id,
+      verdict: options.verdicts?.[pair.id] ?? 'different',
+      note: null,
+    }))
+  const body = {
+    sample: 'benchmarks/verifier/samples/pairs.json',
+    sampleManifestSha256: options.sampleManifestSha256 ?? `sha256:${samples.pairsHash}`,
+    decidedBy: options.decidedBy ?? 'owner',
+    decidedAt: options.decidedAt ?? '2026-01-01',
+    identityPairs: options.identityPairs ?? identity.length,
+    labels,
+    notes: 'fixture labels',
+  }
+  const dir = path.join(root, VERIFIER_LABELS_DIR)
+  mkdirSync(dir, { recursive: true })
+  const fileName = options.fileName ?? '2026-01-01.json'
+  const filePath = path.join(dir, fileName)
+  writeFileSync(filePath, stableJson(body))
+  return filePath
 }

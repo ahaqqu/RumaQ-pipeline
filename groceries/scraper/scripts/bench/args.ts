@@ -55,7 +55,13 @@ export type Command =
     }
   | { kind: 'report'; baseline: string[]; out: string | null }
   | { kind: 'report-decision'; baseline: string[]; out: string | null }
-  | { kind: 'report-verifier'; baseline: string[]; out: string | null }
+  | {
+      kind: 'report-verifier'
+      baseline: string[]
+      out: string | null
+      /** `--labels <file>`; null = newest committed file under verifier/labels/. */
+      labels: string | null
+    }
   | { kind: 'status' }
   | {
       kind: 'samples'
@@ -124,10 +130,14 @@ export const USAGE = `Usage: ./scripts/bench.sh <command> [flags]
                                        benchmarks/verifier/runs/<model-slug>.json and
                                        needs --arm)
   report   [--baseline <id>[,<id>]] [--out <file|->] [--task decision|verifier]
+           [--labels <file>]
                                        offline report from committed run files
                                        (default out: benchmarks/report.md;
                                        --task decision: benchmarks/decisions/report.md;
                                        --task verifier: benchmarks/verifier/report.md;
+                                       --labels scores the verifier report against
+                                       that label file instead of the newest under
+                                       benchmarks/verifier/labels/;
                                        - = stdout)
   status                              sample/run-store inventory; no key, no network
   samples  --version <n> --catalog <catalog.json> --canonical <canonical-index.json>
@@ -401,12 +411,19 @@ export function parseCommand(argv: readonly string[]): Command {
     }
     case 'report': {
       assertNoPositionals(parsed)
-      assertKnownFlags(parsed, ['baseline', 'out', 'task'])
+      assertKnownFlags(parsed, ['baseline', 'out', 'task', 'labels'])
       const out = stringFlag(parsed, 'out') ?? null
       const taskValue = stringFlag(parsed, 'task')
+      const labels = stringFlag(parsed, 'labels') ?? null
       const baseline = parseBaseline(stringFlag(parsed, 'baseline'))
-      if (taskValue === 'decision') return { kind: 'report-decision', baseline, out }
-      if (taskValue === 'verifier') return { kind: 'report-verifier', baseline, out }
+      if (taskValue === 'decision') {
+        if (labels !== null) throw new UsageError('--labels applies only to --task verifier')
+        return { kind: 'report-decision', baseline, out }
+      }
+      if (taskValue === 'verifier') {
+        return { kind: 'report-verifier', baseline, out, labels }
+      }
+      if (labels !== null) throw new UsageError('--labels applies only to --task verifier')
       if (taskValue !== undefined && taskValue !== 'vision' && taskValue !== 'embedding') {
         throw new UsageError(
           `--task for report must be "vision", "embedding", "decision" or "verifier", got ` +

@@ -82,6 +82,7 @@ import {
   verifierCommittedSpend,
   writeVerifierRun,
 } from './verifier-store.js'
+import { loadVerifierLabels } from './verifier-labels.js'
 import { loadVerifierReport } from './verifier-report.js'
 import { renderVerifierReport } from './verifier-report-render.js'
 import { EMBEDDING_BATCH_SIZE, planTexts, plannedBatchCount, runEmbedding } from './embedding.js'
@@ -323,6 +324,14 @@ function printVerifierStatus(root: string, stdout: (line: string) => void): void
     `  labels                   ${samples.source.decided} decided row(s) · ` +
       `${samples.source.aiVerdicts} model-produced verdict(s), not labels`
   )
+  const labels = loadVerifierLabels(root, samples)
+  stdout(
+    `  owner labels             ${
+      labels === null
+        ? 'none committed (needs labels first)'
+        : `${labels.labels.length} in ${labels.file}`
+    }`
+  )
   stdout('  integrity: ok — pairs.json matches version.json; the manifest counts reproduce')
   const probes = loadVerifierProbes(root)
   const questionProbes = probes.filter((probe) => probe.type === 'question-shape').length
@@ -345,6 +354,7 @@ function printVerifierStatus(root: string, stdout: (line: string) => void): void
   } else {
     const markdown = readFileSync(report, 'utf8')
     const expected = runs.map((run) => `runs/${run.modelSlug}.json`)
+    if (labels !== null) expected.push(labels.file)
     const missing = expected.filter((file) => !markdown.includes(file))
     stdout(
       `verifier report: ${relative(root, report)} (${
@@ -967,7 +977,9 @@ export async function runCli(argv: readonly string[], deps: CliDeps): Promise<nu
           )
         }
         const samples = loadVerifierSamples(deps.root)
-        const report = loadVerifierReport(deps.root, samples, loadVerifierProbes(deps.root))
+        const report = loadVerifierReport(deps.root, samples, loadVerifierProbes(deps.root), {
+          labels: command.labels,
+        })
         const markdown = renderVerifierReport(report)
         if (command.out === '-') {
           stdout(markdown.trimEnd())

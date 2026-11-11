@@ -3,18 +3,26 @@
 **Run:** 2026-11-09 · 344 frozen pending review pairs × 2 arms (**688 calls, 0
 failed**) + a 3-call question-shape probe · **measured spend $0.2050** from the
 providers' `usage.cost` · issue **#77**.
+**Labels:** 2026-11-11 · the owner labelled all **28 identity pairs** (27
+`different`, 1 `same`) · issue **#88** (the decision PR for this question).
 
-> **Agreement, not accuracy.** `match_review_items` has **zero decided rows**, so
-> nothing here says which arm is right on an identity pair. What it does say is
-> where the two models disagree — and the single identity-pair disagreement is the
-> first human adjudication batch this task can have.
+> **Accuracy on the labelled identity set; agreement beyond it.** The committed
+> owner labels let the report score both arms right/wrong on the 28 identity
+> pairs (and on the self-pair controls, labelled `same` by construction).
+> `match_review_items` still has **zero decided rows**, so these are committed
+> human labels, not DB labels; the wider queue remains an agreement measurement.
+> **Decision: keep production-gemini, now on prompt v2** — see
+> [Accuracy against the owner labels](#accuracy-against-the-owner-labels) and
+> [Decision](#decision-keep-production-gemini-v2).
 > **Evidence (committed):**
 > [`benchmarks/verifier/samples/`](../benchmarks/verifier/samples/) (the frozen
 > queue + manifest with the exact D1 query) ·
+> [`benchmarks/verifier/labels/`](../benchmarks/verifier/labels/) (the owner's 28
+> identity-pair verdicts, pinned to the sample) ·
 > [`benchmarks/verifier/runs/`](../benchmarks/verifier/runs/) (one run per arm,
 > every raw response, verdict, latency, tokens and cost) ·
 > [`benchmarks/verifier/probes/`](../benchmarks/verifier/probes/) (the
-> `single_choice` rejection, raw) ·
+> `single_choice` rejection and the price-anchoring probe, raw) ·
 > [`report.md`](../benchmarks/verifier/report.md) (generated offline, never
 > hand-edited).
 
@@ -111,17 +119,57 @@ normalised name (or a near match) at a 3.1–33.9× effective-unit-price gap (25
 the 26 are 3.1–7.6×) — the kind of pack-size or price-data mismatch the matcher
 could not resolve, which both models catch.
 
-## The disagreement list — the first adjudication batch
+## Accuracy against the owner labels
+
+On 2026-11-11 the owner labelled all **28 identity pairs** in
+[`labels/2026-11-11.json`](../benchmarks/verifier/labels/2026-11-11.json): **27
+`different`, 1 `same`** (p331 — same product and size, keys differing only by the
+`100gr` vs `100g` spelling). The file is pinned to the frozen pairs
+(`sha256:a4a2dcc3…`, the `pairs.json` bytes; `version.json`'s manifest hash is
+also accepted); the report refuses a label file that pins other bytes,
+names an unknown pair, or leaves an identity pair out. `match_review_items` still
+holds **0 decided rows**, so these are committed owner labels, not DB labels.
+
+A label answers the same question the arms were asked: `same` means the arm's
+`yes` is correct, `different` means its `no` is. Self-pair controls are labelled
+`same` by construction (identical product key on both sides), so they are scored
+too — that is where v1's price anchoring becomes an error count.
+
+| Arm                 | Prompt | Identity  | Self-pair controls | All labelled | Misses                                          |
+| ------------------- | ------ | --------- | ------------------ | ------------ | ----------------------------------------------- |
+| `production-gemini` | v1     | **28/28** | 310/316            | 338/344      | 6 self-pair: p047, p206, p286, p327, p329, p333 |
+| `decider`           | v1     | **27/28** | 316/316            | 343/344      | 1 identity: p330                                |
+
+Read the one-pair identity gap as "no measured difference", not a ranking:
+28/28 has a 95 % Wilson interval of 87.9–100 % and 27/28 one of 82.3–99.4 %.
+The decider's higher total is arithmetic from the six v1 self-pair errors, not
+from better identity judgement.
+
+**The committed gemini run is prompt v1** (`sha256:9ce5ddc4…`), the pre-#80
+prompt. Production ships **v2** (`sha256:01274416…`), which adds the price
+instruction. v2 was measured by the #80 probe, not by a shadow run: its
+`price-instructed` variant is byte-identical to the shipped v2 template and,
+scored against the same labels on its 59-pair selection, answers **59/59**
+correctly — **28/28 identity, 31/31 controls** — including all six pairs the v1
+run missed. Full probe result:
+[VERIFIER-PRICE-ANCHORING.md](VERIFIER-PRICE-ANCHORING.md).
+
+The one identity miss is **p330** (_Fitmee Beras Porang_, astro): the owner
+labelled it `different` because astro did not capture the item's size/pack (entry
+`1 kg`, item unit missing, 3.3× same-store price gap), not because the products
+are visibly different. That extraction gap is tracked separately as #108.
+
+## The disagreement list — the labelled set
 
 ### Identity pairs (1)
 
-| Pair                                                                                                                                               | Why it splits                                                                                                                                                                                                                                                                                                                                                                                  |
-| -------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Fitmee Beras Porang** (astro) — `Rp 62.700`, unit not captured ↔ **Fitmee Beras Porang** (astro) — `Rp 206.100`, `1kg`, exact match, price_ratio | The names are identical and the store is the same; the item price is 3.29× lower and its unit is missing. Gemini says **no** (reads the unit gap and the price as a different pack), the decider says **yes** (identical names). Both readings are defensible until a human checks the brochure: if the item is a smaller pack, gemini is right; if its price is simply wrong, the decider is. |
+| Pair                                                                                                                                               | Why it splits                                                                                                                                                                                                                                                                                                                                 |
+| -------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Fitmee Beras Porang** (astro) — `Rp 62.700`, unit not captured ↔ **Fitmee Beras Porang** (astro) — `Rp 206.100`, `1kg`, exact match, price_ratio | The names are identical and the store is the same; the item price is 3.29× lower and its unit is missing. Gemini says **no** (reads the unit gap and the price as a different pack), the decider says **yes** (identical names). The owner labelled it **`different`** (#108: astro's missing size/pack), so gemini's answer is correct here. |
 
-That is the entire identity disagreement set. One pair. One human verdict would
-turn both arms' answers into scored evidence — the first time this task has had
-any.
+That is the entire identity disagreement set, and it is now labelled. The wider
+agreement numbers above are still agreement, not accuracy: they cover the whole
+344-pair queue, which remains unlabelled.
 
 ### Self-pair controls (6) — the price-anchoring finding
 
@@ -157,39 +205,63 @@ best-effort seed; the probe's limits are stated in that document). Full result:
 run is prompt v1**; the bench store keeps it as a known historical prompt
 identity, and its numbers are unchanged.
 
-## Recommendation
+## Decision: keep production-gemini v2
 
-**Needs labels first.** The arms agree on 27/28 identity pairs, but with zero
-labels that agreement cannot be scored, and the one split pair is unknown until
-a human looks. Neither "switch" nor "keep" is evidence-based yet:
+**Keep `google/gemini-3.8-flash` with prompt v2 as the production verifier.**
+The owner made this decision for #88 after labelling the 28 identity pairs:
 
-- **Keep** `google/gemini-3.8-flash` as the production verifier for now. It is
-  the incumbent and the shadow found no identity pair where the decider is
-  demonstrably right and gemini demonstrably wrong.
-- **Label the one identity pair.** At 1–2 minutes it is a trivial cost, and it
-  is the only way to score either arm on a real identity question.
-- **Cheap next probe:** fix the price-anchoring signal (6 controls, unambiguous)
-  and re-run those rows for ~$0.0036 — a same-day, near-zero-cost experiment
-  that is much stronger evidence than the 96.4 % agreement.
-- **Wider accuracy claim:** needs a labelled identity sample, not just the
-  disagreement set. At the measured cost a 1,000-pair two-arm re-run is
-  **$0.5959** in model spend; the human cost is 16.7–33.3 hours at 1–2 minutes
-  per pair, which is the real constraint.
+- **The only signal-bearing set favours the incumbent.** On the 28 identity
+  pairs gemini is **28/28** and the decider **27/28**. The decider's higher
+  total (343/344 vs 338/344) is arithmetic from six self-pair controls where the
+  committed v1 prompt answered `no` to identical products; v2 fixes exactly
+  those errors (the #80 probe answered all six correctly, 59/59 overall).
+- **The one-pair identity gap is not a ranking.** 28/28 has a 95 % Wilson
+  interval of 87.9–100 % and 27/28 one of 82.3–99.4 %; the two overlap. A switch
+  would trade a measured identity behaviour for an unmeasured one.
+- **The incumbent keeps the safer error.** A false `yes` creates a wrong
+  cross-store link; the decider's only identity miss is exactly that kind of
+  error (p330, where astro's missing size/pack made two different packs look
+  same).
+- **Cost is not the deciding evidence.** The decider is 138.9× cheaper, but it
+  buys no measured identity quality. It stays a viable candidate for a later
+  revisit, not a switch on this sample.
+
+The report renders this as the `keep` recommendation with the label-derived
+reasons and the revisit triggers. `./scripts/bench.sh report --task verifier`
+reproduces it offline (`--labels <file>` scores a different label file; the
+default is the newest under `benchmarks/verifier/labels/`).
+
+### Revisit triggers
+
+- **After #108 (astro missing size) lands.** Re-check p330 and the identity set
+  once astro captures the item's size/pack; the label itself is not expected to
+  change, but the question it tests does.
+- **With a larger labelled identity sample.** The 28-pair set cannot rank a
+  one-pair difference (the intervals overlap). Label a new frozen version before
+  claiming a ranking — this is the owner's named trigger for #88.
+- **If a later production prompt ships (v3+).** Re-run both arms and re-score; a
+  v1 run is not evidence for a later prompt.
+- **If the decider beats the production arm on the identity set of a larger
+  labelled sample.** Revisit the decision, not the total-pair arithmetic.
 
 ## What this does not say
 
-- It does not measure accuracy on identity pairs: 0 decided rows, 0 labels.
-  Agreement between two models is compatible with both being wrong.
-- It does not generalise from the self-pair controls to the production
-  question. The controls are trivially "same" by construction; their value is
-  the price-anchoring signal, not an accuracy rate.
-- It does not compare providers. The decider was served by Perplexity and
-  Makora across the run; each record keeps its own `provider` and
-  `resolvedModel`.
-- The 28-pair identity set is small. A 96.4 % agreement rate on 28 pairs has a
-  95 % Wilson interval of **82.3–99.4 %** (printed beside the rate in
-  [`report.md`](../benchmarks/verifier/report.md)); treat it as "no large
-  disagreement", not as a precise number.
+- It does not measure accuracy on the wider queue: the 28 identity pairs are
+  labelled, but `match_review_items` still has 0 decided rows and the other 316
+  pairs are self-pair controls. Agreement on the whole sample is still agreement.
+- It does not generalise from the self-pair controls to the production question.
+  The controls are trivially "same" by construction; their value is the
+  price-anchoring signal and the v1 miss list, not an accuracy rate for identity.
+- It does not compare providers. The decider was served by Perplexity and Makora
+  across the run; each record keeps its own `provider` and `resolvedModel`.
+- It does not pin v2's identity accuracy beyond the #80 probe's 59-pair
+  selection. v2 has not been run over the full 344-pair queue; the probe is
+  strong evidence for the instruction and a subset measurement, not a full-arm
+  replay.
+- The 28-pair accuracy set is small: 28/28 has a 95 % Wilson interval of
+  87.9–100 %, printed beside the count in
+  [`report.md`](../benchmarks/verifier/report.md). Treat the one-pair gap as
+  "no measured difference", not as a precise ranking.
 
 ## Reproduce
 
@@ -202,10 +274,17 @@ export OPEN_ROUTER_KEY=...   # from your own secret store
   --model perplexity/pplx-decider-v1.2
 
 ./scripts/bench.sh report --task verifier   # offline, no key
+./scripts/bench.sh report --task verifier --labels <file>
+                                            # score another committed label file
 ./scripts/bench.sh status                   # sample integrity + run inventory
 ./scripts/test.sh bench                     # offline tests, fake clients only
 ```
 
-`status` prints the frozen sample, the zero-label counts, the committed probes
-and runs, and whether `report.md` is stale against the run files. Both arms were
-run once; a second run needs `--force`, which warns on stderr.
+`status` prints the frozen sample, the DB decided-row counts, the committed
+owner label file, the probes and runs, and whether `report.md` is stale against
+the run and label files. Both
+arms were run once; a second run needs `--force`, which warns on stderr. The
+report loads the owner labels by default from the newest
+`benchmarks/verifier/labels/*.json`; a file that pins other sample bytes, names an
+unknown pair or leaves an identity pair unlabelled is refused (exit 1) instead of
+being scored.
