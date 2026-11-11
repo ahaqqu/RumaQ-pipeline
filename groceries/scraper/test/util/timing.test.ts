@@ -104,6 +104,49 @@ describe('StageClock (issue #409)', () => {
     expect(clock.ms('fetch')).toBe(140)
   })
 
+  it('nests pauses so only the outermost resume reopens the fetch span (issue #115)', () => {
+    const { now, advance } = fakeNow()
+    const clock = new StageClock(now)
+
+    clock.start('fetch')
+    advance(100) // fetch work before either upload
+    // Two concurrent uploaders pause the fetch span (the shape a future
+    // concurrent uploader would have): the fetch span stays closed until BOTH
+    // have resumed, so neither upload's time can leak into fetchMs.
+    clock.pause('fetch')
+    clock.pause('fetch')
+    clock.start('upload')
+    advance(250)
+    clock.stop('upload')
+    clock.resume('fetch') // the first uploader finishes: still paused
+    expect(clock.ms('fetch')).toBe(100)
+    clock.start('upload')
+    advance(60)
+    clock.stop('upload')
+    clock.resume('fetch') // the last pause: the fetch span reopens here
+    advance(40)
+    clock.stop('fetch')
+
+    // fetchMs is the 140 ms of actual fetch work, never the 310 ms of uploads.
+    expect(clock.ms('upload')).toBe(310)
+    expect(clock.ms('fetch')).toBe(140)
+  })
+
+  it('a direct stop clears a nested pause, so a later resume cannot reopen it (issue #115)', () => {
+    const { now, advance } = fakeNow()
+    const clock = new StageClock(now)
+
+    clock.start('fetch')
+    advance(100)
+    clock.pause('fetch')
+    clock.pause('fetch')
+    clock.stop('fetch') // the stage is over — nesting included
+    advance(1_000)
+    clock.resume('fetch')
+    clock.resume('fetch')
+    expect(clock.ms('fetch')).toBe(100)
+  })
+
   it('timedSleep attributes the requested wait to every clock and delegates', async () => {
     const { now } = fakeNow()
     const storeClock = new StageClock(now)
