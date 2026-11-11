@@ -76,7 +76,9 @@ const RICE_ITEMS: OcrItemFixture[] = [
 const RICE_5_KEY = 'beras-ramos--ramos--5-kg'
 const RICE_10_KEY = 'beras-ramos--ramos--10-kg'
 
-const PROVISIONAL_KEY = 'gula-pasir-1kg--provisional'
+// A realistic pipeline key for a sighting with no unit: three segments, the
+// unit segment empty — sizeless by identity (the keyed-size authority, #116).
+const PROVISIONAL_KEY = makeProductKey('Gula Pasir 1kg', null, null)
 const PROVISIONAL_ID = '0b6f6f0e-6e0e-4f0e-9a0e-0000000000aa'
 // The second item is local-only; its derived key still needs a receipt entry
 // (§5 coverage — thermos A4).
@@ -223,12 +225,15 @@ describe('provisional canonical-index matches are visible (§6.2)', () => {
     // The snapshot actually used is recorded, together with the §6.4 coverage
     // derived from building the lookup (never a constant). The vendored
     // canonical product's approved alias always joins the lookup: it adds the
-    // third name and exact-size key (the provisional product carries none).
+    // third name and a second exact-size key. The provisional product's key
+    // has no unit segment (it was created from a sizeless sighting), so the
+    // keyed-size authority (#116) keeps it out of the exact tier — it still
+    // resolves through the unique stripped name.
     expect(status.canonicalIndex).toMatchObject({
       indexVersion: 42,
       source: 'fetch',
       matchable: 2,
-      exactSizeKeys: 3,
+      exactSizeKeys: 2,
       rangeNames: 0,
       uniqueNames: 3,
       ambiguousKeys: 0,

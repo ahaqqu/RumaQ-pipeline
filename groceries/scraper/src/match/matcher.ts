@@ -39,7 +39,7 @@ import {
   type EmbeddingClient,
   type EmbeddingError,
 } from './embedding.js'
-import { matchIndexProduct, type IndexLookup } from './index-match.js'
+import { keyedAsSized, matchIndexProduct, type IndexLookup } from './index-match.js'
 import {
   gate0UnitType,
   gate1Brand,
@@ -308,7 +308,14 @@ function foundEntry(
     productKey,
     name: product.name,
     brand: product.brand,
-    unit: product.unit,
+    // The local entry's unit is matching evidence, so it must agree with its
+    // key (the #116 keyed-size authority): an entry founded under a sizeless
+    // productKey stores no unit, even when the item's raw unit string is
+    // non-empty (an index hit whose item carries no readable size, e.g. a
+    // fractional unit). Otherwise a catalog rebuild or a pre-P1 index hit
+    // could leave `{key: '…--', unit: '280gram'}`, which the local sweep could
+    // later match against a sized item and publish under the sizeless key.
+    unit: keyedAsSized(productKey) ? product.unit : null,
     firstSeenAt: now,
     lastSeenAt: now,
     appearanceCount: 1,

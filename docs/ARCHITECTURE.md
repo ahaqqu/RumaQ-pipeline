@@ -151,7 +151,11 @@ matching. Host configuration is operator-managed in
 
 - **Canonical product.** RumaQ's identity for a product, with its canonical
   name, brand, size/unit, status, approved aliases and last-seen dates. The
-  pipeline reads it from the canonical index and never writes it; new products
+  pipeline's `productKey` is `name--brand--unit` and the backend treats it as
+  opaque and frozen across renames; an empty unit segment means the product is
+  sizeless by identity and is never a sized match target, whatever its size
+  fields or canonical name say (keyed-size authority, issue #116). The pipeline
+  reads the product from the canonical index and never writes it; new products
   exist first as provisional backend products and become canonical by admin
   action.
 - **Observation.** One price sighting: the source's raw name/brand/unit (never
@@ -274,16 +278,41 @@ page whose scrolling is slow loses the warm-up, never every crop.
   the candidate at the gates' unit tolerance (range bounds are exact on the
   exact-size tier and tolerance-widened on the stripped tier); anything still
   ambiguous is dropped to the local matcher, and a size-mismatched candidate
-  never resolves. Otherwise deterministic brand, size-evidence and name checks,
+  never resolves. The stripped tier also refuses **one-sided** evidence, the
+  same identity rule the local gates apply: a sized item never resolves a
+  candidate with no size evidence — a sizeless target is not a wildcard for
+  every size, it is a different identity — so the item falls to the local
+  matcher, which founds or matches its sized key (issue #116). The rule is
+  deliberately asymmetric: a sizeless item may still resolve a unique **sized**
+  target, which preserves stores whose size lives only in the name (Alfamart)
+  because a single target is not a size family. The index also enforces the
+  **keyed-size authority**: `productKey` ends with the keyed unit
+  (`name--brand--unit`), so a product whose unit segment is empty is sizeless
+  by identity and is never a sized target, even if a rename, a legacy backfill
+  or a stray write puts a size in its columns or its canonical name. It is
+  therefore kept out of the exact tier too, so a sized item cannot resolve the
+  product through the index and publish under its sizeless key. The exact tier
+  reads the `size_*` columns first and falls back to a size token in the
+  canonical name for rows without them. Until the R1/P3 follow-ups write the
+  size columns (ingest size write + payload size), most sized-key products
+  have no tuple, so the guard sends their sized sightings to the local matcher
+  — the owner-accepted coverage trade-off (#116 §10-A).
+  Otherwise deterministic brand, size-evidence and name checks,
   then name similarity, then price plausibility. Size evidence comes from the
   canonical `parseUnit(unit, name)`: the structured unit **or** a size token in
   the name (Alfamart's cards carry `unit: null` and the size in the name);
   fractional sizes are no evidence. A size on one side only blocks an
   automatic match — it is not a wildcard — so a sizeless/stale entry cannot
-  auto-match a sized item. Two sizeless listings remain matchable. The
-  0.55–0.80 embedding band still goes to the verifier, which can still attach
-  the pair; a guard rejection emits no review record, so the split appears as a
-  solo/new entry in the run report and the catalogue diff. An unreadable size
+  auto-match a sized item. Two sizeless listings remain matchable. Local
+  entries are founded consistently with their key: an entry whose `productKey`
+  has no unit segment stores no unit, so an index hit cannot leave a key/unit
+  contradiction that a later sized item could match and publish under a
+  sizeless key. A pre-existing entry from an older catalogue is not
+  re-classified (population was 0 on the v22 cache); a catalogue rebuild or
+  prune owns that seam. The 0.55–0.80 embedding band still goes to the
+  verifier, which can still attach the pair; a guard rejection emits no review
+  record, so the split appears as a solo/new entry in the run report and the
+  catalogue diff. An unreadable size
   (`400 s`, `butir`, `dus`, `sachet`) is also "no evidence", so two different
   unreadable sizes can still match after `normalizeName` strips the token, and
   pack notation may be read as the pack count rather than the per-pack volume
