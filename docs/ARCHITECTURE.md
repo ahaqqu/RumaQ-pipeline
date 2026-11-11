@@ -357,6 +357,13 @@ page whose scrolling is slow loses the warm-up, never every crop.
   already-paid-for items.
 - Staged items are replayed into the next run after a failure. They carry the
   original observation date, so replay preserves the historical snapshot.
+- A crash between a state file's temp write and its rename costs one
+  `<file>.tmp-<pid>-<ts>` inode, never a truncated file, and the next write of
+  that SAME file sweeps the orphan (issue #91). The sweep is the writer's own:
+  it looks only at its target's sibling temps, only at ones older than ten
+  minutes, and never at one whose writer pid is still alive — a save in flight
+  may be between its write and its rename. `pruneRunLogs` stays scoped to run
+  logs and their handshake markers; nothing scans the state dir as a whole.
 - The embedding cache's projected working set is checked at run start, before
   any fetch, so a cache that cannot fit the box fails the night in its first
   second (`embedding_cache_too_large`, exit 1) rather than OOM-killing a run
