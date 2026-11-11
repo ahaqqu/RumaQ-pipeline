@@ -205,6 +205,18 @@ which repeats) and becomes that item's `brochureUrl`; a card that cannot be
 captured keeps the campaign URL as its evidence. Catalogue sources with no
 page to screenshot keep today's URL-only evidence.
 
+An Alfamart card is priced from its own DOM scope only (issue #120): the first
+ancestor carrying an `Rp` price is accepted only when every `/p/` product
+inside it is the anchor's own product. A card that renders no price of its own
+— out-of-area stock shows "Produk tidak tersedia di area Anda" — is skipped,
+and the page's warning names the count and cause (out of area or unpriced, or
+a price scope shared with another product), counted per distinct product, not
+per anchor; the zero-card warning and the churn verdict name that cause too,
+instead of blaming the card grammar. The parser never takes a shared row's
+last price and first heading, which published a neighbour's name at a
+plausible-looking price. A healthy 50-card campaign page still yields all 50
+cards.
+
 Each page's crops are uploaded right after that page's items are known and
 before its items join the run, so only the object URLs flow on and the bytes
 are released with the page. The plugin's page loop is the retention boundary:

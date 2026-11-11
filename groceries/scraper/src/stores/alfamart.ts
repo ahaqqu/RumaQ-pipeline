@@ -12,7 +12,16 @@
 //     fixture test; the code commits to DOM listing order);
 //   - product links: anchors whose href matches /p/{slug}-{id}; each
 //     product anchor's card is found by a bounded ancestor climb (≤ 5
-//     levels) to the nearest container that also carries an Rp price.
+//     levels) to the nearest container that also carries an Rp price AND is
+//     this card's own scope — every product anchor inside it is the same
+//     /p/ product (issue #120). A shared row/carousel (a price-bearing
+//     ancestor holding other anchors) is rejected, never priced from a
+//     neighbour: out-of-area cards render no Rp of their own, and the old
+//     nearest-price climb turned 38 Festival-Segar produce cards into the
+//     first card's name/price. Rejected cards are counted per distinct
+//     product (`unscopedCards`, `ambiguousCards`) and the page warning and
+//     churn verdict name the cause — out of area/unpriced, or no unambiguous
+//     own price — instead of silently blaming the card grammar.
 // Teaser/event campaigns render zero product anchors by design (issue
 // #360) — the detail-page anchor wait is optional and CAPPED (issue #114:
 // ~9 s instead of the navigation's 30 s), so they ride the zero-card warning
@@ -40,11 +49,11 @@
 // so status.json names the empty campaigns and classifies each empty read:
 // a hydrated-but-empty teaser (campaign h1 rendered — the site's content), a
 // bare shell (no heading — the gateway blanked the page), or a rendered grid
-// whose anchors did not match the card grammar. Pipeline-local: the
-// run-report contract is untouched (status.json only, stripped before the
-// report POSTs). The wait outcome rides the signal so a capped read (issue
-// #114 review A2) is visible as "may be incomplete", never as a site verdict
-// for a slow-but-healthy page.
+// whose anchors yielded no priced card (card grammar, out of area, or an
+// ambiguous scope). Pipeline-local: the run-report contract is untouched
+// (status.json only, stripped before the report POSTs). The wait outcome
+// rides the signal so a capped read (issue #114 review A2) is visible as "may
+// be incomplete", never as a site verdict for a slow-but-healthy page.
 //
 // Probed 2026-10-30/31 (322-research §1): the shell and static assets serve
 // to plain curl, but promo content exists only post-hydration — browser
@@ -124,6 +133,18 @@ export const DETAIL_ANCHOR_WAIT_MS = 9_000
 export const CHURN_MIN_EMPTY = 3
 
 /**
+ * Issue #120 review A1/A2: the two observable reasons a product has no own
+ * price. "unpriced" means no Rp in five ancestor levels (typically out of
+ * area); "ambiguous" means the first price-bearing ancestor also held another
+ * product — the shared row for an out-of-area card, or a recommendation link
+ * inside a priced card. Neither is a card-grammar change, so the warning and
+ * the churn verdict name them instead of blaming the site structure.
+ */
+const OUT_OF_AREA_NOTE = 'out of area or unpriced'
+const AMBIGUOUS_NOTE =
+  'a price scope holding another product (out of area or a recommendation link)'
+
+/**
  * Issue #114: the churn signature — `empty ≥ 3 AND empty × 2 ≥ visited`.
  * Evaluated after EVERY campaign visit (fail-fast) and exported so the
  * predicate has one definition the tests and the plugin share.
@@ -157,6 +178,23 @@ function isCampaignHref(pathname: string): boolean {
 /** Product href grammar: /p/{slug}-{id} — the id segment is numeric. */
 function isProductHref(pathname: string): boolean {
   return /^\/p\/[a-z0-9-]+-\d+$/.test(pathname)
+}
+
+/**
+ * Resolve an href to the product pathname it identifies, or null when it is
+ * off-host, off-grammar or malformed. One definition for the card loop and
+ * the scope check below, so "is this a product?" cannot drift between them.
+ */
+function resolveProductHref(href: string | undefined): string | null {
+  if (!href) return null
+  try {
+    const resolved = new URL(href, PROMO_LISTING_URL)
+    if (!isAllowedAlfagiftUrl(resolved.toString())) return null
+    if (!isProductHref(resolved.pathname)) return null
+    return resolved.pathname
+  } catch {
+    return null
+  }
 }
 
 /**
@@ -219,25 +257,48 @@ function parseIdr(match: string): number {
 /**
  * Product cards from a campaign detail page. Each /p/{slug}-{id} anchor is
  * the card primitive: a bounded ancestor climb (≤ 5 levels) finds the
- * nearest container that also carries an Rp price; fields are probed within
- * that container only. The listed price is what the customer pays — the
- * LAST Rp in card order (the strikethrough original renders before the
- * post-discount price; pinned by the fixture). A card with no parseable
- * price is rejected, never guessed.
+ * nearest container that carries an Rp price AND belongs to this card alone
+ * (issue #120); fields are probed within that container only. The listed
+ * price is what the customer pays — the LAST Rp in card order (the
+ * strikethrough original renders before the post-discount price; pinned by
+ * the fixture). A card with no parseable price of its OWN is rejected, never
+ * guessed and never inherited from a neighbouring card.
  */
 export function parseProductCards(html: string): AlfamartCard[] {
-  return parseCardsFrom(cheerio.load(html))
+  return parseCardsFrom(cheerio.load(html)).cards
 }
 
 /**
  * The cards from an ALREADY-loaded document — the parse half of
  * `analyzeCampaignPage`, so one visit loads the DOM once (the page is ~150 KB
  * and every visit would otherwise pay a second parse for the signal).
+ *
+ * Returns the cards plus the scope-skip counts, so the caller can surface
+ * them instead of silently dropping out-of-area cards:
+ *  - `productCards` — distinct `/p/{slug}-{id}` products in the DOM (the
+ *    denominator: a product with an image anchor and a name anchor is ONE
+ *    card, never two);
+ *  - `unscopedCards` — distinct products rejected for having no unambiguous
+ *    own price;
+ *  - `ambiguousCards` — the subset of those whose price-bearing ancestor also
+ *    held another product (a shared row/carousel, or a recommendation link
+ *    inside the card), i.e. the card may have a price but not one this parser
+ *    can honestly attribute.
  */
-function parseCardsFrom($: ReturnType<typeof cheerio.load>): AlfamartCard[] {
+function parseCardsFrom($: ReturnType<typeof cheerio.load>): {
+  cards: AlfamartCard[]
+  productCards: number
+  unscopedCards: number
+  ambiguousCards: number
+} {
   type Node = ReturnType<typeof $>
   const cards: AlfamartCard[] = []
   const seen = new Set<string>()
+  const productHrefs = new Set<string>()
+  // First rejection reason per product, keyed by product href: a repeated
+  // own-link anchor can climb to a different scope, but the skip is one
+  // product either way (issue #120 review B1).
+  const rejected = new Map<string, 'unpriced' | 'ambiguous'>()
 
   const priceIn = ($node: Node): number | null => {
     const matches = [...$node.text().matchAll(/Rp[\s\u00a0]*([\d.]+)/gi)]
@@ -245,33 +306,73 @@ function parseCardsFrom($: ReturnType<typeof cheerio.load>): AlfamartCard[] {
     return last ? parseIdr(last[1]) : null
   }
 
+  /**
+   * Every distinct product href a scope holds, INCLUDING the scope element
+   * itself when it is a product anchor (jQuery's `find` does not match self).
+   * One href means the scope is this card's own — a card may legitimately
+   * repeat its own link (image and name anchors for one product). Two or more
+   * mean the scope is shared with other products (the live `row list-product`
+   * holds all 50), so its price and first heading belong to a neighbour.
+   *
+   * Cached per DOM element: every out-of-area card on a page climbs into the
+   * SAME shared row, and rescanning its 50 anchors per card is wasted work
+   * (38 cards × the row on Festival-Segar). The cache is per parse, so a
+   * re-used document never leaks a stale scope.
+   */
+  const scopeHrefsCache = new WeakMap<object, Set<string>>()
+  const productHrefsIn = ($node: Node): Set<string> => {
+    const element = $node.get(0)
+    const cached = element ? scopeHrefsCache.get(element) : undefined
+    if (cached) return cached
+    const hrefs = new Set<string>()
+    const self = resolveProductHref($node.attr('href'))
+    if (self) hrefs.add(self)
+    $node.find('a[href]').each((_, child) => {
+      const href = resolveProductHref($(child).attr('href'))
+      if (href) hrefs.add(href)
+    })
+    if (element) scopeHrefsCache.set(element, hrefs)
+    return hrefs
+  }
+
   $('a[href]').each((_, anchorElement) => {
     const anchor = $(anchorElement)
-    const href = anchor.attr('href')
-    if (!href) return
-    let productHref: string | null = null
-    try {
-      const resolved = new URL(href, PROMO_LISTING_URL)
-      if (!isAllowedAlfagiftUrl(resolved.toString())) return
-      if (!isProductHref(resolved.pathname)) return
-      productHref = resolved.pathname
-    } catch {
-      return
-    }
+    const productHref = resolveProductHref(anchor.attr('href'))
+    if (!productHref) return
+    productHrefs.add(productHref)
     if (seen.has(productHref)) return
 
     // Bounded ancestor climb: the anchor itself already carries the prices
-    // on alfagift (the card wraps it), so level 0 usually wins.
+    // on alfagift (the card wraps it), so level 0 usually wins. Issue #120:
+    // the first price-bearing ancestor is accepted only when its product
+    // hrefs are exactly this anchor's own. A shared row/carousel would
+    // donate a neighbour's name and price to an out-of-area card (the
+    // Festival-Segar failure: 38 produce cards became the first card's
+    // "BenFarm Spicy Wings Ayam 400 g" @ 9.500), so it is rejected — and the
+    // rejection is final: every higher ancestor is a superset of the scope,
+    // so climbing further can only be less specific.
     let card: Node | null = null
+    let ambiguous = false
     let node: Node = anchor
     for (let level = 0; level <= 5 && node.length > 0; level++) {
       if (priceIn(node) !== null) {
-        card = node
+        const scopeHrefs = productHrefsIn(node)
+        if (scopeHrefs.size === 1 && scopeHrefs.has(productHref)) card = node
+        else ambiguous = true
         break
       }
       node = node.parent()
     }
-    if (!card) return
+    if (!card) {
+      // No price at all in five ancestor levels (unpriced / out of area), or
+      // the first price-bearing ancestor is shared (ambiguous: the card may
+      // carry a price, but not one this parser can attribute to it alone).
+      // Count the PRODUCT once for review; never price it from a neighbour.
+      if (!rejected.has(productHref)) {
+        rejected.set(productHref, ambiguous ? 'ambiguous' : 'unpriced')
+      }
+      return
+    }
 
     const price = priceIn(card)
     if (price === null) return
@@ -299,7 +400,16 @@ function parseCardsFrom($: ReturnType<typeof cheerio.load>): AlfamartCard[] {
     })
   })
 
-  return cards
+  // A product whose repeated anchor parsed after an earlier rejection is a
+  // published card, not a skip — count distinct REJECTED products, never raw
+  // anchors (issue #120 review B1).
+  const rejectedHrefs = [...rejected.keys()].filter((href) => !seen.has(href))
+  return {
+    cards,
+    productCards: productHrefs.size,
+    unscopedCards: rejectedHrefs.length,
+    ambiguousCards: rejectedHrefs.filter((href) => rejected.get(href) === 'ambiguous').length,
+  }
 }
 
 /** One campaign page's parse plus the typed churn signal (issue #114). */
@@ -312,6 +422,30 @@ export interface CampaignPageAnalysis {
    * shape changed" is distinguishable from "the grid never rendered".
    */
   productAnchors: number
+  /**
+   * Issue #120 review B1: distinct `/p/{slug}-{id}` products in the DOM —
+   * the denominator for a skip warning. A product that repeats its own link
+   * (image anchor + name anchor) is ONE card here while `productAnchors` is
+   * two, so "skipped N of M product card(s)" is honest.
+   */
+  productCards: number
+  /**
+   * Issue #120: distinct products rejected because no price-bearing ancestor
+   * was the card's OWN scope — no Rp inside the card at all (out of area or
+   * unpriced), or the first price-bearing ancestor also held another `/p/`
+   * product (a shared row/carousel, or a recommendation link inside the
+   * card). Counted once per product, never per anchor. These are the cards
+   * the old nearest-price climb silently mispriced from a neighbour; they are
+   * never published, and the plugin's warning names the count and the cause.
+   */
+  unscopedCards: number
+  /**
+   * Issue #120 review A2: the subset of `unscopedCards` whose price-bearing
+   * ancestor held another product — the card may have a price of its own, but
+   * not one this parser can attribute unambiguously. The warning must say
+   * "no unambiguous own price", never "no price in their own card".
+   */
+  ambiguousCards: number
   /**
    * Whether the page hydrated: true with any product anchor, or with a
    * non-empty `h1`. The plain Nuxt shell — what a plain curl gets, and what a
@@ -343,13 +477,16 @@ function hasPageHeading($: ReturnType<typeof cheerio.load>): boolean {
  */
 export function analyzeCampaignPage(html: string): CampaignPageAnalysis {
   const $ = cheerio.load(html)
-  const cards = parseCardsFrom($)
+  const parsed = parseCardsFrom($)
   // Issue #114 review B3: the SAME constant the browser tier waits on — a
   // selector change must move both or the signal counts a different grid.
   const productAnchors = $(PRODUCT_ANCHOR_SELECTOR).length
   return {
-    cards,
+    cards: parsed.cards,
     productAnchors,
+    productCards: parsed.productCards,
+    unscopedCards: parsed.unscopedCards,
+    ambiguousCards: parsed.ambiguousCards,
     hydrated: productAnchors > 0 || hasPageHeading($),
   }
 }
@@ -411,6 +548,12 @@ export function createAlfamartPlugin(config: StoreConfig): CatalogStorePlugin {
         // the warning, the churn error and the pipeline's journal line
         // (issue #114 review B2).
         const emptyClasses = campaignPageClassCounts()
+        // Issue #120 review A1/A2: what the EMPTY pages' skipped scopes say
+        // about the cause. A rendered grid whose cards carry no price of
+        // their own is out of area/unpriced (or ambiguous), NOT a grammar
+        // change; the churn verdict must name that instead of blaming the
+        // site structure. Counted per distinct card, not per anchor.
+        const emptyScopeSkips = { cards: 0, ambiguous: 0, pages: 0 }
         for (const campaignUrl of plan) {
           // One navigation per campaign, exactly as before: when the tier can
           // screenshot, the visit ALSO crops each /p/ card while the page is
@@ -462,20 +605,74 @@ export function createAlfamartPlugin(config: StoreConfig): CatalogStorePlugin {
             const kind = campaignPageClass(pageRead)
             emptyClasses[kind] += 1
             emptyCampaignUrls.push(campaignUrl)
+            if (analysis.unscopedCards > 0) {
+              emptyScopeSkips.cards += analysis.unscopedCards
+              emptyScopeSkips.ambiguous += analysis.ambiguousCards
+              emptyScopeSkips.pages += 1
+            }
             // Issue #114: the warning carries the typed class, so the operator
             // reading the log/status can tell a hydrated teaser, a rendered
             // grid whose card grammar broke, and a gateway-blanked bare shell
             // apart without a live probe (review A3). A capped wait says so:
             // the page may simply have painted after the cap (review A2).
-            const timing = pageRead.waitTimedOut
-              ? `; the product-anchor wait timed out after ${pageRead.waitedMs}ms`
+            const timingNote = pageRead.waitTimedOut
+              ? `the product-anchor wait timed out after ${pageRead.waitedMs}ms`
               : ''
+            // Issue #120 review A1/A2: a rendered grid whose cards carry no
+            // price of their own is not necessarily a grammar change —
+            // out-of-area cards are rejected, not mispriced. When EVERY
+            // product was rejected for scope, name that cause (out of area /
+            // unpriced, or no unambiguous own price) instead of blaming the
+            // grammar; when only some were, keep the grammar verdict and add
+            // the scope count.
+            const allScopeSkipped =
+              analysis.productCards > 0 && analysis.unscopedCards === analysis.productCards
+            let message: string
+            if (kind === 'unparsed-grid') {
+              if (allScopeSkipped) {
+                message =
+                  `Alfamart campaign page rendered 0 priced cards from ` +
+                  `${pageRead.productAnchors} product anchor(s) — ` +
+                  (analysis.ambiguousCards > 0
+                    ? `every card lacks an unambiguous own price (each had ${AMBIGUOUS_NOTE})`
+                    : `every card is ${OUT_OF_AREA_NOTE} (no price in its own card scope)`)
+              } else {
+                message =
+                  `Alfamart campaign page rendered 0 priced cards from ` +
+                  `${pageRead.productAnchors} product anchor(s) — the card grammar changed` +
+                  (analysis.unscopedCards > 0
+                    ? `; ${analysis.unscopedCards} card(s) have no unambiguous own price`
+                    : '')
+              }
+            } else {
+              message =
+                'Alfamart campaign page rendered 0 product cards — skipped as a possible teaser'
+            }
+            const detail = allScopeSkipped
+              ? timingNote
+                ? ` (${timingNote})`
+                : ''
+              : ` (${describeCampaignPageClass(kind)}${timingNote ? `; ${timingNote}` : ''})`
+            ctx.warn(`${message}: ${campaignUrl}${detail}`)
+          } else if (analysis.unscopedCards > 0) {
+            // Issue #120: some cards on a healthy page carry no unambiguous
+            // own price. They are rejected, never priced from the shared row;
+            // the warning names the cause and is the review surface for the
+            // skip, per page. Review A2: an own-priced card can still be
+            // ambiguous when its scope holds another product (a recommendation
+            // link), so "no price in their own card" must not be claimed.
+            const unpriced = analysis.unscopedCards - analysis.ambiguousCards
+            const cause =
+              analysis.ambiguousCards === 0
+                ? `with no price in their own card (${OUT_OF_AREA_NOTE})`
+                : analysis.ambiguousCards === analysis.unscopedCards
+                  ? `with no unambiguous own price — ${analysis.ambiguousCards} had ${AMBIGUOUS_NOTE}`
+                  : `with no unambiguous own price — ${analysis.ambiguousCards} had ${AMBIGUOUS_NOTE}, ` +
+                    `${unpriced} had no price of their own (${OUT_OF_AREA_NOTE})`
             ctx.warn(
-              (kind === 'unparsed-grid'
-                ? `Alfamart campaign page rendered 0 priced cards from ` +
-                  `${pageRead.productAnchors} product anchor(s) — the card grammar changed`
-                : 'Alfamart campaign page rendered 0 product cards — skipped as a possible teaser') +
-                `: ${campaignUrl} (${describeCampaignPageClass(kind)}${timing})`
+              `Alfamart: skipped ${analysis.unscopedCards} of ${analysis.productCards} ` +
+                `product card(s) ${cause}; a neighbouring card's name/price was not used: ` +
+                campaignUrl
             )
           }
           // Issue #114: the typed signal, refreshed after EVERY visit.
@@ -498,7 +695,8 @@ export function createAlfamartPlugin(config: StoreConfig): CatalogStorePlugin {
               emptyClasses,
               campaignPages,
               plan.length,
-              'churn-signature'
+              'churn-signature',
+              emptyScopeSkips
             )
           }
           if (parsed.length === 0) continue
@@ -559,7 +757,8 @@ export function createAlfamartPlugin(config: StoreConfig): CatalogStorePlugin {
             emptyClasses,
             campaignPages,
             plan.length,
-            'all-empty-cycle'
+            'all-empty-cycle',
+            emptyScopeSkips
           )
         }
         return items
@@ -574,14 +773,18 @@ export function createAlfamartPlugin(config: StoreConfig): CatalogStorePlugin {
  * cycle`) so the operator's search and the monitor's prose still match, and
  * adds WHICH rule tripped, how far into the plan it tripped, the class split
  * the typed signal distinguishes, and how many empty reads were capped (a
- * slow-but-healthy page must not masquerade as a site change).
+ * slow-but-healthy page must not masquerade as a site change). Issue #120
+ * review A1/A2: when the empty pages' cards were rejected for scope, the
+ * cause (out of area/unpriced, or an ambiguous price scope) replaces the
+ * blanket "site structure changed or the gateway gated" claim.
  */
 function campaignChurnError(
   emptyCampaignUrls: string[],
   emptyClasses: Record<CampaignPageClass, number>,
   campaignPages: CampaignPageRead[],
   planned: number,
-  trigger: 'churn-signature' | 'all-empty-cycle'
+  trigger: 'churn-signature' | 'all-empty-cycle',
+  scopeSkips: { cards: number; ambiguous: number; pages: number }
 ): ScrapeStructureError {
   const empty = emptyCampaignUrls.length
   const visited = campaignPages.length
@@ -596,11 +799,31 @@ function campaignChurnError(
         `(${visited} of ${planned} planned pages)`
   const timing =
     capped > 0 ? `; ${capped} hit the ${DETAIL_ANCHOR_WAIT_MS}ms product-anchor cap` : ''
+  // Issue #120 review A1/A2: when the empty pages' cards were rejected for
+  // scope, the cause is out of area / unpriced (or an ambiguous price scope),
+  // not a site-structure change. Name it first; keep the gateway/structure
+  // sentence only for the empty pages that were not scope skips (bare shells,
+  // teasers, grammar breaks).
+  const scopeCause =
+    scopeSkips.pages > 0
+      ? `${scopeSkips.cards} card(s) on ${scopeSkips.pages} empty page(s) have no ` +
+        (scopeSkips.ambiguous === scopeSkips.cards
+          ? `unambiguous own price (each had ${AMBIGUOUS_NOTE})`
+          : scopeSkips.ambiguous > 0
+            ? `unambiguous own price (${scopeSkips.ambiguous} had ${AMBIGUOUS_NOTE}, ` +
+              `the rest had no price of their own either: ${OUT_OF_AREA_NOTE})`
+            : `price of their own (${OUT_OF_AREA_NOTE})`)
+      : ''
+  const otherCause =
+    scopeSkips.pages < empty ? 'the site structure changed or the gateway gated the browser' : ''
+  const cause =
+    [scopeCause, otherCause].filter(Boolean).join('; ') ||
+    'the site structure changed or the gateway gated the browser'
   return new ScrapeStructureError({
     url: PROMO_LISTING_URL,
     message:
       `Alfamart ${empty}/${visited} visited campaign pages rendered 0 product cards — ` +
-      `the site structure changed or the gateway gated the browser; ${why} — discarding ` +
+      `${cause}; ${why} — discarding ` +
       `the cycle (${describeCampaignPageSplit(emptyClasses)}; empty: ${shown}` +
       `${empty > 5 ? ', …' : ''}${timing})`,
   })

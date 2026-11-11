@@ -128,6 +128,244 @@ describe('parseProductCards — real campaign page', () => {
   })
 })
 
+/**
+ * Issue #120: a card with no price of its own must never take the nearest
+ * price. The live failure: on Festival-Segar 50 `/p/` anchors collapsed to 13
+ * distinct name|price, with 38 out-of-area produce cards all becoming the
+ * first card's `BenFarm Spicy Wings Ayam 400 g` @ 9.500; on Enfagrow 6 of 14
+ * cards repeated the first card. Both fixtures below are REAL rendered-DOM
+ * snapshots (2026-11-11, anonymous residential egress), trimmed to the grid;
+ * the healthy fixture is the same day's 50-card Harga Super page.
+ *
+ * The rule under test: the first price-bearing ancestor is the card's scope
+ * only when every `/p/` product inside it is the anchor's own href. A shared
+ * `row list-product` holds all the neighbours, so it is rejected — never
+ * mined for a name or price.
+ */
+describe('parseProductCards — price scoping never inherits a neighbour (issue #120)', () => {
+  const festivalHtml = loadFixture('promo-detail-festival-segar.html')
+  const enfagrowHtml = loadFixture('promo-detail-enfagrow.html')
+  const healthyHtml = loadFixture('promo-detail-healthy-50.html')
+  const doubledateHtml = loadFixture('promo-detail-doubledate.html')
+  const allOutOfAreaHtml = loadFixture('promo-detail-all-out-of-area.html')
+
+  /** Minimal card markup for the rule's unit cases. */
+  function card(href: string, name: string, body: string): string {
+    return (
+      `<div class="list-product-items"><div class="card">` +
+      `<a href="${href}"><p>${name}</p>${body}</a>` +
+      `</div></div>`
+    )
+  }
+
+  it('Festival-Segar: rejects the 38 cards with no price of their own instead of cloning the first card', () => {
+    const analysis = analyzeCampaignPage(festivalHtml)
+    expect(analysis.productAnchors).toBe(50)
+    expect(analysis.productCards).toBe(50)
+    expect(analysis.unscopedCards).toBe(38)
+    // All 38 out-of-area cards climb into the shared priced row: they have no
+    // price this parser can attribute to them, so they are ambiguous skips.
+    expect(analysis.ambiguousCards).toBe(38)
+    expect(analysis.hydrated).toBe(true)
+    // The 12 cards that carry their own Rp — the real page's 13th distinct
+    // pair was the inherited BenFarm clone, and it is gone.
+    expect(analysis.cards.map((entry) => [entry.name, entry.price])).toEqual([
+      ['BenFarm Spicy Wings Ayam 400 g', 59900],
+      ["Wall's Cornetto Es Krim Disc Oreo 110 ml", 13500],
+      ['Cimory Minuman Yogurt Stroberi 240 ml', 9100],
+      ['Cimory Minuman Yogurt Tanpa Gula Tambahan Tropical Fruits 240 ml', 7900],
+      ["Wall's Magnum Es Krim Vanila Klasik 80 ml", 19100],
+      ['Glico Wings Frostbite Es Krim Cokelat Double Crunchy Stik 70 ml', 5700],
+      ['Cimory Yogurt Bites Almond & Dates 120 g', 8700],
+      ['Sari Roti Kasur Susu 162 g', 12000],
+      ['Sari Roti Sandwich Rasa Pandan Isi Selai Sarikaya 49 g', 6000],
+      ['MyRoti Roti Steam Cake Rasa Pisang 56 g', 7500],
+      ['MyRoti Roti Pie Isi Keju 67 g', 7500],
+      ['MyRoti Soft Cake Rasa Keju 75 g', 9500],
+    ])
+    // The pre-#120 failure: 38 out-of-area cards all became the first card's
+    // name/price. The surviving BenFarm row is the REAL BenFarm card at its
+    // own price — not the neighbour's 9.500.
+    expect(
+      analysis.cards.filter((entry) => entry.name === 'BenFarm Spicy Wings Ayam 400 g')
+    ).toHaveLength(1)
+    expect(
+      analysis.cards.find((entry) => entry.name === 'BenFarm Spicy Wings Ayam 400 g')!.price
+    ).toBe(59900)
+    // The out-of-area products never appear at all: they have no price of
+    // their own, so there is nothing honest to publish.
+    const hrefs = analysis.cards.map((entry) => entry.productHref)
+    expect(hrefs).not.toContain('/p/ubi-merah-400--500-g-840706')
+    expect(hrefs).not.toContain('/p/kencur-50-g-840711')
+  })
+
+  it('Enfagrow carousel: rejects the 6 cards with no price instead of repeating the first card', () => {
+    const analysis = analyzeCampaignPage(enfagrowHtml)
+    expect(analysis.productAnchors).toBe(14)
+    expect(analysis.productCards).toBe(14)
+    expect(analysis.unscopedCards).toBe(6)
+    expect(analysis.ambiguousCards).toBe(6)
+    expect(analysis.cards.map((entry) => [entry.name, entry.price])).toEqual([
+      ['Enfagrow A+ Gentle Care Susu Bubuk Pertumbuhan Anak Pencernaan 800 g', 556500],
+      ['Enfagrow A+ Neurapro 4 Susu Bubuk Pertumbuhan Anak Vanila 400 g', 219500],
+      ['Enfagrow A+ 3 Susu Formula Bubuk Pertumbuhan Anak 1-3 Tahun Vanila 1800 g', 976500],
+      ['Enfagrow Essential 4 Susu Formula Bubuk Pertumbuhan Anak >3 Tahun Vanila 1800 g', 445900],
+      ['Enfagrow Essential 3 Susu Formula Bubuk Pertumbuhan Anak 1-3 Tahun Vanila 1.8 kg', 455000],
+      ['Enfagrow A+ 3 Susu Bubuk Pertumbuhan Anak 1-3 Tahun Vanila 3 kg', 1622900],
+      ['Enfagrow A+ Neurapro 3 Susu Bubuk Pertumbuhan Anak 1-3 Tahun Vanila 3.6 kg', 1740700],
+      ['Enfagrow A+ Neurapro 4 Susu Bubuk Pertumbuhan Anak 3-12 Tahun Vanila 3 kg', 1304300],
+    ])
+    // The first card (the one the old parser cloned six times) is out of
+    // area and carries no price: it is absent, never repeated.
+    expect(
+      analysis.cards.some(
+        (entry) =>
+          entry.productHref ===
+          '/p/enfagrow-essential-3-susu-bubuk-pertumbuhan-anak-1-3-tahun-vanila-240-g-819250'
+      )
+    ).toBe(false)
+  })
+
+  it('keeps the healthy 50-card page intact — every card still extracts', () => {
+    // No-regression proof for issue #120: the scoping rule must not cost a
+    // normal campaign page a single card. This is a live 50/50 page from the
+    // same day (Harga Super 1-30 November 2026).
+    const analysis = analyzeCampaignPage(healthyHtml)
+    expect(analysis.productAnchors).toBe(50)
+    expect(analysis.productCards).toBe(50)
+    expect(analysis.unscopedCards).toBe(0)
+    expect(analysis.ambiguousCards).toBe(0)
+    expect(analysis.cards).toHaveLength(50)
+    expect(new Set(analysis.cards.map((entry) => entry.productHref)).size).toBe(50)
+    expect(new Set(analysis.cards.map((entry) => `${entry.name}|${entry.price}`)).size).toBe(50)
+  })
+
+  it('Double-Date: 48 own-price cards survive, the 2 out-of-area cards are skipped (review B2)', () => {
+    // The third live 50-anchor page: pre-#120 the two out-of-area cards
+    // inherited "Cussons Baby Soft & Smooth Krim Bayi 50 g" @ 30.600 from the
+    // shared row, collapsing 50 anchors to 49 distinct name|price.
+    const analysis = analyzeCampaignPage(doubledateHtml)
+    expect(analysis.productAnchors).toBe(50)
+    expect(analysis.productCards).toBe(50)
+    expect(analysis.unscopedCards).toBe(2)
+    expect(analysis.ambiguousCards).toBe(2)
+    expect(analysis.cards).toHaveLength(48)
+    expect(new Set(analysis.cards.map((entry) => `${entry.name}|${entry.price}`)).size).toBe(48)
+  })
+
+  it('all-out-of-area 50-card page: every card is skipped as unpriced, not blamed on the grammar (review A1)', () => {
+    // The live failure shape with NO priced card anywhere: the page carries
+    // 50 anchors, each with a name and "Produk tidak tersedia di area Anda",
+    // and not one Rp. Nothing can be inherited, so the page yields zero cards
+    // and every product is an unpriced skip. A1: the zero-card warning must
+    // name out-of-area, not "the card grammar changed".
+    const analysis = analyzeCampaignPage(allOutOfAreaHtml)
+    expect(analysis.productAnchors).toBe(50)
+    expect(analysis.productCards).toBe(50)
+    expect(analysis.unscopedCards).toBe(50)
+    expect(analysis.ambiguousCards).toBe(0)
+    expect(analysis.cards).toEqual([])
+    expect(analysis.hydrated).toBe(true)
+  })
+
+  it('says "no unambiguous own price" when the card scope holds another product (review A2)', () => {
+    // The main card has a price in its wrapper, but the wrapper also holds a
+    // recommendation anchor: the price cannot be attributed to the card
+    // alone, so it is skipped as AMBIGUOUS — not because it has no price.
+    const html =
+      '<html><body><h1>Promo</h1><div class="row list-product">' +
+      '<div class="list-product-items"><div class="card">' +
+      '<a href="/p/main-product-1"><p>Main Product</p></a>' +
+      '<p>Rp 10.000</p>' +
+      '<a href="/p/recommendation-2"><p>Recommendation</p><p>Rp 20.000</p></a>' +
+      '</div></div></div></body></html>'
+    const analysis = analyzeCampaignPage(html)
+    expect(analysis.productCards).toBe(2)
+    expect(analysis.unscopedCards).toBe(1)
+    expect(analysis.ambiguousCards).toBe(1)
+    expect(analysis.cards.map((entry) => entry.productHref)).toEqual(['/p/recommendation-2'])
+  })
+
+  it('counts distinct products, not anchors, when a card repeats its own link (review B1)', () => {
+    // One product with an image anchor and a name anchor (2 anchors, 1 card)
+    // plus one priced sibling. The skipped product is counted ONCE, and the
+    // warning's denominator is the 2 product cards, never the 3 anchors.
+    const html =
+      '<html><body><h1>Promo</h1><div class="row list-product">' +
+      '<div class="list-product-items"><div class="card">' +
+      '<a href="/p/repeat-product-1"><img src="https://c.alfagift.id/x.jpg"></a>' +
+      '<a href="/p/repeat-product-1"><p>Repeat Product</p></a>' +
+      '</div></div></div>' +
+      '<div class="row list-product"><div class="list-product-items"><div class="card">' +
+      '<a href="/p/priced-sibling-2"><p>Priced Sibling</p><p>Rp 5.000</p></a>' +
+      '</div></div></div></body></html>'
+    const analysis = analyzeCampaignPage(html)
+    expect(analysis.productAnchors).toBe(3)
+    expect(analysis.productCards).toBe(2)
+    expect(analysis.unscopedCards).toBe(1)
+    expect(analysis.cards.map((entry) => entry.productHref)).toEqual(['/p/priced-sibling-2'])
+  })
+
+  it('regression: no two rows share name+price unless the page really repeats them', () => {
+    // The inheritance signature is TWO DISTINCT products with the same
+    // name|price. The parser dedupes by product href, so any repeated pair in
+    // this set is a neighbour's data, not a repeated card.
+    for (const html of [
+      festivalHtml,
+      enfagrowHtml,
+      healthyHtml,
+      doubledateHtml,
+      loadFixture('promo-detail.html'),
+    ]) {
+      const cards = parseProductCards(html)
+      const pairs = new Map<string, string[]>()
+      for (const entry of cards) {
+        const pair = `${entry.name}|${entry.price}`
+        pairs.set(pair, [...(pairs.get(pair) ?? []), entry.productHref])
+      }
+      for (const hrefs of pairs.values()) expect(hrefs).toHaveLength(1)
+    }
+  })
+
+  it('still keeps a page that really repeats a card — scoping, not a name|price dedupe', () => {
+    const html =
+      '<html><body><main><div class="row list-product">' +
+      card('/p/indomie-goreng-1', 'Indomie Goreng 85 g', '<p>Rp 3.500</p>') +
+      // A second distinct product that legitimately has the same name+price.
+      card('/p/indomie-goreng-2', 'Indomie Goreng 85 g', '<p>Rp 3.500</p>') +
+      // The same product link repeated (the live grid ships some cards
+      // twice): the href dedupe keeps one row.
+      card('/p/indomie-goreng-1', 'Indomie Goreng 85 g', '<p>Rp 3.500</p>') +
+      '</div></main></body></html>'
+    const cards = parseProductCards(html)
+    expect(cards.map((entry) => entry.productHref)).toEqual([
+      '/p/indomie-goreng-1',
+      '/p/indomie-goreng-2',
+    ])
+  })
+
+  it('accepts a price in the card wrapper and cards that repeat their own link', () => {
+    // The live healthy card keeps its price INSIDE the anchor, but the rule
+    // must not over-reject the other healthy shape: a price in the card
+    // wrapper, and an image anchor plus a name anchor for the SAME product
+    // (two `/p/` anchors, one product).
+    const wrapper =
+      '<html><body><main><div class="row list-product"><div class="list-product-items">' +
+      '<div class="card">' +
+      '<a href="/p/solo-product-1"><img src="https://c.alfagift.id/x.jpg"></a>' +
+      '<a href="/p/solo-product-1"><p>Solo Product</p></a>' +
+      '<p class="price">Rp 12.500</p>' +
+      '</div></div></div></main></body></html>'
+    expect(parseProductCards(wrapper)).toEqual([
+      expect.objectContaining({
+        productHref: '/p/solo-product-1',
+        name: 'Solo Product',
+        price: 12500,
+      }),
+    ])
+  })
+})
+
 describe('campaign page classes — product vs promotions/undefined (issue #114 fixtures)', () => {
   // The two page classes the churn verdict must tell apart, both REAL
   // rendered-DOM snapshots: a healthy product campaign (3 cards; the live
@@ -168,12 +406,13 @@ describe('campaign page classes — product vs promotions/undefined (issue #114 
   })
 
   it('classes a rendered grid whose cards did not parse as unparsed-grid — never "no products" (review A3)', () => {
-    // A hydrated campaign whose /p/ anchors are there but whose card grammar
-    // (an Rp price in the anchor's own card) changed: the anchors prove the
-    // grid rendered, so this must NOT read as "the site served no products".
+    // A hydrated campaign whose /p/ anchors are there and whose price scope
+    // is valid, but whose name grammar changed: the anchors prove the grid
+    // rendered, so this must NOT read as "the site served no products" (or as
+    // out of area — the price IS there, issue #120).
     const unparsed =
       '<html><body><h1>Promo</h1><div class="row list-product">' +
-      '<a href="/p/some-product-1"><img src="https://c.alfagift.id/x.jpg"><span>Some Product</span></a>' +
+      '<a href="/p/some-product-1"><img src="https://c.alfagift.id/x.jpg"><span>Some Product</span><p>Rp 1.000</p></a>' +
       '</div></body></html>'
     const analysis = analyzeCampaignPage(unparsed)
     expect(analysis.cards).toEqual([])
@@ -541,12 +780,13 @@ describe('alfamart plugin — real listing and campaign fixtures', () => {
   })
 
   it('branches the zero-card warning on a rendered grid — the unparsed-grid class (review A3)', async () => {
-    // A hydrated page WITH /p/ anchors but no priced card: the warning must
-    // name the card grammar, never "the site served no products", and the
-    // typed signal must class it as the grid problem.
+    // A hydrated page WITH /p/ anchors and a price but no heading-like name:
+    // the price scope is valid, yet no card parses, so this is a card-grammar
+    // problem — never "the site served no products", and never mislabelled as
+    // out of area (issue #120: a price-less card is the out-of-area wording).
     const unparsed =
       '<html><body><h1>Promo</h1><div class="row list-product">' +
-      '<a href="/p/some-product-1"><img src="https://c.alfagift.id/x.jpg"><span>Some Product</span></a>' +
+      '<a href="/p/some-product-1"><img src="https://c.alfagift.id/x.jpg"><span>Some Product</span><p>Rp 1.000</p></a>' +
       '</div></body></html>'
     const { plugin, ctx, signals, warnings } = makeCtx({
       fetchRendered: (url) => Effect.succeed(url === PROMO_LISTING_URL ? listing : unparsed),
@@ -638,6 +878,138 @@ describe('alfamart plugin — real listing and campaign fixtures', () => {
     expect(items).toHaveLength(3) // deduped cards from the 3 healthy campaigns
     expect(warnings).toHaveLength(1)
     expect(warnings[0]).toContain(empty)
+  })
+})
+
+describe('alfamart plugin — cards without their own price (issue #120)', () => {
+  const listing = loadFixture('promo.html')
+  const firstCampaign = parsePromoCampaigns(listing)[0]!
+
+  /** One visit of a campaign page (maxPages 1), serving `html` for it. */
+  function visit(html: string) {
+    return makeCtx({
+      fetchRendered: (url) => Effect.succeed(url === PROMO_LISTING_URL ? listing : html),
+      maxPages: 1,
+    })
+  }
+
+  it('publishes only the Festival-Segar cards that carry their own price, and warns the skipped count', async () => {
+    const { plugin, ctx, warnings } = visit(loadFixture('promo-detail-festival-segar.html'))
+    const items = await Effect.runPromise(plugin.listItems(ctx))
+    // 12 of the live page's 50 anchors have an Rp inside their own card; the
+    // other 38 are out of area and are not published at all.
+    expect(items).toHaveLength(12)
+    // The old behaviour published 38 rows of the first card's name at the
+    // shared row's last price — plausible-looking, wrong rows.
+    expect(items.filter((item) => item.name === 'BenFarm Spicy Wings Ayam 400 g')).toEqual([
+      expect.objectContaining({ name: 'BenFarm Spicy Wings Ayam 400 g', price: 59900 }),
+    ])
+    expect(items.some((item) => item.price === 9500 && item.name.startsWith('BenFarm'))).toBe(false)
+    expect(warnings).toHaveLength(1)
+    expect(warnings[0]).toContain('skipped 38 of 50 product card(s)')
+    // The 38 cards are out of area and climb into the shared priced row, so
+    // the warning says the price scope was shared — never that the price is
+    // "missing" while the card actually holds one (review A2), and never just
+    // "the card grammar changed" (review A1).
+    expect(warnings[0]).toContain('no unambiguous own price')
+    expect(warnings[0]).toContain('price scope holding another product')
+    expect(warnings[0]).toContain('out of area')
+    expect(warnings[0]).toContain("a neighbouring card's name/price was not used")
+    expect(warnings[0]).toContain(firstCampaign)
+  })
+
+  it('publishes only the Enfagrow cards that carry their own price', async () => {
+    const { plugin, ctx, warnings } = visit(loadFixture('promo-detail-enfagrow.html'))
+    const items = await Effect.runPromise(plugin.listItems(ctx))
+    expect(items).toHaveLength(8)
+    // The first card was cloned onto 6 neighbours pre-#120 (same name, price
+    // and image). It has no price of its own, so it is absent — and the six
+    // are absent too, not repeated.
+    expect(
+      items.filter(
+        (item) =>
+          item.name === 'Enfagrow Essential 3 Susu Bubuk Pertumbuhan Anak 1-3 Tahun Vanila 240 g'
+      )
+    ).toEqual([])
+    expect(warnings).toHaveLength(1)
+    expect(warnings[0]).toContain('skipped 6 of 14 product card(s)')
+  })
+
+  it('names out-of-area on an all-unpriced page and in the 3/3 churn verdict (review A1)', async () => {
+    // The reviewer's probe: 50 anchors, 0 priced cards on every visited page.
+    // The zero-card warning and the churn verdict must name out of area /
+    // unpriced, not "the card grammar changed" / "the site structure changed
+    // or the gateway gated the browser".
+    const { plugin, ctx, warnings } = makeCtx({
+      fetchRendered: (url) =>
+        Effect.succeed(
+          url === PROMO_LISTING_URL ? listing : loadFixture('promo-detail-all-out-of-area.html')
+        ),
+      maxPages: 3,
+    })
+    const exit = await Effect.runPromiseExit(plugin.listItems(ctx))
+    expect(exit._tag).toBe('Failure')
+    const error = exitError(exit) as ScrapeStructureError
+    expect(error.message).toContain('3/3 visited campaign pages rendered 0 product cards')
+    // 50 distinct products on each of the three empty pages.
+    expect(error.message).toContain(
+      '150 card(s) on 3 empty page(s) have no price of their own (out of area or unpriced)'
+    )
+    expect(error.message).not.toContain('the site structure changed')
+    expect(warnings).toHaveLength(3)
+    for (const warning of warnings) {
+      expect(warning).toContain('every card is out of area or unpriced')
+      expect(warning).not.toContain('card grammar changed')
+    }
+  })
+
+  it('warns "no unambiguous own price" when a card holds a recommendation link (review A2)', async () => {
+    // The main card HAS a price in its wrapper, but the same scope also holds
+    // a recommendation anchor, so the parser cannot attribute the price to
+    // the card alone. The warning must not claim it has no price.
+    const html =
+      '<html><body><h1>Promo</h1><div class="row list-product">' +
+      '<div class="list-product-items"><div class="card">' +
+      '<a href="/p/main-product-1"><p>Main Product</p></a>' +
+      '<p>Rp 10.000</p>' +
+      '<a href="/p/recommendation-2"><p>Recommendation</p><p>Rp 20.000</p></a>' +
+      '</div></div></div></body></html>'
+    const { plugin, ctx, warnings } = visit(html)
+    const items = await Effect.runPromise(plugin.listItems(ctx))
+    expect(items).toHaveLength(1)
+    expect(warnings).toHaveLength(1)
+    expect(warnings[0]).toContain('skipped 1 of 2 product card(s)')
+    expect(warnings[0]).toContain('no unambiguous own price')
+    expect(warnings[0]).toContain('price scope holding another product')
+    expect(warnings[0]).not.toContain('no price in their own card')
+  })
+
+  it('reports the skip against distinct product cards, not raw anchors (review B1)', async () => {
+    // Two product identities, three anchors: the repeated own-link product is
+    // skipped once and the denominator is 2, not 3.
+    const html =
+      '<html><body><h1>Promo</h1><div class="row list-product">' +
+      '<div class="list-product-items"><div class="card">' +
+      '<a href="/p/repeat-product-1"><img src="https://c.alfagift.id/x.jpg"></a>' +
+      '<a href="/p/repeat-product-1"><p>Repeat Product</p></a>' +
+      '</div></div></div>' +
+      '<div class="row list-product"><div class="list-product-items"><div class="card">' +
+      '<a href="/p/priced-sibling-2"><p>Priced Sibling</p><p>Rp 5.000</p></a>' +
+      '</div></div></div></body></html>'
+    const { plugin, ctx, warnings } = visit(html)
+    const items = await Effect.runPromise(plugin.listItems(ctx))
+    expect(items).toHaveLength(1)
+    expect(warnings).toHaveLength(1)
+    expect(warnings[0]).toContain('skipped 1 of 2 product card(s)')
+  })
+
+  it('keeps the healthy 50-card page complete and silent — no regression, no skip warning', async () => {
+    const { plugin, ctx, warnings } = visit(loadFixture('promo-detail-healthy-50.html'))
+    const items = await Effect.runPromise(plugin.listItems(ctx))
+    expect(items).toHaveLength(50)
+    expect(new Set(items.map((item) => `${item.name}|${item.price}`)).size).toBe(50)
+    // No card lacked its own price, so there is nothing to review.
+    expect(warnings).toEqual([])
   })
 })
 
