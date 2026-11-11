@@ -9,7 +9,7 @@
 // finish), and the run.lock invariant that two runs still cannot overlap.
 
 import { spawn, spawnSync } from 'node:child_process'
-import { existsSync, writeFileSync } from 'node:fs'
+import { existsSync, statSync, writeFileSync } from 'node:fs'
 import { appendFile, mkdir, readFile, readdir, rm, utimes, writeFile } from 'node:fs/promises'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
@@ -312,6 +312,62 @@ describe('runCommand lifecycle', () => {
     // Content is a wall-clock stamp (a human `cat`s it); the run reads mtime.
     expect((await readFile(heartbeatPath, 'utf8')).trim()).toMatch(/^\d+$/)
   })
+
+  it('renews the drain heartbeat while an events POST stalls, so the run keeps waiting (issue #90)', async () => {
+    // The #81 failure mode: the events POST is still in flight when the run's
+    // 15 s patience would expire (production `postTimeoutMs` is 30 s). The
+    // heartbeat must keep ADVANCING for as long as the drain is alive — one
+    // beat at drain start would not tell a slow POST from a dead agent.
+    const dir = await tempStateDir('rumaq-agent-heartbeat-renew')
+    const seenSeqs: number[][] = []
+    const finishes: Array<Record<string, unknown>> = []
+    const fetch: typeof globalThis.fetch = async (url, init) => {
+      const u = String(url)
+      if (u.endsWith('/events')) {
+        await new Promise((resolve) => setTimeout(resolve, 2_500))
+        seenSeqs.push(
+          (JSON.parse(init!.body as string) as { events: Array<{ seq: number }> }).events.map(
+            (event) => event.seq
+          )
+        )
+        return new Response(JSON.stringify({ ok: true }), { status: 200 })
+      }
+      if (u.endsWith('/finish')) {
+        finishes.push(JSON.parse(init!.body as string) as Record<string, unknown>)
+        return new Response(JSON.stringify({ ok: true }), { status: 200 })
+      }
+      return new Response('{}', { status: 500 })
+    }
+    const commandId = 'cmd-heartbeat-renew'
+    const heartbeatPath = `${runLogPath(dir, commandId)}.draining`
+    const beats: number[] = []
+    const sampler = setInterval(() => {
+      try {
+        beats.push(statSync(heartbeatPath).mtimeMs)
+      } catch {
+        // the drain has not started yet
+      }
+    }, 100)
+    try {
+      const { spawn } = fakeSpawn([
+        '2026-10-28T01:00:01Z [pipeline] one',
+        '2026-10-28T01:00:02Z [pipeline] two',
+      ])
+      await runCommand(
+        { ...command, id: commandId },
+        { ...baseConfig, stateDir: dir },
+        { fetch, spawn, log: () => {} }
+      )
+    } finally {
+      clearInterval(sampler)
+    }
+    // 2.5 s of stalled POST against a 1 s beat cadence: more than one distinct
+    // mtime can only come from renewals DURING the stall.
+    expect(new Set(beats).size).toBeGreaterThanOrEqual(2)
+    expect(seenSeqs.flat()).toEqual([0, 1])
+    expect(finishes).toHaveLength(1)
+    expect(finishes[0]).toMatchObject({ status: 'success' })
+  }, 20_000)
 
   it('classifies exit codes: 2 stays quota, a signal kill becomes 1', async () => {
     for (const [exit, expected] of [
