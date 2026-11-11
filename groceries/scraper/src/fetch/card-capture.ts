@@ -62,7 +62,13 @@ export interface CardCapture {
 
 /** What to crop and how tightly to bound it (issue #29). */
 export interface CardCaptureOptions {
-  /** CSS selector matching one card element each (a Playwright locator). */
+  /**
+   * CSS selector matching one card element each (a Playwright locator). The
+   * crop is always THAT element's own card — Alfamart's card IS its product
+   * anchor — never a shared row/price container (issue #120: price scoping is
+   * the parser's job, in stores/alfamart.ts; capture only ever crops the
+   * card's own subject).
+   */
   selector: string
   /**
    * Descendant selector carrying the card key; default: the card element

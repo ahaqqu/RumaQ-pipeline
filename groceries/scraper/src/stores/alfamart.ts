@@ -12,7 +12,13 @@
 //     fixture test; the code commits to DOM listing order);
 //   - product links: anchors whose href matches /p/{slug}-{id}; each
 //     product anchor's card is found by a bounded ancestor climb (≤ 5
-//     levels) to the nearest container that also carries an Rp price.
+//     levels) to the nearest container that also carries an Rp price AND is
+//     this card's own scope — every product anchor inside it is the same
+//     /p/ product (issue #120). A shared row/carousel (a price-bearing
+//     ancestor holding other anchors) is rejected, never priced from a
+//     neighbour: out-of-area cards render no Rp of their own, and the old
+//     nearest-price climb turned 38 Festival-Segar produce cards into the
+//     first card's name/price.
 // Teaser/event campaigns render zero product anchors by design (issue
 // #360) — the detail-page anchor wait is optional and CAPPED (issue #114:
 // ~9 s instead of the navigation's 30 s), so they ride the zero-card warning
@@ -160,6 +166,23 @@ function isProductHref(pathname: string): boolean {
 }
 
 /**
+ * Resolve an href to the product pathname it identifies, or null when it is
+ * off-host, off-grammar or malformed. One definition for the card loop and
+ * the scope check below, so "is this a product?" cannot drift between them.
+ */
+function resolveProductHref(href: string | undefined): string | null {
+  if (!href) return null
+  try {
+    const resolved = new URL(href, PROMO_LISTING_URL)
+    if (!isAllowedAlfagiftUrl(resolved.toString())) return null
+    if (!isProductHref(resolved.pathname)) return null
+    return resolved.pathname
+  } catch {
+    return null
+  }
+}
+
+/**
  * Campaign detail URLs from the listing DOM, in DOM order, order-preserving
  * deduped, host-allowlisted, off-grammar and off-host hrefs dropped. The
  * freshness contract: the listing sorts fresh campaigns first (verified
@@ -219,25 +242,34 @@ function parseIdr(match: string): number {
 /**
  * Product cards from a campaign detail page. Each /p/{slug}-{id} anchor is
  * the card primitive: a bounded ancestor climb (≤ 5 levels) finds the
- * nearest container that also carries an Rp price; fields are probed within
- * that container only. The listed price is what the customer pays — the
- * LAST Rp in card order (the strikethrough original renders before the
- * post-discount price; pinned by the fixture). A card with no parseable
- * price is rejected, never guessed.
+ * nearest container that carries an Rp price AND belongs to this card alone
+ * (issue #120); fields are probed within that container only. The listed
+ * price is what the customer pays — the LAST Rp in card order (the
+ * strikethrough original renders before the post-discount price; pinned by
+ * the fixture). A card with no parseable price of its OWN is rejected, never
+ * guessed and never inherited from a neighbouring card.
  */
 export function parseProductCards(html: string): AlfamartCard[] {
-  return parseCardsFrom(cheerio.load(html))
+  return parseCardsFrom(cheerio.load(html)).cards
 }
 
 /**
  * The cards from an ALREADY-loaded document — the parse half of
  * `analyzeCampaignPage`, so one visit loads the DOM once (the page is ~150 KB
  * and every visit would otherwise pay a second parse for the signal).
+ *
+ * Returns the cards plus how many product anchors were rejected for having no
+ * price in their own card scope, so the caller can surface the count instead
+ * of silently dropping out-of-area cards.
  */
-function parseCardsFrom($: ReturnType<typeof cheerio.load>): AlfamartCard[] {
+function parseCardsFrom($: ReturnType<typeof cheerio.load>): {
+  cards: AlfamartCard[]
+  unscopedCards: number
+} {
   type Node = ReturnType<typeof $>
   const cards: AlfamartCard[] = []
   const seen = new Set<string>()
+  let unscopedCards = 0
 
   const priceIn = ($node: Node): number | null => {
     const matches = [...$node.text().matchAll(/Rp[\s\u00a0]*([\d.]+)/gi)]
@@ -245,33 +277,67 @@ function parseCardsFrom($: ReturnType<typeof cheerio.load>): AlfamartCard[] {
     return last ? parseIdr(last[1]) : null
   }
 
+  /**
+   * Every distinct product href a scope holds, INCLUDING the scope element
+   * itself when it is a product anchor (jQuery's `find` does not match self).
+   * One href means the scope is this card's own — a card may legitimately
+   * repeat its own link (image and name anchors for one product). Two or more
+   * mean the scope is shared with other products (the live `row list-product`
+   * holds all 50), so its price and first heading belong to a neighbour.
+   *
+   * Cached per DOM element: every out-of-area card on a page climbs into the
+   * SAME shared row, and rescanning its 50 anchors per card is wasted work
+   * (38 cards × the row on Festival-Segar). The cache is per parse, so a
+   * re-used document never leaks a stale scope.
+   */
+  const scopeHrefsCache = new WeakMap<object, Set<string>>()
+  const productHrefsIn = ($node: Node): Set<string> => {
+    const element = $node.get(0)
+    const cached = element ? scopeHrefsCache.get(element) : undefined
+    if (cached) return cached
+    const hrefs = new Set<string>()
+    const self = resolveProductHref($node.attr('href'))
+    if (self) hrefs.add(self)
+    $node.find('a[href]').each((_, child) => {
+      const href = resolveProductHref($(child).attr('href'))
+      if (href) hrefs.add(href)
+    })
+    if (element) scopeHrefsCache.set(element, hrefs)
+    return hrefs
+  }
+
   $('a[href]').each((_, anchorElement) => {
     const anchor = $(anchorElement)
-    const href = anchor.attr('href')
-    if (!href) return
-    let productHref: string | null = null
-    try {
-      const resolved = new URL(href, PROMO_LISTING_URL)
-      if (!isAllowedAlfagiftUrl(resolved.toString())) return
-      if (!isProductHref(resolved.pathname)) return
-      productHref = resolved.pathname
-    } catch {
-      return
-    }
+    const productHref = resolveProductHref(anchor.attr('href'))
+    if (!productHref) return
     if (seen.has(productHref)) return
 
     // Bounded ancestor climb: the anchor itself already carries the prices
-    // on alfagift (the card wraps it), so level 0 usually wins.
+    // on alfagift (the card wraps it), so level 0 usually wins. Issue #120:
+    // the first price-bearing ancestor is accepted only when its product
+    // hrefs are exactly this anchor's own. A shared row/carousel would
+    // donate a neighbour's name and price to an out-of-area card (the
+    // Festival-Segar failure: 38 produce cards became the first card's
+    // "BenFarm Spicy Wings Ayam 400 g" @ 9.500), so it is rejected — and the
+    // rejection is final: every higher ancestor is a superset of the scope,
+    // so climbing further can only be less specific.
     let card: Node | null = null
     let node: Node = anchor
     for (let level = 0; level <= 5 && node.length > 0; level++) {
       if (priceIn(node) !== null) {
-        card = node
+        const scopeHrefs = productHrefsIn(node)
+        if (scopeHrefs.size === 1 && scopeHrefs.has(productHref)) card = node
         break
       }
       node = node.parent()
     }
-    if (!card) return
+    if (!card) {
+      // No price at all in five ancestor levels, or the first price-bearing
+      // ancestor is shared: out-of-area/unpriced card. Count it for review;
+      // never price it from a neighbour.
+      unscopedCards += 1
+      return
+    }
 
     const price = priceIn(card)
     if (price === null) return
@@ -299,7 +365,7 @@ function parseCardsFrom($: ReturnType<typeof cheerio.load>): AlfamartCard[] {
     })
   })
 
-  return cards
+  return { cards, unscopedCards }
 }
 
 /** One campaign page's parse plus the typed churn signal (issue #114). */
@@ -312,6 +378,15 @@ export interface CampaignPageAnalysis {
    * shape changed" is distinguishable from "the grid never rendered".
    */
   productAnchors: number
+  /**
+   * Issue #120: product anchors rejected because no price-bearing ancestor
+   * was the anchor's OWN card — no Rp inside the card at all, or the first
+   * price-bearing ancestor also held another `/p/` product (a shared row or
+   * carousel). These are the out-of-area/unpriced cards the old nearest-price
+   * climb silently mispriced from a neighbour; they are never published, and
+   * the plugin's warning names the count so a page is reviewable.
+   */
+  unscopedCards: number
   /**
    * Whether the page hydrated: true with any product anchor, or with a
    * non-empty `h1`. The plain Nuxt shell — what a plain curl gets, and what a
@@ -343,13 +418,14 @@ function hasPageHeading($: ReturnType<typeof cheerio.load>): boolean {
  */
 export function analyzeCampaignPage(html: string): CampaignPageAnalysis {
   const $ = cheerio.load(html)
-  const cards = parseCardsFrom($)
+  const parsed = parseCardsFrom($)
   // Issue #114 review B3: the SAME constant the browser tier waits on — a
   // selector change must move both or the signal counts a different grid.
   const productAnchors = $(PRODUCT_ANCHOR_SELECTOR).length
   return {
-    cards,
+    cards: parsed.cards,
     productAnchors,
+    unscopedCards: parsed.unscopedCards,
     hydrated: productAnchors > 0 || hasPageHeading($),
   }
 }
@@ -470,12 +546,30 @@ export function createAlfamartPlugin(config: StoreConfig): CatalogStorePlugin {
             const timing = pageRead.waitTimedOut
               ? `; the product-anchor wait timed out after ${pageRead.waitedMs}ms`
               : ''
+            // Issue #120: a rendered grid whose cards carry no price of their
+            // own is not necessarily a grammar change — out-of-area cards are
+            // rejected, not mispriced — so the count rides the class message.
+            const unscoped =
+              analysis.unscopedCards > 0
+                ? `; ${analysis.unscopedCards} card(s) had no price in their own card scope`
+                : ''
             ctx.warn(
               (kind === 'unparsed-grid'
                 ? `Alfamart campaign page rendered 0 priced cards from ` +
                   `${pageRead.productAnchors} product anchor(s) — the card grammar changed`
                 : 'Alfamart campaign page rendered 0 product cards — skipped as a possible teaser') +
-                `: ${campaignUrl} (${describeCampaignPageClass(kind)}${timing})`
+                `: ${campaignUrl} (${describeCampaignPageClass(kind)}${timing}${unscoped})`
+            )
+          } else if (analysis.unscopedCards > 0) {
+            // Issue #120: some cards on a healthy page carry no price of their
+            // own (live Festival-Segar: 38 of 50, all out of area). They are
+            // rejected, never priced from the shared row; the warning is the
+            // review surface for the skip, per page.
+            ctx.warn(
+              `Alfamart: skipped ${analysis.unscopedCards} of ` +
+                `${analysis.productAnchors} product card(s) with no price in their own card — ` +
+                `a neighbouring card's name/price was not used (out of area or unpriced): ` +
+                campaignUrl
             )
           }
           // Issue #114: the typed signal, refreshed after EVERY visit.
