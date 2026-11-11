@@ -11,7 +11,11 @@ import path from 'node:path'
 import { Data, Effect } from 'effect'
 
 import { loadConfig, storeProxyUrl, type ScraperConfig, type StoreConfig } from './config.js'
-import { POST_DEADLINE_HEADROOM_MS, type RunDeadlines } from './deadlines.js'
+import {
+  FETCH_NEAR_BUDGET_RATIO,
+  POST_DEADLINE_HEADROOM_MS,
+  type RunDeadlines,
+} from './deadlines.js'
 import {
   checkEmbeddingCacheBudget,
   loadCatalog,
@@ -205,11 +209,15 @@ export type PipelineStage = 'scrape' | 'match' | 'publish' | 'done'
  * these two are deliberately distinct so the monitor can tell "the store was
  * cut off on time" from "the store's scrape raised".
  *
- * - `fetch timed out`: STORE_FETCH_TIMEOUT_MS elapsed while the store's FETCH
- *   leg was still running (navigation, listing scrape, image download). Its
- *   browser was closed / fetch aborted, the store was skipped, the run
- *   continued. Issue #64: OCR is NOT inside this budget — a store that is
- *   merely busy OCR-ing many pages finishes and publishes.
+ * - `fetch timed out`: the store's accounted FETCH work (navigation, listing
+ *   scrape, image download — `timing.fetchMs`) reached STORE_FETCH_TIMEOUT_MS
+ *   while the fetch leg was still running. Its browser was closed / fetch
+ *   aborted, the store was skipped, the run continued. Issue #64: OCR is NOT
+ *   inside this budget — a store that is merely busy OCR-ing many pages
+ *   finishes and publishes. Issue #104: upload time is NOT inside it either —
+ *   the per-page evidence PUTs a catalogue store performs inside its fetch leg
+ *   are uploadMs, so the wall clock (fetch + upload) can no longer spend a
+ *   budget that was promised to the fetch leg alone.
  * - `deadline`: RUN_DEADLINE_MS elapsed before the store started, or while it
  *   was in flight (fetch OR OCR — the global deadline is the only wall-clock
  *   bound on OCR). Fetching stopped; matching/publishing ran on what was
@@ -229,7 +237,11 @@ export type StoreFailureClass = 'fetch timed out' | 'deadline'
  * without reading the journal.
  */
 export interface RunDeadlineStatus {
-  /** STORE_FETCH_TIMEOUT_MS: one store's fetch-leg budget (OCR is outside it). */
+  /**
+   * STORE_FETCH_TIMEOUT_MS: one store's fetch-leg budget. Measured as
+   * accounted fetch work (`timing.fetchMs`), so OCR and upload time are
+   * outside it (issues #64, #104).
+   */
   storeFetchTimeoutMs: number
   /** RUN_DEADLINE_MS: the run's fetching budget (match/publish follow). */
   runDeadlineMs: number
@@ -564,20 +576,22 @@ export interface PipelineOptions {
    */
   deadlines?: Partial<RunDeadlines>
   /**
-   * Issue #54/#64: the current store's abort signal, threaded by the store
-   * loop into the fetch ladder. Tests may also supply one; it is aborted when
-   * the store's FETCH budget fires (or when the run deadline interrupts the
-   * in-flight store) so an in-flight plain fetch or browser session stops
-   * instead of lingering until its own per-attempt timeout.
+   * Issue #54/#64/#104: the current store's abort signal, threaded by the
+   * store loop into the fetch ladder. Tests may also supply one; it is
+   * aborted when the store's FETCH budget fires (or when the run deadline
+   * interrupts the in-flight store) so an in-flight plain fetch or browser
+   * session stops instead of lingering until its own per-attempt timeout.
    */
   abortSignal?: AbortSignal
   /**
-   * Issue #64: invoked once by the store's fetch leg the moment it is over —
-   * listing scraped, candidate images downloaded, before the first OCR call.
-   * The store loop uses it to disarm the per-store fetch budget here, so a
-   * store that is busy OCR-ing many pages is never raced by it (OCR is
-   * bounded by its own per-call timeout and by RUN_DEADLINE_MS). Production
-   * never sets it; the store loop owns the callback.
+   * Issue #64/#104: invoked once by the store's fetch leg the moment it is
+   * over — listing scraped, candidate images downloaded, before the first OCR
+   * call. The store loop uses it to freeze the leg's accounted fetch work
+   * (`timing.fetchMs`, the per-store budget's own measure), decide the
+   * overrun flag, and disarm the per-store fetch budget, so a store that is
+   * busy OCR-ing or uploading is never raced by it (those are bounded by
+   * their own per-call timeouts and by RUN_DEADLINE_MS). Production never
+   * sets it; the store loop owns the callback.
    */
   onFetchLegDone?: () => void
 }
@@ -1922,36 +1936,64 @@ function runsThatRedTheNight(runs: ReadonlyArray<StoreRun>): StoreRun[] {
 
 /**
  * How often the per-store FETCH budget re-reads the pipeline clock while a
- * fetch leg is running. The budget is measured on `options.now` — the same
- * clock the per-store timing block records — so a faked clock crosses it
- * deterministically in tests; 250 ms is only the resolution of a ten-minute
- * budget, nothing production can notice.
+ * fetch leg is running. The spend is measured through the store's StageClock
+ * (whose `now` is the same `options.now` the per-store timing block records),
+ * so a faked clock crosses it deterministically in tests; 250 ms is only the
+ * resolution of a fifteen-minute budget, nothing production can notice.
  */
 const FETCH_BUDGET_POLL_MS = 250
 
 /**
- * Issue #64: the per-store FETCH budget, scope-limited to the fetch leg.
+ * Issue #64, re-scoped by #104: the per-store FETCH budget.
  *
- * Resolves `'spent'` when the deadline passes while the fetch leg is still
- * running, and `'disarmed'` once the leg reported completion inside its
- * budget. The store loop turns `'disarmed'` into `Effect.never`, so the budget
- * cannot outlive the fetch leg: a store that keeps OCR-ing for another ten
- * minutes is never interrupted by it (the run deadline is OCR's own global
- * bound). `overrun` closes the polling gap — a fetch that finishes past its
- * deadline is still recorded as a timeout instead of slipping through on the
- * last poll.
+ * The spend is the store clock's accounted `fetch` span — the fetch work the
+ * run reports as `timing.fetchMs`, not raw wall clock from the store's
+ * start. The span pauses for the per-page evidence PUTs a catalogue store
+ * performs while the page is live (issue #31, uploadMs), so upload time cannot
+ * spend the fetch budget: on 2026-11-11 alfamart's 444.6 s of fetch work plus
+ * 155.5 s of evidence PUTs summed to the 600 s budget and killed a store whose
+ * fetch work had only reached 444.6 s (issue #104).
+ *
+ * Resolves:
+ * - `'disarmed'` once the leg reported completion inside its budget. The
+ *   store loop turns it into `Effect.never`, so OCR/upload cannot outlive the
+ *   scope the budget was promised for; a store that keeps OCR-ing is bounded
+ *   by the run deadline only.
+ * - `'spent'` when the fetch work reaches the budget while the leg is still
+ *   running.
+ * - `'run-deadline'` when the wall clock reaches the run deadline. The earlier
+ *   bound owns the outcome (see `budgetClass` in the store loop); polling the
+ *   wall clock here is also what makes a stepped clock deterministic in tests
+ *   instead of waiting out the run deadline's real-time sleep.
+ *
+ * `overrun` closes the polling gap — a fetch leg that finishes past its budget
+ * is still recorded as a timeout instead of slipping through on the last poll.
+ * `onNearBudget` is called when the fetch work is at or past
+ * `nearBudgetAtMs`, and again on later polls; the caller's callback is the
+ * once-per-store guard (issue #104's near-wire warning).
  */
 function waitForStoreFetchBudget(input: {
-  deadlineAtMs: number
+  budgetMs: number
+  /** Accounted fetch work so far — the store clock's `fetch` span. */
+  fetchMs: () => number
+  runDeadlineAtMs: number
   now: () => number
   fetchLeg: { done: boolean; overrun: boolean }
-}): Effect.Effect<'spent' | 'disarmed'> {
-  const { deadlineAtMs, now, fetchLeg } = input
+  nearBudgetAtMs?: number
+  onNearBudget?: (spentMs: number) => void
+}): Effect.Effect<'spent' | 'disarmed' | 'run-deadline'> {
+  const { budgetMs, fetchMs, runDeadlineAtMs, now, fetchLeg, nearBudgetAtMs, onNearBudget } = input
   if (fetchLeg.overrun) return Effect.succeed('spent')
   if (fetchLeg.done) return Effect.succeed('disarmed')
-  const remainingMs = deadlineAtMs - now()
-  if (remainingMs <= 0) return Effect.succeed('spent')
-  return Effect.sleep(Math.min(remainingMs, FETCH_BUDGET_POLL_MS)).pipe(
+  if (now() >= runDeadlineAtMs) return Effect.succeed('run-deadline')
+  const spentMs = fetchMs()
+  // The warning is evaluated BEFORE the spent check: a leg that jumps past
+  // 80 % and straight to 100 % between two polls still crossed the mark, and an
+  // operator reading the timeout row should see that it was approaching the
+  // wire first.
+  if (nearBudgetAtMs !== undefined && spentMs >= nearBudgetAtMs) onNearBudget?.(spentMs)
+  if (spentMs >= budgetMs) return Effect.succeed('spent')
+  return Effect.sleep(FETCH_BUDGET_POLL_MS).pipe(
     Effect.andThen(Effect.suspend(() => waitForStoreFetchBudget(input)))
   )
 }
@@ -2057,8 +2099,10 @@ export function runPipeline(
   const runStartedAtMs = Date.parse(scrapedAt)
   const runDeadlineAtMs = runStartedAtMs + deadlines.runDeadlineMs
   log(
-    `[deadline] store fetch budget ${deadlines.storeFetchTimeoutMs}ms (fetch leg only; ` +
-      `OCR is not inside it), run fetch deadline ${deadlines.runDeadlineMs}ms ` +
+    `[deadline] store fetch budget ${deadlines.storeFetchTimeoutMs}ms of fetch work ` +
+      `(fetch leg only — upload and OCR are outside it; warn at ` +
+      `${Math.round(FETCH_NEAR_BUDGET_RATIO * 100)}% of that budget ` +
+      `[issue #104]), run fetch deadline ${deadlines.runDeadlineMs}ms ` +
       '(match/publish follow the deadline)'
   )
   const deadlineStatus: RunDeadlineStatus = {
@@ -2245,15 +2289,18 @@ export function runPipeline(
         // ladder's per-attempt timeout.
         const storeAbort = new AbortController()
         const storeStartedAtMs = now().getTime()
-        // Issue #64: the per-store budget bounds the store's FETCH leg only.
-        // The leg reports completion through onFetchLegDone (listing scraped,
-        // candidate images downloaded) and the budget is disarmed from there
-        // on — a store that is busy OCR-ing many pages is never raced by it.
-        // `overrun` closes the polling gap: a fetch that finishes past its
-        // deadline is still recorded as a timeout. The store loop decides that
-        // as the store completes (below), so the outcome cannot depend on
-        // which side of the 250 ms poll happens to win.
-        const fetchLeg = { done: false, overrun: false }
+        // Issue #64, re-scoped by #104: the per-store budget bounds the
+        // store's FETCH leg only, measured as accounted fetch work (the store
+        // clock's `fetch` span — `timing.fetchMs`), never raw wall clock from
+        // the store's start: evidence PUTs and OCR are charged to uploadMs/
+        // ocrMs and must not spend this budget. The leg reports completion
+        // through onFetchLegDone (listing scraped, candidate images
+        // downloaded) and the budget is disarmed from there on. `overrun`
+        // closes the polling gap: a fetch that finishes past its budget is
+        // still recorded as a timeout. The store loop decides that as the
+        // store completes (below), so the outcome cannot depend on which side
+        // of the 250 ms poll happens to win.
+        const fetchLeg = { done: false, overrun: false, spentMs: 0 }
         // Issue #64 review: the per-store budget never outlives the run
         // deadline. When less than one fetch budget is left in the run, the
         // run deadline is the EARLIER deadline and owns the outcome — the
@@ -2265,10 +2312,26 @@ export function runPipeline(
           runDeadlineAtMs <= storeStartedAtMs + deadlines.storeFetchTimeoutMs
             ? 'deadline'
             : 'fetch timed out'
-        const fetchDeadlineAtMs = Math.min(
-          storeStartedAtMs + deadlines.storeFetchTimeoutMs,
-          runDeadlineAtMs
-        )
+        // Issue #104: warn once when the fetch leg crosses 80 % of ITS budget
+        // (the owner's near-wire signal) — the log line at crossing time, the
+        // run-report warning at store exit below. Armed only when the store
+        // budget is the earlier bound: under a clamped run deadline the wire
+        // is the run deadline, which has its own lines, and an "80 % of its
+        // budget" line would name a bound that can never fire.
+        const nearBudgetAtMs =
+          budgetClass === 'fetch timed out'
+            ? Math.ceil(deadlines.storeFetchTimeoutMs * FETCH_NEAR_BUDGET_RATIO)
+            : null
+        const nearBudget = { warned: false, spentMs: 0 }
+        const markNearBudget = (spentMs: number): void => {
+          if (nearBudget.warned) return
+          nearBudget.warned = true
+          nearBudget.spentMs = spentMs
+          log(
+            `[deadline] ${slug} fetch at 80% of its budget (${spentMs}ms of ` +
+              `${deadlines.storeFetchTimeoutMs}ms fetch work; upload and OCR time are outside it)`
+          )
+        }
         const storeOptions: PipelineOptions = {
           ...options,
           sleep: timedSleep([storeClock, runClock], options.sleep),
@@ -2277,7 +2340,14 @@ export function runPipeline(
           abortSignal: storeAbort.signal,
           onFetchLegDone: () => {
             fetchLeg.done = true
-            fetchLeg.overrun = now().getTime() > fetchDeadlineAtMs
+            // The accounted fetch work is what the budget measured — the span
+            // pauses for in-leg evidence PUTs, so wall clock would overstate
+            // the fetch leg (issue #104).
+            fetchLeg.spentMs = storeClock.ms('fetch')
+            fetchLeg.overrun = fetchLeg.spentMs > deadlines.storeFetchTimeoutMs
+            if (nearBudgetAtMs !== null && fetchLeg.spentMs >= nearBudgetAtMs) {
+              markNearBudget(fetchLeg.spentMs)
+            }
           },
         }
         // What is left of the run deadline. The pre-store gate above already
@@ -2357,22 +2427,36 @@ export function runPipeline(
           // keeps its partial fetch/ocr/upload blocks), before the error
           // propagates: a later QuotaExhausted abort must not lose it. The
           // closed blocks fold back into the run clock so the run-level
-          // fetchMs/ocrMs/uploadMs are exactly the per-store sums.
+          // fetchMs/ocrMs/uploadMs are exactly the per-store sums. Issue #104:
+          // the near-budget warning rides the report from here too — the
+          // plugin's warning channel owns entry.warnings until the store work
+          // is over, so appending at exit cannot be clobbered by a later
+          // capture/upload warning.
           Effect.ensuring(
             Effect.sync(() => {
               entry.timing = storeTimingSnapshot(storeClock, now().getTime() - storeStartedAtMs)
               runClock.add('fetch', entry.timing.fetchMs)
               runClock.add('ocr', entry.timing.ocrMs)
               runClock.add('upload', entry.timing.uploadMs)
+              if (nearBudget.warned) {
+                entry.warnings = [
+                  ...(entry.warnings ?? []),
+                  `fetch leg at 80% of its ${deadlines.storeFetchTimeoutMs}ms budget ` +
+                    `(${nearBudget.spentMs}ms of fetch work; upload/OCR time is outside it)`,
+                ]
+              }
             })
           )
         )
-        // Issue #54/#64: two independent guards, each scoped to what it was
-        // designed for.
-        //  - The per-store budget races ONLY the fetch leg: once that leg
-        //    reports done the wait resolves 'disarmed' and the store loop
+        // Issue #54/#64/#104: two independent guards, each scoped to what it
+        // was designed for.
+        //  - The per-store budget races ONLY the fetch leg, and measures its
+        //    accounted fetch work (the `fetch` span; issue #104): once that
+        //    leg reports done the wait resolves 'disarmed' and the store loop
         //    turns it into `Effect.never`, so OCR/upload run unbounded by it
-        //    (their own per-call timeouts apply).
+        //    (their own per-call timeouts apply, and the run deadline bounds
+        //    them globally). In-leg evidence PUTs are uploadMs, so they cannot
+        //    spend the fetch budget either.
         //  - The run deadline races the WHOLE store, OCR included: it is the
         //    global guard that bounds a run whose stores are simply long, and
         //    it is what stops fetching for the remaining stores.
@@ -2380,20 +2464,24 @@ export function runPipeline(
         // session is closed and the store's finalizers run; the run itself
         // keeps going.
         const fetchBudget = waitForStoreFetchBudget({
-          deadlineAtMs: fetchDeadlineAtMs,
+          budgetMs: deadlines.storeFetchTimeoutMs,
+          fetchMs: () => storeClock.ms('fetch'),
+          runDeadlineAtMs,
           now: () => now().getTime(),
           fetchLeg,
+          nearBudgetAtMs: nearBudgetAtMs ?? undefined,
+          onNearBudget: markNearBudget,
         }).pipe(
-          Effect.flatMap((outcome) =>
-            outcome === 'spent'
-              ? Effect.succeed({
-                  kind:
-                    budgetClass === 'deadline'
-                      ? ('deadline' as const)
-                      : ('fetch-timed-out' as const),
-                })
-              : Effect.never
-          )
+          Effect.flatMap((outcome) => {
+            if (outcome === 'disarmed') return Effect.never
+            if (outcome === 'run-deadline') {
+              return Effect.succeed({ kind: 'deadline' as const })
+            }
+            return Effect.succeed({
+              kind:
+                budgetClass === 'deadline' ? ('deadline' as const) : ('fetch-timed-out' as const),
+            })
+          })
         )
         const budgeted = Effect.raceFirst(
           storeWork.pipe(Effect.map((batches) => ({ kind: 'done' as const, batches }))),
@@ -2442,14 +2530,20 @@ export function runPipeline(
         // so the monitor can tell it apart from a deadline skip.
         entry.failureClass = 'fetch timed out'
         deadlineStatus.fetchTimedOutStores.push(slug)
+        // The accounted fetch work is the budget's own measurement (issue
+        // #104); the number names why the store was cut even when its
+        // wall-clock total (fetch + upload + OCR) is larger.
+        const fetchSpentMs = fetchLeg.spentMs > 0 ? fetchLeg.spentMs : storeClock.ms('fetch')
         entry.error =
           `fetch timed out: the store fetch budget (${deadlines.storeFetchTimeoutMs}ms) was ` +
-          `exceeded for ${slug}'s fetch leg — the store was aborted and skipped; OCR is ` +
-          'outside this budget (issue #64). The run continued with the remaining stores.'
+          `exceeded for ${slug}'s fetch leg (${fetchSpentMs}ms of fetch work) — the store ` +
+          'was aborted and skipped; OCR and upload/staging time are outside this budget ' +
+          '(issues #64, #104). The run continued with the remaining stores.'
         entry.failure = storeFailure(slug, 'fetch_timed_out', entry.error)
         log(
-          `[deadline] ${slug} fetch timed out after ${deadlines.storeFetchTimeoutMs}ms — ` +
-            'aborting the store and continuing (the budget covers the fetch leg, not OCR)'
+          `[deadline] ${slug} fetch timed out after ${fetchSpentMs}ms of fetch work ` +
+            `(budget ${deadlines.storeFetchTimeoutMs}ms) — aborting the store and continuing ` +
+            '(the budget covers the fetch leg, not OCR or upload)'
         )
       }
 

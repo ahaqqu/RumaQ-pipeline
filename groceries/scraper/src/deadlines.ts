@@ -1,6 +1,6 @@
-// Run and per-store FETCH budgets (issues #54, #64) — the two wall-clock knobs
-// that keep one hung store (or one wedged run) from holding the run lock for
-// hours.
+// Run and per-store FETCH budgets (issues #54, #64, #104) — the two wall-clock
+// knobs that keep one hung store (or one wedged run) from holding the run
+// lock for hours.
 //
 // They live in their own dependency-free module because three entry points
 // need the same values and defaults: the pipeline (its store loop), the
@@ -21,6 +21,16 @@
 //   runs. OCR is bounded by the provider client's per-call timeout and by
 //   RUN_DEADLINE_MS instead; the store loop disarms this budget the moment
 //   the fetch leg reports done.
+//   Issue #104: UPLOAD is outside it too, for the same reason. A catalogue
+//   store PUTs each page's item crops while that page is live (issue #31),
+//   so those PUTs ride inside the fetch leg — but they are accounted to
+//   uploadMs, not fetchMs. The budget therefore measures the store's
+//   accounted fetch work (the fetch span in util/timing.ts, which pauses for
+//   those PUTs), not raw wall clock from the store's start: on 2026-11-11
+//   alfamart's 444.6 s of fetch work plus 155.5 s of evidence PUTs summed to
+//   the 600 s budget and killed a store whose fetch work had only reached
+//   444.6 s. Upload time now counts against uploadMs and the run deadline,
+//   never against the per-store fetch budget.
 // - RUN_DEADLINE_MS bounds FETCHING for the whole run, and is the only
 //   wall-clock bound on OCR: an in-flight store is interrupted when it is
 //   reached, OCR leg included. Once it is reached, no further store starts;
@@ -33,11 +43,28 @@
 // "not configured": the shipped default applies. There is deliberately no env
 // path to an unlimited budget — an unbounded run is the incident.
 
-/** One store's FETCH-leg budget (10 min): a hung navigation/image download dies here. */
-export const DEFAULT_STORE_FETCH_TIMEOUT_MS = 10 * 60 * 1000
+/**
+ * One store's FETCH-leg budget (15 min): a hung navigation/image download
+ * dies here. Issue #104 raised this from the #54-era 10 min: a healthy
+ * alfamart fetch leg used 568 s (94.6 %) of the old budget, so a modest site
+ * slowdown failed the store while it was still fetching. 15 min does not
+ * loosen the run's bounding — RUN_DEADLINE_MS still stops fetching for the
+ * whole run, and a store whose budget would end past that deadline is cut by
+ * the deadline instead (`deadline`, not `fetch timed out`).
+ */
+export const DEFAULT_STORE_FETCH_TIMEOUT_MS = 15 * 60 * 1000
 
 /** Whole-run fetching budget (90 min): matching and publishing still follow. */
 export const DEFAULT_RUN_DEADLINE_MS = 90 * 60 * 1000
+
+/**
+ * Issue #104: the fraction of a store's fetch budget at which the run says
+ * so. Crossing it is not a failure — the store keeps fetching — but it is
+ * the signal an operator gets before the wire, instead of finding out from
+ * the `fetch_timed_out` row. Fired once per store (log line + a run-report
+ * warning); the pipeline and its tests read this one ratio.
+ */
+export const FETCH_NEAR_BUDGET_RATIO = 0.8
 
 /**
  * How long the post-deadline phase (match, taxonomy, publish, report) may

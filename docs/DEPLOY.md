@@ -538,7 +538,7 @@ also carries the backend's
 own `{error, issues}` excerpt (≤400 chars), so the journal names the failing
 field path instead of only the status code.
 
-## Run deadlines and the stale-lock breaker (issues #54, #64)
+## Run deadlines and the stale-lock breaker (issues #54, #64, #104)
 
 The 2026-11-08 13:00Z nightly never finished: it looped on the Alfamart
 browser fetch (`ERR_PROXY_CONNECTION_FAILED` → retry → repeat) for **12 h**,
@@ -549,7 +549,7 @@ plus a lock owner now make that shape impossible.
 
 | env var                  | default            | meaning                                                                                   |
 | ------------------------ | ------------------ | ----------------------------------------------------------------------------------------- |
-| `STORE_FETCH_TIMEOUT_MS` | `600000` (10 min)  | one store's **fetch leg**, abort + `fetch timed out` + continue                           |
+| `STORE_FETCH_TIMEOUT_MS` | `900000` (15 min)  | one store's **fetch work**, abort + `fetch timed out` + continue; warn at 80 %            |
 | `RUN_DEADLINE_MS`        | `5400000` (90 min) | the run's fetching budget (and OCR's global bound); `deadline` skips, still match/publish |
 
 Both are positive integers; unset, garbage and `<= 0` fall back to the shipped
@@ -558,37 +558,55 @@ unbounded run is the incident. The values are resolved in
 `groceries/scraper/src/deadlines.ts` so the pipeline, the CLI and the agent
 cannot drift.
 
-**What the per-store budget covers — the fetch leg only (#64).** A store that
-exceeds `STORE_FETCH_TIMEOUT_MS` in its **fetch leg** is interrupted: the
-store fiber is interrupted (its browser session closes, its fetch signal
-aborts), `status.stores.<slug>.failureClass` is `fetch timed out`, its `error`
-opens `fetch timed out:`, `deadlines.fetchTimedOutStores` names it, and the run
-continues with the next store. The healthy stores' snapshot still publishes;
-the run exits 1 after publish, exactly like any other failed store.
+**What the per-store budget covers — the fetch leg only (#64, #104).** A
+store that exceeds `STORE_FETCH_TIMEOUT_MS` in its **fetch leg** is
+interrupted: the store fiber is interrupted (its browser session closes, its
+fetch signal aborts), `status.stores.<slug>.failureClass` is `fetch timed
+out`, its `error` opens `fetch timed out:`, `deadlines.fetchTimedOutStores`
+names it, and the run continues with the next store. The healthy stores'
+snapshot still publishes; the run exits 1 after publish, exactly like any
+other failed store.
 
-The leg the budget races is the store's network work: browser navigation, the
-listing scrape (for a catalogue/hybrid source, including the per-page evidence
-uploads that ride inside it), PDF page renders, and the novelty pass's
-candidate-image downloads. A fetch that completes _past_ its deadline is still
-recorded as `fetch timed out` — the store loop decides that off the fetch leg's
-own completion, so a store that finishes within the 250 ms budget poll cannot
-slip through as green. The pipeline disarms the budget the moment that leg
-reports done (`PipelineOptions.onFetchLegDone`), **before** the first OCR call.
-Issue #64 is why: on 2026-11-09 the run published 7,915 rows but aborted `yogya`
-as "store timed out" after 21 fresh pages needed ~16 min of OCR at ~45–50 s/page.
-The store was healthy — OCR time scales with the page count, and page count is
-only known after the fetch, so a whole-leg budget silently encoded a
-pages-per-store assumption that one big brochure broke. OCR is therefore
-bounded by its **own** limits instead: the OpenRouter client's per-attempt
-timeout (180 s default) with the OCR retry ladder, and the global
-`RUN_DEADLINE_MS` below. A fetch that really is wedged (the #54 Alfamart loop)
-still aborts at the budget.
+The leg the budget races is the store's **accounted fetch work** — the same
+number the run report calls `timing.fetchMs`: browser navigation, the listing
+scrape, PDF page renders, and the novelty pass's candidate-image downloads. It
+is not raw wall clock from the store's start: the per-page evidence PUTs a
+catalogue store performs while the page is live (issue #31) run **inside** the
+fetch leg but are charged to `timing.uploadMs`, so they cannot spend the fetch
+budget. Issue #104 is why: on 2026-11-11 `alfamart` spent 444.6 s of fetch work
+plus 155.5 s of evidence PUTs — 600.1 s against the old 600 s budget — and was
+killed as `fetch_timed_out` although only 444.6 s of that was the fetch work
+the budget promised to bound. OCR has the same status (issue #64: on
+2026-11-09 the run published 7,915 rows but aborted `yogya` after 21 fresh
+pages needed ~16 min of OCR; OCR time scales with the page count, and page
+count is only known after the fetch). OCR and upload are therefore bounded by
+their **own** limits instead: the OpenRouter client's per-attempt timeout
+(180 s default) with the OCR retry ladder, the evidence uploader's retry
+ladder, and the global `RUN_DEADLINE_MS` below.
+
+A fetch that completes _past_ its fetch-work budget is still recorded as
+`fetch timed out` — the store loop decides that off the leg's own completion,
+so a store that finishes within the 250 ms budget poll cannot slip through as
+green. The pipeline disarms the budget the moment that leg reports done
+(`PipelineOptions.onFetchLegDone`), **before** the first OCR call. A fetch that
+really is wedged (the #54 Alfamart loop) still aborts at the budget.
+
+**Near-budget warning (issue #104).** Crossing **80 %** of the store's fetch
+budget is not a failure — the store keeps fetching — but it is the operator's
+early signal. The run logs once per store:
+`[deadline] <slug> fetch at 80% of its budget (<spent>ms of <budget>ms fetch
+work; upload and OCR time are outside it)`, and adds the equivalent sentence
+to the store's `warnings` (status.json and the run report), so
+`/api/admin/price-runs` shows a store approaching the wire before it fails.
+The warning is armed only when the per-store budget is the earlier bound; under
+a clamped `RUN_DEADLINE_MS` the run deadline is the wire and owns its own
+lines.
 
 **Budget ordering — per-store fetch < global run deadline < systemd kill.**
 
-1. `STORE_FETCH_TIMEOUT_MS` (10 min) bounds **one store's fetch leg**. OCR and
-   uploads are outside it. Setting it at or above `RUN_DEADLINE_MS` just lets
-   the run deadline decide first.
+1. `STORE_FETCH_TIMEOUT_MS` (15 min) bounds **one store's fetch work**. OCR and
+   uploads — including the in-leg evidence PUTs — are outside it. Setting it
+   at or above `RUN_DEADLINE_MS` just lets the run deadline decide first.
 2. `RUN_DEADLINE_MS` (90 min) bounds **all fetching, OCR included**: it is the
    only wall-clock bound on a run whose stores are simply long. Once reached,
    no further store starts; an in-flight store (fetch or OCR leg) is
@@ -600,6 +618,18 @@ still aborts at the budget.
    publish headroom is 120 min < 150 min, so systemd only fires on a process
    that ignored both budgets. **Raising `RUN_DEADLINE_MS` means checking that
    unit** (a host change), or the kill lands mid-publish.
+
+**The 15-minute per-store budget does not loosen the run's bounding.** The run
+deadline is still the outer wall-clock bound: a store whose fetch-work budget
+would end past `RUN_DEADLINE_MS` is cut by the earlier run deadline and
+recorded as `deadline` (never `fetch timed out`), and no further store starts
+after it. Several stores can each spend their full 15 min inside the 90-min
+window; the run deadline — and the stale-lock lease derived from it — is what
+bounds the night, not the per-store value. The 80 % warning is likewise
+relative to the store's fetch work, not wall clock. The per-store budget is a
+bound on fetch work, not a wall-clock guarantee for a wedged local step
+(parse/validation/state write); that is bounded by `RUN_DEADLINE_MS`, whose
+real-time race still interrupts an in-flight store.
 
 **Run deadline and the partial-publish decision.** Once
 `RUN_DEADLINE_MS` is reached, no further store starts. The stores not fetched
@@ -619,9 +649,12 @@ healthy night.
 (`storeFetchTimeoutMs`, `runDeadlineMs`, `hitAt`, `skippedStores`,
 `interruptedStore`, `fetchTimedOutStores`) and the per-store `failureClass`;
 the monitoring block mirrors the class per store, and the per-store `timing`
-block separates the legs (`fetchMs` vs `ocrMs`) so "busy OCR" (small fetch,
-large OCR) is distinguishable from "broken fetch" (fetch cut off at the
-budget, OCR zero). A deadline skip appears in `skippedStores`; a fetch timeout
+block separates the legs (`fetchMs` vs `ocrMs` vs `uploadMs`) so "busy OCR"
+(small fetch, large OCR) and "busy upload" (small fetch, large upload) are
+distinguishable from "broken fetch" (fetch cut off at the budget, OCR zero).
+`fetchMs` is the number the per-store budget is measured on; a near-budget store
+also carries the 80 % warning sentence in its `warnings` (status.json and the
+run report). A deadline skip appears in `skippedStores`; a fetch timeout
 appears in `fetchTimedOutStores` — never in both.
 
 Since the RumaQ #537 contract revision the run report carries the class as a

@@ -3001,8 +3001,10 @@ describe('AI usage accounting in status.json (owner decision 2026-11-08)', () =>
 // is a store fetch looping past its budget (the 2026-11-08 alfamart
 // ERR_PROXY_CONNECTION_FAILED night) while the run lock stayed held for 12 h.
 // The assertions are on status.json + the payload file because those are the
-// durable surfaces the monitor and the freshness gate read.
-describe('run deadlines (issues #54, #64)', () => {
+// durable surfaces the monitor and the freshness gate read. Issue #104
+// re-scoped the per-store budget to the fetch leg's accounted fetch work and
+// added the 80 % warning; the upload/OCR separation is pinned here too.
+describe('run deadlines (issues #54, #64, #104)', () => {
   async function readStatus(stateDir: string): Promise<PipelineStatus> {
     return JSON.parse(await readFile(path.join(stateDir, 'status.json'), 'utf8')) as PipelineStatus
   }
@@ -3023,9 +3025,10 @@ describe('run deadlines (issues #54, #64)', () => {
     const previousProxy = process.env.LOTTE_PROXY_URL
     delete process.env.LOTTE_PROXY_URL
     let browserClosed = false
-    // Issue #64: the per-store budget is measured on the run clock, so a fake
-    // clock stepping past the 40 ms budget while the navigation hangs is what
-    // a real hung fetch looks like to the store loop.
+    // Issue #64/#104: the per-store budget is measured on the store's
+    // accounted fetch work, so a fake clock stepping past the 40 ms budget
+    // while the navigation hangs is what a real hung fetch looks like to the
+    // store loop.
     let atNow = Date.parse('2026-10-24T23:00:05Z')
     // A navigation that never settles: the pre-#54 shape of the incident.
     const hangingLauncher = {
@@ -3569,6 +3572,258 @@ describe('run deadlines (issues #54, #64)', () => {
         fetchTimedOutStores: [],
       })
       expect(status.deadlines!.hitAt).toBeUndefined()
+    } finally {
+      await rm(stateDir, { recursive: true, force: true })
+    }
+  })
+
+  it('warns once when the fetch leg crosses 80% of its budget and carries it on the report (issue #104)', async () => {
+    const stateDir = await tempStateDir('rumaq-pipeline')
+    const katalogHtml = await readFile(
+      path.join(__dirname, 'fixtures/superindo/katalog-super-hemat.html'),
+      'utf8'
+    )
+    const koranHtml = await readFile(
+      path.join(__dirname, 'fixtures/superindo/promo-koran.html'),
+      'utf8'
+    )
+    const baseFetch = makeFetchMock(katalogHtml, koranHtml, fakeJpegBytes())
+    const startedAt = Date.parse('2026-10-24T23:00:05Z')
+    const storeBudgetMs = 15 * 60 * 1000
+    let atNow = startedAt
+    let calls = 0
+    // The first fetch burns exactly 80 % of the 15-min budget; the second
+    // holds the fetch span open for a few real poll intervals, so the running
+    // poll AND the leg's completion both see the crossing. The warning must
+    // still fire exactly once (issue #104).
+    const fetchMock = async (url: string, init?: RequestInit): Promise<Response> => {
+      calls += 1
+      if (calls === 1) atNow += Math.ceil(storeBudgetMs * 0.8)
+      if (calls === 2) await new Promise<void>((resolve) => setTimeout(resolve, 600))
+      return baseFetch(url, init)
+    }
+    const logs: string[] = []
+    const capture = makeReportCapture()
+    try {
+      const status = await Effect.runPromise(
+        runPipeline(
+          scopedOptions(stateDir, ['superindo'], {
+            dryRun: false,
+            fetch: fetchMock,
+            ocrClient: fakeChatClient(() => JSON.stringify(ocrItems)),
+            publishFetch: capture.publishFetch,
+            now: () => new Date(atNow),
+            log: (line) => logs.push(line),
+            deadlines: { storeFetchTimeoutMs: storeBudgetMs, runDeadlineMs: 90 * 60 * 1000 },
+          })
+        )
+      )
+      const entry = status.stores['superindo']!
+      // Crossing 80 % is a warning, never a failure: the store is healthy.
+      expect(entry.failureClass).toBeUndefined()
+      expect(entry.failure).toBeUndefined()
+      expect(status.deadlines!.storeFetchTimeoutMs).toBe(storeBudgetMs)
+      expect(status.deadlines!.fetchTimedOutStores).toEqual([])
+      expect(entry.timing!.fetchMs).toBeGreaterThanOrEqual(Math.ceil(storeBudgetMs * 0.8))
+      expect(entry.timing!.fetchMs).toBeLessThan(storeBudgetMs)
+
+      const nearBudget = (entry.warnings ?? []).filter((warning) =>
+        warning.includes('fetch leg at 80%')
+      )
+      expect(nearBudget).toHaveLength(1)
+      expect(nearBudget[0]).toContain(`${storeBudgetMs}ms budget`)
+      // One log line, at the crossing — not one per poll.
+      expect(
+        logs.filter((line) => line.includes('[deadline] superindo fetch at 80% of its budget'))
+      ).toHaveLength(1)
+
+      // The report the admin reads carries the same warning, and the strict
+      // ingest schema still accepts it (makeReportCapture parses every POST).
+      expect(capture.reported).toHaveLength(1)
+      expect(
+        (capture.reported[0]!.perStore['superindo']!.warnings ?? []).filter((warning) =>
+          warning.includes('fetch leg at 80%')
+        )
+      ).toHaveLength(1)
+    } finally {
+      await rm(stateDir, { recursive: true, force: true })
+    }
+  })
+
+  it('does not charge in-leg item-evidence PUTs to the fetch budget (issue #104)', async () => {
+    const stateDir = await tempStateDir('rumaq-pipeline')
+    const listing = await readFile(path.join(__dirname, 'fixtures/alfamart/promo.html'), 'utf8')
+    const detail = await readFile(
+      path.join(__dirname, 'fixtures/alfamart/promo-detail.html'),
+      'utf8'
+    )
+    // A catalogue store settles each page's crops through the uploader WHILE
+    // the page is live (issue #31), so the PUTs ride inside the fetch leg —
+    // but they are uploadMs, not fetch work.
+    const browser = fakeBrowserLauncher(
+      { '/promo/': detail, 'alfagift.id/promo': listing },
+      {
+        cards: () => [
+          {
+            key: '/p/filma-minyak-goreng-pouch-2-l-15798',
+            bytes: new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x01, 0x02]),
+            contentType: 'image/jpeg',
+          },
+          {
+            key: '/p/tropical-minyak-goreng-kelapa-sawit-botol-2-l-712925',
+            bytes: new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x03, 0x04]),
+            contentType: 'image/jpeg',
+          },
+        ],
+      }
+    )
+    const startedAt = Date.parse('2026-10-24T23:00:05Z')
+    const storeBudgetMs = 5 * 60 * 1000
+    let atNow = startedAt
+    const capture = makeReportCapture()
+    // The fetch work is instant; the two evidence PUTs burn 4 min of wall
+    // clock each — 8 min of upload against a 5-min fetch budget. Before
+    // issue #104 the wall clock spent that budget and killed the store.
+    const publishFetch = async (url: string, init?: RequestInit) => {
+      if (url.includes('/api/internal/brochures/')) atNow += 4 * 60 * 1000
+      return capture.publishFetch(url, init)
+    }
+    try {
+      const status = await Effect.runPromise(
+        runPipeline(
+          scopedOptions(stateDir, ['alfamart'], {
+            dryRun: false,
+            launcher: browser.launcher,
+            fetch: async () => new Response('<html><body></body></html>', { status: 200 }),
+            publishFetch,
+            now: () => new Date(atNow),
+            deadlines: { storeFetchTimeoutMs: storeBudgetMs, runDeadlineMs: 90 * 60 * 1000 },
+          })
+        )
+      )
+      const entry = status.stores['alfamart']!
+      expect(entry.failureClass).toBeUndefined()
+      expect(entry.failure).toBeUndefined()
+      expect(status.deadlines!.fetchTimedOutStores).toEqual([])
+      expect(status.deadlines!.hitAt).toBeUndefined()
+      // The store finished its work: items staged, crops uploaded.
+      expect(entry.itemsExtracted).toBeGreaterThanOrEqual(2)
+      expect(entry.brochuresUploaded).toBe(2)
+      expect(entry.timing!.uploadMs).toBeGreaterThanOrEqual(8 * 60 * 1000)
+      expect(entry.timing!.fetchMs).toBeLessThan(storeBudgetMs)
+      expect(entry.timing!.totalMs).toBeGreaterThan(storeBudgetMs)
+      // Zero fetch work can never be near the fetch wire.
+      expect((entry.warnings ?? []).some((warning) => warning.includes('fetch leg at 80%'))).toBe(
+        false
+      )
+      expect(capture.reported).toHaveLength(1)
+      expect(capture.reported[0]!.perStore['alfamart']!.failure).toBeUndefined()
+    } finally {
+      await rm(stateDir, { recursive: true, force: true })
+    }
+  })
+
+  it('does not charge post-fetch brochure uploads to the fetch budget (issue #104)', async () => {
+    const stateDir = await tempStateDir('rumaq-pipeline')
+    const katalogHtml = await readFile(
+      path.join(__dirname, 'fixtures/superindo/katalog-super-hemat.html'),
+      'utf8'
+    )
+    const koranHtml = await readFile(
+      path.join(__dirname, 'fixtures/superindo/promo-koran.html'),
+      'utf8'
+    )
+    const baseFetch = makeFetchMock(katalogHtml, koranHtml, fakeJpegBytes())
+    const startedAt = Date.parse('2026-10-24T23:00:05Z')
+    // The budget is disarmed when the fetch leg reports done (issue #64), so a
+    // brochure PUT after it may take longer than the whole budget and still
+    // must not produce fetch_timed_out.
+    const storeBudgetMs = 15 * 60 * 1000
+    let atNow = startedAt
+    let brochurePuts = 0
+    const capture = makeReportCapture()
+    const publishFetch = async (url: string, init?: RequestInit) => {
+      if (url.includes('/api/internal/brochures/')) {
+        brochurePuts += 1
+        atNow += storeBudgetMs + 60_000
+      }
+      return capture.publishFetch(url, init)
+    }
+    try {
+      const status = await Effect.runPromise(
+        runPipeline(
+          scopedOptions(stateDir, ['superindo'], {
+            dryRun: false,
+            fetch: baseFetch,
+            ocrClient: fakeChatClient(() => JSON.stringify(ocrItems)),
+            publishFetch,
+            now: () => new Date(atNow),
+            deadlines: { storeFetchTimeoutMs: storeBudgetMs, runDeadlineMs: 90 * 60 * 1000 },
+          })
+        )
+      )
+      const entry = status.stores['superindo']!
+      expect(brochurePuts).toBeGreaterThan(0)
+      expect(entry.failureClass).toBeUndefined()
+      expect(entry.failure).toBeUndefined()
+      expect(status.deadlines!.fetchTimedOutStores).toEqual([])
+      expect(entry.timing!.uploadMs).toBeGreaterThanOrEqual(storeBudgetMs)
+      expect(entry.timing!.fetchMs).toBeLessThan(storeBudgetMs)
+      expect(entry.itemsExtracted).toBeGreaterThanOrEqual(1)
+    } finally {
+      await rm(stateDir, { recursive: true, force: true })
+    }
+  })
+
+  it('keeps the run deadline as the outer bound for a 15-minute store budget (issue #104)', async () => {
+    const stateDir = await tempStateDir('rumaq-pipeline')
+    const katalogHtml = await readFile(
+      path.join(__dirname, 'fixtures/superindo/katalog-super-hemat.html'),
+      'utf8'
+    )
+    const koranHtml = await readFile(
+      path.join(__dirname, 'fixtures/superindo/promo-koran.html'),
+      'utf8'
+    )
+    const baseFetch = makeFetchMock(katalogHtml, koranHtml, fakeJpegBytes())
+    const startedAt = Date.parse('2026-10-24T23:00:05Z')
+    let atNow = startedAt
+    // The raised per-store budget must not loosen the run's bounding: the 5
+    // min run deadline is the earlier bound, so a clock that steps past both
+    // names the run deadline (and its `deadline` class), never the store
+    // budget.
+    const steppingFetch = async (url: string, init?: RequestInit): Promise<Response> => {
+      if (url.includes('katalog-super-hemat')) {
+        atNow += 6 * 60 * 1000
+        return new Promise<Response>(() => {})
+      }
+      return baseFetch(url, init)
+    }
+    try {
+      const exit = await Effect.runPromiseExit(
+        runPipeline(
+          scopedOptions(stateDir, ['superindo'], {
+            dryRun: true,
+            fetch: steppingFetch,
+            now: () => new Date(atNow),
+            deadlines: { storeFetchTimeoutMs: 15 * 60 * 1000, runDeadlineMs: 5 * 60 * 1000 },
+          })
+        )
+      )
+      expect(exitError(exit)).not.toBeNull()
+      const status = await readStatus(stateDir)
+      const entry = status.stores['superindo']!
+      expect(status.deadlines!.hitAt).toBeDefined()
+      expect(status.deadlines!.interruptedStore).toBe('superindo')
+      expect(status.deadlines!.fetchTimedOutStores).toEqual([])
+      expect(status.deadlines!.skippedStores).toEqual([])
+      expect(entry.failureClass).toBe('deadline')
+      expect(entry.failure).toMatchObject({ store: 'superindo', code: 'deadline' })
+      // The near-budget line names the per-store wire, which cannot fire under
+      // a clamped run deadline — it must not appear.
+      expect((entry.warnings ?? []).some((warning) => warning.includes('fetch leg at 80%'))).toBe(
+        false
+      )
     } finally {
       await rm(stateDir, { recursive: true, force: true })
     }

@@ -65,8 +65,9 @@ matching. Host configuration is operator-managed in
   proves acceptance). Deadline
   outcomes are first-class: a store cut off in its **fetch leg** by its budget
   is `fetch timed out` (issue #64: OCR is outside that budget, so a store that
-  is merely busy reading many pages finishes), a store skipped or interrupted
-  by the run deadline is `deadline`, and
+  is merely busy reading many pages finishes; issue #104: upload time is
+  outside it too, so a store busy settling evidence is not a broken fetch), a
+  store skipped or interrupted by the run deadline is `deadline`, and
   status.json always carries the budgets plus
   `hitAt`/`skippedStores`/`interruptedStore`/`fetchTimedOutStores` — so a
   deadline skip and a broken fetch stay distinguishable.
@@ -424,7 +425,8 @@ page whose scrolling is slow loses the warm-up, never every crop.
   unreferenced: a re-run re-PUTs the same deterministic keys, and the backend's
   365-day unreferenced-object grace is what reclaims whatever is never
   referenced. Because the settle happens inside the page's fetch leg, its PUT
-  time is counted as upload time, not fetch time.
+  time is counted as upload time, not fetch time — and therefore not against
+  the per-store fetch budget (issue #104).
 - Page images are pruned after a retention window to bound disk use on the
   VPS.
 
@@ -444,12 +446,19 @@ page whose scrolling is slow loses the warm-up, never every crop.
   aborted (browser closed, fetch signalled) and recorded as `fetch timed out`,
   and once the run deadline is reached the remaining stores are recorded as
   `deadline` skips while matching and publishing still run over what is
-  staged. OCR is deliberately outside the per-store budget (issue #64 — OCR
-  time scales with page count, so a busy store is not a hung one) and is
-  bounded by its own per-call timeout plus the run deadline. The ordering is
-  per-store fetch (10 min) < run deadline (90 min) < the unit's systemd
-  `TimeoutStartSec` (150 min, host configuration). A partial publish is
-  deliberately better than a silent zero.
+  staged. The per-store budget measures **accounted fetch work**
+  (`timing.fetchMs`), not raw wall clock: OCR and upload are deliberately
+  outside it (issue #64 — OCR time scales with page count, so a busy store is
+  not a hung one; issue #104 — the per-page evidence PUTs a catalogue store
+  performs inside its fetch leg are uploadMs, and summing them into the fetch
+  budget killed a store that was still fetching). Both are bounded by their
+  own per-call timeouts plus the run deadline, and crossing 80 % of the fetch
+  budget emits a once-per-store log line + report warning before the wire
+  (issue #104). The ordering is per-store fetch (15 min) < run deadline
+  (90 min) < the unit's systemd `TimeoutStartSec` (150 min, host
+  configuration); the run deadline stays the outer bound, so the raised
+  per-store value cannot extend a night. A partial publish is deliberately
+  better than a silent zero.
 - A run is a detached process with its own log file that reports its own
   terminal state, so an agent restart (a deploy, a config apply) no longer
   leaves a stuck row: the agent supervises and backstops, it does not own the

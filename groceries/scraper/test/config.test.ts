@@ -288,14 +288,14 @@ describe('registration parity (issue #322)', () => {
 // shipped defaults with env overrides resolved through deadlines.ts; unset,
 // garbage and ≤0 all keep the shipped default (there is no env path to an
 // unlimited budget — that is the incident).
-describe('run deadlines (issue #54)', () => {
-  it('ships the 10 min store budget and 90 min run deadline', () => {
+describe('run deadlines (issues #54, #104)', () => {
+  it('ships the 15 min store budget and 90 min run deadline (issue #104)', () => {
     const previous = { ...process.env }
     try {
       delete process.env.STORE_FETCH_TIMEOUT_MS
       delete process.env.RUN_DEADLINE_MS
       expect(loadConfig().deadlines).toEqual({
-        storeFetchTimeoutMs: 10 * 60 * 1000,
+        storeFetchTimeoutMs: 15 * 60 * 1000,
         runDeadlineMs: 90 * 60 * 1000,
       })
     } finally {
@@ -318,7 +318,7 @@ describe('run deadlines (issue #54)', () => {
       process.env.STORE_FETCH_TIMEOUT_MS = '0'
       process.env.RUN_DEADLINE_MS = 'garbage'
       expect(loadConfig().deadlines).toEqual({
-        storeFetchTimeoutMs: 10 * 60 * 1000,
+        storeFetchTimeoutMs: 15 * 60 * 1000,
         runDeadlineMs: 90 * 60 * 1000,
       })
       // A unit suffix is a typo, not 90 ms: parseInt would read `90m` as 90
@@ -326,7 +326,7 @@ describe('run deadlines (issue #54)', () => {
       process.env.STORE_FETCH_TIMEOUT_MS = '-5'
       process.env.RUN_DEADLINE_MS = '90m'
       expect(loadConfig().deadlines).toEqual({
-        storeFetchTimeoutMs: 10 * 60 * 1000,
+        storeFetchTimeoutMs: 15 * 60 * 1000,
         runDeadlineMs: 90 * 60 * 1000,
       })
     } finally {
