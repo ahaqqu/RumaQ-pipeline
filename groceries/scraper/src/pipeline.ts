@@ -42,7 +42,7 @@ import {
   type ScraperState,
 } from './fetch/state.js'
 import type { BrowserLauncher } from './fetch/browser.js'
-import { BrowserTierRequired, type FetchError } from './fetch/errors.js'
+import { AntiBotChallenge, BrowserTierRequired, type FetchError } from './fetch/errors.js'
 import { createStoreFetcher, type FetchLike, type StoreFetcher } from './fetch/strategy.js'
 import { createOcr, type Ocr, type OcrError, type VisionModelError } from './ocr/vision.js'
 import { VERIFIER_PROMPT_IDENTITY } from './ocr/verify.js'
@@ -1582,9 +1582,10 @@ function runCatalogFlow(input: {
  *     between runs. That is a loud warning (status.json + run report), and
  *     the affected promo period routes to the manual fallback (IG/FB) per
  *     the issue — never a silent partial catalog.
- * BrowserTierRequired is deliberately NOT caught here: the dispatcher's
- * existing mapping (needsProxy when the proxy env var is unset, red when
- * set-and-still-challenged) is the lotte pattern the issue mandates.
+ * The bot-challenge verdicts are deliberately NOT caught here (see
+ * isHybridAccessVerdict): the store loop's existing mapping (needsProxy when
+ * the proxy env var is unset, a reported per-store block once it is set) is
+ * the lotte pattern the issue mandates.
  */
 /**
  * The Asia/Jakarta calendar day of an ISO UTC timestamp, as YYYY-MM-DD
@@ -1594,6 +1595,23 @@ function runCatalogFlow(input: {
  */
 function jakartaDate(isoUtc: string): string {
   return new Date(isoUtc).toLocaleDateString('en-CA', { timeZone: 'Asia/Jakarta' })
+}
+
+/**
+ * Whether a hybrid plugin's failure is an ACCESS verdict the store loop must
+ * own, instead of the blocked-day skip below (issue #12 C1).
+ *
+ * Both challenge tags carry the same meaning — "this egress cannot reach the
+ * store" — and the store loop turns either one into the needs-proxy/blocked
+ * outcome (`scrapeFailureCode` → 'blocked'), which is the operator-actionable
+ * row the monitor reads. Swallowing them here instead spends the day's fetch
+ * on a warning that names the wrong cause and leaves no `needsProxy` marker.
+ * Everything else (transport, HTTP status, structural churn) keeps the
+ * blocked-day semantics: the day is spent, the next run retries, and the
+ * window-gap detector catches whatever was missed.
+ */
+export function isHybridAccessVerdict(error: unknown): boolean {
+  return error instanceof BrowserTierRequired || error instanceof AntiBotChallenge
 }
 
 function processHybridStore(
@@ -1673,12 +1691,15 @@ function processHybridStore(
         runStartedAt: scrapedAt,
       })
       .pipe(
-        // Any non-interstitial X-side failure (transport, HTTP status) is a
+        // Any non-verdict X-side failure (transport, HTTP status) is a
         // blocked day, not a red run: the day's spend is already persisted
         // above, the warning names the failure, and the window-gap detector
-        // catches whatever was missed once access recovers (issue #375).
+        // catches whatever was missed once access recovers (issue #375). A
+        // bot-challenge verdict is NOT that: it rises to the store loop's
+        // needs-proxy mapping (issue #12 C1), so a hybrid store that can
+        // raise the sniff keeps the operator-actionable row.
         Effect.catchIf(
-          (error) => !(error instanceof BrowserTierRequired),
+          (error) => !isHybridAccessVerdict(error),
           (error) =>
             Effect.sync(() => {
               warnChannel.warn(
