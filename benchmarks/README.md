@@ -8,7 +8,8 @@ $0.0919**), kept as frozen history under `decisions/superseded/v2/` with the v1
 generation (1,632 calls, $0.0895) under `decisions/superseded/v1/`. A 3-call,
 $0.000118 probe is the only live evidence for v3. The **verifier shadow** is a
 separate, additive store (`verifier/`): 344 frozen pending review pairs, two
-arms measured once each, agreement only — see
+arms measured once each, the owner's 28 identity-pair labels scoring accuracy on
+the signal-bearing set, and the keep-gemini-v2 decision — see
 [docs/VERIFIER-SHADOW.md](../docs/VERIFIER-SHADOW.md).** Building the framework
 and committing the pages made no live model call; the runs were executed
 afterwards (with the exported key) and are committed as the evidence. Every test in the
@@ -62,8 +63,14 @@ why, and for the growth policy that keeps this honest.
   the production chat path with `temperature 0` / `seed 42`, and `decider` asks
   the same rules through the decisions API as one two-criteria `choice`
   question with the two product names in `state`. The derived verdict is
-  `yes` / `no` / `unresolved`; the report measures **agreement between the
-  arms, not accuracy** (the queue has zero decided rows). The run measures its
+  `yes` / `no` / `unresolved`. The owner labelled all 28 identity pairs
+  (`verifier/labels/<date>.json`, pinned to the sample), so the report scores
+  **accuracy** on the identity set and on the self-pair controls (labelled
+  `same` by construction) while the wider queue remains an **agreement**
+  measurement (`match_review_items` still has zero decided rows). The committed
+  gemini run is prompt v1; the shipped v2 is measured by the #80 probe. The
+  report's recommendation is the owner's **keep production-gemini v2** decision
+  with its revisit triggers. The run measures its
   first 10 calls, projects the full-arm cost and refuses to continue above the
   budget (default $0.60); `--max-calls` may not truncate the frozen plan —
   a cap below it is refused before any call. A **variant probe**
@@ -123,6 +130,9 @@ benchmarks/
                                responses, verdicts, costs, selection, spend gate)
   verifier/probes/<date>-<topic>.md    a generated note for a variant probe;
                                derived from the JSON, never hand-edited
+  verifier/labels/<date>.json  the owner's verdict for every identity pair
+                               (`same`/`different`, with notes), pinned to the
+                               sample it was decided on; never a DB decided row
   verifier/runs/<model-slug>.json  one committed arm run (raw response, verdict,
                                latency, tokens, cost per pair)
   verifier/report.md           generated offline; never hand-edited

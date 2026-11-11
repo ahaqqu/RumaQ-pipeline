@@ -967,7 +967,9 @@ export async function runCli(argv: readonly string[], deps: CliDeps): Promise<nu
           )
         }
         const samples = loadVerifierSamples(deps.root)
-        const report = loadVerifierReport(deps.root, samples, loadVerifierProbes(deps.root))
+        const report = loadVerifierReport(deps.root, samples, loadVerifierProbes(deps.root), {
+          labels: command.labels,
+        })
         const markdown = renderVerifierReport(report)
         if (command.out === '-') {
           stdout(markdown.trimEnd())

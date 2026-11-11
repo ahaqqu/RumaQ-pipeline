@@ -4,11 +4,16 @@
 // edit.
 //
 // The framing is part of the evidence: the document opens with the hard caveat
-// (agreement between models, not accuracy), prints the zero-label counts it
-// loaded, and names every disagreement. A recommendation is printed with the
-// reasoning that produced it, not as a bare verdict.
+// (agreement between models, not accuracy — unless a committed owner-label file
+// lets it score accuracy on the labelled identity set), prints the zero-label
+// counts it loaded, and names every disagreement and every accuracy miss. A
+// recommendation is printed with the reasoning that produced it, not as a bare
+// verdict, and a labelled decision carries its revisit triggers.
 
 import type {
+  VerifierAccuracy,
+  VerifierAccuracyMiss,
+  VerifierAccuracySet,
   VerifierAgreement,
   VerifierArmSummary,
   VerifierDisagreement,
@@ -97,15 +102,195 @@ function verdictCell(value: string): string {
   return value === 'unresolved' ? '_unresolved_' : value
 }
 
+/** `28/28 (100.0%)` — correct over scored, with the rate the table explains. */
+function accuracyCell(set: VerifierAccuracySet): string {
+  const score = `${set.correct}/${set.scored}`
+  return set.rate === null ? score : `${score} (${pct(set.rate)})`
+}
+
+function accuracyInterval(set: VerifierAccuracySet): string {
+  if (set.interval === null) return 'no interval'
+  return `${pct(set.interval.low)}–${pct(set.interval.high)}`
+}
+
+function missTable(rows: ReadonlyArray<{ arm: string; miss: VerifierAccuracyMiss }>): string {
+  const header = ['Arm', 'Pair', 'Set', 'Label', 'Answered', 'Owner note']
+  const rule = ['---', '---', '---', '---', '---', '---']
+  const body = rows.map(({ arm, miss }) => {
+    const pair =
+      `${miss.pairId} · ${miss.itemName} (${idr(miss.itemPrice)}) — ${miss.itemStore} ↔ ` +
+      `${miss.entryName} (${idr(miss.entryPrice)}) — ${miss.entryStore}`
+    return [
+      `\`${arm}\``,
+      pair,
+      miss.selfPair ? 'self-pair control' : 'identity',
+      miss.expected,
+      miss.answer,
+      miss.note ?? '—',
+    ]
+      .map(cell)
+      .join(' | ')
+  })
+  return [
+    `| ${header.join(' | ')} |`,
+    `| ${rule.join(' | ')} |`,
+    ...body.map((row) => `| ${row} |`),
+  ].join('\n')
+}
+
+/**
+ * The labelled accuracy block. It prints every number the decision rests on —
+ * the two arms' per-set scores, the misses, and the v2 probe row — and names the
+ * prompt version behind each score, because the committed run is v1 while
+ * production ships v2.
+ */
+function accuracySection(report: VerifierReport, accuracy: VerifierAccuracy): string {
+  const { samples, productionPrompt } = report
+  const lines: string[] = ['## Accuracy', '']
+  const labelled = accuracy.labels.same + accuracy.labels.different
+  lines.push(
+    `The owner labelled all ${labelled} frozen identity pairs ` +
+      `(${accuracy.labels.different} \`different\`, ${accuracy.labels.same} \`same\`) in ` +
+      `\`${accuracy.labels.file}\` (${accuracy.labels.decidedBy}, ${accuracy.labels.decidedAt}), ` +
+      `pinned to \`${accuracy.labels.sampleManifestSha256}\`. A label answers the same question the ` +
+      "arms were asked: `same` means the arm's `yes` is correct and its `no` is wrong; `different` " +
+      'means the reverse. Self-pair controls carry the same product key on both sides, so their ' +
+      "label is `same` by construction; they are still scored, because the production prompt's " +
+      'price anchoring shows up there as wrong `no`s.'
+  )
+  lines.push('')
+  if (accuracy.labels.notes !== null) {
+    lines.push(`Owner's label note: ${cell(accuracy.labels.notes)}`)
+    lines.push('')
+  }
+  lines.push('| Arm | Prompt | Identity | Self-pair controls | All labelled pairs | Unresolved |')
+  lines.push('| --- | --- | --- | --- | --- | --- |')
+  for (const arm of accuracy.arms) {
+    lines.push(
+      `| \`${arm.arm}\` | v${arm.prompt.version} | ${accuracyCell(arm.identity)} | ` +
+        `${accuracyCell(arm.self)} | ${accuracyCell(arm.all)} | ${arm.all.unresolved} |`
+    )
+  }
+  lines.push('')
+  lines.push(
+    '`Correct/Scored` counts pairs the arm answered yes/no. A failed call or an unparseable ' +
+      '(`unresolved`) reply is `Unresolved` — no answer, never scored as wrong, so a broken batch ' +
+      'cannot move an accuracy rate. The percentage is **correctness**, not agreement.'
+  )
+  lines.push('')
+
+  const incumbent = accuracy.arms.find((arm) => arm.arm === 'production-gemini')
+  const challenger = accuracy.arms.find((arm) => arm.arm === 'decider')
+  const staleRun = incumbent !== undefined && incumbent.prompt.version !== productionPrompt.version
+  if (
+    incumbent !== undefined &&
+    challenger !== undefined &&
+    incumbent.identity.interval !== null &&
+    challenger.identity.interval !== null
+  ) {
+    lines.push(
+      `**The one-pair gap is not a ranking.** The identity set is ${incumbent.identity.scored} ` +
+        `pairs: ${incumbent.identity.correct}/${incumbent.identity.scored} has a 95% Wilson ` +
+        `interval of ${accuracyInterval(incumbent.identity)} and ` +
+        `${challenger.identity.correct}/${challenger.identity.scored} one of ` +
+        `${accuracyInterval(challenger.identity)}. The totals differ on the self-pair controls, ` +
+        `where the committed arm is prompt v${incumbent.prompt.version}.`
+    )
+    lines.push('')
+  }
+
+  if (incumbent !== undefined) {
+    lines.push(
+      `**The committed \`production-gemini\` run is prompt v${incumbent.prompt.version}** ` +
+        `(\`${incumbent.prompt.hash}\`); production ships prompt v${productionPrompt.version} ` +
+        `(\`${productionPrompt.hash}\`)` +
+        (staleRun
+          ? '. The shipped version adds the price instruction (#80), so the committed run predates ' +
+            'the prompt it is meant to represent.'
+          : '.')
+    )
+    lines.push('')
+  }
+
+  if (accuracy.probe !== null) {
+    const probe = accuracy.probe
+    const probeIds = new Set(probe.ids)
+    const coveredMisses =
+      incumbent === undefined
+        ? 0
+        : incumbent.misses.filter((miss) => probeIds.has(miss.pairId)).length
+    lines.push(
+      'v2 was measured by the #80 probe, not by a shadow run: its `price-instructed` variant is ' +
+        (productionPrompt.version === 2
+          ? 'byte-identical to the shipped v2 template'
+          : `the #80 instruction variant (production now ships v${productionPrompt.version})`) +
+        ' and is scored against the same labels here.'
+    )
+    lines.push('')
+    lines.push('| Arm | Prompt | Identity | Self-pair controls | All labelled pairs | Unresolved |')
+    lines.push('| --- | --- | --- | --- | --- | --- |')
+    lines.push(
+      `| \`production-gemini\` | **v2** (\`price-instructed\`, #80 probe) | ` +
+        `${accuracyCell(probe.identity)} | ${accuracyCell(probe.self)} | ` +
+        `${accuracyCell(probe.all)} | ${probe.all.unresolved} |`
+    )
+    lines.push('')
+    lines.push(
+      `Probe \`${probe.file}\`, measured ${probe.probedAt} against \`${probe.model}\`` +
+        (probe.resolvedModel === null ? '' : ` (resolved \`${probe.resolvedModel}\`)`) +
+        `: ${probe.all.total} of the ${samples.pairs} frozen pairs (all ${probe.identity.total} ` +
+        `identity pairs + ${probe.self.total} controls). It is a subset, so its row is not a ` +
+        'full-arm rate.' +
+        (coveredMisses > 0 && probe.misses.length === 0
+          ? ` The probe re-ran ${coveredMisses} of the committed run's ` +
+            `${coveredMisses === 1 ? 'miss' : 'misses'} and answered every one correctly` +
+            (staleRun ? ' — v2 removes exactly the errors in the v1 total.' : '.')
+          : '')
+    )
+    lines.push('')
+  } else {
+    lines.push(
+      `No complete #80 probe is committed, so prompt v${productionPrompt.version} has no ` +
+        'accuracy measurement in this report.'
+    )
+    lines.push('')
+  }
+
+  const misses = [
+    ...accuracy.arms.flatMap((arm) => arm.misses.map((miss) => ({ arm: arm.arm, miss }))),
+    ...(accuracy.probe === null
+      ? []
+      : accuracy.probe.misses.map((miss) => ({ arm: 'production-gemini (v2 probe)', miss }))),
+  ]
+  lines.push(`### Misses (${misses.length})`)
+  lines.push('')
+  if (misses.length === 0) {
+    lines.push('No arm answered a labelled pair incorrectly.')
+    lines.push('')
+  } else {
+    lines.push(missTable(misses))
+    lines.push('')
+    lines.push(
+      'A miss is a yes/no answer against the label; unresolved pairs are not listed. The self-pair ' +
+        'misses are the v1 price-anchoring signal (identical names, units and product keys; only ' +
+        'the price differs), not identity disagreements.'
+    )
+    lines.push('')
+  }
+  return `${lines.join('\n').trimEnd()}\n`
+}
+
 function armTable(arms: readonly VerifierArmSummary[]): string {
   const header =
-    '| Arm | Model | Run file | Resolved id | Calls ok | Yes | No | Unresolved | ' +
+    '| Arm | Model | Prompt | Run file | Resolved id | Calls ok | Yes | No | Unresolved | ' +
     'Identity yes/no/unresolved | Self-pair yes/no/unresolved | Cost / 1,000 | p50 | p95 |'
-  const rule = '| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |'
+  const rule =
+    '| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |'
   const rows = arms.map((arm) =>
     [
       `\`${arm.arm}\``,
       `\`${arm.model}\``,
+      `v${arm.prompt.version}`,
       `\`${arm.file}\``,
       arm.resolvedModel === null ? '—' : `\`${arm.resolvedModel}\``,
       `${arm.answered}/${arm.calls}`,
@@ -235,11 +420,12 @@ function probesSection(
 
 /** Render the whole report. Deterministic: data in, bytes out. */
 export function renderVerifierReport(report: VerifierReport): string {
-  const { samples, arms, agreement, recommendation, labels } = report
+  const { samples, arms, agreement, recommendation, labels, accuracy } = report
   const measured = arms.length > 0
   const spend = arms.reduce((sum, arm) => sum + arm.cost, 0)
   const identityCount = report.identityDisagreements.length
   const selfCount = report.selfDisagreements.length
+  const geminiArm = arms.find((arm) => arm.arm === 'production-gemini')
   const lines: string[] = []
 
   lines.push('# Verifier shadow report')
@@ -266,9 +452,17 @@ export function renderVerifierReport(report: VerifierReport): string {
         .join(', ')}.`
   )
   lines.push(
-    `- **Labels: ${labels.decidedRows} decided rows.** \`match_review_items\` holds ` +
-      `${samples.pairs} pending / ${labels.decidedRows} decided; \`review_ai_verdicts\` holds ` +
-      `${labels.aiVerdictRows} model-produced row(s), which are not labels either.`
+    accuracy === null
+      ? `- **Labels: ${labels.decidedRows} decided rows.** \`match_review_items\` holds ` +
+          `${samples.pairs} pending / ${labels.decidedRows} decided; \`review_ai_verdicts\` holds ` +
+          `${labels.aiVerdictRows} model-produced row(s), which are not labels either.`
+      : `- **Labels: ${accuracy.labels.same + accuracy.labels.different} owner labels** in ` +
+          `\`${accuracy.labels.file}\` (${accuracy.labels.different} different, ` +
+          `${accuracy.labels.same} same; ${accuracy.labels.decidedBy}, ` +
+          `${accuracy.labels.decidedAt}), one per frozen identity pair. \`match_review_items\` ` +
+          `still holds ${samples.pairs} pending / ${labels.decidedRows} decided rows and ` +
+          `\`review_ai_verdicts\` ${labels.aiVerdictRows} model-produced row(s): the file labels ` +
+          'are human decisions, not DB-resolved rows.'
   )
   lines.push(
     measured
@@ -278,11 +472,30 @@ export function renderVerifierReport(report: VerifierReport): string {
   )
   lines.push('')
   lines.push(
-    '> **Agreement, not accuracy.** There are zero resolved pairs to serve as ground truth, so ' +
-      'this report measures where the two models AGREE, not which one is right. A pair both arms ' +
-      'call "yes" can still be a wrong cross-store link; a pair they split on is an unknown. The ' +
-      'disagreement list below is the batch a human should adjudicate first — adjudicating it ' +
-      'creates the first labels this task has ever had.'
+    accuracy === null
+      ? '> **Agreement, not accuracy.** There are zero resolved pairs to serve as ground truth, so ' +
+          'this report measures where the two models AGREE, not which one is right. A pair both arms ' +
+          'call "yes" can still be a wrong cross-store link; a pair they split on is an unknown. The ' +
+          'disagreement list below is the batch a human should adjudicate first — adjudicating it ' +
+          'creates the first labels this task has ever had.'
+      : `> **Accuracy on the labelled identity set; agreement elsewhere.** All ` +
+          `${accuracy.labels.same + accuracy.labels.different} identity pairs now have an owner ` +
+          'label, so the arms are scored right/wrong on the identity question, with the self-pair ' +
+          'controls scored `same` by construction. The zero-DB-label caveat still holds: ' +
+          `\`match_review_items\` has ${labels.decidedRows} decided rows, so these labels come from ` +
+          'the committed label file, not the database. ' +
+          (geminiArm === undefined
+            ? `Production ships prompt v${report.productionPrompt.version}.`
+            : geminiArm.prompt.version === report.productionPrompt.version
+              ? `The committed \`production-gemini\` run records the shipped prompt ` +
+                `v${report.productionPrompt.version}.`
+              : accuracy.probe !== null
+                ? `The committed \`production-gemini\` run is prompt ` +
+                  `v${geminiArm.prompt.version}; the shipped prompt ` +
+                  `v${report.productionPrompt.version} was measured by the #80 probe.`
+                : `The committed \`production-gemini\` run is prompt ` +
+                  `v${geminiArm.prompt.version}; no complete #80 probe measures the shipped ` +
+                  `v${report.productionPrompt.version}.`)
   )
   lines.push('')
 
@@ -341,6 +554,10 @@ export function renderVerifierReport(report: VerifierReport): string {
       lines.push('')
     }
 
+    if (accuracy !== null) {
+      lines.push(accuracySection(report, accuracy))
+    }
+
     lines.push(`## Disagreements (${identityCount} identity · ${selfCount} self-pair control)`)
     lines.push('')
     if (report.disagreements.length === 0) {
@@ -356,8 +573,12 @@ export function renderVerifierReport(report: VerifierReport): string {
         lines.push('### Identity pairs — the shadow result')
         lines.push('')
         lines.push(
-          'No identity pair disagrees. That is an agreement result, not an accuracy result: with ' +
-            'zero labels it cannot distinguish "both right" from "both wrong".'
+          accuracy === null
+            ? 'No identity pair disagrees. That is an agreement result, not an accuracy result: with ' +
+                'zero labels it cannot distinguish "both right" from "both wrong".'
+            : 'No identity pair disagrees. Both arms gave the same answer on every comparable ' +
+                'identity pair; the accuracy section shows whether that answer matches the owner ' +
+                'label.'
         )
         lines.push('')
       }
@@ -427,30 +648,39 @@ export function renderVerifierReport(report: VerifierReport): string {
     lines.push(reasonsToMarkdown(recommendation.reasons))
     lines.push('')
 
-    lines.push('## What would settle the disagreement set')
-    lines.push('')
-    const batch = identityCount > 0 ? identityCount : samples.identityPairs
-    const where =
-      identityCount > 0
-        ? `the ${identityCount} identity pair(s) in the table above`
-        : `the ${samples.identityPairs} identity pair(s) in the frozen sample`
-    lines.push(
-      `The first label batch is ${where}. Each needs one human verdict — same product or not — ` +
-        'with the brochure evidence the review card already links. At an assumed 1–2 minutes per ' +
-        'pair that is ' +
-        `${Math.ceil(batch * 1)}–${Math.ceil(batch * 2)} minutes of human review and **$0.00 of ` +
-        'model spend**: a label is a human decision, not a call.'
-    )
-    lines.push('')
-    const per1000 = arms.reduce((sum, arm) => sum + (arm.costPer1000Pairs ?? 0), 0)
-    lines.push(
-      'Once those pairs are labelled, both arms can be scored for ACCURACY on that batch — the ' +
-        'first real benchmark this task has had — and the report can then say whether a switch ' +
-        'changes right/wrong outcomes, not just agreement. A wider accuracy claim needs a labelled ' +
-        'sample larger than the disagreement set; at the measured cost a 1,000-pair labelled ' +
-        `sample would cost ${money(per1000, 4)} per full two-arm re-run.`
-    )
-    lines.push('')
+    if (recommendation.revisitTriggers.length > 0) {
+      lines.push('### Revisit triggers')
+      lines.push('')
+      lines.push(reasonsToMarkdown(recommendation.revisitTriggers))
+      lines.push('')
+    }
+
+    if (accuracy === null) {
+      lines.push('## What would settle the disagreement set')
+      lines.push('')
+      const batch = identityCount > 0 ? identityCount : samples.identityPairs
+      const where =
+        identityCount > 0
+          ? `the ${identityCount} identity pair(s) in the table above`
+          : `the ${samples.identityPairs} identity pair(s) in the frozen sample`
+      lines.push(
+        `The first label batch is ${where}. Each needs one human verdict — same product or not — ` +
+          'with the brochure evidence the review card already links. At an assumed 1–2 minutes per ' +
+          'pair that is ' +
+          `${Math.ceil(batch * 1)}–${Math.ceil(batch * 2)} minutes of human review and **$0.00 of ` +
+          'model spend**: a label is a human decision, not a call.'
+      )
+      lines.push('')
+      const per1000 = arms.reduce((sum, arm) => sum + (arm.costPer1000Pairs ?? 0), 0)
+      lines.push(
+        'Once those pairs are labelled, both arms can be scored for ACCURACY on that batch — the ' +
+          'first real benchmark this task has had — and the report can then say whether a switch ' +
+          'changes right/wrong outcomes, not just agreement. A wider accuracy claim needs a labelled ' +
+          'sample larger than the disagreement set; at the measured cost a 1,000-pair labelled ' +
+          `sample would cost ${money(per1000, 4)} per full two-arm re-run.`
+      )
+      lines.push('')
+    }
   }
 
   const probes = probesSection(report.probes, report.question)

@@ -12,6 +12,10 @@
 //                                             a deliberate live probe's raw
 //                                             request/response (the decisions
 //                                             API question-type probe)
+//   benchmarks/verifier/labels/<date>.json     the owner's verdict for every
+//                                             identity pair (a human label,
+//                                             never a DB decided row); pinned
+//                                             to the sample it was decided on
 //   benchmarks/verifier/runs/<model-slug>.json one run file per arm
 //   benchmarks/verifier/report.md              generated offline, never edited
 //
@@ -38,6 +42,7 @@ export const VERIFIER_DIR = 'benchmarks/verifier'
 export const VERIFIER_SAMPLES_DIR = 'benchmarks/verifier/samples'
 export const VERIFIER_RUNS_DIR = 'benchmarks/verifier/runs'
 export const VERIFIER_PROBES_DIR = 'benchmarks/verifier/probes'
+export const VERIFIER_LABELS_DIR = 'benchmarks/verifier/labels'
 export const VERIFIER_REPORT_FILE = 'benchmarks/verifier/report.md'
 
 export const VERIFIER_PAIRS_FILE = 'pairs.json'
@@ -184,6 +189,10 @@ export function verifierReportFile(root: string): string {
 
 export function verifierProbesDir(root: string): string {
   return path.join(root, VERIFIER_PROBES_DIR)
+}
+
+export function verifierLabelsDir(root: string): string {
+  return path.join(root, VERIFIER_LABELS_DIR)
 }
 
 /** A self-pair is the same product key on both sides — a classification flag. */

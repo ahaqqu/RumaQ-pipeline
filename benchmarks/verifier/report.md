@@ -4,17 +4,17 @@ Generated offline from the frozen sample (`benchmarks/verifier/samples/`) and th
 
 - Samples **v1** — **344** frozen pending pairs, manifest `sha256:121920cfed63b4dd6e16ea930371ead5f87b9dc6f94335556d6f316538a10171`, created `2026-11-09T21:30:00.000Z`, from `match_review_items` (status `pending`, snapshot 2026-11-09).
 - Frozen set: **28** identity pairs (item key ≠ entry key) + **316** self-pair controls (the queue's taxonomy flags, issue #373). By reason: price_ratio 39, taxonomy 305. By match method: ai 305, embedding 12, exact 27.
-- **Labels: 0 decided rows.** `match_review_items` holds 344 pending / 0 decided; `review_ai_verdicts` holds 10 model-produced row(s), which are not labels either.
+- **Labels: 28 owner labels** in `labels/2026-11-11.json` (27 different, 1 same; owner, 2026-11-11), one per frozen identity pair. `match_review_items` still holds 344 pending / 0 decided rows and `review_ai_verdicts` 10 model-produced row(s): the file labels are human decisions, not DB-resolved rows.
 - Runs: **2** committed, each exactly once; measured spend **$0.2050** from the providers' `usage.cost`.
 
-> **Agreement, not accuracy.** There are zero resolved pairs to serve as ground truth, so this report measures where the two models AGREE, not which one is right. A pair both arms call "yes" can still be a wrong cross-store link; a pair they split on is an unknown. The disagreement list below is the batch a human should adjudicate first — adjudicating it creates the first labels this task has ever had.
+> **Accuracy on the labelled identity set; agreement elsewhere.** All 28 identity pairs now have an owner label, so the arms are scored right/wrong on the identity question, with the self-pair controls scored `same` by construction. The zero-DB-label caveat still holds: `match_review_items` has 0 decided rows, so these labels come from the committed label file, not the database. The committed `production-gemini` run is prompt v1; the shipped prompt v2 was measured by the #80 probe.
 
 ## Arms
 
-| Arm | Model | Run file | Resolved id | Calls ok | Yes | No | Unresolved | Identity yes/no/unresolved | Self-pair yes/no/unresolved | Cost / 1,000 | p50 | p95 |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `production-gemini` | `google/gemini-3.8-flash` | `runs/google-gemini-3-8-flash.json` | `google/gemini-3.8-flash` | 344/344 | 311 | 33 | 0 | 1 / 27 / 0 | 310 / 6 / 0 | $0.5916 | 2557 ms | 8171 ms |
-| `decider` | `perplexity/pplx-decider-v1.2` | `runs/perplexity-pplx-decider-v1-2.json` | `perplexity/pplx-decider-v1.2-20261016` | 344/344 | 318 | 26 | 0 | 2 / 26 / 0 | 316 / 0 / 0 | $0.0043 | 686 ms | 1194 ms |
+| Arm | Model | Prompt | Run file | Resolved id | Calls ok | Yes | No | Unresolved | Identity yes/no/unresolved | Self-pair yes/no/unresolved | Cost / 1,000 | p50 | p95 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `production-gemini` | `google/gemini-3.8-flash` | v1 | `runs/google-gemini-3-8-flash.json` | `google/gemini-3.8-flash` | 344/344 | 311 | 33 | 0 | 1 / 27 / 0 | 310 / 6 / 0 | $0.5916 | 2557 ms | 8171 ms |
+| `decider` | `perplexity/pplx-decider-v1.2` | v1 | `runs/perplexity-pplx-decider-v1-2.json` | `perplexity/pplx-decider-v1.2-20261016` | 344/344 | 318 | 26 | 0 | 2 / 26 / 0 | 316 / 0 / 0 | $0.0043 | 686 ms | 1194 ms |
 
 `Identity`/`Self-pair` split the frozen set by the manifest rule (same product key on both sides = a classification control, not a pair-identity question). Cost is the measured `usage.cost` divided by answered pairs, so a failed call never makes an arm look cheaper. p50/p95 cover answered calls only.
 
@@ -38,6 +38,45 @@ Cross-tab over the comparable identity pairs (rows: `production-gemini`, columns
 | `production-gemini` no | 1 | 26 |
 
 The diagonal is agreement; the off-diagonal cells are the disagreement set. Numbers are counts of pairs, not rates.
+
+## Accuracy
+
+The owner labelled all 28 frozen identity pairs (27 `different`, 1 `same`) in `labels/2026-11-11.json` (owner, 2026-11-11), pinned to `sha256:a4a2dcc3cb6825d75a9c3391ae67cd054ad29187ccc567242cc7fffe2f562857`. A label answers the same question the arms were asked: `same` means the arm's `yes` is correct and its `no` is wrong; `different` means the reverse. Self-pair controls carry the same product key on both sides, so their label is `same` by construction; they are still scored, because the production prompt's price anchoring shows up there as wrong `no`s.
+
+Owner's label note: Owner reviewed all 28 identity pairs and agreed with the manager draft; p330 is different because astro did not capture the item's size/pack (tracked separately).
+
+| Arm | Prompt | Identity | Self-pair controls | All labelled pairs | Unresolved |
+| --- | --- | --- | --- | --- | --- |
+| `production-gemini` | v1 | 28/28 (100.0%) | 310/316 (98.1%) | 338/344 (98.3%) | 0 |
+| `decider` | v1 | 27/28 (96.4%) | 316/316 (100.0%) | 343/344 (99.7%) | 0 |
+
+`Correct/Scored` counts pairs the arm answered yes/no. A failed call or an unparseable (`unresolved`) reply is `Unresolved` — no answer, never scored as wrong, so a broken batch cannot move an accuracy rate. The percentage is **correctness**, not agreement.
+
+**The one-pair gap is not a ranking.** The identity set is 28 pairs: 28/28 has a 95% Wilson interval of 87.9%–100.0% and 27/28 one of 82.3%–99.4%. The totals differ on the self-pair controls, where the committed arm is prompt v1.
+
+**The committed `production-gemini` run is prompt v1** (`sha256:9ce5ddc4242fc941185c2e4dbe262d5d0ee69d7b5e94f19bd52b7f711b17f235`); production ships prompt v2 (`sha256:01274416be4f0f03241df30a4cec72290297750f34c1001d5c691e908fb5baae`). The shipped version adds the price instruction (#80), so the committed run predates the prompt it is meant to represent.
+
+v2 was measured by the #80 probe, not by a shadow run: its `price-instructed` variant is byte-identical to the shipped v2 template and is scored against the same labels here.
+
+| Arm | Prompt | Identity | Self-pair controls | All labelled pairs | Unresolved |
+| --- | --- | --- | --- | --- | --- |
+| `production-gemini` | **v2** (`price-instructed`, #80 probe) | 28/28 (100.0%) | 31/31 (100.0%) | 59/59 (100.0%) | 0 |
+
+Probe `probes/2026-11-09-price-anchoring.json`, measured 2026-11-09T15:01:59.757Z against `google/gemini-3.8-flash` (resolved `google/gemini-3.8-flash`): 59 of the 344 frozen pairs (all 28 identity pairs + 31 controls). It is a subset, so its row is not a full-arm rate. The probe re-ran 6 of the committed run's misses and answered every one correctly — v2 removes exactly the errors in the v1 total.
+
+### Misses (7)
+
+| Arm | Pair | Set | Label | Answered | Owner note |
+| --- | --- | --- | --- | --- | --- |
+| `production-gemini` | p047 · Cap Kaki Tiga Larutan Penyegar Leci Kaleng 320 ml (Rp 6.500) — alfamart ↔ Cap Kaki Tiga Larutan Penyegar Leci Kaleng 320 ml (Rp 20.900) — alfamart | self-pair control | same | no | — |
+| `production-gemini` | p206 · Rhino Stiker Doodle DIY Mainan Anak Assorted (Rp 39.900) — alfamart ↔ Rhino Stiker Doodle DIY Mainan Anak Assorted (Rp 126.000) — alfamart | self-pair control | same | no | — |
+| `production-gemini` | p286 · vidoran Xmart 1+ Susu Pertumbuhan Anak 1-3 Tahun Madu 125 g (Rp 10.400) — alfamart ↔ vidoran Xmart 1+ Susu Pertumbuhan Anak 1-3 Tahun Madu 125 g (Rp 45.900) — alfamart | self-pair control | same | no | — |
+| `production-gemini` | p327 · Indomie Mi Instan Goreng Jumbo 129 g (Rp 127.000) — alfamart ↔ Indomie Mi Instan Goreng Jumbo 129 g (Rp 4.400) — alfamart | self-pair control | same | no | — |
+| `production-gemini` | p329 · ABC Minuman Kopi Susu 180 ml (Rp 127.000) — alfamart ↔ ABC Minuman Kopi Susu 180 ml (Rp 3.500) — alfamart | self-pair control | same | no | — |
+| `production-gemini` | p333 · Shinzu'i Skin Lightening Sabun Mandi Batang Matsu 80 g (Rp 59.000) — alfamart ↔ Shinzu'i Skin Lightening Sabun Mandi Batang Matsu 80 g (Rp 6.000) — alfamart | self-pair control | same | no | — |
+| `decider` | p330 · Fitmee Beras Porang (Rp 62.700) — astro ↔ Fitmee Beras Porang (Rp 206.100) — astro | identity | different | yes | item size not captured, entry 1 kg, 3.3x same-store price gap; different pack. Owner note: name alone would be same — suspect astro unit/pack extraction missing. |
+
+A miss is a yes/no answer against the label; unresolved pairs are not listed. The self-pair misses are the v1 price-anchoring signal (identical names, units and product keys; only the price differs), not identity disagreements.
 
 ## Disagreements (1 identity · 6 self-pair control)
 
@@ -71,22 +110,25 @@ In all 6 split(s) the "no" comes from `production-gemini` — the only arm whose
 
 ## Recommendation
 
-**Needs labels first. The arms disagree on 1 of 28 comparable identity pairs; without a human verdict on those, neither "switch" nor "keep" is evidence-based.**
+**Keep `production-gemini` on prompt v2 (owner decision, #88). The labelled identity set is 28/28 for the production arm against 27/28 for the decider; the decider only leads the total through self-pair errors v1 makes and v2 fixes.**
 
 - decider costs $0.0043 per 1,000 answered pairs; production-gemini costs $0.5916 (138.9x). Cost is not the deciding evidence here.
 - production-gemini (google/gemini-3.8-flash) answered 344/344 pairs (100.0%): yes 311, no 33, unresolved 0.
 - decider (perplexity/pplx-decider-v1.2) answered 344/344 pairs (100.0%): yes 318, no 26, unresolved 0.
-- On the 28 identity pairs the arms are comparable on 28, agree on 27 (96.4%).
-- The identity set is small: 27/28 has a 95% Wilson interval of 82.3–99.4%, so this sample bounds the disagreement; it does not pin an agreement rate. Treat it as "no large disagreement", not as a precise number.
-- On the 316 self-pair controls (identical product key on both sides) they agree on 310/316 (98.1%).
-- This report has ZERO human labels: match_review_items holds 0 decided rows and review_ai_verdicts holds only model-produced rows. Agreement between the arms is not accuracy, and a pair both arms call "yes" can still be wrong.
-- 1 identity pair(s) disagree. That set — not the agreed majority — is the only evidence that can separate the arms, and settling it needs a human verdict per pair.
+- The owner labelled all 28 frozen identity pairs (27 different, 1 same) in `labels/2026-11-11.json` (owner, 2026-11-11). These are committed owner labels, not `match_review_items` rows: the table still holds 0 decided rows, so the zero-DB-label caveat stands.
+- Scored yes=same / no=different: `production-gemini` (prompt v1) is 28/28 identity, 310/316 self-pair controls and 338/344 total; `decider` is 27/28 identity, 316/316 controls and 343/344 total.
+- `production-gemini` misses: 0 identity, 6 self-pair control(s) (p047, p206, p286, p327, p329, p333).
+- `decider` misses: 1 identity (p330), 0 self-pair control(s).
+- The committed `production-gemini` run is prompt v1 (`sha256:9ce5ddc4242fc941185c2e4dbe262d5d0ee69d7b5e94f19bd52b7f711b17f235`), not the shipped prompt v2 (`sha256:01274416be4f0f03241df30a4cec72290297750f34c1001d5c691e908fb5baae`). v2 was measured by the #80 probe, not by this run: over its 59 labelled pairs it scored 59/59 (identity 28/28, controls 31/31). The probe re-ran 6 of the committed run's misses and answered every one correctly, so v2 removes exactly the errors in the v1 total.
+- Decision: keep `production-gemini` on prompt v2. On the signal-bearing identity set the incumbent is 28/28 and the decider 27/28; the decider does not beat the incumbent where the question is pair identity. The decider is cheaper, but cost is not the deciding evidence: the production arm holds the asymmetric risk (a false yes creates a wrong link).
+- The identity set is 28 pairs: 28/28 has a 95% Wilson interval of 87.9%–100.0% and 27/28 one of 82.3%–99.4%. A one-pair difference does not rank the arms — the totals differ on the self-pair controls, where the measured arm is v1 and v2 is the shipped prompt. That is why the revisit trigger is a larger labelled identity sample, not a switch.
 
-## What would settle the disagreement set
+### Revisit triggers
 
-The first label batch is the 1 identity pair(s) in the table above. Each needs one human verdict — same product or not — with the brochure evidence the review card already links. At an assumed 1–2 minutes per pair that is 1–2 minutes of human review and **$0.00 of model spend**: a label is a human decision, not a call.
-
-Once those pairs are labelled, both arms can be scored for ACCURACY on that batch — the first real benchmark this task has had — and the report can then say whether a switch changes right/wrong outcomes, not just agreement. A wider accuracy claim needs a labelled sample larger than the disagreement set; at the measured cost a 1,000-pair labelled sample would cost $0.5959 per full two-arm re-run.
+- When the astro missing-size fix (#108) lands: re-check the identity miss(es) p330 with the size/pack captured. p330 was labelled `different` because astro did not capture the item's size, not because the products are visibly different.
+- When a larger labelled identity sample exists: 28 labelled pairs cannot rank a one-pair difference (the intervals overlap); label a new frozen version before claiming a ranking. This is the revisit trigger the owner named for #88.
+- If a later production prompt ships (v3+): re-run both arms and re-score; a v1 run is not evidence for a later prompt.
+- If the decider beats the production arm on the identity set of a larger labelled sample: revisit the decision, not the total-pair arithmetic.
 
 ## Question-shape probe
 

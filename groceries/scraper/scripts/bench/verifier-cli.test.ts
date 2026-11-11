@@ -18,6 +18,7 @@ import {
   DEFAULT_VERIFIER_PAIRS,
   makeVerifierRepo,
   verifierDump,
+  writeVerifierLabels,
   type VerifierRepoFixture,
 } from './verifier-test-helpers.js'
 
@@ -322,6 +323,62 @@ describe('verifier CLI report', () => {
       )
       expect(code).toBe(2)
       expect(output.err.join('\n')).toContain('--baseline does not apply to --task verifier')
+    })
+  })
+
+  it('scores the report against the owner labels and honours --labels', async () => {
+    await withRepo(async (repo) => {
+      for (const [arm, model, extra] of [
+        ['production-gemini', GEMINI, { chatClient: answerClient() }],
+        ['decider', DECIDER, { decisionFetch: deciderFetch('beda') }],
+      ] as const) {
+        expect(
+          await runCli(
+            ['run', '--task', 'verifier', '--arm', arm, '--model', model],
+            deps(repo.root, io(), extra)
+          )
+        ).toBe(0)
+      }
+      const labelFile = writeVerifierLabels(repo.root, repo.samples, {
+        verdicts: { p001: 'different', p002: 'same' },
+      })
+      const output = io()
+      expect(await runCli(['report', '--task', 'verifier'], deps(repo.root, output))).toBe(0)
+      const markdown = readFileSync(verifierReportFile(repo.root), 'utf8')
+      expect(markdown).toContain('## Accuracy')
+      expect(markdown).toContain('**Labels: 2 owner labels**')
+      expect(markdown).toContain('Keep `production-gemini` on prompt v2 (owner decision, #88)')
+      expect(markdown).toContain('### Revisit triggers')
+      expect(markdown).toContain('match_review_items` still holds 4 pending / 0 decided')
+
+      // --labels resolves against the caller's cwd and overrides the default.
+      const override = path.join(repo.root, 'override-labels.json')
+      writeFileSync(override, readFileSync(labelFile))
+      expect(
+        await runCli(['report', '--task', 'verifier', '--labels', override], deps(repo.root, io()))
+      ).toBe(0)
+      expect(readFileSync(verifierReportFile(repo.root), 'utf8')).toContain(
+        '`override-labels.json`'
+      )
+
+      // A file pinned to another sample is refused before it can score anything.
+      const broken = JSON.parse(readFileSync(labelFile, 'utf8')) as {
+        sampleManifestSha256: string
+      }
+      broken.sampleManifestSha256 = `sha256:${'a'.repeat(64)}`
+      const brokenFile = path.join(repo.root, 'broken-labels.json')
+      writeFileSync(brokenFile, JSON.stringify(broken))
+      const mismatch = io()
+      const code = await runCli(
+        ['report', '--task', 'verifier', '--labels', brokenFile],
+        deps(repo.root, mismatch)
+      )
+      expect(code).toBe(1)
+      expect(mismatch.err.join('\n')).toContain('pins sha256:')
+      // The refused run wrote nothing: the previous report bytes survive.
+      expect(readFileSync(verifierReportFile(repo.root), 'utf8')).toContain(
+        '`override-labels.json`'
+      )
     })
   })
 })
