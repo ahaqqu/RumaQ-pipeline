@@ -92,6 +92,13 @@ interface ChallengeFingerprint {
   readonly shapeGate: ((html: string) => boolean) | null
   /** Whether the challenge clears itself in the browser (issue #15 C1). */
   readonly selfResolves: boolean
+  /**
+   * The spoken-form article for the kind (issue #15 S2): "an F5" (eff-five
+   * is vowel-initial), "a Trend Micro TSP". Per-KIND knowledge, so it lives
+   * in the row — a future fingerprint declares its own article instead of
+   * teaching a browser.ts heuristic a new pronunciation.
+   */
+  readonly servedArticle: 'a' | 'an'
   /** Plain-tier copy: what the 200 body is, article included. */
   readonly served: string
   /** Plain-tier copy: why the body is an access problem. */
@@ -120,6 +127,8 @@ const CHALLENGE_FINGERPRINTS: readonly ChallengeFingerprint[] = [
     // The challenge's own JS sets its cookies and reloads after
     // domcontentloaded — the settle window is its self-resolution shot.
     selfResolves: true,
+    // "Trend Micro TSP" is consonant-initial however it is read out.
+    servedArticle: 'a',
     served: 'a bot-challenge interstitial (Trend Micro TSP markers)',
     reason: 'the egress is challenged',
     hubServed: 'a bot-challenge interstitial (Trend Micro TSP markers)',
@@ -136,6 +145,8 @@ const CHALLENGE_FINGERPRINTS: readonly ChallengeFingerprint[] = [
     // out the settle window would poll an unchanging body for the full
     // window before the same escalation (issue #13: no settle burn).
     selfResolves: false,
+    // "F5" is spoken eff-five — vowel-initial, so "an F5".
+    servedArticle: 'an',
     served: 'an F5 "Request Rejected" policy-block page',
     reason: 'the egress is blocked by policy',
     hubServed: 'an F5 "Request Rejected" policy block',
@@ -243,4 +254,14 @@ export function browserChallengeKind(html: string): ChallengeKind | null {
  */
 export function challengeSelfResolves(kind: ChallengeKind): boolean {
   return CHALLENGE_FINGERPRINTS.some((row) => row.kind === kind && row.selfResolves)
+}
+
+/**
+ * The table's spoken-form article for a shared kind (issue #15 S2) — the
+ * browser settle wording interpolates it ("still served an F5 policy block
+ * challenge"). The fallback keeps the signature total: `ChallengeKind` is the
+ * table's own union, so a kind outside it cannot reach here.
+ */
+export function challengeServedArticle(kind: ChallengeKind): 'a' | 'an' {
+  return CHALLENGE_FINGERPRINTS.find((row) => row.kind === kind)?.servedArticle ?? 'a'
 }

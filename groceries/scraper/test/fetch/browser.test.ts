@@ -139,6 +139,9 @@ describe('createBrowserFetcher', () => {
     const failure = await Effect.runPromiseExit(fetcher.fetchHtml('https://www.lottemart.co.id/'))
     expect(failure._tag).toBe('Failure')
     expect(exitError(failure)).toMatchObject({ _tag: 'BrowserTierRequired' })
+    // Incapsula is browser-local, so its article does NOT come from the
+    // verdict table — "an Incapsula challenge" is pinned here (issue #15 S2).
+    expect((exitError(failure) as Error).message).toContain('an Incapsula challenge')
     // The challenge verdict is a Tier-3 decision, not a retry: one navigation
     // even though the settle window polled the page several times.
     expect(gotos()).toBe(1)
@@ -207,7 +210,11 @@ describe('createBrowserFetcher', () => {
     const failure = await Effect.runPromiseExit(fetcher.fetchHtml('https://www.yogyagroup.com/'))
     expect(failure._tag).toBe('Failure')
     expect(exitError(failure)).toMatchObject({ _tag: 'BrowserTierRequired' })
-    expect((exitError(failure) as Error).message).toContain('Trend Micro TSP')
+    const message = (exitError(failure) as Error).message
+    expect(message).toContain('Trend Micro TSP')
+    // The article now comes from the table row (issue #15 S2) — the TSP row
+    // declares "a", so the wording is unchanged.
+    expect(message).toContain('a Trend Micro TSP challenge')
     expect(gotos()).toBe(1)
     await fetcher.close()
   })

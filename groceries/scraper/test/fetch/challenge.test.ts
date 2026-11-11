@@ -9,6 +9,7 @@ import { describe, expect, it } from 'vite-plus/test'
 import {
   browserChallengeKind,
   challengeSelfResolves,
+  challengeServedArticle,
   hasF5BlockPageMarkers,
   sniffChallengeVerdict,
   sniffSentinelChallengeVerdict,
@@ -123,6 +124,19 @@ describe('challengeSelfResolves (issue #15 C1: settle is opt-in)', () => {
     // window on it.
     const futureKind = 'Some future verdict gate' as unknown as ChallengeKind
     expect(challengeSelfResolves(futureKind)).toBe(false)
+  })
+})
+
+describe('challengeServedArticle (issue #15 S2: the article lives in the row)', () => {
+  it("reads each KIND's spoken form from its own row", () => {
+    // Per-kind knowledge in the table, not a pronunciation heuristic in
+    // browser.ts: a future row declares its article.
+    expect(challengeServedArticle('Trend Micro TSP')).toBe('a')
+    expect(challengeServedArticle('F5 policy block')).toBe('an')
+  })
+
+  it('a kind outside the table falls back to "a" — Incapsula declares its own', () => {
+    expect(challengeServedArticle('Some future verdict' as unknown as ChallengeKind)).toBe('a')
   })
 })
 

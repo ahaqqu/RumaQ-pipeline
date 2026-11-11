@@ -14,6 +14,7 @@ import { BrowserTierRequired, FetchError, FetchHttpStatus, FetchTransport } from
 import {
   browserChallengeKind,
   challengeSelfResolves as fingerprintSelfResolves,
+  challengeServedArticle,
   type ChallengeKind as SharedChallengeKind,
 } from './challenge.js'
 
@@ -435,13 +436,23 @@ function challengeSelfResolves(kind: ChallengeKind): boolean {
 }
 
 /**
- * Spoken-form article for a verdict kind (issue #15 B3): "F5" is
- * pronounced eff-five — vowel-initial — so the escalation reads "an F5
- * policy block", while "a Trend Micro TSP challenge" stays
- * consonant-initial.
+ * The browser-local Incapsula fingerprint's spoken-form article (issue #15
+ * S2): the shared kinds read theirs from the verdict table's own row, so
+ * per-KIND knowledge lives in the table — Incapsula is the one kind the table
+ * does not own (it is browser-local: real Lotte pages carry the protection
+ * script and the plain tier never sees Lotte HTML).
+ */
+const INCAPSULA_ARTICLE = 'an'
+
+/**
+ * Spoken-form article for a verdict kind (issue #15 B3, folded into the
+ * table by issue #15 S2): "F5" is pronounced eff-five — vowel-initial — so
+ * the escalation reads "an F5 policy block", while "a Trend Micro TSP
+ * challenge" stays consonant-initial. A future row declares its own article
+ * instead of teaching this function a new pronunciation.
  */
 function kindArticle(kind: ChallengeKind): string {
-  return /^(F5|[AEIOU])/.test(kind) ? 'an' : 'a'
+  return kind === 'Incapsula' ? INCAPSULA_ARTICLE : challengeServedArticle(kind)
 }
 
 /**
