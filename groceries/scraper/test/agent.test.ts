@@ -378,9 +378,12 @@ describe('runCommand lifecycle', () => {
   // Issue #106: seq is the file order and the only ordering key. The log's own
   // ISO prefixes can go backwards (stderr is unbuffered, stdout is buffered, so
   // a line stamped .596Z can land after one stamped .600Z). The feed must not
-  // inherit that: every posted batch carries ts non-decreasing with seq, across
-  // batch boundaries too.
-  it('posts event timestamps monotonic with seq when the log prefixes are not (issue #106)', async () => {
+  // inherit that: from the first log-derived stamp on, ts is non-decreasing
+  // with seq, across batch boundaries too. The one documented exception is a
+  // prefixless line BEFORE that first stamp: it takes the reporter clock (seq 0
+  // here, 02:00:00Z, later than the log's 01:52:42Z) and does not seed the
+  // floor, so it can sit outside the log clock — see docs/DEPLOY.md.
+  it('posts event timestamps monotonic with seq from seq 1 — seq 0 is the leading-prefixless exception (issue #106)', async () => {
     const dir = await tempStateDir('rumaq-agent-ts-order')
     const api = fakeApi()
     const { spawn } = fakeSpawn([
@@ -392,8 +395,8 @@ describe('runCommand lifecycle', () => {
       '2026-11-11T01:52:42.596Z [pipeline] four (buffered stdout)',
       '2026-11-11T01:52:42.600Z [pipeline] five',
     ])
-    // One line per batch, so the monotonic rule is proven ACROSS batches — the
-    // running floor, not just per-batch sorting.
+    // One line per batch, so the rule is proven ACROSS batches — the running
+    // floor, not just per-batch sorting.
     await runCommand(
       { ...command, id: 'cmd-ts-order' },
       { ...baseConfig, stateDir: dir, flushBatchLines: 1 },
@@ -415,6 +418,16 @@ describe('runCommand lifecycle', () => {
       '2026-11-11T01:52:42.600Z',
       '2026-11-11T01:52:42.600Z',
     ])
+    // The contract is "non-decreasing from the first log-derived stamp": every
+    // line after the leading prefixless one climbs or holds.
+    const logStamps = events.slice(1).map((event) => Date.parse(event.ts))
+    for (let index = 1; index < logStamps.length; index++) {
+      expect(logStamps[index]!).toBeGreaterThanOrEqual(logStamps[index - 1]!)
+    }
+    // And seq 0 is explicitly the documented exception: it is LATER than the
+    // first log stamp and still did not seed the floor (a re-seeded floor would
+    // have pinned seq 1–3 to 02:00:00Z, which the array above rejects).
+    expect(Date.parse(events[0]!.ts)).toBeGreaterThan(logStamps[0]!)
     // The clamp never rewrites seq (the dedupe key) or the line itself.
     expect(events[2]!.seq).toBe(2)
   })
