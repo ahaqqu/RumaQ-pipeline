@@ -112,6 +112,19 @@ describe('alfamart catalog E2E (issue #322)', () => {
 
     expect(status.stage).toBe('done')
     const alfamart = status.stores['alfamart']!
+    // Yogya's honest state lives in this launcher mapping since #417 (the
+    // hub rides the browser tier now, so its one-campaign state moved here
+    // out of serveIndomaret). Pin it: a mapping regression — a fragment that
+    // stops matching, the no-trailing-slash '/promo?id=' interplay — reds
+    // the yogya row with ScrapeStructureError while alfamart stays green and
+    // this test would not notice (issue #12 B1). Its catalogue image still
+    // rides the plain tier and fails benignly as a classifyImages skip, so
+    // noOcr never fires.
+    expect(status.stores['yogya']!.error).toBeUndefined()
+    expect(status.stores['yogya']!.pagesFound).toBe(1)
+    expect(alfamartBrowser.state.navigations.some((url) => url.includes('yogyagroup.com'))).toBe(
+      true
+    )
     // pagesFound counts distinct campaign pages with items (the deduped 3
     // products all carry the first campaign's URL).
     expect(alfamart.pagesFound).toBe(1)

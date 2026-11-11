@@ -193,6 +193,47 @@ describe('filenameFromUrl', () => {
     expect(name).toBe('Floor_Display_abcdef12.jpg')
   })
 
+  it('never returns a dot-only name when no md5 prefix is composed (issue #15 F1)', () => {
+    // The guarded decode turns `%2E` / `%2E%2E` into `.` / `..` — inside the
+    // charset and containing a dot, so the extensionless fallback missed them.
+    // The Worker rejects both names outright, so the scraper must never
+    // produce one, prefix or not.
+    expect(filenameFromUrl('%2E')).toMatch(/^promo_\d{14}\.jpg$/)
+    expect(filenameFromUrl('%2E%2E')).toMatch(/^promo_\d{14}\.jpg$/)
+    // With the production anchor the old output was `.._01234567` — a literal
+    // `..` prefix that only the anchor's presence kept out of the Worker's
+    // explicit rejection. Now every caller gets the fallback shape.
+    expect(filenameFromUrl('%2E%2E', '0123456789abcdef')).toMatch(/^promo_\d{14}_01234567\.jpg$/)
+  })
+
+  it('caps an over-long stem at the Worker bound, keeping the anchor and the extension (issue #15 F3)', () => {
+    // A 313-char basename used to sail through the sanitizer and 404 on the
+    // PUT: the Worker's FILENAME_PATTERN bounds length as well as charset.
+    const name = filenameFromUrl(
+      'http://example.com/' + 'a'.repeat(300) + '.jpg',
+      '0123456789abcdef'
+    )
+    expect(name.length).toBe(200)
+    expect(WORKER_FILENAME_PATTERN.test(name)).toBe(true)
+    expect(name.startsWith('a'.repeat(180))).toBe(true)
+    // The content anchor survives the truncation — novelty safety intact.
+    expect(name.endsWith('_01234567.jpg')).toBe(true)
+  })
+
+  it('caps a prefix-less stem at the bound too', () => {
+    const name = filenameFromUrl('http://example.com/' + 'a'.repeat(300) + '.jpg')
+    expect(name.length).toBe(200)
+    expect(WORKER_FILENAME_PATTERN.test(name)).toBe(true)
+  })
+
+  it('falls back when what follows the last dot cannot be an extension', () => {
+    // `promo.` + 300 chars: the "extension" alone is over the bound, so no
+    // stem budget exists — the timestamped fallback is the bounded shape.
+    const name = filenameFromUrl('http://example.com/promo.' + 'b'.repeat(300), '0123456789abcdef')
+    expect(name).toMatch(/^promo_\d{14}_01234567\.jpg$/)
+    expect(WORKER_FILENAME_PATTERN.test(name)).toBe(true)
+  })
+
   it('is idempotent — sanitize(sanitize(x)) === sanitize(x)', () => {
     const once = filenameFromUrl('https://cdn.example.com/Floor%20Display%2044.jpg')
     const twice = filenameFromUrl(once)

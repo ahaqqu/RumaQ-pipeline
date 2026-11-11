@@ -23,7 +23,7 @@ import {
 } from '../../src/stores/yogya.js'
 import { AntiBotChallenge, ScrapeStructureError } from '../../src/fetch/errors.js'
 import { loadConfig, storeBySlug } from '../../src/config.js'
-import { exitError, fullFetchContext } from '../helpers.js'
+import { challengeHtml, exitError, f5BlockHtml, fullFetchContext } from '../helpers.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
@@ -202,13 +202,7 @@ describe('yogya plugin', () => {
     // never wear the "structure changed" disguise. The synthetic fixture
     // pins the interstitial shape (window["bobcmn"] + /TSPD/, no title).
     const plugin = createYogyaPlugin(storeBySlug(loadConfig(), 'yogya')!)
-    const challengeHtml = readFileSync(
-      path.join(__dirname, '../fixtures/challenge/tsp-interstitial.html'),
-      'utf8'
-    )
-    const exit = await Effect.runPromiseExit(
-      plugin.listBrochurePages(contextWith(() => challengeHtml))
-    )
+    const exit = await Effect.runPromiseExit(plugin.listBrochurePages(contextWith(challengeHtml)))
     const error = exitError(exit)
     expect(error instanceof AntiBotChallenge).toBe(true)
     expect((error as AntiBotChallenge).message).toContain('bot-challenge interstitial')
@@ -223,13 +217,7 @@ describe('yogya plugin', () => {
     // ScrapeStructureError("0 promo campaigns … site structure changed").
     // The fixture is the REAL 246-byte body (support ID sanitized).
     const plugin = createYogyaPlugin(storeBySlug(loadConfig(), 'yogya')!)
-    const f5BlockHtml = readFileSync(
-      path.join(__dirname, '../fixtures/challenge/f5-request-rejected.html'),
-      'utf8'
-    )
-    const exit = await Effect.runPromiseExit(
-      plugin.listBrochurePages(contextWith(() => f5BlockHtml))
-    )
+    const exit = await Effect.runPromiseExit(plugin.listBrochurePages(contextWith(f5BlockHtml)))
     const error = exitError(exit)
     expect(error instanceof AntiBotChallenge).toBe(true)
     expect(error instanceof ScrapeStructureError).toBe(false)
@@ -258,6 +246,52 @@ describe('yogya plugin', () => {
     expect(context.warnings[0]).toContain('below the churn threshold')
     expect(context.warnings[0]).toContain('id=1')
     expect(pages.length).toBeGreaterThan(0)
+  })
+
+  it('names the challenge when challenged campaign pages churn (issue #12 A2)', async () => {
+    // A TITLED challenge variant passes both fetch tiers' shape gates (a
+    // healthy titled page may carry the beacon), so it reaches this parser as
+    // a campaign page with no carousel. Before #12 A2 that became the churn
+    // sentinel's "site structure changed" — the exact disguise #417 removed
+    // for the hub. The sentinel's markers re-label it as an access problem.
+    const plugin = createYogyaPlugin(storeBySlug(loadConfig(), 'yogya')!)
+    const titledChallenge =
+      '<html><head><title>Katalog Promosi</title></head><body>' +
+      '<script>window["bobcmn"]="1";</script>/TSPD/</body></html>'
+    const exit = await Effect.runPromiseExit(
+      plugin.listBrochurePages(
+        contextWith((url) => (url === HUB_URL ? loadFixture('home.html') : titledChallenge))
+      )
+    )
+    const error = exitError(exit)
+    expect(error instanceof ScrapeStructureError).toBe(false)
+    expect(error instanceof AntiBotChallenge).toBe(true)
+    expect((error as AntiBotChallenge).message).toContain('Trend Micro TSP')
+    expect((error as AntiBotChallenge).message).toContain('instead of campaign catalogue images')
+    expect((error as AntiBotChallenge).message).toContain('not a site structure change')
+    // The verdict names the page that was served the challenge.
+    expect((error as AntiBotChallenge).url).toContain('promo.yogyagroup.com')
+  })
+
+  it('keeps a challenged minority a warn, and says it was a challenge (issue #12 A2)', async () => {
+    // Only id=1 is a titled challenge: 1 churned of 5 stays below the churn
+    // signature (no red run, the healthy campaigns publish), but the warning
+    // must not read as plain churn.
+    const plugin = createYogyaPlugin(storeBySlug(loadConfig(), 'yogya')!)
+    const titledChallenge =
+      '<html><head><title>Katalog Promosi</title></head><body>' +
+      '<script>window["bobcmn"]="1";</script>/TSPD/</body></html>'
+    const context = contextWith((url) => {
+      if (url === HUB_URL) return loadFixture('home.html')
+      if (/id=1$/.test(url)) return titledChallenge
+      return loadFixture('promo-serba-hemat.html')
+    })
+    const pages = await Effect.runPromise(plugin.listBrochurePages(context))
+    expect(pages.length).toBeGreaterThan(0)
+    expect(context.warnings).toHaveLength(1)
+    expect(context.warnings[0]).toContain('below the churn threshold')
+    expect(context.warnings[0]).toContain('bot-challenge fingerprint')
+    expect(context.warnings[0]).toContain('not a site structure change')
   })
 
   it('fails with the churn signature when most campaigns render nothing', async () => {

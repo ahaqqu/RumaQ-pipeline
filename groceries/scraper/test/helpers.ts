@@ -1,5 +1,9 @@
 // Shared test helpers.
 
+import { readFileSync } from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+
 import { Cause, Effect, Exit } from 'effect'
 
 import {
@@ -24,6 +28,24 @@ import type { FetchContext } from '../src/stores/types.js'
 
 /** Zero usage for fakes that do not care about accounting. */
 export const TEST_USAGE: OpenRouterUsage = { promptTokens: 0, completionTokens: 0, cost: null }
+
+/** The fixture root — one resolution for every suite (this file sits in `test/`). */
+const FIXTURES_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures')
+
+/**
+ * The synthetic Trend Micro TSP bot-challenge interstitial (issue #417): both
+ * markers, no `<title>`. ONE loader for the four suites that pin the sniff
+ * (issues #12 B2 / #15 B2 — the path string used to be copied per file, exactly
+ * the thing that drifts when a fixture moves).
+ */
+export function challengeHtml(): string {
+  return readFileSync(path.join(FIXTURES_DIR, 'challenge/tsp-interstitial.html'), 'utf8')
+}
+
+/** The REAL F5 "Request Rejected" policy block, support ID sanitized (issue #13). */
+export function f5BlockHtml(): string {
+  return readFileSync(path.join(FIXTURES_DIR, 'challenge/f5-request-rejected.html'), 'utf8')
+}
 
 /** A fake reply: plain text, a partial result, or an error to fail with. */
 export type FakeChatReply =

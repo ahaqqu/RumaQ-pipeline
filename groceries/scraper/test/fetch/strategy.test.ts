@@ -9,27 +9,13 @@ import { fileURLToPath } from 'node:url'
 import { describe, expect, it, vi } from 'vite-plus/test'
 import { Effect } from 'effect'
 
-import { fakeBrowserLauncher } from '../helpers.js'
+import { challengeHtml, exitError, f5BlockHtml, fakeBrowserLauncher } from '../helpers.js'
 
 import { createFetcher, createStoreFetcher, DEFAULT_HEADERS } from '../../src/fetch/strategy.js'
 import { AntiBotChallenge, NotPdfContent } from '../../src/fetch/errors.js'
-import { exitError } from '../helpers.js'
 import type { StoreConfig } from '../../src/config.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
-
-/** The synthetic Trend Micro TSP interstitial (issue #417). */
-function challengeHtml(): string {
-  return readFileSync(path.join(__dirname, '../fixtures/challenge/tsp-interstitial.html'), 'utf8')
-}
-
-/** The REAL F5 "Request Rejected" policy block, support ID sanitized (issue #13). */
-function f5BlockHtml(): string {
-  return readFileSync(
-    path.join(__dirname, '../fixtures/challenge/f5-request-rejected.html'),
-    'utf8'
-  )
-}
 
 const plainStore: StoreConfig = {
   slug: 'superindo',
@@ -230,6 +216,22 @@ describe('createFetcher', () => {
     const fetcher = createFetcher(plainStore, { fetch: fetchMock, sleep: async () => {} })
     const html = await Effect.runPromise(fetcher.fetchHtml('https://www.yogyagroup.com/'))
     expect(html).toContain('katalog_promosi')
+  })
+
+  it('serves a TITLED page carrying the TSP markers — one shape gate for both tiers (issue #12 A1)', async () => {
+    // A healthy titled page can embed the TSP beacon in its detection mode;
+    // the browser tier has always served that shape. The plain tier used to
+    // sniff markers alone, so this exact body became an AntiBotChallenge —
+    // a needs-proxy skip no proxy config resolves (sticky: the sniff still
+    // fires through the proxy). Both fetch tiers now read ONE gate.
+    const titled =
+      '<html><head><title>Katalog Promosi</title></head><body>' +
+      '<div id="katalog_promosi"></div><script>window["bobcmn"]="1";</script>/TSPD/</body></html>'
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => htmlResponse(titled))
+    const fetcher = createFetcher(plainStore, { fetch: fetchMock, sleep: async () => {} })
+    const html = await Effect.runPromise(fetcher.fetchHtml('https://www.yogyagroup.com/'))
+    expect(html).toContain('katalog_promosi')
+    expect(fetchMock).toHaveBeenCalledTimes(1)
   })
 
   it('raises a typed AntiBotChallenge when a 200 body is an F5 policy block (issue #13)', async () => {

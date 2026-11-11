@@ -9,10 +9,11 @@
 // plain fetch parses as "valid" HTML with zero campaigns — the browser
 // tier's settle window gives the challenge its self-resolution shot, and a
 // persisting challenge escalates to the Tier-3 proxy decision (lotte-mart
-// pattern). The hub sentinel below still sniffs the TSP markers so a
-// challenge that slips past the fetcher's interstitial shape (e.g. a
-// titled variant) is diagnosed as AntiBotChallenge, never as a fake
-// "structure changed".
+// pattern). Two sentinels below still sniff the verdict table's markers —
+// the hub's (zero campaigns) and each campaign page's (zero catalogue
+// images) — so a challenge that slips past the fetch tiers' shape gates
+// (e.g. a titled variant) is diagnosed as AntiBotChallenge, never as a fake
+// "structure changed" (issue #12 A2).
 //
 // Domain note (verified 2026-11-03): yogya.co.id serves a stale TLS
 // certificate for *.pel.co.id — a misconfigured/mispointed domain, not
@@ -49,7 +50,7 @@ import * as cheerio from 'cheerio'
 import { Effect } from 'effect'
 
 import type { StoreConfig } from '../config.js'
-import { sniffHubChallengeVerdict } from '../fetch/challenge.js'
+import { sniffSentinelChallengeVerdict } from '../fetch/challenge.js'
 import { AntiBotChallenge, ScrapeStructureError, type FetchError } from '../fetch/errors.js'
 import type { BrochurePage, BrochureStorePlugin, FetchContext } from './types.js'
 
@@ -173,7 +174,7 @@ export function createYogyaPlugin(config: StoreConfig): BrochureStorePlugin {
           // policy block (#13, a TITLED page the fetcher's shape gates have
           // no marker for) alike: access problem, never a fake "structure
           // changed".
-          const verdict = sniffHubChallengeVerdict(hub, 'Yogya hub', '#katalog_promosi')
+          const verdict = sniffSentinelChallengeVerdict(hub, 'Yogya hub', '#katalog_promosi')
           if (verdict !== null) {
             return yield* new AntiBotChallenge({ url: HUB_URL, message: verdict.message })
           }
@@ -192,6 +193,14 @@ export function createYogyaPlugin(config: StoreConfig): BrochureStorePlugin {
         const rotated = rotateCampaigns(campaigns, ctx.runStartedAt)
         const pages: BrochurePage[] = []
         const churnedCampaigns: string[] = []
+        /**
+         * The first churned campaign whose body carries a challenge
+         * fingerprint (issue #12 A2): a TITLED challenge variant passes the
+         * fetch tiers' shape gates, so it reaches the parser as a page with
+         * no carousel. The churn sentinel below re-labels that failure as an
+         * access problem instead of claiming the site structure changed.
+         */
+        let challengedCampaign: { url: string; message: string } | null = null
         const fetchedCampaigns: string[] = []
         let truncatedBy: string | null = null
         const deferredCampaigns: string[] = []
@@ -213,6 +222,19 @@ export function createYogyaPlugin(config: StoreConfig): BrochureStorePlugin {
             // structural anomaly (redesign, challenge page) — counted for
             // the churn signature below, never silently zero.
             churnedCampaigns.push(campaignUrl)
+            // Challenge evidence is markers-only (the sentinel evidence
+            // class, issue #12 A1): the page already yielded nothing, so the
+            // markers decide the wording of an outcome that is never green.
+            if (challengedCampaign === null) {
+              const verdict = sniffSentinelChallengeVerdict(
+                html,
+                campaignUrl,
+                'campaign catalogue images'
+              )
+              if (verdict !== null) {
+                challengedCampaign = { url: campaignUrl, message: verdict.message }
+              }
+            }
             continue
           }
           const fit = config.maxPages - pages.length
@@ -245,6 +267,17 @@ export function createYogyaPlugin(config: StoreConfig): BrochureStorePlugin {
         // campaigns yielded nothing (review A2: below the threshold the
         // churned campaigns are still a one-line warn — never silent).
         if (fetchedCampaigns.length > 0 && churnedCampaigns.length * 2 >= fetchedCampaigns.length) {
+          // Issue #12 A2: when a churned page carried challenge markers the
+          // outcome is an ACCESS problem — same verdict the hub sentinel
+          // raises, never the "structure changed" disguise. Only this
+          // wording changes: the churn signature above still decides WHETHER
+          // the store fails, so no healthy run turns red on markers alone.
+          if (challengedCampaign !== null) {
+            return yield* new AntiBotChallenge({
+              url: challengedCampaign.url,
+              message: challengedCampaign.message,
+            })
+          }
           return yield* new ScrapeStructureError({
             url: HUB_URL,
             message:
@@ -257,7 +290,14 @@ export function createYogyaPlugin(config: StoreConfig): BrochureStorePlugin {
         if (churnedCampaigns.length > 0) {
           ctx.warn(
             `Yogya ${churnedCampaigns.length}/${fetchedCampaigns.length} campaign pages rendered ` +
-              `no catalogue images (below the churn threshold): ${churnedCampaigns.join(', ')}`
+              `no catalogue images (below the churn threshold): ${churnedCampaigns.join(', ')}` +
+              // A challenged minority stays a warn (the run is otherwise
+              // healthy), but it must not read as plain churn: the page was
+              // served a challenge, not a redesign (issue #12 A2).
+              (challengedCampaign === null
+                ? ''
+                : ` — ${challengedCampaign.url} carried a bot-challenge fingerprint ` +
+                  '(an access problem, not a site structure change)')
           )
         }
         return pages
