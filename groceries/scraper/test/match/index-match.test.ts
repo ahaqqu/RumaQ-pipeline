@@ -25,9 +25,22 @@ import {
   type MatchInputItem,
 } from '../../src/match/matcher.js'
 import type { ValidatedProduct } from '../../src/ocr/parse.js'
+import { makeProductKey } from '../../src/publish/payload.js'
 import { fakeEmbeddingClient } from '../helpers.js'
 
 const FIXTURES = new URL('../../../../contract/fixtures/', import.meta.url)
+
+/**
+ * The production key shape (`name--brand--unit`). Tests must use it now that
+ * the keyed-size authority reads the key's unit segment: an arbitrary test
+ * key like `beras-key` is a malformed sizeless key, not a sized product.
+ */
+function keyFor(name: string, brand: string | null, unit: string | null): string {
+  return makeProductKey(name, brand, unit)
+}
+
+/** A range product's key is still a keyed unit — the bounds live in `size`. */
+const RANGE_KEY = keyFor('Beras Ramos', 'Ramos', '5 kg range')
 
 function fixtureIndex(): CanonicalIndex {
   return JSON.parse(readFileSync(new URL('valid/canonical-index.json', FIXTURES), 'utf8'))
@@ -80,12 +93,15 @@ function berasIndex(...grams: number[]): CanonicalIndex {
 
 describe('buildIndexLookup — matchable set', () => {
   it('indexes canonical and provisional products by normalized name and size', () => {
+    const canonicalKey = keyFor('Filma Minyak Goreng Pouch 2 L', 'Filma', '2 L')
+    const provisionalKey = keyFor('Indomie Goreng Special', 'Indomie', '85 g')
     const lookup = buildIndexLookup(
       indexOf([
-        product({ productKey: 'canonical-key', canonicalName: 'Filma Minyak Goreng Pouch 2 L' }),
+        product({ productKey: canonicalKey, canonicalName: 'Filma Minyak Goreng Pouch 2 L' }),
         product({
-          productKey: 'provisional-key',
+          productKey: provisionalKey,
           canonicalName: 'Indomie Goreng Special',
+          brand: 'Indomie',
           status: 'provisional',
           size: sizeOf({ quantity: 85, unit: 'g', packCount: 1, totalQuantity: 85 }),
         }),
@@ -93,16 +109,16 @@ describe('buildIndexLookup — matchable set', () => {
     )
     // The name is size-stripped, so it keys the stripped tier…
     expect(lookup.byStrippedName.get('filma minyak goreng pouch')).toMatchObject({
-      productKey: 'canonical-key',
+      productKey: canonicalKey,
       status: 'canonical',
       matchedBy: 'canonical-name',
     })
     // …and the exact tier carries the normalized size tuple.
     expect(
       matchIndexProduct(lookup, { name: 'Filma Minyak Goreng Pouch 2 L', unit: '2000 ml' }, CFG)
-    ).toMatchObject({ productKey: 'canonical-key' })
+    ).toMatchObject({ productKey: canonicalKey })
     expect(lookup.byStrippedName.get('indomie goreng special')).toMatchObject({
-      productKey: 'provisional-key',
+      productKey: provisionalKey,
       status: 'provisional',
       matchedBy: 'canonical-name',
       size: { type: 'weight', perPack: 85, packCount: 1, min: null, max: null },
@@ -145,8 +161,11 @@ describe('buildIndexLookup — matchable set', () => {
   it('drops an exact key claimed by two products instead of guessing', () => {
     const lookup = buildIndexLookup(
       indexOf([
-        berasProduct('a-key', 5000),
-        { ...berasProduct('b-key', 5000), canonicalName: 'Beras Ramos 5 kg' },
+        berasProduct(keyFor('Beras Ramos', 'Ramos', '5 kg'), 5000),
+        {
+          ...berasProduct(keyFor('Beras Ramos B', 'Ramos', '5 kg'), 5000),
+          canonicalName: 'Beras Ramos 5 kg',
+        },
       ])
     )
     expect(lookup.byExactSizeKey.size).toBe(0)
@@ -168,9 +187,10 @@ describe('buildIndexLookup — matchable set', () => {
 
 describe('buildIndexLookup — approved aliases', () => {
   const aliasName = 'FILMA MINYAK GORENG PCH 2L'
+  const FILMA_KEY = keyFor('Filma Minyak Goreng Pouch 2 Liter', 'Filma', '2 L')
   const aliasProduct = () =>
     product({
-      productKey: 'filma-key',
+      productKey: FILMA_KEY,
       canonicalName: 'Filma Minyak Goreng Pouch 2 Liter',
       aliases: [
         {
@@ -186,7 +206,7 @@ describe('buildIndexLookup — approved aliases', () => {
   it('an approved alias resolves to its product with the same size rules', () => {
     const lookup = buildIndexLookup(indexOf([aliasProduct()]))
     expect(lookup.byStrippedName.get('filma minyak goreng pch')).toEqual({
-      productKey: 'filma-key',
+      productKey: FILMA_KEY,
       status: 'canonical',
       matchedBy: 'alias',
       // The product's identity rides the target so the hit is gate-checked.
@@ -196,7 +216,7 @@ describe('buildIndexLookup — approved aliases', () => {
     })
     // Same size (2 L / 2000 ml) resolves; a different size never does.
     expect(matchIndexProduct(lookup, { name: aliasName, unit: '2 L' }, CFG)).toMatchObject({
-      productKey: 'filma-key',
+      productKey: FILMA_KEY,
       matchedBy: 'alias',
     })
     expect(matchIndexProduct(lookup, { name: aliasName, unit: '5 L' }, CFG)).toBeNull()
@@ -207,8 +227,9 @@ describe('buildIndexLookup — approved aliases', () => {
     // The canonical product carries no aliases of its own, so only the other
     // product claims this name as an alias: this is precedence, not a
     // cross-product alias collision.
+    const canonicalKey = keyFor(aliasName, 'Filma', '2 L')
     const canonical = product({
-      productKey: 'canonical-key',
+      productKey: canonicalKey,
       canonicalName: aliasName,
       aliases: [],
     })
@@ -216,11 +237,11 @@ describe('buildIndexLookup — approved aliases', () => {
     const lookup = buildIndexLookup(indexOf([canonical, aliased]))
     expect(lookup.stats).toMatchObject({ aliasNames: 0, ambiguousAliasNames: 0 })
     expect(lookup.byStrippedName.get('filma minyak goreng pch')).toMatchObject({
-      productKey: 'canonical-key',
+      productKey: canonicalKey,
       matchedBy: 'canonical-name',
     })
     expect(matchIndexProduct(lookup, { name: aliasName, unit: '2 L' }, CFG)).toMatchObject({
-      productKey: 'canonical-key',
+      productKey: canonicalKey,
     })
   })
 
@@ -235,13 +256,13 @@ describe('buildIndexLookup — approved aliases', () => {
     const lookup = buildIndexLookup(
       indexOf([
         product({
-          productKey: 'a-key',
+          productKey: keyFor('A Product 1 L', 'Filma', '1 L'),
           canonicalName: 'A Product 1 L',
           aliases: [approved('SHARED ALIAS 1L')],
         }),
         product({
           id: '0b6f6f0e-6e0e-4f0e-9a0e-000000000002',
-          productKey: 'b-key',
+          productKey: keyFor('B Product 1 L', 'Filma', '1 L'),
           canonicalName: 'B Product 1 L',
           aliases: [approved('SHARED ALIAS 1L')],
         }),
@@ -323,7 +344,7 @@ function aliasOnlyIndex() {
   const lookup = buildIndexLookup(
     indexOf([
       product({
-        productKey: 'filma-key',
+        productKey: keyFor('Filma Minyak Goreng Pouch 2 Liter', 'Filma', '2 L'),
         canonicalName: 'Filma Minyak Goreng Pouch 2 Liter',
         aliases: [
           {
@@ -342,14 +363,13 @@ function aliasOnlyIndex() {
 
 describe('runMatch — canonical-index resolution', () => {
   it('resolves an exact normalized canonical name before the local matcher', async () => {
+    const filmaKey = keyFor('Filma Minyak Goreng Pouch 2 L', 'Filma', '2 L')
     const lookup = buildIndexLookup(
-      indexOf([
-        product({ productKey: 'filma-key', canonicalName: 'Filma Minyak Goreng Pouch 2 L' }),
-      ])
+      indexOf([product({ productKey: filmaKey, canonicalName: 'Filma Minyak Goreng Pouch 2 L' })])
     )
     const { outcomes, stats, catalog } = await run([item(ocrProduct())], deps(lookup))
     expect(outcomes[0]).toMatchObject({
-      productKey: 'filma-key',
+      productKey: filmaKey,
       matchMethod: 'exact',
       matchConfidence: 1,
       isNew: false,
@@ -360,7 +380,7 @@ describe('runMatch — canonical-index resolution', () => {
     expect(stats.exact).toBe(1)
     // The hit still feeds the local catalog so later local-only items can
     // cross-match the product in the same run.
-    expect(catalog.entries['filma-key']).toBeDefined()
+    expect(catalog.entries[filmaKey]).toBeDefined()
   })
 
   it('makes no embedding call when every item resolves through the index', async () => {
@@ -368,10 +388,9 @@ describe('runMatch — canonical-index resolution', () => {
     // sweep needs no vectors. A regression here would abort an index-only run
     // on an exhausted embedding quota it never needed.
     let embedCalls = 0
+    const filmaKey = keyFor('Filma Minyak Goreng Pouch 2 L', 'Filma', '2 L')
     const lookup = buildIndexLookup(
-      indexOf([
-        product({ productKey: 'filma-key', canonicalName: 'Filma Minyak Goreng Pouch 2 L' }),
-      ])
+      indexOf([product({ productKey: filmaKey, canonicalName: 'Filma Minyak Goreng Pouch 2 L' })])
     )
     const { outcomes, stats } = await run([item(ocrProduct())], {
       ...deps(lookup),
@@ -380,7 +399,7 @@ describe('runMatch — canonical-index resolution', () => {
         throw new Error('embedding called for an index-resolved sweep')
       }),
     })
-    expect(outcomes[0]).toMatchObject({ productKey: 'filma-key', indexMatch: 'canonical-name' })
+    expect(outcomes[0]).toMatchObject({ productKey: filmaKey, indexMatch: 'canonical-name' })
     expect(stats.indexMatches).toBe(1)
     expect(embedCalls).toBe(0)
   })
@@ -391,7 +410,7 @@ describe('runMatch — canonical-index resolution', () => {
       deps(aliasOnlyIndex())
     )
     expect(outcomes[0]).toMatchObject({
-      productKey: 'filma-key',
+      productKey: keyFor('Filma Minyak Goreng Pouch 2 Liter', 'Filma', '2 L'),
       matchMethod: 'exact',
       indexMatch: 'alias',
     })
@@ -460,12 +479,71 @@ describe('runMatch — size families resolve through the index', () => {
   })
 })
 
+describe('runMatch — #116 Fitmee: no resolve, sized keys founded', () => {
+  it('founds ----280gram and matches ----1kg locally, never the sizeless row', async () => {
+    const legacyKey = 'fitmee-beras-porang----'
+    const kgKey = 'fitmee-beras-porang----1kg'
+    // The live pre-fix state: one size-less canonical Fitmee product, unique
+    // stripped name, and the 1 kg local entry that the index used to bypass.
+    const lookup = buildIndexLookup(
+      indexOf([
+        product({
+          productKey: legacyKey,
+          canonicalName: 'Fitmee Beras Porang',
+          brand: null,
+          size: null,
+          aliases: [],
+        }),
+      ])
+    )
+    const seeded: Catalog = {
+      entries: {
+        [kgKey]: {
+          productKey: kgKey,
+          name: 'Fitmee Beras Porang',
+          brand: null,
+          unit: '1kg',
+          firstSeenAt: '2026-10-20T00:00:00Z',
+          lastSeenAt: '2026-11-01T00:00:00Z',
+          appearanceCount: 4,
+          storesFound: ['astro'],
+          nameVariants: ['Fitmee Beras Porang'],
+          lastStoreSlug: 'astro',
+          lastPrice: 206100,
+          lastEffectiveUnitPrice: 206100,
+        },
+      },
+    }
+    const fitmee = (unit: string, price: number) =>
+      ocrProduct({ name: 'Fitmee Beras Porang', brand: null, unit, price })
+    const { outcomes, catalog } = await run(
+      [item(fitmee('280gram', 62700), 'astro'), item(fitmee('1kg', 206100), 'astro')],
+      deps(lookup),
+      seeded
+    )
+    // Neither size resolves the size-less canonical row.
+    expect(outcomes[0]!.indexMatch).toBeUndefined()
+    expect(outcomes[1]!.indexMatch).toBeUndefined()
+    // The 280 g sighting founds the sized key; the 1 kg sighting matches its
+    // own local entry again, so its anchor updates instead of `----`.
+    expect(outcomes[0]).toMatchObject({
+      productKey: 'fitmee-beras-porang----280gram',
+      matchMethod: 'solo',
+      isNew: true,
+    })
+    expect(outcomes[1]).toMatchObject({ productKey: kgKey, matchMethod: 'exact', isNew: false })
+    expect(catalog.entries[legacyKey]).toBeUndefined()
+    expect(catalog.entries['fitmee-beras-porang----280gram']).toBeDefined()
+    expect(catalog.entries[kgKey]!.lastPrice).toBe(206100)
+  })
+})
+
 describe('runMatch — provisional visibility', () => {
   it('flags an index-resolved provisional product on the outcome and stats', async () => {
     const lookup = buildIndexLookup(
       indexOf([
         product({
-          productKey: 'filma-key',
+          productKey: keyFor('Filma Minyak Goreng Pouch 2 L', 'Filma', '2 L'),
           canonicalName: 'Filma Minyak Goreng Pouch 2 L',
           status: 'provisional',
         }),
@@ -553,21 +631,20 @@ describe('runMatch — behavior is unchanged without an index', () => {
 
 describe('matchIndexProduct — the size-inclusive lookup key (§6.4)', () => {
   it('resolves 2 L and 2000 ml to the same product', () => {
+    const filmaKey = keyFor('Filma Minyak Goreng Pouch 2 L', 'Filma', '2 L')
     const lookup = buildIndexLookup(
-      indexOf([
-        product({ productKey: 'filma-key', canonicalName: 'Filma Minyak Goreng Pouch 2 L' }),
-      ])
+      indexOf([product({ productKey: filmaKey, canonicalName: 'Filma Minyak Goreng Pouch 2 L' })])
     )
     expect(
       matchIndexProduct(lookup, { name: 'Filma Minyak Goreng Pouch 2 L', unit: '2 L' }, CFG)
-    ).toMatchObject({ productKey: 'filma-key' })
+    ).toMatchObject({ productKey: filmaKey })
     expect(
       matchIndexProduct(lookup, { name: 'Filma Minyak Goreng Pouch 2 L', unit: '2000 ml' }, CFG)
-    ).toMatchObject({ productKey: 'filma-key' })
+    ).toMatchObject({ productKey: filmaKey })
     // The item's own name spelling does not matter; the normalized name does.
     expect(
       matchIndexProduct(lookup, { name: 'filma minyak goreng pouch', unit: '2000 ML' }, CFG)
-    ).toMatchObject({ productKey: 'filma-key' })
+    ).toMatchObject({ productKey: filmaKey })
   })
 
   it('does not resolve 5 kg against a 10 kg item (exact-size mismatch)', () => {
@@ -586,7 +663,7 @@ describe('matchIndexProduct — the size-inclusive lookup key (§6.4)', () => {
     const lookup = buildIndexLookup(
       indexOf([
         product({
-          productKey: 'beras-range',
+          productKey: RANGE_KEY,
           canonicalName: 'Beras Ramos',
           brand: 'Ramos',
           size: sizeOf({
@@ -601,14 +678,14 @@ describe('matchIndexProduct — the size-inclusive lookup key (§6.4)', () => {
     )
     expect(lookup.stats.rangeNames).toBe(1)
     expect(matchIndexProduct(lookup, { name: 'Beras Ramos', unit: '7 kg' }, CFG)).toMatchObject({
-      productKey: 'beras-range',
+      productKey: RANGE_KEY,
     })
     // The bounds are inclusive.
     expect(matchIndexProduct(lookup, { name: 'Beras Ramos', unit: '5 kg' }, CFG)).toMatchObject({
-      productKey: 'beras-range',
+      productKey: RANGE_KEY,
     })
     expect(matchIndexProduct(lookup, { name: 'Beras Ramos', unit: '10 kg' }, CFG)).toMatchObject({
-      productKey: 'beras-range',
+      productKey: RANGE_KEY,
     })
     expect(matchIndexProduct(lookup, { name: 'Beras Ramos', unit: '4 kg' }, CFG)).toBeNull()
     expect(matchIndexProduct(lookup, { name: 'Beras Ramos', unit: '12 kg' }, CFG)).toBeNull()
@@ -623,19 +700,19 @@ describe('matchIndexProduct — the size-inclusive lookup key (§6.4)', () => {
     const lookup = buildIndexLookup(
       indexOf([
         product({
-          productKey: 'beras-range',
+          productKey: RANGE_KEY,
           canonicalName: 'Beras Ramos',
           brand: 'Ramos',
           size: sizeOf({ unit: 'g', packCount: 1, quantityMin: 5000, quantityMax: 10000 }),
           aliases: [],
         }),
-        berasProduct('beras-20', 20000),
+        berasProduct(keyFor('Beras Ramos', 'Ramos', '20 kg'), 20000),
       ])
     )
     expect(lookup.byStrippedName.has('beras ramos')).toBe(false)
     for (const unit of ['5 kg', '7 kg', '10 kg']) {
       expect(matchIndexProduct(lookup, { name: 'Beras Ramos', unit }, CFG)).toMatchObject({
-        productKey: 'beras-range',
+        productKey: RANGE_KEY,
       })
     }
     // Out of range: the exact tier is exact, and the stripped tier has no
@@ -644,7 +721,7 @@ describe('matchIndexProduct — the size-inclusive lookup key (§6.4)', () => {
     expect(matchIndexProduct(lookup, { name: 'Beras Ramos', unit: '11.5 kg' }, CFG)).toBeNull()
     // The fixed family member still resolves by its own size.
     expect(matchIndexProduct(lookup, { name: 'Beras Ramos', unit: '20 kg' }, CFG)).toMatchObject({
-      productKey: 'beras-20',
+      productKey: keyFor('Beras Ramos', 'Ramos', '20 kg'),
     })
   })
 
@@ -652,13 +729,13 @@ describe('matchIndexProduct — the size-inclusive lookup key (§6.4)', () => {
     const lookup = buildIndexLookup(
       indexOf([
         product({
-          productKey: 'beras-range',
+          productKey: RANGE_KEY,
           canonicalName: 'Beras Ramos',
           brand: 'Ramos',
           size: sizeOf({ unit: 'g', packCount: 1, quantityMin: 5000, quantityMax: 10000 }),
           aliases: [],
         }),
-        berasProduct('beras-5', 5000),
+        berasProduct(keyFor('Beras Ramos', 'Ramos', '5 kg'), 5000),
       ])
     )
     // Two different products claim this observation — 5 kg exactly and the
@@ -666,15 +743,17 @@ describe('matchIndexProduct — the size-inclusive lookup key (§6.4)', () => {
     expect(matchIndexProduct(lookup, { name: 'Beras Ramos', unit: '5 kg' }, CFG)).toBeNull()
     // Only the range claims a 7 kg item.
     expect(matchIndexProduct(lookup, { name: 'Beras Ramos', unit: '7 kg' }, CFG)).toMatchObject({
-      productKey: 'beras-range',
+      productKey: RANGE_KEY,
     })
   })
 
   it('treats packCount as part of the identity', () => {
+    const MULTIPACK_KEY = keyFor('Susu UHT 6 x 200 ml', 'Ultra', '6 x 200 ml')
+    const SINGLE_KEY = keyFor('Susu UHT 200 ml', 'Ultra', '200 ml')
     const multipack = buildIndexLookup(
       indexOf([
         product({
-          productKey: 'susu-multipack',
+          productKey: MULTIPACK_KEY,
           canonicalName: 'Susu UHT 6 x 200 ml',
           brand: 'Ultra',
           size: sizeOf({
@@ -690,7 +769,7 @@ describe('matchIndexProduct — the size-inclusive lookup key (§6.4)', () => {
     // 6 × 200 ml == 6 × 200 ml…
     expect(
       matchIndexProduct(multipack, { name: 'Susu UHT 6 x 200 ml', unit: '6 x 200 ml' }, CFG)
-    ).toMatchObject({ productKey: 'susu-multipack' })
+    ).toMatchObject({ productKey: MULTIPACK_KEY })
     // …but not a single 200 ml pack, and not the 1200 ml total as "one pack".
     expect(
       matchIndexProduct(multipack, { name: 'Susu UHT 200 ml', unit: '200 ml' }, CFG)
@@ -702,7 +781,7 @@ describe('matchIndexProduct — the size-inclusive lookup key (§6.4)', () => {
     const single = buildIndexLookup(
       indexOf([
         product({
-          productKey: 'susu-single',
+          productKey: SINGLE_KEY,
           canonicalName: 'Susu UHT 200 ml',
           brand: 'Ultra',
           size: sizeOf({ quantity: 200, unit: 'ml', packCount: 1, totalQuantity: 200 }),
@@ -766,7 +845,7 @@ describe('matchIndexProduct — the size-inclusive lookup key (§6.4)', () => {
     const lookup = buildIndexLookup(
       indexOf([
         product({
-          productKey: 'beras-range',
+          productKey: RANGE_KEY,
           canonicalName: 'Beras Ramos',
           brand: 'Ramos',
           size: sizeOf({ unit: 'g', packCount: 1, quantityMin: 5000, quantityMax: 10000 }),
@@ -784,7 +863,7 @@ describe('matchIndexProduct — the size-inclusive lookup key (§6.4)', () => {
     const lookup = buildIndexLookup(
       indexOf([
         product({
-          productKey: 'beras-range',
+          productKey: RANGE_KEY,
           canonicalName: 'Beras Ramos',
           brand: 'Ramos',
           size: sizeOf({ unit: 'g', packCount: 1, quantityMin: 5000, quantityMax: 10000 }),
@@ -794,10 +873,10 @@ describe('matchIndexProduct — the size-inclusive lookup key (§6.4)', () => {
     )
     // 4.3 kg is 14% below the lower bound; 11.5 kg is 15% above the upper one.
     expect(matchIndexProduct(lookup, { name: 'Beras Ramos', unit: '4.3 kg' }, CFG)).toMatchObject({
-      productKey: 'beras-range',
+      productKey: RANGE_KEY,
     })
     expect(matchIndexProduct(lookup, { name: 'Beras Ramos', unit: '11.5 kg' }, CFG)).toMatchObject({
-      productKey: 'beras-range',
+      productKey: RANGE_KEY,
     })
     // With no tolerance both are outside the declared range, so they contradict.
     for (const unit of ['4.3 kg', '11.5 kg']) {
@@ -810,7 +889,9 @@ describe('matchIndexProduct — the size-inclusive lookup key (§6.4)', () => {
   })
 
   it('falls back to the size in the canonical name when the row has none', () => {
-    const lookup = buildIndexLookup(indexOf([{ ...berasProduct('beras-key', 5000), size: null }]))
+    const lookup = buildIndexLookup(
+      indexOf([{ ...berasProduct(keyFor('Beras Ramos', 'Ramos', '5 kg'), 5000), size: null }])
+    )
     expect(lookup.byStrippedName.get('beras ramos')!.size).toEqual({
       type: 'weight',
       perPack: 5000,
@@ -824,67 +905,219 @@ describe('matchIndexProduct — the size-inclusive lookup key (§6.4)', () => {
     ).not.toBeNull()
   })
 
-  // Issue #108 / A3: the v22 index has one size-less canonical
-  // "Fitmee Beras Porang" with a unique stripped name. The local mapping fix
-  // turns the item's unit into "280gram", but tier 2 still resolves it to that
-  // size-less row because a target without size cannot contradict. The sized
-  // key is only guaranteed after #116 repairs/merges the canonical row; a sized
-  // row in the index wins on the exact tier.
-  it('documents the live size-less Fitmee index row resolving the 280 g item', () => {
-    const sizeless = product({
-      productKey: 'fitmee-beras-porang----',
-      canonicalName: 'Fitmee Beras Porang',
-      brand: null,
-      size: null,
-      aliases: [],
-    })
-    const onlySizeless = buildIndexLookup(indexOf([sizeless]))
-    expect(
-      matchIndexProduct(onlySizeless, { name: 'Fitmee Beras Porang', unit: '280gram' }, CFG)
-    ).toMatchObject({ productKey: 'fitmee-beras-porang----' })
+  // Issue #116: the v22 index has one size-less canonical
+  // "Fitmee Beras Porang" with a unique stripped name. The #117 mapping fix
+  // gives the item `unit: "280gram"`, but tier 2 used to resolve EVERY Fitmee
+  // size to that row at 1.0 — both packs published under the sizeless key and
+  // collided in the ingest upsert. The guard stops that; the local matcher
+  // founds/matches the sized keys instead.
+  describe('one-sided size evidence (#116)', () => {
+    const legacyRow = (over: Partial<CanonicalProduct> = {}) =>
+      product({
+        productKey: 'fitmee-beras-porang----',
+        canonicalName: 'Fitmee Beras Porang',
+        brand: null,
+        size: null,
+        aliases: [],
+        ...over,
+      })
 
-    const sized = product({
-      productKey: 'fitmee-beras-porang----280gram',
-      canonicalName: 'Fitmee Beras Porang',
-      brand: null,
-      size: sizeOf({ quantity: 280, unit: 'g', packCount: 1, totalQuantity: 280 }),
-      aliases: [],
+    it('never resolves a sized item against a unique sizeless target', () => {
+      const lookup = buildIndexLookup(indexOf([legacyRow()]))
+      // Both Fitmee packs used to land on `----`; now each falls through to
+      // the local matcher, which founds `----280gram` / matches `----1kg`.
+      expect(
+        matchIndexProduct(lookup, { name: 'Fitmee Beras Porang', unit: '280gram' }, CFG)
+      ).toBeNull()
+      expect(
+        matchIndexProduct(lookup, { name: 'Fitmee Beras Porang', unit: '1kg' }, CFG)
+      ).toBeNull()
     })
-    const repaired = buildIndexLookup(indexOf([sizeless, sized]))
-    expect(
-      matchIndexProduct(repaired, { name: 'Fitmee Beras Porang', unit: '280gram' }, CFG)
-    ).toMatchObject({ productKey: 'fitmee-beras-porang----280gram' })
+
+    it('still resolves a sizeless item against the unique sizeless target', () => {
+      // Both sides sizeless: nothing to contradict, so the pair stays
+      // matchable exactly as before.
+      const lookup = buildIndexLookup(indexOf([legacyRow()]))
+      expect(
+        matchIndexProduct(lookup, { name: 'Fitmee Beras Porang', unit: null }, CFG)
+      ).toMatchObject({ productKey: 'fitmee-beras-porang----', size: null })
+    })
+
+    it('still resolves a sizeless item against a unique SIZED target (Alfamart shape)', () => {
+      // Alfamart's cards carry `unit: null` and the size in the name; the
+      // index tier's item evidence is the structured unit only, so this item
+      // has no size. The rule is asymmetric on purpose: one sized target is
+      // not a size family, and dropping this would lose name-only coverage.
+      const filmaKey = keyFor('Filma Minyak Goreng Pouch 2 L', 'Filma', '2 L')
+      const lookup = buildIndexLookup(
+        indexOf([
+          product({
+            productKey: filmaKey,
+            canonicalName: 'Filma Minyak Goreng Pouch 2 L',
+            size: sizeOf({ quantity: 2000, unit: 'ml', packCount: 1, totalQuantity: 2000 }),
+            aliases: [],
+          }),
+        ])
+      )
+      expect(
+        matchIndexProduct(lookup, { name: 'FILMA Minyak Goreng Pouch 2 L', unit: null }, CFG)
+      ).toMatchObject({ productKey: filmaKey })
+    })
+
+    it('applies the guard to an approved alias of a sizeless target', () => {
+      // Aliases feed the same stripped tier, so a sizeless-key product cannot
+      // capture a sized item through an alias either.
+      const lookup = buildIndexLookup(
+        indexOf([
+          legacyRow({
+            canonicalName: 'Fitmee Beras Porang Original',
+            aliases: [
+              {
+                name: 'Fitmee Beras Porang',
+                storeSlug: 'astro',
+                firstSeenAt: '2026-10-26T00:00:00Z',
+                lastSeenAt: '2026-11-05T00:00:00Z',
+                source: 'ocr',
+              },
+            ],
+          }),
+        ])
+      )
+      expect(
+        matchIndexProduct(lookup, { name: 'Fitmee Beras Porang', unit: '280gram' }, CFG)
+      ).toBeNull()
+    })
+
+    it('a sized family resolves each size exactly, never across sizes', () => {
+      // Both sized: the existing comparison is unchanged. The same stripped
+      // name is ambiguous, so only the exact size-inclusive key may resolve.
+      const sized = (unit: string, quantity: number) =>
+        product({
+          productKey: keyFor('Fitmee Beras Porang', null, unit),
+          canonicalName: 'Fitmee Beras Porang',
+          brand: null,
+          size: sizeOf({ quantity, unit: 'g', packCount: 1, totalQuantity: quantity }),
+          aliases: [],
+        })
+      const lookup = buildIndexLookup(indexOf([sized('280gram', 280), sized('1kg', 1000)]))
+      expect(lookup.byStrippedName.has('fitmee beras porang')).toBe(false)
+      expect(
+        matchIndexProduct(lookup, { name: 'Fitmee Beras Porang', unit: '280gram' }, CFG)
+      ).toMatchObject({ productKey: keyFor('Fitmee Beras Porang', null, '280gram') })
+      expect(
+        matchIndexProduct(lookup, { name: 'Fitmee Beras Porang', unit: '1kg' }, CFG)
+      ).toMatchObject({ productKey: keyFor('Fitmee Beras Porang', null, '1kg') })
+      // The family declares neither 5 kg nor a range: never guessed.
+      expect(
+        matchIndexProduct(lookup, { name: 'Fitmee Beras Porang', unit: '5kg' }, CFG)
+      ).toBeNull()
+    })
+
+    it('stays lenient only when neither side has size evidence', () => {
+      // The row has no size columns and the canonical name carries no size
+      // token: nothing to check, exactly like an unknown unit in the gates.
+      const noSize = buildIndexLookup(
+        indexOf([
+          product({
+            productKey: 'indomie-mi-goreng----',
+            canonicalName: 'Indomie Mi Goreng',
+            brand: null,
+            size: null,
+            aliases: [],
+          }),
+        ])
+      )
+      expect(
+        matchIndexProduct(noSize, { name: 'Indomie Mi Goreng', unit: null }, CFG)
+      ).toMatchObject({ productKey: 'indomie-mi-goreng----', size: null })
+      // One-sided (sized item, sizeless target) is now a refusal.
+      expect(matchIndexProduct(noSize, { name: 'Indomie Mi Goreng', unit: '85 g' }, CFG)).toBeNull()
+      // The reverse one-sided pair still resolves (unique SIZED target).
+      const sized = buildIndexLookup(berasIndex(5000))
+      expect(matchIndexProduct(sized, { name: 'Beras Ramos 5 kg', unit: null }, CFG)).toMatchObject(
+        { productKey: 'beras-ramos--ramos--5-kg' }
+      )
+    })
   })
 
-  it('stays lenient with no size evidence on either side', () => {
-    // The row has no size columns and the canonical name carries no size
-    // token: nothing to check, exactly like an unknown unit in the gates.
-    const noSize = buildIndexLookup(
-      indexOf([
-        product({
-          productKey: 'mi-key',
-          canonicalName: 'Indomie Mi Goreng',
-          size: null,
-          aliases: [],
-        }),
-      ])
-    )
-    expect(
-      matchIndexProduct(noSize, { name: 'Indomie Mi Goreng', unit: '85 g' }, CFG)
-    ).toMatchObject({ productKey: 'mi-key', size: null })
-    // …and the item carrying no unit never fails the check.
-    const sized = buildIndexLookup(berasIndex(5000))
-    expect(matchIndexProduct(sized, { name: 'Beras Ramos 5 kg', unit: null }, CFG)).toMatchObject({
-      productKey: 'beras-ramos--ramos--5-kg',
+  // The keyed-size authority (design #116 §2.3/§3.2): a key without a unit
+  // segment means the product is sizeless BY IDENTITY. Columns and names may
+  // say otherwise (a rename, a legacy backfill, a stray SQL write); the key
+  // wins, because a sized item must never publish under a sizeless key.
+  describe('keyed-size authority (#116)', () => {
+    const sizelessKeyRow = (over: Partial<CanonicalProduct>) =>
+      product({
+        productKey: 'fitmee-beras-porang----',
+        canonicalName: 'Fitmee Beras Porang',
+        brand: null,
+        size: null,
+        aliases: [],
+        ...over,
+      })
+
+    it('never treats a sizeless-key product as a sized target, even with size columns', () => {
+      // The backend could later gain a size on the sizeless row (R1 fills
+      // only sized keys, but a rename/backfill/SQL write is enough): the
+      // predicate must still suppress it.
+      const lookup = buildIndexLookup(
+        indexOf([
+          sizelessKeyRow({
+            size: sizeOf({ quantity: 280, unit: 'g', packCount: 1, totalQuantity: 280 }),
+          }),
+        ])
+      )
+      expect(lookup.byStrippedName.get('fitmee beras porang')!.size).toBeNull()
+      expect(lookup.byExactSizeKey.size).toBe(0)
+      expect(lookup.stats).toMatchObject({ exactSizeKeys: 0, rangeNames: 0 })
+      expect(
+        matchIndexProduct(lookup, { name: 'Fitmee Beras Porang', unit: '280gram' }, CFG)
+      ).toBeNull()
+    })
+
+    it('ignores a size token in the canonical name of a sizeless-key product', () => {
+      // The previously recommended rename ("Fitmee Beras Porang 280 g") keeps
+      // the sizeless key and gives the row name-derived evidence; the
+      // authority makes that rename inert for sized items.
+      const lookup = buildIndexLookup(
+        indexOf([sizelessKeyRow({ canonicalName: 'Fitmee Beras Porang 280 g' })])
+      )
+      expect(lookup.byStrippedName.get('fitmee beras porang')!.size).toBeNull()
+      expect(lookup.byExactSizeKey.size).toBe(0)
+      expect(
+        matchIndexProduct(lookup, { name: 'Fitmee Beras Porang', unit: '280gram' }, CFG)
+      ).toBeNull()
+      // A sizeless item still resolves the unique (still sizeless) row.
+      expect(
+        matchIndexProduct(lookup, { name: 'Fitmee Beras Porang', unit: null }, CFG)
+      ).toMatchObject({ productKey: 'fitmee-beras-porang----', size: null })
+    })
+
+    it('a malformed (non name--brand--unit) key never proves a keyed size', () => {
+      // Production keys are always three segments; a malformed one is treated
+      // as sizeless — the safe direction, so it can never capture a sized item.
+      const lookup = buildIndexLookup(
+        indexOf([
+          product({
+            productKey: 'legacy-key',
+            canonicalName: 'Beras Ramos 5 kg',
+            brand: 'Ramos',
+            size: null,
+            aliases: [],
+          }),
+        ])
+      )
+      expect(lookup.byStrippedName.get('beras ramos')!.size).toBeNull()
+      expect(lookup.byExactSizeKey.size).toBe(0)
     })
   })
 
   it('a size row without a unit is no evidence, never a made-up unit', () => {
     // `unit` is nullish in the schema, so it can be absent as well as null.
+    const noUnitKey = keyFor('Beras Ramos', 'Ramos', '5 kg')
     const lookup = buildIndexLookup(
       indexOf([
         product({
-          productKey: 'beras-no-unit',
+          productKey: noUnitKey,
           canonicalName: 'Beras Ramos',
           brand: 'Ramos',
           size: sizeOf({ quantity: 5000 }),
@@ -897,7 +1130,7 @@ describe('matchIndexProduct — the size-inclusive lookup key (§6.4)', () => {
     const named = buildIndexLookup(
       indexOf([
         product({
-          productKey: 'beras-no-unit',
+          productKey: noUnitKey,
           canonicalName: 'Beras Ramos 5 kg',
           brand: 'Ramos',
           size: sizeOf({ quantity: 5000 }),
@@ -924,7 +1157,9 @@ describe('matchIndexProduct — the size-inclusive lookup key (§6.4)', () => {
   })
 
   it('an unknown brand on the canonical row stays lenient', () => {
-    const lookup = buildIndexLookup(indexOf([berasProduct('beras-key', 5000)]))
+    const lookup = buildIndexLookup(
+      indexOf([berasProduct(keyFor('Beras Ramos', 'Ramos', '5 kg'), 5000)])
+    )
     // The row brand is Ramos; without item brand evidence the hit stands.
     expect(
       matchIndexProduct(lookup, { name: 'Beras Ramos 5 kg', brand: null, unit: '5 kg' }, CFG)
@@ -932,7 +1167,7 @@ describe('matchIndexProduct — the size-inclusive lookup key (§6.4)', () => {
     const noBrand = buildIndexLookup(
       indexOf([
         {
-          ...berasProduct('beras-key', 5000),
+          ...berasProduct(keyFor('Beras Ramos', 'Ramos', '5 kg'), 5000),
           brand: null,
         },
       ])

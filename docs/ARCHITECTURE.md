@@ -151,7 +151,11 @@ matching. Host configuration is operator-managed in
 
 - **Canonical product.** RumaQ's identity for a product, with its canonical
   name, brand, size/unit, status, approved aliases and last-seen dates. The
-  pipeline reads it from the canonical index and never writes it; new products
+  pipeline's `productKey` is `name--brand--unit` and the backend treats it as
+  opaque and frozen across renames; an empty unit segment means the product is
+  sizeless by identity and is never a sized match target, whatever its size
+  fields or canonical name say (keyed-size authority, issue #116). The pipeline
+  reads the product from the canonical index and never writes it; new products
   exist first as provisional backend products and become canonical by admin
   action.
 - **Observation.** One price sighting: the source's raw name/brand/unit (never
@@ -274,7 +278,22 @@ page whose scrolling is slow loses the warm-up, never every crop.
   the candidate at the gates' unit tolerance (range bounds are exact on the
   exact-size tier and tolerance-widened on the stripped tier); anything still
   ambiguous is dropped to the local matcher, and a size-mismatched candidate
-  never resolves. Otherwise deterministic brand, size-evidence and name checks,
+  never resolves. The stripped tier also refuses **one-sided** evidence, the
+  same identity rule the local gates apply: a sized item never resolves a
+  candidate with no size evidence — a sizeless target is not a wildcard for
+  every size, it is a different identity — so the item falls to the local
+  matcher, which founds or matches its sized key (issue #116). The rule is
+  deliberately asymmetric: a sizeless item may still resolve a unique **sized**
+  target, which preserves stores whose size lives only in the name (Alfamart)
+  because a single target is not a size family. The index also enforces the
+  **keyed-size authority**: `productKey` ends with the keyed unit
+  (`name--brand--unit`), so a product whose unit segment is empty is sizeless
+  by identity and is never a sized target, even if a rename, a legacy backfill
+  or a stray write puts a size in its columns or its canonical name. It is
+  therefore kept out of the exact tier too, and a sized listing cannot publish
+  under a sizeless key. The exact tier reads the `size_*` columns first and
+  falls back to a size token in the canonical name for rows without them.
+  Otherwise deterministic brand, size-evidence and name checks,
   then name similarity, then price plausibility. Size evidence comes from the
   canonical `parseUnit(unit, name)`: the structured unit **or** a size token in
   the name (Alfamart's cards carry `unit: null` and the size in the name);

@@ -24,7 +24,8 @@
 //   1. the exact size-inclusive key — including range entries whose bounds
 //      contain the item's size;
 //   2. the size-stripped name key, but only when that name is unique across
-//      the index and the item's size does not contradict the candidate;
+//      the index, the item's size does not contradict the candidate, and a
+//      sized item never lands on a candidate with no size evidence;
 //   3. anything still ambiguous is dropped. The pipeline never guesses; the
 //      local matcher handles whatever the index drops.
 //
@@ -33,6 +34,27 @@
 // 1.0 (pipeline PR #28, finding A2). An item with no size evidence cannot
 // confirm a size family, so a non-unique stripped name stays ambiguous; it may
 // resolve only when the stripped name points at exactly one product.
+//
+// Two identity rules make "a sized listing publishes under a sized key" true
+// (issue #116, RumaQ pipeline-contract §6.4):
+//
+//   - One-sided evidence does not resolve on the stripped tier. A sized item
+//     never resolves a candidate with NO size evidence: a sizeless target is
+//     not a wildcard for every size, it is a different identity. The rule is
+//     deliberately ASYMMETRIC — a sizeless item may still resolve a unique
+//     SIZED target (Alfamart's cards carry `unit: null` and the size in the
+//     name, and one target is not a size family). A refusal falls through to
+//     the local matcher, which founds or matches the sized key; it emits no
+//     review record because the review enum has no size reason (#119).
+//   - The keyed-size authority: `productKey` ends with the keyed unit
+//     (`name--brand--unit`), so an empty unit segment means the product is
+//     sizeless BY IDENTITY. `sizeTupleOf` returns null for it regardless of
+//     its `size_*` columns or a size token in its canonical name, which also
+//     keeps it out of the exact tier. Without the rule, a rename, a legacy
+//     backfill or a stray write could give the row size evidence and let it
+//     capture the sized item under its sizeless key (design #116 §2.3/§3.2).
+//     `clampProductKey`'s hash suffix can hide the empty segment on a
+//     >300-char key — a rare, pre-existing edge documented as such.
 //
 // The index contains approved aliases only (candidate aliases never leave the
 // backend), so a name in `aliases[]` is by definition safe to use: every run
@@ -75,8 +97,10 @@ export interface IndexMatchTarget {
   brand: string | null
   /**
    * Unit-normalized size identity, or null when the index has no size
-   * evidence (a size-less row with no size token in its canonical name).
-   * Range entries carry their bounds here; the midpoint is never used.
+   * evidence (a size-less row with no size token in its canonical name) or
+   * when the product key's unit segment is empty (the keyed-size authority:
+   * the product is sizeless by identity, whatever its columns say). Range
+   * entries carry their bounds here; the midpoint is never used.
    */
   size: SizeTuple | null
 }
@@ -142,15 +166,41 @@ export interface BuildIndexLookupOptions {
 }
 
 /**
- * A product's normalized size tuple. The parsed `size` columns win; a row
- * without usable columns (provisional products usually have none) falls back
- * to the size tokens in its canonical name ("Beras Ramos 5 kg"). The contract
- * defines `quantity` as the per-pack base-unit amount and `totalQuantity` as
- * `quantity × packCount`; `quantity` is the identity, `packCount` stays
- * explicit, and a row that only has `totalQuantity` derives the per-pack
- * amount from it. Null means "no size evidence" — never a mismatch.
+ * The keyed-size authority (issue #116, RumaQ pipeline-contract §6.4). The
+ * pipeline's `makeProductKey` ends the key with the keyed unit
+ * (`slug(name)--slug(brand)--slug(unit)`); every slug segment collapses
+ * non-alphanumeric runs to a single `-`, so a segment never contains `--` and
+ * the third `--`-separated part is exactly the keyed unit. An empty segment
+ * means the product is sizeless BY IDENTITY: it must never be a sized target,
+ * even when its `size_*` columns or its canonical name carry a size (a rename,
+ * a legacy backfill, a stray write). This predicate is deliberately separate
+ * from the size tuple so that later evidence cannot re-classify the identity.
+ *
+ * Keys have no other shape in production (the backend treats `productKey` as
+ * opaque and freezes it across renames). A key that does not parse as three
+ * segments is treated as sizeless — the safe direction: a malformed key never
+ * captures a sized item. `clampProductKey` appends a hash suffix to >300-char
+ * keys, which can hide an empty unit segment; that is the documented rare
+ * pre-existing edge, and this rule is defined on the unclamped format.
+ */
+function keyedAsSized(productKey: string): boolean {
+  const parts = productKey.split('--')
+  return parts.length >= 3 && (parts[parts.length - 1]?.length ?? 0) > 0
+}
+
+/**
+ * A product's normalized size tuple. The keyed-size authority gates the whole
+ * tuple: a sizeless-key product has no size identity, whatever its row says.
+ * Otherwise the parsed `size` columns win; a row without usable columns
+ * (provisional products usually have none) falls back to the size tokens in
+ * its canonical name ("Beras Ramos 5 kg"). The contract defines `quantity` as
+ * the per-pack base-unit amount and `totalQuantity` as `quantity × packCount`;
+ * `quantity` is the identity, `packCount` stays explicit, and a row that only
+ * has `totalQuantity` derives the per-pack amount from it. Null means "no size
+ * evidence" — never a mismatch.
  */
 function sizeTupleOf(product: CanonicalProduct): SizeTuple | null {
+  if (!keyedAsSized(product.productKey)) return null
   const size = product.size
   const type = size?.unit != null ? unitType(size.unit) : null
   if (size != null && type !== null) {
@@ -282,6 +332,16 @@ export function matchIndexProduct(
   // reaches this map; an item with no size cannot confirm such a family.
   const target = lookup.byStrippedName.get(name)
   if (target === undefined) return null
+  // One-sided evidence cannot confirm the item (#116 §3.1): a candidate with
+  // NO size evidence is not a wildcard for a sized item. This is the live
+  // Fitmee mechanism — a unique sizeless canonical row resolved every size at
+  // 1.0 before the local matcher could found the sized key. The rule stays
+  // asymmetric on purpose: the reverse (sizeless item → unique SIZED target)
+  // still resolves below, preserving Alfamart's name-only sizes. Returning
+  // null hands the item to the local matcher; no review record is emitted
+  // (the review enum has no size reason — #119 is the follow-up).
+  if (size !== null && target.size === null) return null
+  // Both sides sized: keep the existing contradiction check.
   if (size !== null && target.size !== null && !sizeCompatible(size, target.size, tolerance)) {
     return null
   }
