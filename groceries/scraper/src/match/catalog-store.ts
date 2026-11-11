@@ -371,24 +371,19 @@ async function readEmbeddingCacheBody(
   }
 }
 
-/** Temp files younger than this may belong to a save still in flight. */
-const STALE_EMBEDDING_CACHE_TEMP_MS = 10 * 60 * 1000
-
 /**
  * Remove `embeddings.json.tmp-*` siblings left behind by a crashed or
  * OOM-killed atomic save (review A5), returning their file names for the log.
  * The writer removes its own temp when its catch runs; a SIGKILL cannot.
  *
- * The rule is the shared one (issue #91, `util/atomic-temp.ts`): only this
- * cache's own temps, only ones older than the bound, and never one whose
- * writer pid is still live — a save in flight must not lose its temp to the
- * loader. Best-effort by design: a temp this loader cannot inspect or remove
- * is never a reason to fail the run.
+ * The rule is the shared one (issue #91, `util/atomic-temp.ts`), including its
+ * ten-minute bound: only this cache's own temps, only ones older than the
+ * bound, and never one whose writer pid is still live — a save in flight must
+ * not lose its temp to the loader. Best-effort by design: a temp this loader
+ * cannot inspect or remove is never a reason to fail the run.
  */
 async function reapStaleEmbeddingCacheTemps(cacheFile: string): Promise<string[]> {
-  const removed = await pruneStaleAtomicTemps(cacheFile, {
-    olderThanMs: STALE_EMBEDDING_CACHE_TEMP_MS,
-  })
+  const removed = await pruneStaleAtomicTemps(cacheFile)
   return removed.map((candidate) => path.basename(candidate))
 }
 

@@ -22,15 +22,17 @@
 // Rule 3 is the safety property: a live writer may be between the write and the
 // rename, and deleting its temp would make that rename fail with ENOENT. A pid
 // that cannot be checked counts as alive, and an entry this module cannot
-// attribute to a writer (a hand-made `state.json.tmp-backup`, a directory) is
-// never touched. The price is one bounded false negative: a temp whose dead
-// writer's pid was recycled by an unrelated process survives — one inode per
-// crash, where the leak was unbounded.
+// attribute to a writer (a hand-made `state.json.tmp-backup`, a directory, a
+// symlink) is never touched — the entry is inspected with `lstat`, so a link is
+// never followed even to ask whether its target is a file. The price is one
+// bounded false negative: a temp whose dead writer's pid was recycled by an
+// unrelated process survives — one inode per crash, where the leak was
+// unbounded.
 //
 // Node builtins only: `run-lock.ts` shares this with the agent bundle and the
 // CLI, which must not pull the pipeline's Effect graph in.
 
-import { readdir, rm, stat } from 'node:fs/promises'
+import { lstat, readdir, rm } from 'node:fs/promises'
 import path from 'node:path'
 
 /** Separator between a target and its atomic-write temp: `<target>.tmp-…`. */
@@ -73,7 +75,8 @@ function atomicTempOwnerPid(base: string, name: string): number | null {
  * under another uid — alive for our purposes.
  *
  * It lives here (moved from run-lock.ts, issue #91) because the temp sweep
- * needs the same answer; run-lock re-exports it for its public surface.
+ * needs the same answer; `run-lock.ts` imports it, so there is one liveness
+ * implementation in the process.
  */
 export function isProcessAlive(pid: number): boolean {
   try {
@@ -127,7 +130,11 @@ export async function pruneStaleAtomicTemps(
     if (pid === null) continue
     const candidate = path.join(dir, name)
     try {
-      const info = await stat(candidate)
+      // `lstat`, not `stat`: the entry is inspected as itself, so a symlink
+      // named like a temp is not followed (its target's file-ness must never
+      // decide) and never removed. Only a REGULAR file the writers can have
+      // created is a candidate.
+      const info = await lstat(candidate)
       // A young temp may belong to a save still in flight; a non-file entry is
       // not ours to remove whatever it is called.
       if (!info.isFile() || info.mtimeMs > cutoff) continue

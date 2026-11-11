@@ -5,7 +5,7 @@
 // property — a live writer's temp is never deleted — is proven against the real
 // `process.kill(pid, 0)`, using this test process as the live writer.
 
-import { mkdir, readdir, utimes, writeFile } from 'node:fs/promises'
+import { lstat, lutimes, mkdir, readdir, symlink, utimes, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 
 import { describe, expect, it } from 'vite-plus/test'
@@ -117,6 +117,24 @@ describe('pruneStaleAtomicTemps', () => {
     expect(await entries(dir)).toEqual(
       [handMade, bare, nonNumeric, directory].map((candidate) => path.basename(candidate)).sort()
     )
+  })
+
+  it('never follows or removes a symlink named like one of its temps', async () => {
+    const dir = await tempStateDir('rumaq-atomic-temp')
+    const file = path.join(dir, 'novelty.json')
+    const real = path.join(dir, 'outside.txt')
+    await writeFile(real, 'not a temp')
+    const link = path.join(dir, `novelty.json.tmp-${deadPid()}-1`)
+    await symlink(real, link)
+    // Age BOTH entries: `stat` would read the link's TARGET here, so an
+    // implementation that follows links sees an old regular file and removes
+    // it. `lstat` sees a symlink and leaves it alone.
+    await utimes(real, aged(), aged())
+    await lutimes(link, aged(), aged())
+
+    expect(await pruneStaleAtomicTemps(file)).toEqual([])
+    expect((await lstat(link)).isSymbolicLink()).toBe(true)
+    expect(await entries(dir)).toEqual([path.basename(link), path.basename(real)].sort())
   })
 
   it('treats a missing directory as nothing to sweep', async () => {
