@@ -636,6 +636,34 @@ describe('verifier report accuracy against owner labels', () => {
     }
   })
 
+  it('does not invent a production run when only the decider is committed', () => {
+    const repo = makeVerifierRepo()
+    try {
+      writeVerifierLabels(repo.root, repo.samples, {
+        verdicts: { p001: 'different', p002: 'same' },
+      })
+      const labels = loadVerifierLabels(repo.root, repo.samples)!
+      const decider = verifierRunFixture({
+        samples: repo.samples,
+        arm: 'decider',
+        verdicts: { p001: 'no', p002: 'yes', p003: 'yes', p004: 'yes' },
+      })
+      const report = buildVerifierReport({
+        samples: repo.samples,
+        runs: [decider],
+        probes: [],
+        labels,
+        priceProbe: null,
+      })
+      const reasons = report.recommendation.reasons.join('\n')
+      expect(reasons).toContain('No committed `production-gemini` run is scored here')
+      expect(reasons).not.toContain('vunknown')
+      expect(reasons).not.toContain('The committed `production-gemini` run is prompt')
+    } finally {
+      repo.cleanup()
+    }
+  })
+
   it('scores the committed owner labels, both arms and the #80 v2 probe (committed evidence)', () => {
     const samples = loadVerifierSamples(repoRoot)
     const report = loadVerifierReport(repoRoot, samples, loadVerifierProbes(repoRoot))

@@ -489,13 +489,18 @@ function recommendLabelled(
         `${accuracyProgress(probe.all)} (identity ${accuracyProgress(probe.identity)}, controls ` +
         `${accuracyProgress(probe.self)}).${fixedSentence}`
     )
+  } else if (incumbent === undefined) {
+    reasons.push(
+      'No committed `production-gemini` run is scored here; no complete #80 probe is committed, ' +
+        `so this report has no accuracy measurement for the shipped prompt ` +
+        `v${productionPrompt.version}.`
+    )
   } else {
-    const runVersion = incumbent?.prompt.version
-    const stale = incumbent === undefined || runVersion !== productionPrompt.version
+    const stale = incumbent.prompt.version !== productionPrompt.version
     reasons.push(
       stale
-        ? `The committed \`production-gemini\` run is prompt v${runVersion ?? 'unknown'}, not the ` +
-            `shipped v${productionPrompt.version}; no complete #80 probe is committed, so this ` +
+        ? `The committed \`production-gemini\` run is prompt v${incumbent.prompt.version}, not ` +
+            `the shipped v${productionPrompt.version}; no complete #80 probe is committed, so this ` +
             'report has no accuracy measurement for the shipped prompt.'
         : `No complete #80 probe is committed; the committed \`production-gemini\` run records ` +
             `the shipped prompt v${productionPrompt.version}, and its score above is that ` +
