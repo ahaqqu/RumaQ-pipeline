@@ -31,6 +31,9 @@
 #               flag, both modes, and an invalid --remote host (`-V`,
 #               `-oProxyCommand=…`, a shell metacharacter) — which must never
 #               reach ssh;
+#   root        a local run as root is refused before it touches the state
+#               dir (exercised through an unprivileged user namespace where the
+#               kernel allows one; skipped, never faked, where it does not);
 #   index       the Fitmee rows are printed read-only, a same-brand product is
 #               not listed, and canonical-index.test is never written;
 #   faults      an injected failure of the reload verification restores the
@@ -639,6 +642,22 @@ expect_usage "--state-dir without a value" --state-dir
 expect_usage "--remote without a value" --remote
 expect_usage "an unknown flag" --bogus
 expect_usage "--apply and --dry-run together" --state-dir "$WORK" --apply --dry-run
+
+# A local root run must be refused before it reads anything: as root it would
+# own the catalog and run.lock afterwards. `unshare -r` maps this non-root user
+# to uid 0, which exercises the real branch; where the kernel forbids
+# unprivileged user namespaces the case is skipped rather than faked.
+if unshare -r true >/dev/null 2>&1; then
+  root_status=0
+  root_out=$(unshare -r "$SCRIPT" --state-dir "$WORK/root-local" 2>&1) || root_status=$?
+  [ "$root_status" -eq 2 ] || fail "a local root run: expected exit 2, got $root_status: $root_out"
+  grep -qF -- "refusing to run as root" <<<"$root_out" ||
+    fail "a local root run was not refused: $root_out"
+  [ ! -e "$WORK/root-local" ] || fail "the refused root run touched the state dir"
+  pass "a local run as root is refused before it touches the state dir"
+else
+  printf 'ok   a local run as root is refused (skipped: no unprivileged user namespaces)\n'
+fi
 
 # --- 7. the canonical index is printed, never written -------------------------
 indexState="$WORK/index"
