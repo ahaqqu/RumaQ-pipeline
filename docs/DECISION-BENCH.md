@@ -9,43 +9,48 @@ cost-captured, out of the owner's $0.95 OpenRouter credit.
 
 > **The current numbers are frozen v2 measurements at samples v2 / taxonomy
 > v0.3** — 3 arms × 541 calls = 1,623 calls, $0.0919, measured on 2026-11-09. The
-> sample has since been re-sealed as **v3 / taxonomy v0.4** (the
-> `alat-tulis-kantor` stationery bucket). **v3 is unmeasured by owner decision:**
-> the owner chose to test the one changed item instead of re-running the
-> benchmark, so there is no v3 arm result and this page must not be read as one.
-> The v2 run files are kept under
+> sample has since been re-sealed twice: **v3 / taxonomy v0.4** (the
+> `alat-tulis-kantor` stationery bucket) and **v4 / taxonomy v0.5** (the three
+> criteria-text edges the rules head already answered: car shampoo, baby
+> shampoo, `handuk kertas`). **v3 was unmeasured by owner decision** — the owner
+> chose to test the one changed item instead of re-running the benchmark — and
+> **v4 is unmeasured too**: no arm and no probe has been run at v4 because the
+> re-measure is blocked without a model key (`OPEN_ROUTER_KEY` unset in the
+> working checkout). So there is no v3 or v4 arm result and this page must not be
+> read as one. The v2 run files are kept under
 > [`benchmarks/decisions/superseded/v2/`](../benchmarks/decisions/superseded/v2/)
 > with their records, totals and answers unchanged, the v2 sample manifest
 > beside them at `superseded/v2/samples/version.json`, and the v1 / v0.2
 > generation under `superseded/v1/`. The report prints every old row from the
 > **measurement frozen in its own header** with its draw overlap (v2: 500/500,
 > v1: 494/500) and never re-scores or ranks it. See
+> [Sample v4](#sample-v4-the-criteria-text-edges-unmeasured),
 > [Sample v3](#sample-v3-the-stationery-bucket-unmeasured-by-decision) and
 > [Sample v2](#sample-v2-the-taxonomy-bump-and-what-moved).
 > **Task:** the production categorization question, built from the sealed
-> taxonomy (`kategoriQuestion()` — same instructions, 49 bucket texts at v0.4).
+> taxonomy (`kategoriQuestion()` — same instructions, 49 bucket texts at v0.5).
 > **Evidence (committed):** [`benchmarks/decisions/samples/`](../benchmarks/decisions/samples/)
 > (frozen draw, gold set, seal notes, model-id probe records) ·
 > [`benchmarks/decisions/probes/`](../benchmarks/decisions/probes/)
-> (the 3-call stationery probe, raw request/response) ·
+> (the v0.4 3-call stationery probe, raw request/response; v0.5 has none) ·
 > [`benchmarks/decisions/superseded/`](../benchmarks/decisions/superseded/)
-> (v1 and v2 run files; `runs/` is empty at v3) ·
+> (v1 and v2 run files; `runs/` is empty at v4) ·
 > [`report.md`](../benchmarks/decisions/report.md)
 > (generated offline, never hand-edited).
 
 ## Verdict
 
 **These answers describe the v2 / taxonomy v0.3 measurement.** They remain the
-arms' last measured evidence, but the committed sample is now v3 / v0.4 and no
+arms' last measured evidence, but the committed sample is now v4 / v0.5 and no
 arm has been measured against it.
 
-| Question                     | Answer                                                                                                                                                                                                                                                                                                                                                          | Consequence                                                                                                               |
-| ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
-| Is quality similar?          | On the 60-item gold anchor at v2: `pplx-decider-v1.2` **60/60 (100 %)**, `pplx-decider-flash-v1.2` **59/60 (98.3 %)**, Jev **59/60 (98.3 %)**. The 95 % Wilson intervals overlap (94.0–100 % vs 91.1–99.7 %), so this sample does not separate them. Confident agreement on the 500-name draw is **93.4–96.6 %**.                                               | Not a measurable quality win for any arm; the cost and failure-mode differences decide.                                   |
-| Which is cheaper?            | **flash $0.0194** per 1,000 decisions, **v1.2 $0.0386**, **Jev $0.1118**. p50 latency: Jev **443 ms**, flash **528 ms**, v1.2 **773 ms**.                                                                                                                                                                                                                       | Flash is half the price of v1.2 and 5.8× cheaper than Jev.                                                                |
-| Did flash re-earn its place? | Accuracy is unchanged at 59/60, **but the miss moved**: v0.3 parked paper in the catch-all, so the v1 flash failure (`Kertas Hvs A4 75gr` → `tissue-towel` at 0.83) is gone, and the one remaining miss is `Carrera Sampo Mobil 800 ml` → `alat-mandi` at **0.43**, expected `otomotif`. The other 59 answers were correct.                                     | The old high-confidence paper failure is fixed by the taxonomy; the remaining edge is low-confidence and shared with Jev. |
-| Is Jev worth 5.8× flash?     | No measured accuracy gain, but it is the fastest. Its only miss is now the same item as flash's (`Carrera Sampo Mobil` → `alat-mandi` at 0.48, expected `otomotif`). That miss is the taxonomy's own edge: `alat-mandi` names "sampo" and never excludes car shampoo, while `otomotif` names "car shampoo", so 0.48/0.52 is a tie-break, not a confident error. | Keep it as the latency alternative, not the default on cost.                                                              |
-| Is confidence usable?        | All three arms are calibrated at the 0.10 ECE tolerance (v1.2 0.046, flash 0.082, Jev 0.022) on 60 answers.                                                                                                                                                                                                                                                     | A confidence floor of 0.60 is meaningful; it raises agreement to ~95 %.                                                   |
+| Question                     | Answer                                                                                                                                                                                                                                                                                                                                                                                      | Consequence                                                                                                               |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| Is quality similar?          | On the 60-item gold anchor at v2: `pplx-decider-v1.2` **60/60 (100 %)**, `pplx-decider-flash-v1.2` **59/60 (98.3 %)**, Jev **59/60 (98.3 %)**. The 95 % Wilson intervals overlap (94.0–100 % vs 91.1–99.7 %), so this sample does not separate them. Confident agreement on the 500-name draw is **93.4–96.6 %**.                                                                           | Not a measurable quality win for any arm; the cost and failure-mode differences decide.                                   |
+| Which is cheaper?            | **flash $0.0194** per 1,000 decisions, **v1.2 $0.0386**, **Jev $0.1118**. p50 latency: Jev **443 ms**, flash **528 ms**, v1.2 **773 ms**.                                                                                                                                                                                                                                                   | Flash is half the price of v1.2 and 5.8× cheaper than Jev.                                                                |
+| Did flash re-earn its place? | Accuracy is unchanged at 59/60, **but the miss moved**: v0.3 parked paper in the catch-all, so the v1 flash failure (`Kertas Hvs A4 75gr` → `tissue-towel` at 0.83) is gone, and the one remaining miss is `Carrera Sampo Mobil 800 ml` → `alat-mandi` at **0.43**, expected `otomotif`. The other 59 answers were correct.                                                                 | The old high-confidence paper failure is fixed by the taxonomy; the remaining edge is low-confidence and shared with Jev. |
+| Is Jev worth 5.8× flash?     | No measured accuracy gain, but it is the fastest. Its only miss is now the same item as flash's (`Carrera Sampo Mobil` → `alat-mandi` at 0.48, expected `otomotif`). That miss is the taxonomy's own edge: `alat-mandi` named "sampo" and did not exclude car shampoo (v0.5 adds the exclusion), while `otomotif` names "car shampoo", so 0.48/0.52 was a tie-break, not a confident error. | Keep it as the latency alternative, not the default on cost.                                                              |
+| Is confidence usable?        | All three arms are calibrated at the 0.10 ECE tolerance (v1.2 0.046, flash 0.082, Jev 0.022) on 60 answers.                                                                                                                                                                                                                                                                                 | A confidence floor of 0.60 is meaningful; it raises agreement to ~95 %.                                                   |
 
 > **What v0.4 changes about the paper row.** The v2 arms answered
 > `Kertas Hvs A4 75gr` as `lainnya` (that was the v0.3 gold label). The v3 gold
@@ -53,18 +58,27 @@ arm has been measured against it.
 > wrong, which is exactly why the report never re-scores an archived row. The
 > next measured run — not this one — will say whether the arms follow the new
 > bucket.
+>
+> **What v0.5 changes about the car-shampoo row.** The v2 arms answered
+> `Carrera Sampo Mobil 800 ml` as `alat-mandi` (0.43 flash / 0.48 Jev) while the
+> gold label is `otomotif`. v0.5 gives `alat-mandi` the
+> `BUKAN sampo mobil/sabun mobil (otomotif)` clause the rules head already
+> applied, so the text and the head now agree on that name. The arms have **not**
+> been re-measured at v4, so whether flash's miss survived is exactly what the
+> next measured run must say — this page cannot answer it, and the frozen 0.43
+> was measured against the v0.3 text.
 
 **Report recommendation: `perplexity/pplx-decider-flash-v1.2`.** The rule is
 mechanical — the cheapest arm whose 95 % accuracy interval overlaps the best
 arm's, and an arm that did not answer every gold item is not eligible at all —
 and the report prints the counter-weight in the same breath: flash's one miss is
-the car-shampoo edge at low confidence (0.43), which v0.3 did not resolve and
-Jev misses too, so an owner who wants that edge answered should buy v1.2's extra
+the car-shampoo edge at low confidence (0.43), which v0.3 left as a text gap
+(v0.5 closes it, unmeasured) and Jev misses too, so an owner who wants that edge answered should buy v1.2's extra
 accuracy for +$0.0192 per 1,000. **The v2 measurement does not contradict keeping
 the production default** (`pplx-decider-v1.2` remains in
 `src/categorize/decision.ts`): it is still the only arm at 60/60, and no
 interval separates it from the cheaper arms. The benchmark supplies the
-evidence, the owner makes the call; v3 supplies no ranking of its own.
+evidence, the owner makes the call; v3 and v4 supply no ranking of their own.
 
 The earlier 200-name, agreement-only harness (removed in this PR) had
 recommended v1.2 over Jev on cost with 89.5 % raw / 97.5 % confident agreement.
@@ -89,7 +103,8 @@ measurable, not anecdotal, 59/60.
 - **Each run is one call set:** the 500-name draw plus the 60 gold items,
   deduplicated by catalog entry id. The v2 draw overlaps the gold set by 19, so
   a v2 run is 541 calls; the archived v1 draw overlapped it by 16 and was 544.
-  A v3 run would be the same 541 calls (the v3 draw is name-identical to v2).
+  A v4 run would be the same 541 calls (the v4 draw is name-identical to v2
+  and v3).
   Every record keeps choice, confidence, the full 49-way
   probability map, provider-resolved model id, latency, token/cost usage and
   the raw response body. Run headers keep the sample version + manifest hash,
@@ -104,7 +119,7 @@ every load and **`names.json` must match it byte for byte**:
 
 1. Stratum = `classifyByRules(name) ?? "unmatched"` — the sealed production
    rules head, not a model, so the draw cannot drift with a provider.
-2. One name per non-empty stratum (48 strata at v3: taxonomy v0.4 has 49
+2. One name per non-empty stratum (48 strata at v4: taxonomy v0.5 has 49
    buckets, but `cocok-tanam` has no catalog entry and `lainnya` is empty now
    that stationery owns `alat-tulis-kantor` — the two `Kertas Hvs` SKUs populate
    the new bucket instead), then the remaining 452 places by largest remainder,
@@ -119,7 +134,7 @@ stationery there (see
 [Sample v2](#sample-v2-the-taxonomy-bump-and-what-moved) and
 [Sample v3](#sample-v3-the-stationery-bucket-unmeasured-by-decision)). The gold set reaches
 46 of the 49 buckets: `alas-kaki`, `cocok-tanam` and `lainnya` are the three
-without a scored item at v3 (see below). `unmatched` names are kept, not
+without a scored item at v4 (see below). `unmatched` names are kept, not
 hidden: a category the rules cannot place is a real name the decider still has
 to answer.
 
@@ -128,7 +143,7 @@ to answer.
 60 items (`g001…g060`) were labelled by hand from the sealed taxonomy text,
 each with the expected slug and a rationale quoting the bucket description it
 rests on. The labels are **not** any model's answers — otherwise the benchmark
-would measure agreement with itself. Coverage is 46 of the 49 buckets at v3.
+would measure agreement with itself. Coverage is 46 of the 49 buckets at v4.
 
 The taxonomy itself is ambiguous at some edges, so five names are listed in
 `gold.json.excluded` and are **never scored**:
@@ -149,7 +164,7 @@ entry), and their disagreements are visible in the report. The exact excluded
 rows are neither scored nor counted anywhere. The exclusion keeps the absolute
 number honest about what the taxonomy can actually decide. `alas-kaki` and
 `cocok-tanam` have no unambiguous catalog entry and are not padded with a
-synthetic name. `lainnya` has no scored item at v3 because g046 — its only
+synthetic name. `lainnya` has no scored item at v4 because g046 — its only
 anchor — moved to `alat-tulis-kantor` when v0.4 gave stationery a real bucket.
 
 **One label moved at v0.4.** `Kertas Hvs A4 75gr` (g046) now expects
@@ -169,12 +184,15 @@ measure of business correctness. One scored label sits on an edge rather than
 a clear case: `Carrera Sampo Mobil` → `otomotif`, which the v2 flash and Jev arms
 both answer `alat-mandi` (0.43 and 0.48). `otomotif` names "car shampoo"
 exactly, which is why it stays scored. v0.3 resolves the car-air-freshener half
-of that family (it now belongs to `pewangi-ruangan`); the `sampo mobil` half is
-**not** resolved — no bucket excludes it — so that label stays an edge and the
-miss is still printed.
-The 60 v3 gold ids are the v1 labels — 59 unchanged, one deliberately re-labelled
-at v0.4. The `gold.json` **bytes** moved at the v2 re-seal (one rationale
-re-quoted) and again at v3 (the paper re-label), which is why each run pins the
+of that family (it now belongs to `pewangi-ruangan`); the `sampo mobil` half was
+left open by the v0.3/v0.4 text, and **v0.5 closes it** with the explicit
+`BUKAN sampo mobil/sabun mobil (otomotif)` clause. The frozen v2 miss is still
+printed: it was measured against the old text. Whether the arms now follow the
+`BUKAN` is the open question the blocked v4 re-measure would answer.
+The 60 v4 gold ids are the v1 labels — 59 unchanged, one deliberately re-labelled
+at v0.4, none moved at v0.5. The `gold.json` **bytes** moved at the v2 re-seal
+(one rationale re-quoted), at v3 (the paper re-label), and at v4 (the taxonomy
+seal fields and method note; no label changed), which is why each run pins the
 gold file it was measured against. That pin is also why the v1/v2 accuracy
 numbers above are still directly comparable — they are printed from the frozen
 measurement, not re-scored against later bytes.
@@ -203,7 +221,7 @@ What moved, and what did not:
   none was quietly edited to match the new text. Four of the five `excluded`
   rows are now decidable (the bump is exactly what decides them), but they stay
   excluded so the committed 60-item anchor does not move under the runs already
-  measured against it. v3 kept them excluded for the same reason: promoting
+  measured against it. v3 and v4 kept them excluded for the same reason: promoting
   them would move the anchor without a measurement, and the owner did not ask
   for it.
 - **The draw moved by 6 of 500 names.** `names.json` is re-derived from the
@@ -335,6 +353,71 @@ about **5 minutes** and **≈ $0.06**, because v0.4 invalidates
 files are still committed under `superseded/v2/` and can be moved back into
 `runs/` unchanged, so the measurement history is not lost by a revert.
 
+## Sample v4: the criteria-text edges (unmeasured)
+
+### Why the text had to move
+
+v0.3 resolved the bucket boundaries, but three edges stayed live in the criteria
+text while the sealed rules head already answered them the other way. That gap is
+not cosmetic: the head doubles as the fallback and the rules↔model disagreement
+guard, so a name the head answers one way and the text invites the model to
+answer the other is flagged on every run — and the v2 measurement shows the
+cheapest arm taking the bait:
+
+- `alat-mandi` lists "sabun mandi, sampo, conditioner …" and never excluded car
+  shampoo. `Carrera Sampo Mobil 800 ml` is hand-labelled `otomotif`; flash
+  answered `alat-mandi` at 0.43 and Jev at 0.48, while the rules head has
+  answered `sampo mobil`/`shampoo mobil`/`sabun mobil` as `otomotif` since the
+  v0.3 alignment.
+- `popok-perlengkapan-bayi` is where the v0.3 `BUKAN sabun mandi/sampo bayi
+  (popok-perlengkapan-bayi)` sends a baby wash, but the bucket text never named
+  shampoo — an exclusion with no receiving claim (review finding A4 on #68).
+- `handuk kertas` was positively claimed by both `alat-mandi` (bare `handuk`) and
+  `tissue-towel`; the head already answers it `tissue-towel` through its
+  `handuk(?! kertas)` lookahead (review finding A3 on #68).
+
+### What v0.5 changes
+
+Taxonomy **v0.5** makes the text say what the head does — no bucket is added,
+renamed, reordered or renumbered, and **no rule moves**:
+
+- `alat-mandi` gains `BUKAN sampo mobil/sabun mobil (otomotif)` and
+  `BUKAN handuk kertas (tissue-towel)`;
+- `popok-perlengkapan-bayi` positively claims `sabun mandi/sampo bayi`;
+- the other 47 bucket texts are untouched; the 49-bucket set and order are
+  unchanged.
+
+The rules head needs no edit: `sampo mobil` answers `otomotif` before the adult
+`sampo` alternative, the baby-wash alternatives sit in the popok rule, and
+`/handuk(?! kertas)/` leaves `handuk kertas` to the tissue rule. The
+criteria↔head test pins all three names, the single positive claimant in the
+text, and the reciprocal `BUKAN` clauses.
+
+### What moved in the seal
+
+- **`samples/version.json` is v4** with taxonomy v0.5 and prompt hash
+  `4f13b8f2…1a94`; the v3 seal notes are preserved and a v4 note records that no
+  arm has been run against this seal.
+- **`names.json` is byte-identical to v3.** The draw's stratum is the rules head,
+  which did not move; the 500 names, the 48 strata and the 541-call plan are
+  unchanged.
+- **No gold label moved.** The 60 labels are the v1 set, with the single v0.4
+  paper re-label still the only `previousExpected`. `gold.json` bytes moved only
+  because its taxonomy seal fields and method note were re-stamped.
+- **No probe and no run.** The re-measure is blocked in the working environment
+  (`OPEN_ROUTER_KEY` unset), so `probes/` still holds only the v0.4 3-call
+  stationery probe and `runs/` is empty. The v4 seal notes say exactly that.
+
+**What a measured v4 would cost.** 3 × 541 = 1,623 calls (≈ $0.0919 at the v2
+prices) plus the one cold classification pass a version bump forces: ~1,500
+distinct names at `CLASSIFY_CONCURRENCY=4`, about **5 minutes** and **≈ $0.06**,
+because v0.5 invalidates `category-cache.json` wholesale. Neither is spent by
+this change, and the `Carrera Sampo Mobil` question stays open until the arms run.
+
+**Rollback.** Reverting this PR restores taxonomy v0.4 and samples v3; the v2 run
+files and the v0.4 probe stay committed, so a revert does not lose measurement
+history.
+
 ## Measured table (v2)
 
 | Model                                | Resolved id                  | Calls ok | Coverage | Gold accuracy                  | Cost / 1,000 | p50    | p95      |
@@ -392,8 +475,8 @@ export OPEN_ROUTER_KEY=...               # caller's shell; the bench never reads
 ./scripts/bench.sh report --task decision
 ```
 
-The committed samples are **v3**, so that run is 541 calls at v3 / taxonomy v0.4
-and would replace the "unmeasured" state with the first v3 measurement. `run`
+The committed samples are **v4**, so that run is 541 calls at v4 / taxonomy v0.5
+and would replace the "unmeasured" state with the first v4 measurement. `run`
 refuses an existing arm without `--force`; `--force` prints a warning and is for
 a deliberate redo of the same model at the same samples version. `--dry-run`
 prints the plan (calls, budget, no key read) and spends nothing. `report` reads
@@ -405,16 +488,16 @@ bytes. `status` makes no request.
 Exactly one run plus one re-report:
 
 ```sh
-./scripts/bench.sh run --task decision --model <provider/model>   # 541 calls at v3
+./scripts/bench.sh run --task decision --model <provider/model>   # 541 calls at v4
 ./scripts/bench.sh report --task decision                          # offline
 ```
 
 The run file lands at `benchmarks/decisions/runs/<model-slug>.json`; old arms
 are not re-run (the one in-place migration is recorded under Invariants). A new
-arm must use the committed samples **v3** (the active
+arm must use the committed samples **v4** (the active
 store refuses a different version **or a different manifest hash**, so a
 re-sealed version is refused rather than silently mixed) and is compared on the
-same gold set and draw. The first such run makes v3 measured and the report
+same gold set and draw. The first such run makes v4 measured and the report
 drops the "Unmeasured by decision" callout by itself. An earlier generation belongs in
 `benchmarks/decisions/superseded/v<n>/` — read-only history the report prints
 marked superseded — never mixed into `runs/`; a store whose active runs are all

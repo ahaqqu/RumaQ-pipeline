@@ -251,14 +251,14 @@ describe('unconditional features over the real pipeline (#373, #489)', () => {
 
     const payload = capture.posted[0]!
     const byName = Object.fromEntries(payload.items.map((item) => [item.rawName, item]))
-    expect(byName['Gula Pasir 1kg']).toMatchObject({ category: 'teh-kopi', taxoVersion: 'v0.4' })
-    expect(byName['Zing Zang Anyer']).toMatchObject({ category: 'lainnya', taxoVersion: 'v0.4' })
+    expect(byName['Gula Pasir 1kg']).toMatchObject({ category: 'teh-kopi', taxoVersion: 'v0.5' })
+    expect(byName['Zing Zang Anyer']).toMatchObject({ category: 'lainnya', taxoVersion: 'v0.5' })
 
     // The run report carries the per-store metrics…
     const report = capture.reported[0]!
     const taxonomy = report.perStore['indomaret']!.taxonomy!
     expect(taxonomy).toEqual({
-      taxoVersion: 'v0.4',
+      taxoVersion: 'v0.5',
       classified: 2,
       cacheHits: 0,
       fallbackRules: 0,

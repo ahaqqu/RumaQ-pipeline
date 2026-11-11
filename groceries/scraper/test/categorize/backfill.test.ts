@@ -80,7 +80,7 @@ describe('runBackfill (#373)', () => {
     }
     for (const body of bodies as WriteBack[]) {
       expect(body.schemaVersion).toBe(1)
-      expect(body.taxoVersion).toBe('v0.4')
+      expect(body.taxoVersion).toBe('v0.5')
       for (const item of body.items) {
         expect(item.category).toBe('beras')
       }

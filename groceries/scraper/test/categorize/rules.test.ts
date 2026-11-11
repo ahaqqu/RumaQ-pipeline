@@ -12,12 +12,14 @@ import { classifyByRules, rulesBucketsKnown, RULES } from '../../src/categorize/
 // sha-256 of the canonical JSON of the 49-bucket criteria dict, in the sealed
 // declaration order. Computed from the sealed #373 block at v0.2 (the criteria
 // diffed VERBATIM against the issue text, entry by entry); re-sealed at v0.3
-// for the three boundary resolutions (car freshener, baby bath/shampoo, paper)
-// and at v0.4 for the stationery bucket (`alat-tulis-kantor` replaces the v0.3
-// negation) — the bucket set, order and slugs otherwise untouched, so this
-// stays a drift pin, not a snapshot of a reworded taxonomy. A single character
-// of drift fails it.
-const SEALED_CRITERIA_SHA256 = '5c487c37badc4378f40f5a80c5cf08d342b156a15e028b21aeabd06e3535c3db'
+// for the three boundary resolutions (car freshener, baby bath/shampoo, paper),
+// at v0.4 for the stationery bucket (`alat-tulis-kantor` replaces the v0.3
+// negation), and at v0.5 for the three criteria edges the rules head already
+// answered (car shampoo and `handuk kertas` leave `alat-mandi`; baby shampoo
+// is positively claimed by popok-perlengkapan-bayi) — the bucket set, order and
+// slugs otherwise untouched, so this stays a drift pin, not a snapshot of a
+// reworded taxonomy. A single character of drift fails it.
+const SEALED_CRITERIA_SHA256 = 'a5089a9fa5396ebd01a9df38e9df4ee6b8daeabb7e55c0f1a154a3c262a04fdd'
 
 /**
  * The POSITIVE half of one bucket's criteria: everything before its first
@@ -29,9 +31,9 @@ function positiveClaim(slug: string): string {
   return (CRITERIA[slug] ?? '').split('; BUKAN ')[0]!
 }
 
-describe('taxonomy v0.4 — the sealed 49 buckets (#373)', () => {
+describe('taxonomy v0.5 — the sealed 49 buckets (#373)', () => {
   it('stays on the sealed version and bucket count', () => {
-    expect(TAXO_VERSION).toBe('v0.4')
+    expect(TAXO_VERSION).toBe('v0.5')
     expect(BUCKETS).toHaveLength(49)
     expect(new Set(BUCKETS).size).toBe(49)
   })
@@ -76,9 +78,11 @@ describe('taxonomy v0.4 — the sealed 49 buckets (#373)', () => {
 // reciprocal bucket's criteria carries no positive claim on it any more, only
 // the explicit `BUKAN … (slug)` exclusion. v0.4 adds the stationery bucket and
 // keeps the first two resolutions; the paper resolution is superseded (paper
-// now has its own bucket instead of the catch-all). A regression in either half
-// would re-open the ambiguity the bump closed.
-describe('taxonomy v0.4 — the stationery bucket and the two v0.3 boundaries', () => {
+// now has its own bucket instead of the catch-all). v0.5 leaves those
+// resolutions alone and closes three narrower criteria edges (car shampoo,
+// baby shampoo, handuk kertas). A regression in either half would re-open the
+// ambiguity the bump closed.
+describe('taxonomy v0.5 — the stationery bucket and the v0.3 boundaries', () => {
   it('car air freshener belongs to pewangi-ruangan, not otomotif', () => {
     // The exemplar the taxonomy names, and the catalogue spelling that used to
     // ride the otomotif `pengharum mobil` alternative.
@@ -96,6 +100,10 @@ describe('taxonomy v0.4 — the stationery bucket and the two v0.3 boundaries', 
     // hand-labelled otomotif, so the head must answer it the same way.
     expect(classifyByRules('Carrera Sampo Mobil 800 ml')).toBe('otomotif')
     expect(classifyByRules('KIT Wash & Glow Sampo Mobil Pouch 720 ml')).toBe('otomotif')
+    // v0.5 gives the criteria text the exclusion the head already applied:
+    // car shampoo is otomotif, never adult bath.
+    expect(CRITERIA['alat-mandi']).toContain('BUKAN sampo mobil/sabun mobil (otomotif)')
+    expect(positiveClaim('alat-mandi')).not.toMatch(/mobil/i)
     // Adult shampoo is not car care: `sampo` without `mobil` keeps its bucket.
     expect(classifyByRules('Clear Sampo Anti Ketombe Menthol Segar 110 ml')).toBe('alat-mandi')
   })
@@ -105,9 +113,12 @@ describe('taxonomy v0.4 — the stationery bucket and the two v0.3 boundaries', 
     expect(classifyByRules('Cussons Baby Deep Moisture Sabun Mandi & Sampo Bayi 600 ml')).toBe(
       'popok-perlengkapan-bayi'
     )
-    // Reciprocals: no baby claim in the adult-bath bucket, and the exclusion
-    // names the owner.
+    // Reciprocals: no baby claim in the adult-bath bucket, the exclusion names
+    // the owner, and (v0.5) the receiving bucket positively names the baby
+    // shampoo the exclusion points at.
     expect(positiveClaim('popok-perlengkapan-bayi')).toMatch(/baby bath/i)
+    expect(positiveClaim('popok-perlengkapan-bayi')).toMatch(/sabun mandi\/sampo bayi/i)
+    expect(CRITERIA['popok-perlengkapan-bayi']).toContain('sabun mandi/sampo bayi')
     expect(positiveClaim('alat-mandi')).not.toMatch(/bayi/i)
     expect(CRITERIA['alat-mandi']).toContain(
       'BUKAN sabun mandi/sampo bayi (popok-perlengkapan-bayi)'
@@ -212,6 +223,68 @@ describe('taxonomy v0.4 — the stationery bucket and the two v0.3 boundaries', 
     // nowhere stays null so the decision model decides, never a guessed bucket.
     expect(RULES.some(([, bucket]) => bucket === 'lainnya')).toBe(false)
     expect(classifyByRules('ZZZX QWXY Unknown Gadget Pro')).toBeNull()
+  })
+})
+
+// v0.5 closes the three criteria-level edges the v0.3/v0.4 text left open. The
+// sealed head already answered all three: this block pins that the TEXT now
+// claims each name exactly once (a `BUKAN` clause is an exclusion, never a
+// claim) and that the head and the text name the same owner — the invariant the
+// rules↔model disagreement guard depends on.
+describe('taxonomy v0.5 — the three criteria edges the head already had', () => {
+  interface EdgeCase {
+    name: string
+    owner: string
+    /** What the owning bucket's POSITIVE text must name. */
+    claim: RegExp
+    /** The loser's explicit exclusion, naming the owner. */
+    exclusion: string
+  }
+
+  const edges: EdgeCase[] = [
+    {
+      name: 'Carrera Sampo Mobil',
+      owner: 'otomotif',
+      // The English spelling is the owning text's own claim; the Indonesian
+      // spelling is what the adult `sampo` alternative used to steal.
+      claim: /car shampoo|sampo mobil|shampoo mobil|sabun mobil/i,
+      exclusion: 'BUKAN sampo mobil/sabun mobil (otomotif)',
+    },
+    {
+      name: 'Cussons Baby Sabun Mandi & Sampo',
+      owner: 'popok-perlengkapan-bayi',
+      // The `bayi` qualifier is the whole boundary: adult "sabun mandi/sampo"
+      // is alat-mandi; the same words for a baby are baby care.
+      claim: /(?:baby|bayi)[^;]*?(?:sabun mandi|sampo)|(?:sabun mandi|sampo)[^;]*?(?:baby|bayi)/i,
+      exclusion: 'BUKAN sabun mandi/sampo bayi (popok-perlengkapan-bayi)',
+    },
+    {
+      name: 'Handuk Kertas 2 ply',
+      owner: 'tissue-towel',
+      // Bare `handuk` is alat-mandi's; `handuk kertas` is tissue-towel's.
+      claim: /handuk kertas/i,
+      exclusion: 'BUKAN handuk kertas (tissue-towel)',
+    },
+  ]
+
+  it('the sealed head answers each adversarial name', () => {
+    for (const { name, owner } of edges) {
+      expect(classifyByRules(name), name).toBe(owner)
+    }
+  })
+
+  it('the criteria text claims each name exactly once — text and head agree', () => {
+    for (const { name, owner, claim, exclusion } of edges) {
+      // Exactly one bucket's POSITIVE text claims the name, and the head
+      // answers that same bucket: no name needs a tie-break.
+      const claimants = BUCKETS.filter((slug) => claim.test(positiveClaim(slug)))
+      expect(claimants, name).toEqual([owner])
+      expect(classifyByRules(name), name).toBe(owner)
+      // The owner's own text carries the positive claim…
+      expect(positiveClaim(owner).toLowerCase(), name).toMatch(claim)
+      // …and the loser carries the explicit exclusion naming the owner.
+      expect(CRITERIA['alat-mandi']).toContain(exclusion)
+    }
   })
 })
 

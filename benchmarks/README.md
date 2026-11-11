@@ -1,12 +1,14 @@
 # Model benchmark — vision + embedding + decision + verifier shadow (append-only)
 
 **Status: framework + frozen v1 vision/embedding samples + the 10 committed page
-images + 12 vision and 5 embedding runs, plus decision samples **v3** (taxonomy
-v0.4) that are **unmeasured by owner decision**: the last measurement is v2 (3
-arms, 500-name draw + 60 hand-labelled gold items, 3 × 541 = **1,623 calls,
-$0.0919**), kept as frozen history under `decisions/superseded/v2/` with the v1
-generation (1,632 calls, $0.0895) under `decisions/superseded/v1/`. A 3-call,
-$0.000118 probe is the only live evidence for v3. The **verifier shadow** is a
+images + 12 vision and 5 embedding runs, plus decision samples **v4** (taxonomy
+v0.5) that are **unmeasured**: v3 was unmeasured by owner decision and the v4
+re-measure is blocked on a model key (`OPEN_ROUTER_KEY` unset in the working
+checkout). The last measurement is v2 (3 arms, 500-name draw + 60 hand-labelled
+gold items, 3 × 541 = **1,623 calls, $0.0919**), kept as frozen history under
+`decisions/superseded/v2/` with the v1 generation (1,632 calls, $0.0895) under
+`decisions/superseded/v1/`. A 3-call, $0.000118 probe, captured for v3/v0.4, is
+the only live evidence. The **verifier shadow** is a
 separate, additive store (`verifier/`): 344 frozen pending review pairs, two
 arms measured once each, agreement only — see
 [docs/VERIFIER-SHADOW.md](../docs/VERIFIER-SHADOW.md).** Building the framework
@@ -95,7 +97,7 @@ benchmarks/
   runs/vision/<model-slug>.json   one committed file per model run
   runs/vision/<model-slug>-reasoning-<setting>.json  one per reasoning budget
   runs/embedding/<model-slug>.json
-  decisions/samples/version.json  decision manifest (v3): version, seed, draw rule,
+  decisions/samples/version.json  decision manifest (v4): version, seed, draw rule,
                                taxonomy version/hash, file hashes, model-id
                                probe evidence, seal notes (why/what is measured)
   decisions/samples/names.json   500 drawn {id, name, sourceEntryId}
@@ -104,7 +106,8 @@ benchmarks/
                                when a label moved) + the five v0.2
                                taxonomy-ambiguity exclusions (kept unscored)
   decisions/probes/<date>-<topic>.json  raw request/response of a deliberate live
-                               probe (v0.4: the 3-call stationery check)
+                               probe (v0.4: the 3-call stationery check, kept
+                               as superseded evidence at v0.5)
   decisions/runs/<model-slug>.json  one committed decision arm (active store; empty
                                while the committed samples are unmeasured)
   decisions/superseded/v<n>/<model-slug>.json
@@ -145,26 +148,33 @@ times in the report without any run overwriting another, and the run file
 records the budget it sent (`reasoning`, absent for the default) so the report
 never has to guess from the file name.
 
-## Decision samples (v3, unmeasured)
+## Decision samples (v4, unmeasured)
 
-The committed decision sample is **v3**: the same schema and the same 500-name
-draw rule, re-sealed at taxonomy **v0.4**, which added the
-`alat-tulis-kantor` stationery bucket (49 buckets) and removed the v0.3
-`BUKAN kertas HVS…` negation from `tissue-towel` plus the stationery claim from
-`lainnya`. **v3 is unmeasured by owner decision** — the owner asked for the one
-changed item to be tested, not the benchmark re-run — so `decisions/runs/` is
-empty and every committed arm row is history. The 3-call stationery probe under
-`decisions/probes/` is the only live evidence; a v3 run would be 541 calls per
-arm (the v3 draw is name-identical to v2's 500).
+The committed decision sample is **v4**: the same schema and the same 500-name
+draw rule, re-sealed at taxonomy **v0.5**, which closes three criteria-text
+edges without moving the rules head (`alat-mandi` excludes car shampoo and
+`handuk kertas`; `popok-perlengkapan-bayi` positively claims
+`sabun mandi/sampo bayi`). **v4 is unmeasured**: v3 was unmeasured by owner
+decision (the owner asked for the one changed item to be tested, not the
+benchmark re-run) and the v4 re-measure is blocked without a model key, so
+`decisions/runs/` is empty and every committed arm row is history. The 3-call
+stationery probe under `decisions/probes/` is still the only live evidence, and
+it belongs to v3/v0.4; a v4 run would be 541 calls per arm (the v4 draw is
+name-identical to v2 and v3's 500).
 
-Re-sealing re-derives `names.json` from the documented rule and it came out
-500/500 identical to the v2 draw: the two `Kertas Hvs` SKUs moved from `lainnya`
-to `alat-tulis-kantor` together, the stratum count stayed 48, and the
-largest-remainder allocation landed on the same names. Exactly one gold label
-moved — g046 `Kertas Hvs A4 75gr` now expects `alat-tulis-kantor`, with
-`previousExpected: "lainnya"` recording the old expectation — and the other 59
-ids and slugs are unchanged; the five `excluded` rows stay unscored so the
-anchor does not move.
+**v3 was the v0.4 re-seal.** It added the `alat-tulis-kantor` stationery bucket
+(49 buckets) and removed the v0.3 `BUKAN kertas HVS…` negation from
+`tissue-towel` plus the stationery claim from `lainnya`. At v3 the re-derived
+`names.json` came out 500/500 identical to the v2 draw: the two `Kertas Hvs`
+SKUs moved from `lainnya` to `alat-tulis-kantor` together, the stratum count
+stayed 48, and the largest-remainder allocation landed on the same names.
+Exactly one gold label moved — g046 `Kertas Hvs A4 75gr` now expects
+`alat-tulis-kantor`, with `previousExpected: "lainnya"` recording the old
+expectation — and the other 59 ids and slugs are unchanged; the five `excluded`
+rows stay unscored so the anchor does not move. At v4 the rules head did not
+move, so `names.json` is byte-identical to v3 and no gold label moved; only the
+taxonomy seal fields, the method note and the prompt hash changed. The v4 seal
+notes record the blocked re-measure and preserve the earlier notes.
 
 The three v2 run files and the three v1 run files are **kept, not deleted**:
 they live under `decisions/superseded/v2/` and `superseded/v1/` with their
@@ -174,12 +184,12 @@ against each run's `samples.manifestHash` and its `hashes.gold` against
 `goldSha256`). The report reads each run's own sample seal and prints its row
 marked `v2 (superseded)` / `v1 (superseded)` with the draw overlap (500/500 and
 494/500), using the accuracy frozen in each run header rather than re-scoring it
-against the v3 gold bytes. It also prints the seal notes verbatim, the gold
+against the v4 gold bytes. It also prints the seal notes verbatim, the gold
 re-label and an "Unmeasured by decision" callout. The archive is read-only
 history — `run` never writes there, and moving a generation in is a deliberate
 PR action. See
-[DECISION-BENCH.md](../docs/DECISION-BENCH.md#sample-v3-the-stationery-bucket-unmeasured-by-decision)
-for what moved and why.
+[DECISION-BENCH.md](../docs/DECISION-BENCH.md#sample-v4-the-criteria-text-edges-unmeasured)
+for what moved and why, plus the v3 stationery section below it.
 
 The decision draw is reproducible from the committed
 `benchmarks/samples/embedding-entries.json` alone: stratum =
@@ -199,15 +209,16 @@ deliberate re-label moved it. The names the v0.2 taxonomy text could not decide
 (car air freshener was claimed by both `pewangi-ruangan` and `otomotif`; baby
 soap/shampoo straddled `popok-perlengkapan-bayi` and `alat-mandi`; a hair lotion
 fits neither bucket text cleanly) are listed in `excluded` and are **not
-scored** — v0.3 resolves four of them, but they stay unscored at v3 too. Exactly
+scored** — v0.3 resolves four of them, but they stay unscored at v4 too. Exactly
 one label moved at v0.4: g046 `Kertas Hvs A4 75gr` now expects
-`alat-tulis-kantor`, with `previousExpected: "lainnya"`. The other 59 ids and
-`expected` slugs are unchanged since v1. The `gold.json` bytes moved at the v2
-re-seal (one rationale re-quoted) and at v3 (the re-label), so every run pins the
-gold file it was measured against and archived accuracy is printed frozen
-instead of re-scored. Two sealed buckets (`alas-kaki`, `cocok-tanam`) have no
+`alat-tulis-kantor`, with `previousExpected: "lainnya"`; v0.5 moved none. The
+other 59 ids and `expected` slugs are unchanged since v1. The `gold.json` bytes
+moved at the v2 re-seal (one rationale re-quoted), at v3 (the re-label) and at
+v4 (the taxonomy seal fields and method note), so every run pins the gold file
+it was measured against and archived accuracy is printed frozen instead of
+re-scored. Two sealed buckets (`alas-kaki`, `cocok-tanam`) have no
 unambiguous catalog entry in the frozen source and are therefore not represented
-rather than padded with a synthetic name; `lainnya` has no scored item at v3
+rather than padded with a synthetic name; `lainnya` has no scored item at v4
 because its only anchor moved to `alat-tulis-kantor`. A new taxonomy version or a
 changed gold set is a new samples version; scoring inputs are never edited in
 place.
@@ -235,7 +246,7 @@ place.
    under `benchmarks/decisions/superseded/v<n>/`, still in git and still read by
    the report, which prints it marked `superseded` with the draw overlap and
    never ranks it against the current arms. `run` never writes to the archive.
-   The archive is also allowed to be the _only_ evidence: at v3 every committed
+   The archive is also allowed to be the _only_ evidence: at v4 every committed
    row is superseded and `runs/` is empty, which the report states as
    "unmeasured by decision" rather than treating as stale data to hide.
 3. **The samples are frozen by hash.** `samples/version.json` carries a SHA-256

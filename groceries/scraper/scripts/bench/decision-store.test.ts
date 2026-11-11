@@ -295,16 +295,16 @@ describe('committed run store', () => {
     }
   })
 
-  it('keeps the v2 measurement archived and the v3 sample unmeasured', () => {
+  it('keeps the v2 measurement archived and the v4 sample unmeasured', () => {
     const samples = loadDecisionSamples(REPO_ROOT)
     const versionPath = path.join(REPO_ROOT, 'benchmarks/decisions/samples/version.json')
     const manifestHash = createHash('sha256').update(readFileSync(versionPath)).digest('hex')
-    // The committed samples are v3 (taxonomy v0.4) and the owner decided not to
-    // re-measure: `runs/` is empty, both earlier generations are archived, and
+    // The committed samples are v4 (taxonomy v0.5) and no arm has been re-measured
+    // against them: `runs/` is empty, both earlier generations are archived, and
     // the committed gold has moved (the paper re-label) so no v2 row may be
     // re-scored against it.
-    expect(samples.version).toBe(3)
-    expect(samples.taxonomy.version).toBe('v0.4')
+    expect(samples.version).toBe(4)
+    expect(samples.taxonomy.version).toBe('v0.5')
     expect(listDecisionRuns(REPO_ROOT)).toHaveLength(0)
     const archived = listSupersededDecisionRuns(REPO_ROOT)
     const v2 = archived.filter((entry) => entry.run.samples.version === 2)

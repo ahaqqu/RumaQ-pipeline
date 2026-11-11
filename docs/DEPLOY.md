@@ -320,13 +320,17 @@ the vendored schema + fixtures are in `contract/`).
   answers at $0.0386 per 1,000; flash is half the price (59/60, its one miss is
   the low-confidence car-shampoo taxonomy edge) and Jev 5.8× (59/60, the same
   edge). Those are **v2 / taxonomy v0.3 measurements, now frozen history**:
-  taxonomy **v0.4** adds the `alat-tulis-kantor` stationery bucket (removing the
-  v0.3 `BUKAN kertas HVS…` negation) and samples **v3** pins the new prompt, but
+  taxonomy **v0.4** added the `alat-tulis-kantor` stationery bucket (removing the
+  v0.3 `BUKAN kertas HVS…` negation) and samples **v3** pinned that prompt, but
   the owner decided **not** to re-run the benchmark — a 3-call probe is the only
-  live evidence for the changed item. The report prints every old row marked
-  `superseded`, states the sample its numbers come from, and says plainly that
-  v3 is unmeasured; the arms must be re-run before the numbers describe the
-  shipped text. The report's mechanical "cheapest overlapping CI" pick is flash,
+  live evidence for that change. Taxonomy **v0.5** then closed three
+  criteria-text edges (car shampoo and `handuk kertas` leave `alat-mandi`; baby
+  shampoo is claimed by `popok-perlengkapan-bayi`) without moving the rules
+  head, and samples **v4** pins the v0.5 prompt. No arm and no probe has been run
+  at v4 — the re-measure is blocked without a model key — so the freeze is two
+  seals old. The report prints every old row marked `superseded`, states the
+  sample its numbers come from, and says plainly that v4 is unmeasured; the arms
+  must be re-run before the numbers describe the shipped text. The report's mechanical "cheapest overlapping CI" pick is flash,
   with that risk printed next to it; the production default is unchanged pending
   the owner's call. One paid call
   per name per taxonomy version, cached by name hash in `category-cache.json`,

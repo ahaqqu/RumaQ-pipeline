@@ -430,7 +430,7 @@ describe('classifyItems (#373)', () => {
     const { storeTaxonomy } = await import('../../src/categorize/classify.js')
     const superindo = storeTaxonomy([item('Beras Ramos 5kg', 'superindo')], outcome.byName)
     expect(superindo).toEqual({
-      taxoVersion: 'v0.4',
+      taxoVersion: 'v0.5',
       classified: 1,
       cacheHits: 0,
       fallbackRules: 0,
@@ -674,7 +674,7 @@ describe('classifyItems — sealed-domain guard (thermos A2, #373)', () => {
     expect(outcome.stats.fallbackRules).toBe(1)
     // The cache holds the rules answer — not the out-of-domain choice.
     expect(Object.values(outcome.cache.entries)).toEqual([
-      { category: 'beras', taxoVersion: 'v0.4', confidence: null, source: 'rules' },
+      { category: 'beras', taxoVersion: 'v0.5', confidence: null, source: 'rules' },
     ])
   })
 

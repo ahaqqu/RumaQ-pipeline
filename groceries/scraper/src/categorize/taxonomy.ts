@@ -1,9 +1,9 @@
-// Taxonomy v0.4 — the FROZEN, owner-approved 49-bucket production taxonomy
+// Taxonomy v0.5 — the FROZEN, owner-approved 49-bucket production taxonomy
 // (issue #373, sealed 2026-11-01 at v0.2). The criteria text below is the
 // canonical text sent AS-IS as the decision wire's `questions.kategori.criteria`
 // record (slug → description; OpenRouter keys the criteria BY the allowed
 // choice) — no creative edits, no rewording, no bucket renames. Any change
-// here is a taxonomy version bump (v0.5+) with a replay-backfill, never an
+// here is a taxonomy version bump (v0.6+) with a replay-backfill, never an
 // in-place edit; the verbatim-suite pins this text by hash so drift fails CI.
 //
 // v0.3 (2026-11-09) resolves the three boundary conflicts the v0.2 text
@@ -24,9 +24,18 @@
 // `BUKAN` at all: no other bucket lists stationery, so the claim cannot race.
 // The bump invalidates category-cache.json wholesale by design: an answer
 // decided against v0.3 text must never masquerade as a v0.4 one.
+//
+// v0.5 (2026-11-11) closes three criteria-level edges the v0.3/v0.4 text left
+// open; **no rule moves**, because the sealed rules head already answers them
+// this way. `alat-mandi` gains `BUKAN sampo mobil/sabun mobil (otomotif)` and
+// `BUKAN handuk kertas (tissue-towel)`, and `popok-perlengkapan-bayi`
+// positively claims baby shampoo (`sabun mandi/sampo bayi`) — the v0.3
+// exclusion pointed there while the receiving bucket never named shampoo. The
+// bump invalidates category-cache.json wholesale by design: an answer decided
+// against v0.4 text must never masquerade as a v0.5 one.
 
 /** The sealed taxonomy version — stamped on observations and the run report. */
-export const TAXO_VERSION = 'v0.4'
+export const TAXO_VERSION = 'v0.5'
 
 /**
  * Bucket slug → canonical criteria. VERBATIM from #373 (the sealed block);
@@ -44,7 +53,7 @@ export const CRITERIA: Readonly<Record<string, string>> = {
   'makanan-bayi':
     'Makanan/snack bayi: bubur bayi, Cerelac, MILNA puff; BUKAN susu formula (susu-formula)',
   'popok-perlengkapan-bayi':
-    'Popok bayi & dewasa, minyak telon, babypowder, baby bath (ZWITSAL), botol susu, dot, pencuci botol susu, tisu bayi/baby wipes',
+    'Popok bayi & dewasa, minyak telon, babypowder, baby bath (ZWITSAL), sabun mandi/sampo bayi, botol susu, dot, pencuci botol susu, tisu bayi/baby wipes',
   'ayam-unggas':
     'Ayam/unggas segar atau olahan: dada, paha, utuh, organ/dalaman (ampela, ati, kaki/ceker), bebek; BUKAN nugget/sosis beku (makanan-beku)',
   'sapi-beef': 'Daging sapi segar/olahan (giling, wagyu, kornet)',
@@ -75,7 +84,7 @@ export const CRITERIA: Readonly<Record<string, string>> = {
   'minuman-lain': 'Jus, isotonic, soda, sirup, minuman energi, air mineral',
   kosmetik: 'Serum, sunscreen, moisturizer, bedak, skincare (SKINTIFIC, AZARINE, CETAPHIL)',
   'alat-mandi':
-    'Sabun mandi, sampo, conditioner, lotion badan, handuk mandi/handuk; BUKAN sabun mandi/sampo bayi (popok-perlengkapan-bayi), BUKAN pewangi ruangan/mobil (pewangi-ruangan), BUKAN parfum badan (parfum-deodoran), BUKAN skincare (kosmetik)',
+    'Sabun mandi, sampo, conditioner, lotion badan, handuk mandi/handuk; BUKAN sabun mandi/sampo bayi (popok-perlengkapan-bayi), BUKAN sampo mobil/sabun mobil (otomotif), BUKAN handuk kertas (tissue-towel), BUKAN pewangi ruangan/mobil (pewangi-ruangan), BUKAN parfum badan (parfum-deodoran), BUKAN skincare (kosmetik)',
   'parfum-deodoran':
     'Parfum badan/manusia: parfum, eau de parfum, deodoran, body mist, cologne (BRAVEN, EVANGELINE, NIVEA, DOVE); BUKAN pewangi ruangan/mobil (pewangi-ruangan), BUKAN pewangi pakaian (cuci-baju)',
   'pewangi-ruangan':

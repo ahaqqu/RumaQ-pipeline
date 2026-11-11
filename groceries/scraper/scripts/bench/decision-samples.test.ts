@@ -28,13 +28,13 @@ import { kategoriQuestion, TAXO_VERSION } from '../../src/categorize/taxonomy.js
 const sourcePath = path.join(REPO_ROOT, 'benchmarks/samples/embedding-entries.json')
 
 describe('committed decision samples', () => {
-  it('loads v3, verifies both hashes and reproduces the documented draw', () => {
+  it('loads v4, verifies both hashes and reproduces the documented draw', () => {
     const samples = loadDecisionSamples(REPO_ROOT)
-    expect(samples.version).toBe(3)
+    expect(samples.version).toBe(4)
     expect(samples.names).toHaveLength(500)
     expect(samples.gold.items).toHaveLength(60)
     expect(samples.gold.excluded).toHaveLength(5)
-    expect(samples.taxonomy.version).toBe('v0.4')
+    expect(samples.taxonomy.version).toBe('v0.5')
     expect(samples.taxonomy.hash).toBe(taxonomyHash())
     expect(new Set(samples.names.map((item) => item.id)).size).toBe(500)
     expect(new Set(samples.names.map((item) => item.sourceEntryId)).size).toBe(500)
@@ -47,7 +47,7 @@ describe('committed decision samples', () => {
 
   it('covers every stratum with at least one name and every gold slug is a bucket', () => {
     const samples = loadDecisionSamples(REPO_ROOT)
-    // Taxonomy v0.4 has 49 buckets but only 48 strata: `cocok-tanam` has no
+    // Taxonomy v0.5 has 49 buckets but only 48 strata: `cocok-tanam` has no
     // catalog entry and `lainnya` is empty again now that stationery has its
     // own bucket, so neither gets a seat. Every non-empty stratum is covered.
     expect(Object.keys(samples.strata)).toHaveLength(48)
@@ -60,7 +60,7 @@ describe('committed decision samples', () => {
     }
   })
 
-  it('records the v0.4 gold re-label with the expectation it replaced', () => {
+  it('keeps the v0.4 gold re-label with the expectation it replaced', () => {
     const samples = loadDecisionSamples(REPO_ROOT)
     const paper = samples.gold.items.find((item) => item.name === 'Kertas Hvs A4 75gr')!
     expect(paper.expected).toBe('alat-tulis-kantor')
@@ -70,16 +70,22 @@ describe('committed decision samples', () => {
     expect(paper.rationale).toContain('alat-tulis-kantor')
   })
 
-  it('seals the v3 notes: unmeasured by decision, with the probe evidence named', () => {
+  it('preserves the v3 notes and seals v4 as unmeasured', () => {
     const samples = loadDecisionSamples(REPO_ROOT)
-    expect(samples.notes.length).toBeGreaterThanOrEqual(2)
-    expect(samples.notes.join('\n')).toMatch(/Unmeasured by owner decision/)
-    expect(samples.notes.join('\n')).toMatch(
-      /probes\/2026-11-09-stationery-alat-tulis-kantor\.json/
-    )
+    const notes = samples.notes.join('\n')
+    // A re-seal keeps the previous generation's seal notes: why v3 exists
+    // outlives the version bump, and the probe is still the named evidence.
+    expect(samples.notes.length).toBeGreaterThanOrEqual(3)
+    expect(notes).toMatch(/Unmeasured by owner decision/)
+    expect(notes).toMatch(/probes\/2026-11-09-stationery-alat-tulis-kantor\.json/)
+    // v4 has no measurement of its own, and says why: the re-measure needs a
+    // model key this environment does not have.
+    expect(notes).toMatch(/v4 re-seals/)
+    expect(notes).toMatch(/re-measure is blocked in the working environment/)
+    expect(notes).toMatch(/OPEN_ROUTER_KEY/)
   })
 
-  it('keeps the one-item v0.4 probe auditable and inside its call budget', () => {
+  it('keeps the one-item v0.4 probe auditable as superseded evidence', () => {
     const probesDir = path.join(REPO_ROOT, 'benchmarks/decisions/probes')
     const files = readdirSync(probesDir).filter(
       (file) => file.endsWith('.json') && file.includes('stationery-alat-tulis-kantor')
@@ -106,9 +112,13 @@ describe('committed decision samples', () => {
         usage: { promptTokens: number | null; completionTokens: number | null; cost: number }
       }>
     }
+    // The probe was captured against the v0.4 prompt and stays sealed there;
+    // v0.5 has no probe of its own (measurement blocked: no model key). The
+    // hash is taxonomyHash() AT THE SEAL, i.e. the sha-256 of the committed
+    // request's `questions` record — asserted per call below.
     expect(record.taxonomy).toEqual({
       version: 'v0.4',
-      hash: taxonomyHash(),
+      hash: 'sha256:169d36eef7f2070a86f6bff2dcdcbf020dc6eb630d56045c517fb7b438d5c64b',
       buckets: 49,
     })
     // The owner capped the probe at five paid calls; the record must prove it
@@ -122,11 +132,18 @@ describe('committed decision samples', () => {
       ['Tisu Basah Bayi', 'popok-perlengkapan-bayi'],
     ])
     for (const call of record.calls) {
-      // The record is self-verifying: the request carries the committed prompt,
-      // both bodies are hash-pinned, and every summarised field is derived from
-      // the committed reply rather than asserted next to it. A tampered answer
-      // (not just a tampered request) therefore fails here.
-      expect(call.request.body.questions).toEqual(kategoriQuestion())
+      // The record is self-verifying: the request carries the prompt committed
+      // with the probe, both bodies are hash-pinned, and every summarised field
+      // is derived from the committed reply rather than asserted next to it. A
+      // tampered answer (not just a tampered request) therefore fails here.
+      // The request bytes are pinned to the v0.4 prompt the probe was sent
+      // with: hashing the committed `questions` record must reproduce the
+      // seal's taxonomy hash. It is deliberately NOT compared with the live
+      // `kategoriQuestion()` — the prompt moved at v0.5 and this evidence
+      // must not be rewritten to match.
+      const questions = call.request.body.questions as ReturnType<typeof kategoriQuestion>
+      expect(Object.keys(questions.kategori.criteria)).toHaveLength(49)
+      expect(`sha256:${sha256(JSON.stringify(questions))}`).toBe(record.taxonomy.hash)
       expect(call.request.body.state).toEqual([call.name])
       expect(call.request.bodySha256).toBe(`sha256:${sha256(JSON.stringify(call.request.body))}`)
       expect(call.response.bodySha256).toBe(`sha256:${sha256(JSON.stringify(call.response.body))}`)
@@ -249,8 +266,8 @@ describe('sample generation', () => {
     const repo = makeDecisionRepo()
     try {
       expect(() =>
-        generateDecisionSamples({ root: repo.root, version: 4, seed: 'test-seed', count: 3 })
-      ).toThrow(/version must be one of 1, 2, 3/)
+        generateDecisionSamples({ root: repo.root, version: 5, seed: 'test-seed', count: 3 })
+      ).toThrow(/version must be one of 1, 2, 3, 4/)
     } finally {
       repo.cleanup()
     }
@@ -291,7 +308,7 @@ describe('sample generation', () => {
       manifest.taxonomy = { version: 'v0.2', hash: 'sha256:a7b9e06d' }
       writeFileSync(versionPath, stableJson(manifest))
       expect(() => loadDecisionSamples(repo.root)).toThrow(
-        /pins taxonomy v0\.2, production is v0\.4/
+        /pins taxonomy v0\.2, production is v0\.5/
       )
     } finally {
       repo.cleanup()

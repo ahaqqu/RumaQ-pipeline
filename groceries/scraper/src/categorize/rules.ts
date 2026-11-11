@@ -1,4 +1,5 @@
-// Fallback rules head v0.4 (issue #373, sealed): ordered, FIRST HIT WINS.
+// Fallback rules head v0.4 (issue #373, sealed; unchanged at taxonomy v0.5):
+// ordered, FIRST HIT WINS.
 // Used only when the decision model is unavailable, plus as the disagreement
 // guard. The rule ORDER is the sealed week-0-bugfix state — do not reorder or
 // "improve": the frozen-output test pins the sealed behavior and the eval
@@ -24,6 +25,11 @@
 // answer popok-perlengkapan-bayi (the criteria exclude them from tissue-towel)
 // and `sampo/shampoo mobil` answers otomotif (the gold item Carrera Sampo Mobil
 // is labelled otomotif; the adult `sampo` alternative used to take it).
+//
+// v0.5 moves no rule. The taxonomy's criteria text catches up with this head on
+// three edges — car shampoo, baby shampoo, and `handuk kertas` (the `alat-mandi`
+// criteria now carry the exclusions the `handuk(?! kertas)` lookahead and the
+// popok rule already encode). No regex, bucket or order changed here.
 
 import { BUCKETS } from './taxonomy.js'
 

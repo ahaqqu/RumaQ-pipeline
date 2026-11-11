@@ -90,10 +90,12 @@ the run makes.
   `perplexity/pplx-decider-flash-v1.2` 59/60 (its one miss is the car-shampoo
   edge) and `~typesafe/jev-latest` 59/60 at $0.1118 per 1,000 decisions — 5.8×
   the flash arm's $0.0194 — so the default stays v1.2 on the owner's "similar
-  quality → cheaper" rule. The samples are now **v3 / taxonomy v0.4**, which
-  gives stationery its own `alat-tulis-kantor` bucket; the arms are deliberately
-  **not re-measured** (owner decision), so those rows are frozen history and the
-  report says so.
+  quality → cheaper" rule. The samples are now **v4 / taxonomy v0.5**, which
+  closes three criteria-text edges the rules head already answered (car shampoo
+  and `handuk kertas` leave `alat-mandi`; baby shampoo is claimed by
+  `popok-perlengkapan-bayi`). v3 was unmeasured by owner decision and the v4
+  re-measure is **blocked without a model key**, so those rows are frozen
+  history and the report says so.
   `DECISION_MODEL` selects another arm. If the provider is unavailable, the
   pipeline falls back to sealed rules; rules-sourced labels are cached as
   upgrade candidates and re-asked on a later run, while low-confidence answers

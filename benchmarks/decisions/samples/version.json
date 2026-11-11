@@ -4,7 +4,7 @@
     "goldItems": 60,
     "names": 500
   },
-  "created": "2026-11-09T12:26:27.470Z",
+  "created": "2026-11-11T01:20:23.625Z",
   "draw": {
     "allocation": "one name per non-empty stratum, the remainder proportional to stratum size by largest remainder (ties: larger stratum, then codepoint order)",
     "count": 500,
@@ -15,12 +15,13 @@
     "strata": "classifyByRules(name) from the sealed rules head (src/categorize/rules.ts); null becomes \"unmatched\""
   },
   "hashes": {
-    "gold": "sha256:9c59be982855265b6dec87d06782d409720bab21889c4bf9871f3a90451dda27",
+    "gold": "sha256:e8cab4465e1c10b070612656e54f9f311dfcc5f3e216a75f7f551015b00aef57",
     "names": "sha256:ba3008315ec9b7c4ea1ef87932b00aa72a937a2f90db7a4ad7dd741df643e222"
   },
   "notes": [
     "Unmeasured by owner decision: v3 re-seals the sample for taxonomy v0.4 (`alat-tulis-kantor`) without re-running the benchmark. The owner's instruction was to test the one changed item, not to re-measure the arms; the three v2 run files under `superseded/v2/` stay frozen measurements at taxonomy v0.3.",
-    "One-item probe: `probes/2026-11-09-stationery-alat-tulis-kantor.json` records 3 live decisions calls (`perplexity/pplx-decider-v1.2`, $0.000118 total) — `Kertas Hvs A4 75gr` → `alat-tulis-kantor`, `Handuk Kertas 2 ply` → `tissue-towel`, `Tisu Basah Bayi` → `popok-perlengkapan-bayi`."
+    "One-item probe: `probes/2026-11-09-stationery-alat-tulis-kantor.json` records 3 live decisions calls (`perplexity/pplx-decider-v1.2`, $0.000118 total) — `Kertas Hvs A4 75gr` → `alat-tulis-kantor`, `Handuk Kertas 2 ply` → `tissue-towel`, `Tisu Basah Bayi` → `popok-perlengkapan-bayi`.",
+    "v4 re-seals the same 500-name draw and the same 60 hand labels for taxonomy v0.5, the three criteria-text edges the sealed rules head already answered: `alat-mandi` excludes car shampoo (`sampo mobil`/`sabun mobil`) and `handuk kertas`, and `popok-perlengkapan-bayi` positively names `sabun mandi/sampo bayi`. No rule, bucket, order or gold label moved, so `names.json` is byte-identical to v3. Unmeasured: no arm has been run against v4 because the re-measure is blocked in the working environment (`OPEN_ROUTER_KEY` unset); the v3 probe stays the sample's only live evidence."
   ],
   "probes": [
     {
@@ -278,8 +279,8 @@
   },
   "task": "decision",
   "taxonomy": {
-    "hash": "sha256:169d36eef7f2070a86f6bff2dcdcbf020dc6eb630d56045c517fb7b438d5c64b",
-    "version": "v0.4"
+    "hash": "sha256:4f13b8f259c138ee1c4d8e2c9b71b3b5e755d108bb20c4cc9bdcec8c1caf1a94",
+    "version": "v0.5"
   },
-  "version": 3
+  "version": 4
 }

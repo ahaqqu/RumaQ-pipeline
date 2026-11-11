@@ -80,14 +80,15 @@ export const DECISION_DRAW_SEED = 'rumaq-decision-v1-20261109'
  * The defined decision sample versions. The manifest schema is identical; a
  * version moves for a deliberate re-seal — v1 was the 500-name draw and gold
  * set at taxonomy **v0.2**, v2 the same schema re-sealed at **v0.3** (the three
- * taxonomy boundaries resolved), and v3 re-sealed at **v0.4** (stationery
- * promoted from the catch-all to its own `alat-tulis-kantor` bucket). v1 and
- * v2 stay PARSEABLE — the generator reads the committed manifest as `previous`
- * and the report reads archived run headers as superseded evidence — but only
- * the committed version may start a new run, and `loadDecisionSamples` refuses
- * a manifest whose taxonomy seal is not the production prompt.
+ * taxonomy boundaries resolved), v3 re-sealed at **v0.4** (stationery promoted
+ * from the catch-all to its own `alat-tulis-kantor` bucket), and v4 re-sealed at
+ * **v0.5** (the three criteria-text edges the rules head already answered). v1,
+ * v2 and v3 stay PARSEABLE — the generator reads the committed manifest as
+ * `previous` and the report reads archived run headers as superseded evidence —
+ * but only the committed version may start a new run, and `loadDecisionSamples`
+ * refuses a manifest whose taxonomy seal is not the production prompt.
  */
-export const DECISION_SAMPLE_VERSIONS: readonly number[] = [1, 2, 3]
+export const DECISION_SAMPLE_VERSIONS: readonly number[] = [1, 2, 3, 4]
 
 /** The unmatched stratum: the sealed rules head returns null for these names. */
 export const UNMATCHED_STRATUM = 'unmatched'

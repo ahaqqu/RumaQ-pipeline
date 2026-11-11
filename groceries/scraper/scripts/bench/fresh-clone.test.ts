@@ -69,8 +69,8 @@ describe('fresh clone', () => {
       expect(dryText).toContain('calls: 10 (no retries)')
       expect(dryText).toContain('dry run: no network, no key read, nothing written.')
 
-      // The decision plan reads the committed samples and the run store. v3 is
-      // unmeasured by owner decision, so the plan is a NEW run (no overwrite
+      // The decision plan reads the committed samples and the run store. v4 is
+      // unmeasured (the re-measure is blocked: no model key in this checkout), so the plan is a NEW run (no overwrite
       // guard) while the v1/v2 archives are history the report reads, never a
       // reason to refuse the plan.
       const decision = io()
@@ -81,8 +81,8 @@ describe('fresh clone', () => {
         )
       ).toBe(0)
       const decisionText = decision.out.join('\n')
-      expect(decisionText).toContain('samples: v3')
-      expect(decisionText).toContain('taxonomy v0.4')
+      expect(decisionText).toContain('samples: v4')
+      expect(decisionText).toContain('taxonomy v0.5')
       expect(decisionText).toContain('names: 500 sampled + 60 gold = 541 distinct calls')
       expect(decisionText).toContain(
         'output: benchmarks/decisions/runs/perplexity-pplx-decider-v1-2.json (new)'
