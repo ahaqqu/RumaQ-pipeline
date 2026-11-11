@@ -131,6 +131,7 @@ import {
 import { scopedPlugins } from './stores/index.js'
 import { compareStatusIds } from './stores/harihari.js'
 import {
+  describeCampaignPageSplit,
   isCatalogPlugin,
   isHybridPlugin,
   type BrochurePage,
@@ -1231,10 +1232,11 @@ function scrapeSignalChannel(entry: PipelineStatus['stores'][string]): {
     },
     summary: () => {
       if (!last) return null
-      const bareShells = last.pages.filter((page) => !page.hydrated).length
+      // Issue #114 review B2: ONE class-split wording, shared with the store's
+      // warning and churn error (`describeCampaignPageSplit`).
       return (
         `empty campaigns ${last.empty}/${last.visited} visited ` +
-        `(${last.empty - bareShells} hydrated but empty, ${bareShells} bare shell)`
+        `(${describeCampaignPageSplit(last.emptyClasses)})`
       )
     },
   }

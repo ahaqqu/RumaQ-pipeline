@@ -38,18 +38,93 @@ export interface BrochurePage {
 
 /**
  * One campaign detail-page read on a catalogue store (issue #114) — the typed
- * churn signal behind the zero-card warnings. `hydrated` is the cheap in-page
- * distinction: true = the campaign chrome rendered (the banner/header API
- * answered) while the product grid was empty — a teaser/undefined campaign by
- * design; false = a bare shell (the gateway blanked the page, so even the
- * campaign header is missing). The split is what lets the operator tell "the
- * site has no products in this campaign" from "our egress was gated".
+ * churn signal behind the zero-card warnings. A ZERO-CARD read has three
+ * classes, not two (see `campaignPageClass`): a bare shell (the gateway
+ * blanked the page — no campaign header), a hydrated-but-empty teaser (the
+ * campaign header rendered, the site served no products), and a rendered grid
+ * whose anchors did not match the card grammar. `hydrated` separates the
+ * first from the latter two.
  */
 export interface CampaignPageRead {
   url: string
+  /**
+   * A non-empty document heading (h1) or at least one product anchor. The
+   * bare Nuxt shell a plain curl gets — and what a gateway-blanked page
+   * leaves behind — carries neither (verified 2026-11-11: the 4,398-byte
+   * shell has zero h1 and zero `/p/` anchors). This is deliberately a cheap,
+   * class-name-free PROXY, not a proof: a generic page h1 would also mark a
+   * blanked page hydrated, and no such heading exists on the observed shell.
+   */
   hydrated: boolean
   /** Raw `a[href^="/p/"]` anchors the rendered DOM held. */
   productAnchors: number
+  /**
+   * Whether the OPTIONAL product-anchor wait hit its cap before the DOM was
+   * read (issue #114 review A2). A capped read can miss a slow-but-healthy
+   * page's cards, and three such pages would look like churn, so the signal
+   * keeps the timing caveat next to the empty verdict instead of dressing a
+   * slow page as a site change.
+   */
+  waitTimedOut: boolean
+  /** How long the anchor wait spent (ms), bounded by the caller's cap. */
+  waitedMs: number
+}
+
+/** The three shapes of a zero-card campaign read (issue #114 review A3). */
+export type CampaignPageClass = 'bare-shell' | 'hydrated-empty' | 'unparsed-grid'
+
+/**
+ * Classify a zero-card campaign read. Order matters: a rendered anchor means
+ * the grid hydrated and the CARD GRAMMAR (an `Rp` price in the anchor's own
+ * card) is what failed — never "the site served no products".
+ */
+export function campaignPageClass(
+  page: Pick<CampaignPageRead, 'hydrated' | 'productAnchors'>
+): CampaignPageClass {
+  if (page.productAnchors > 0) return 'unparsed-grid'
+  return page.hydrated ? 'hydrated-empty' : 'bare-shell'
+}
+
+/** The short class label used in counts, the churn error and the journal. */
+export function campaignPageClassLabel(kind: CampaignPageClass): string {
+  switch (kind) {
+    case 'bare-shell':
+      return 'bare shell'
+    case 'hydrated-empty':
+      return 'hydrated but empty'
+    case 'unparsed-grid':
+      return 'grid rendered but unparsed'
+  }
+}
+
+/** The operator sentence for ONE page's class (the zero-card warning). */
+export function describeCampaignPageClass(kind: CampaignPageClass): string {
+  switch (kind) {
+    case 'bare-shell':
+      return 'bare shell — no campaign header, the gateway blanked the page'
+    case 'hydrated-empty':
+      return 'campaign header hydrated, the site served no products'
+    case 'unparsed-grid':
+      return 'the product grid rendered anchors but no card matched the card grammar'
+  }
+}
+
+/** Zero counts for the three classes — the shape the signal carries. */
+export function campaignPageClassCounts(): Record<CampaignPageClass, number> {
+  return { 'hydrated-empty': 0, 'unparsed-grid': 0, 'bare-shell': 0 }
+}
+
+/**
+ * The class split of the EMPTY reads, rendered by ONE definition so the churn
+ * error, the journal summary and any status.json consumer cannot drift
+ * (issue #114 review B2).
+ */
+export function describeCampaignPageSplit(classes: Record<CampaignPageClass, number>): string {
+  return (
+    `${classes['hydrated-empty']} ${campaignPageClassLabel('hydrated-empty')}, ` +
+    `${classes['unparsed-grid']} ${campaignPageClassLabel('unparsed-grid')}, ` +
+    `${classes['bare-shell']} ${campaignPageClassLabel('bare-shell')}`
+  )
 }
 
 /**
@@ -66,6 +141,8 @@ export interface ScrapeSignal {
   visited: number
   /** Of those, pages that rendered zero product cards. */
   empty: number
+  /** The class split of the `empty` reads (the counts sum to `empty`). */
+  emptyClasses: Record<CampaignPageClass, number>
   /** The per-page reads, in visit order. */
   pages: CampaignPageRead[]
 }

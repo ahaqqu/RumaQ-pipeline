@@ -310,6 +310,24 @@ export interface RenderedFetchOptions {
    * vs 8.5 s for a healthy page). The navigation timeout itself is unchanged.
    */
   waitForSelectorTimeoutMs?: number
+  /**
+   * Observation sink for the anchor wait (issue #114 review A2). Reports
+   * whether the wait resolved or hit its timeout, and how long it spent, so a
+   * plugin can carry "this DOM may be incomplete" in its status signal instead
+   * of presenting a capped read as a site verdict. Called once per attempt (a
+   * retried attempt reports again; the last outcome is what the DOM reflects);
+   * a strict wait reports only a resolution — a failure propagates as usual.
+   */
+  onWait?: (outcome: AnchorWaitOutcome) => void
+}
+
+/** The outcome of one anchor wait, reported to `RenderedFetchOptions.onWait`. */
+export interface AnchorWaitOutcome {
+  selector: string
+  /** True when the wait hit its timeout (an optional wait still reads the DOM). */
+  timedOut: boolean
+  /** Wall time the wait spent, ms. */
+  waitedMs: number
 }
 
 export interface BrowserFetcher {
@@ -475,6 +493,18 @@ export function createBrowserFetcher(
             // Issue #114: a caller may cap the anchor wait below the
             // navigation timeout (an anchor a page legitimately never renders).
             const waitTimeoutMs = opts?.waitForSelectorTimeoutMs ?? timeoutMs
+            // Issue #114 review A2: the caller observes the wait outcome, so a
+            // capped read can be recorded as "the DOM may be incomplete"
+            // instead of a site verdict. One report per attempt.
+            const waitStartedAt = Date.now()
+            const reportWait = (timedOut: boolean) =>
+              Effect.sync(() =>
+                opts?.onWait?.({
+                  selector: waitForSelector,
+                  timedOut,
+                  waitedMs: Date.now() - waitStartedAt,
+                })
+              )
             const anchoredWait = Effect.tryPromise({
               try: () => page!.waitFor(waitForSelector, waitTimeoutMs),
               catch: (cause: unknown) =>
@@ -495,19 +525,24 @@ export function createBrowserFetcher(
             // target must not read as a full-window timeout.
             yield* opts?.waitForSelectorOptional
               ? anchoredWait.pipe(
+                  Effect.tap(() => reportWait(false)),
                   Effect.catchIf(
                     () => true,
                     (error) =>
-                      Effect.sync(() =>
-                        log(
-                          `[browser ${url}] anchor "${waitForSelector}" did not appear within ` +
-                            `${waitTimeoutMs}ms — reading the DOM as-is (optional wait): ` +
-                            `${String(error.cause)}`
+                      reportWait(true).pipe(
+                        Effect.andThen(
+                          Effect.sync(() =>
+                            log(
+                              `[browser ${url}] anchor "${waitForSelector}" did not appear ` +
+                                `within ${waitTimeoutMs}ms — reading the DOM as-is ` +
+                                `(optional wait): ${String(error.cause)}`
+                            )
+                          )
                         )
                       )
                   )
                 )
-              : anchoredWait
+              : anchoredWait.pipe(Effect.tap(() => reportWait(false)))
           }
           let response = yield* readContent()
           const firstKind = challengeKind(response)

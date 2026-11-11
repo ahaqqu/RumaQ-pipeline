@@ -28,10 +28,11 @@ import {
   PRODUCT_ANCHOR_SELECTOR,
   toCatalogItem,
 } from '../../src/stores/alfamart.js'
-import { ScrapeStructureError, type FetchError } from '../../src/fetch/errors.js'
+import { ScrapeStructureError } from '../../src/fetch/errors.js'
 import type { RenderedFetchOptions } from '../../src/fetch/browser.js'
 import type { CardCapture, CardCaptureOptions } from '../../src/fetch/card-capture.js'
 import { ITEM_EVIDENCE_MAX_BYTES, ITEM_EVIDENCE_MAX_CARDS } from '../../src/stores/evidence.js'
+import { campaignPageClass, type FetchContext } from '../../src/stores/types.js'
 import { exitError, fullFetchContext } from '../helpers.js'
 import { loadConfig, storeBySlug } from '../../src/config.js'
 
@@ -166,8 +167,28 @@ describe('campaign page classes — product vs promotions/undefined (issue #114 
     expect(analysis.hydrated).toBe(false)
   })
 
+  it('classes a rendered grid whose cards did not parse as unparsed-grid — never "no products" (review A3)', () => {
+    // A hydrated campaign whose /p/ anchors are there but whose card grammar
+    // (an Rp price in the anchor's own card) changed: the anchors prove the
+    // grid rendered, so this must NOT read as "the site served no products".
+    const unparsed =
+      '<html><body><h1>Promo</h1><div class="row list-product">' +
+      '<a href="/p/some-product-1"><img src="https://c.alfagift.id/x.jpg"><span>Some Product</span></a>' +
+      '</div></body></html>'
+    const analysis = analyzeCampaignPage(unparsed)
+    expect(analysis.cards).toEqual([])
+    expect(analysis.productAnchors).toBe(1)
+    expect(analysis.hydrated).toBe(true)
+    expect(campaignPageClass(analysis)).toBe('unparsed-grid')
+    // The fixture-backed classes stay distinct.
+    expect(campaignPageClass(analyzeCampaignPage(teaserHtml))).toBe('hydrated-empty')
+    expect(campaignPageClass(analyzeCampaignPage(shellHtml))).toBe('bare-shell')
+  })
+
   it('pins the churn predicate: floor of 3 AND at least half the visits empty', () => {
-    // One or two empty pages never trip, whatever the ratio.
+    // One or two empty pages never trip, whatever the ratio. The completed
+    // all-empty cycle below 3 (maxPages 1–2) is NOT this predicate's job: the
+    // plugin-level guard fails it after the loop (review A1).
     expect(isCampaignChurn(1, 1)).toBe(false)
     expect(isCampaignChurn(2, 2)).toBe(false)
     expect(isCampaignChurn(2, 4)).toBe(false)
@@ -225,19 +246,16 @@ describe('isAllowedAlfagiftUrl', () => {
   })
 })
 
-function makeCtx(options: {
-  fetchRendered: (url: string) => Effect.Effect<string, FetchError>
-  maxPages?: number
-}) {
+function makeCtx(options: { fetchRendered: FetchContext['fetchRendered']; maxPages?: number }) {
   const store = storeBySlug(loadConfig(), 'alfamart')!
   const config = options.maxPages !== undefined ? { ...store, maxPages: options.maxPages } : store
   const fetched: string[] = []
   const plugin = createAlfamartPlugin(config)
   const ctx = fullFetchContext({
     runStartedAt: '2026-10-31T00:00:00Z',
-    fetchRendered: (url) => {
+    fetchRendered: (url, opts) => {
       fetched.push(url)
-      return options.fetchRendered(url)
+      return options.fetchRendered(url, opts)
     },
   })
   return { plugin, ctx, fetched, warnings: ctx.warnings, signals: ctx.signals }
@@ -314,11 +332,14 @@ describe('alfamart plugin — real listing and campaign fixtures', () => {
     // The listing wait stays strict AND uncapped (30 s nav default).
     expect(opts[0]).toEqual({ waitForSelector: CAMPAIGN_ANCHOR_SELECTOR })
     for (const detailOpts of opts.slice(1)) {
-      expect(detailOpts).toEqual({
+      expect(detailOpts).toMatchObject({
         waitForSelector: PRODUCT_ANCHOR_SELECTOR,
         waitForSelectorOptional: true,
         waitForSelectorTimeoutMs: DETAIL_ANCHOR_WAIT_MS,
       })
+      // Review A2: the wait outcome sink rides the same options, so the
+      // per-page signal can record whether the DOM may be incomplete.
+      expect(typeof detailOpts!.onWait).toBe('function')
     }
     // The cap sits in the investigation's 8–10 s window (30.7 s empty page vs
     // 8.5 s healthy before the cap).
@@ -351,7 +372,9 @@ describe('alfamart plugin — real listing and campaign fixtures', () => {
     // the loop before the typed verdict exists (the 2026-11-11 failure mode).
     expect(error.message).toContain('3/3 visited campaign pages rendered 0 product cards')
     expect(error.message).toContain('discarding the cycle')
-    expect(error.message).toContain('3 bare shell(s)')
+    expect(error.message).toContain(
+      '0 hydrated but empty, 0 grid rendered but unparsed, 3 bare shell'
+    )
     expect(fetched).toHaveLength(1 + CHURN_MIN_EMPTY)
     expect(fetched.length).toBeLessThanOrEqual(4)
     // The typed per-page signal rides every visit; the last one is the
@@ -435,6 +458,112 @@ describe('alfamart plugin — real listing and campaign fixtures', () => {
     expect(warnings).toHaveLength(2)
   })
 
+  it('fails a COMPLETED all-empty cycle below the ratio floor — maxPages 2 (review A1)', async () => {
+    // The reviewer's probe: a /promo listing that shrank to 2 campaigns, both
+    // empty, visits = empty = 2 — the floor never trips (2 < 3), yet this is a
+    // green store with ZERO items: exactly the silent zero the sentinel
+    // exists to prevent. The post-loop guard must discard the cycle.
+    const { plugin, ctx, fetched, signals } = makeCtx({
+      fetchRendered: (url) =>
+        Effect.succeed(url === PROMO_LISTING_URL ? listing : '<html><body>empty</body></html>'),
+      maxPages: 2,
+    })
+    const exit = await Effect.runPromiseExit(plugin.listItems(ctx))
+    expect(exit._tag).toBe('Failure')
+    const error = exitError(exit) as ScrapeStructureError
+    expect(error._tag).toBe('ScrapeStructureError')
+    expect(error.message).toContain('2/2 visited campaign pages rendered 0 product cards')
+    expect(error.message).toContain('every visited campaign page was empty')
+    expect(error.message).toContain('completed all-empty cycle (2 of 2 planned pages)')
+    // Both visits happened (nothing was cut short), and the typed signal still
+    // names the cycle for status.json.
+    expect(fetched).toHaveLength(3) // listing + 2 campaigns
+    expect(signals.at(-1)).toMatchObject({ visited: 2, empty: 2 })
+    expect(signals.at(-1)!.emptyClasses).toEqual({
+      'hydrated-empty': 0,
+      'unparsed-grid': 0,
+      'bare-shell': 2,
+    })
+  })
+
+  it('records a capped product-anchor wait in the per-page signal and says so (review A2)', async () => {
+    // Two visits: an empty teaser whose anchor wait hit the 9 s cap, then a
+    // healthy page whose wait resolved. The signal must carry both outcomes,
+    // and the zero-card warning must name the cap — a slow-but-healthy page
+    // must not be dressed as a site verdict.
+    const campaigns = parsePromoCampaigns(listing)
+    const { plugin, ctx, signals, warnings } = makeCtx({
+      fetchRendered: (url, opts) => {
+        if (url !== PROMO_LISTING_URL) {
+          opts?.onWait?.({
+            selector: PRODUCT_ANCHOR_SELECTOR,
+            timedOut: url === campaigns[0],
+            waitedMs: url === campaigns[0] ? DETAIL_ANCHOR_WAIT_MS : 120,
+          })
+        }
+        return Effect.succeed(
+          url === PROMO_LISTING_URL
+            ? listing
+            : url === campaigns[0]
+              ? loadFixture('promo-teaser.html')
+              : detail
+        )
+      },
+      maxPages: 2,
+    })
+    await Effect.runPromise(plugin.listItems(ctx))
+    const last = signals.at(-1)!
+    expect(last.pages).toHaveLength(2)
+    expect(last.pages[0]).toMatchObject({ waitTimedOut: true, waitedMs: DETAIL_ANCHOR_WAIT_MS })
+    expect(last.pages[1]).toMatchObject({ waitTimedOut: false, waitedMs: 120 })
+    expect(warnings).toHaveLength(1)
+    expect(warnings[0]).toContain(
+      `the product-anchor wait timed out after ${DETAIL_ANCHOR_WAIT_MS}ms`
+    )
+    expect(warnings[0]).toContain('campaign header hydrated')
+  })
+
+  it('names how many empty reads hit the anchor cap in the churn verdict (review A2)', async () => {
+    const { plugin, ctx } = makeCtx({
+      fetchRendered: (url, opts) => {
+        if (url !== PROMO_LISTING_URL) {
+          opts?.onWait?.({ selector: PRODUCT_ANCHOR_SELECTOR, timedOut: true, waitedMs: 9_000 })
+        }
+        return Effect.succeed(
+          url === PROMO_LISTING_URL ? listing : '<html><body>empty</body></html>'
+        )
+      },
+    })
+    const exit = await Effect.runPromiseExit(plugin.listItems(ctx))
+    expect(exit._tag).toBe('Failure')
+    const error = exitError(exit) as ScrapeStructureError
+    expect(error.message).toContain(`3 hit the ${DETAIL_ANCHOR_WAIT_MS}ms product-anchor cap`)
+  })
+
+  it('branches the zero-card warning on a rendered grid — the unparsed-grid class (review A3)', async () => {
+    // A hydrated page WITH /p/ anchors but no priced card: the warning must
+    // name the card grammar, never "the site served no products", and the
+    // typed signal must class it as the grid problem.
+    const unparsed =
+      '<html><body><h1>Promo</h1><div class="row list-product">' +
+      '<a href="/p/some-product-1"><img src="https://c.alfagift.id/x.jpg"><span>Some Product</span></a>' +
+      '</div></body></html>'
+    const { plugin, ctx, signals, warnings } = makeCtx({
+      fetchRendered: (url) => Effect.succeed(url === PROMO_LISTING_URL ? listing : unparsed),
+      maxPages: 4,
+    })
+    // Every visited page is unparsed → the cycle fails, with the class split.
+    const exit = await Effect.runPromiseExit(plugin.listItems(ctx))
+    const error = exitError(exit) as ScrapeStructureError
+    expect(error.message).toContain(
+      '0 hydrated but empty, 3 grid rendered but unparsed, 0 bare shell'
+    )
+    expect(warnings[0]).toContain('the card grammar changed')
+    expect(warnings[0]).toContain('the product grid rendered anchors but no card matched')
+    expect(warnings[0]).not.toContain('the site served no products')
+    expect(signals.at(-1)!.pages[0]!.productAnchors).toBe(1)
+  })
+
   it('distinguishes a hydrated teaser from a bare shell in the typed signal (issue #114)', async () => {
     const campaigns = parsePromoCampaigns(listing)
     // First visit: the real promotions/undefined fixture (campaign h1
@@ -454,7 +583,9 @@ describe('alfamart plugin — real listing and campaign fixtures', () => {
     const error = exitError(exit) as ScrapeStructureError
     // The verdict names the split: the teaser is the site's content, the two
     // bare shells are the gateway blanking the page.
-    expect(error.message).toContain('1 hydrated but empty, 2 bare shell(s)')
+    expect(error.message).toContain(
+      '1 hydrated but empty, 0 grid rendered but unparsed, 2 bare shell'
+    )
     const last = signals.at(-1)!
     expect(last.pages.map((page) => page.hydrated)).toEqual([true, false, false])
     expect(last.pages.map((page) => page.productAnchors)).toEqual([0, 0, 0])

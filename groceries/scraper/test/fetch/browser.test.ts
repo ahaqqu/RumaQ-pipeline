@@ -475,6 +475,7 @@ describe('createBrowserFetcher', () => {
       }),
     }
     const logs: string[] = []
+    const outcomes: { selector: string; timedOut: boolean; waitedMs: number }[] = []
     const fetcher = createBrowserFetcher(browserStore, {
       launcher,
       retries: 2,
@@ -487,6 +488,7 @@ describe('createBrowserFetcher', () => {
         waitForSelector: 'a[href^="/p/"]',
         waitForSelectorOptional: true,
         waitForSelectorTimeoutMs: 9_000,
+        onWait: (outcome) => outcomes.push(outcome),
       })
     )
     expect(html).toContain('teaser shell')
@@ -495,6 +497,44 @@ describe('createBrowserFetcher', () => {
     expect(
       logs.some((line) => line.includes('anchor "a[href^="/p/"]" did not appear within 9000ms'))
     ).toBe(true)
+    // Review A2: the swallowed wait is REPORTED as a timeout, so a caller can
+    // carry "this DOM may be incomplete" instead of a site verdict.
+    expect(outcomes).toEqual([
+      { selector: 'a[href^="/p/"]', timedOut: true, waitedMs: expect.any(Number) },
+    ])
+    expect(outcomes[0]!.waitedMs).toBeGreaterThanOrEqual(0)
+    await fetcher.close()
+  })
+
+  it('reports a resolved anchor wait to the observer (issue #114 review A2)', async () => {
+    const outcomes: { selector: string; timedOut: boolean; waitedMs: number }[] = []
+    const launcher: BrowserLauncher = {
+      launch: async () => ({
+        newPage: async () => ({
+          goto: async () => {},
+          waitFor: async () => {},
+          content: async () => '<html><body><a href="/p/x-1">Rp 1.000</a></body></html>',
+          close: async () => {},
+        }),
+        close: async () => {},
+      }),
+    }
+    const fetcher = createBrowserFetcher(browserStore, {
+      launcher,
+      retries: 2,
+      backoffMs: 1,
+      sleep: async () => {},
+      log: () => {},
+    })
+    await Effect.runPromise(
+      fetcher.fetchRendered('https://alfagift.id/promo/x', {
+        waitForSelector: 'a[href^="/p/"]',
+        onWait: (outcome) => outcomes.push(outcome),
+      })
+    )
+    expect(outcomes).toEqual([
+      { selector: 'a[href^="/p/"]', timedOut: false, waitedMs: expect.any(Number) },
+    ])
     await fetcher.close()
   })
 
