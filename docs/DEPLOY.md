@@ -263,7 +263,16 @@ the vendored schema + fixtures are in `contract/`).
   gates use — 15% by default — so a size within tolerance is not a
   contradiction). Item size evidence is the structured `unit` field only: a
   size that appears only in the raw name, or a fractional size (`1/2 kg`),
-  never confirms a family. Anything still ambiguous is dropped to the local
+  never confirms a family. One-sided evidence does not resolve on the
+  stripped tier: a sized item never resolves a target with no size evidence
+  (a sizeless target is not a wildcard), while the reverse — a sizeless item
+  against a unique sized target — still resolves so name-only sizes
+  (Alfamart) keep their coverage. The **keyed-size authority** also applies:
+  a `productKey` is `name--brand--unit`, and an empty unit segment means the
+  product is sizeless by identity and can never be a sized target, even if
+  its `size_*` columns or canonical name carry a size; it is kept out of the
+  exact tier too, so a sized item cannot publish under a sizeless key
+  (issue #116). Anything still ambiguous is dropped to the local
   matcher, never guessed. The `[index]` log line and the `status.json`
   `canonicalIndex` block report the honest split (`matchable`,
   `exactSizeKeys`, `rangeNames`, `uniqueNames`, `ambiguousKeys`), and
