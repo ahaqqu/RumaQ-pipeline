@@ -882,8 +882,11 @@ describe('runPipeline', () => {
     )
     const statusFile = JSON.parse(await readFile(path.join(stateDir, 'status.json'), 'utf8'))
     // Superindo's listing fetch 500s — the store is recorded failed (per-store
-    // isolation), the run still walked publish before failing at the end.
-    expect(statusFile.stage).toBe('publish')
+    // isolation), the run still walked match/publish before failing at the
+    // end. Issue #106: `stage` names the stage that owns the failure, so it is
+    // `scrape` even though publish was reached; the `publish` block and the
+    // timing spans still record what ran.
+    expect(statusFile.stage).toBe('scrape')
     expect(statusFile.stores['superindo'].pagesFound).toBe(0)
     expect(statusFile.stores['superindo'].error).toContain('HTTP 500')
     expect(statusFile.stores['lotte-mart'].error).toBeUndefined()
@@ -922,6 +925,9 @@ describe('runPipeline', () => {
     expect(reported).toHaveLength(1)
     expect(reported[0]!.status).toBe('failed')
     expect(reported[0]!.exitCode).toBe(1)
+    // The ingest POST 500'd, so the run died IN publish — the stage that owns
+    // this failure is `publish` (issue #106 only moves store failures back to
+    // `scrape`).
     expect(reported[0]!.stage).toBe('publish')
     expect(reported[0]!.error).toContain('HTTP 500')
     expect(reported[0]!.perStore['superindo']!.error).toContain('HTTP 500')
@@ -3074,7 +3080,10 @@ describe('run deadlines (issues #54, #64, #104)', () => {
       const failure = exitError(exit)
       expect(String(failure)).toContain('fetch timed out')
       const status = await readStatus(stateDir)
-      expect(status.stage).toBe('publish')
+      // Issue #106: the red is the store's fetch leg, so the failing stage is
+      // `scrape` — publish was reached (astro's snapshot went out) but it did
+      // not fail there. status.json and the report agree.
+      expect(status.stage).toBe('scrape')
       expect(status.deadlines!.hitAt).toBeUndefined()
       // Issue #64: a fetch timeout is its own outcome, not a deadline skip.
       expect(status.deadlines!.skippedStores).toEqual([])
@@ -3103,7 +3112,9 @@ describe('run deadlines (issues #54, #64, #104)', () => {
       // parses runReportSchema on every POST).
       expect(capture.reported).toHaveLength(1)
       expect(capture.reported[0]!.status).toBe('failed')
-      expect(capture.reported[0]!.stage).toBe('publish')
+      // Issue #106: the monitor's "where did it fail" names the fetch leg, not
+      // the publish stage the healthy store's snapshot was published in.
+      expect(capture.reported[0]!.stage).toBe('scrape')
       expect(capture.reported[0]!.error).toContain('store fetch(es) timed out')
       expect(capture.reported[0]!.perStore['lotte-mart']!.error).toMatch(/^fetch timed out:/)
       expect(capture.reported[0]!.perStore['lotte-mart']!.failure).toMatchObject({
@@ -3116,6 +3127,76 @@ describe('run deadlines (issues #54, #64, #104)', () => {
         { store: 'lotte-mart', code: 'fetch_timed_out' },
       ])
       expect(capture.posted[0]!.items.filter((item) => item.storeSlug === 'astro')).toHaveLength(3)
+    } finally {
+      if (previousProxy === undefined) delete process.env.LOTTE_PROXY_URL
+      else process.env.LOTTE_PROXY_URL = previousProxy
+      await rm(stateDir, { recursive: true, force: true })
+    }
+  })
+
+  // The QA #103 shape (issue #106): ONE store, its fetch times out, ZERO items
+  // are staged, so match/publish run over an empty payload — and the run is red
+  // for the fetch leg. The monitor's "where did it fail" must say scrape: the
+  // report used to say publish (the last stage reached), which blamed the
+  // subsystem that did not fail.
+  it('attributes a fetch-only, zero-item failure to the scrape stage (issue #106)', async () => {
+    const stateDir = await tempStateDir('rumaq-pipeline')
+    const previousProxy = process.env.LOTTE_PROXY_URL
+    delete process.env.LOTTE_PROXY_URL
+    let atNow = Date.parse('2026-10-24T23:00:05Z')
+    // lotte-mart is the browser store; a navigation that never settles is a
+    // hung fetch, and the fake clock steps past the 40 ms budget while it hangs.
+    const hangingLauncher = {
+      async launch() {
+        return {
+          async newPage() {
+            return {
+              goto: () => {
+                atNow += 1_000
+                return new Promise<void>(() => {})
+              },
+              waitFor: () => new Promise<void>(() => {}),
+              content: async () => '',
+              close: async () => {},
+            }
+          },
+          async close() {},
+        }
+      },
+    }
+    const capture = makeReportCapture()
+    try {
+      const exit = await Effect.runPromiseExit(
+        runPipeline(
+          scopedOptions(stateDir, ['lotte-mart'], {
+            dryRun: false,
+            launcher: hangingLauncher,
+            fetch: async () => new Response('<html><body></body></html>', { status: 200 }),
+            publishFetch: capture.publishFetch,
+            now: () => new Date(atNow),
+            deadlines: { storeFetchTimeoutMs: 40, runDeadlineMs: 60_000 },
+          })
+        )
+      )
+      expect(String(exitError(exit))).toContain('fetch timed out')
+      const status = await readStatus(stateDir)
+      // status.json and the report carry the SAME failing stage — scrape — so
+      // the box's file cannot disagree with the monitor.
+      expect(status.stage).toBe('scrape')
+      expect(status.failure!.code).toBe('store_failed')
+      expect(status.stores['lotte-mart']!.failure!.code).toBe('fetch_timed_out')
+      // Nothing was staged, yet publish still ran (the empty payload) — the
+      // evidence that `scrape` is the failing stage, not "publish never ran".
+      expect(status.publish!.mode).toBe('published')
+      expect(capture.reported).toHaveLength(1)
+      const report = capture.reported[0]!
+      expect(report.stage).toBe('scrape')
+      expect(report.publish!.mode).toBe('published')
+      expect(report.perStore['lotte-mart']!.failure).toMatchObject({
+        store: 'lotte-mart',
+        code: 'fetch_timed_out',
+      })
+      expect(report.failures).toMatchObject([{ store: 'lotte-mart', code: 'fetch_timed_out' }])
     } finally {
       if (previousProxy === undefined) delete process.env.LOTTE_PROXY_URL
       else process.env.LOTTE_PROXY_URL = previousProxy
@@ -3340,8 +3421,10 @@ describe('run deadlines (issues #54, #64, #104)', () => {
       expect(String(exitError(exit))).toContain('skipped at the run deadline')
       expect(astroFetched).toBe(false)
       const status = await readStatus(stateDir)
-      // Match/publish still ran over the store that WAS staged.
-      expect(status.stage).toBe('publish')
+      // Match/publish still ran over the store that WAS staged; issue #106
+      // keeps that in the `publish` block/timing while `stage` names the run
+      // deadline cut-off that reddened the night.
+      expect(status.stage).toBe('scrape')
       expect(status.stores['superindo']!.failureClass).toBeUndefined()
       expect(status.stores['superindo']!.itemsExtracted).toBeGreaterThanOrEqual(1)
       expect(status.stores['astro']!.failureClass).toBe('deadline')
@@ -3408,8 +3491,9 @@ describe('run deadlines (issues #54, #64, #104)', () => {
       expect(exitError(exit)).not.toBeNull()
       const status = await readStatus(stateDir)
       // The run still reached publish on what was staged (empty here) and
-      // recorded the global cut-off, not a fetch timeout.
-      expect(status.stage).toBe('publish')
+      // recorded the global cut-off, not a fetch timeout. Issue #106: `stage`
+      // names the interrupted scrape leg that reddened the night, not publish.
+      expect(status.stage).toBe('scrape')
       expect(status.deadlines!.hitAt).toBeDefined()
       expect(status.deadlines!.interruptedStore).toBe('superindo')
       expect(status.deadlines!.fetchTimedOutStores).toEqual([])

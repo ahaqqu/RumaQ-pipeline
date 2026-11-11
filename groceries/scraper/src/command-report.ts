@@ -529,6 +529,9 @@ export function createCommandReporter(options: CommandReporterOptions): CommandR
       fetch: fetchFn,
       url: eventsUrl,
       secret,
+      // Issue #106: `readRunLogTail` stamps the batch with the same
+      // log-derived, monotonic rule the agent applies, so whichever reporter
+      // posts a line, the feed's clock agrees with seq.
       body: { events },
       timeoutMs: options.timeoutMs ?? FINISH_POST_TIMEOUT_MS,
       attempts: 1,

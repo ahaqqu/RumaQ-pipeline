@@ -84,7 +84,12 @@ import {
 } from './command-report.js'
 import { POST_DEADLINE_HEADROOM_MS, resolveDeadlines } from './deadlines.js'
 import { breakStaleRunLock, type StaleLockOptions, type StaleLockResult } from './run-lock.js'
-import { RUN_TAIL_MAX_EVENTS, lineToEvent, type RunLogEvent } from './run-tail.js'
+import {
+  RUN_TAIL_MAX_EVENTS,
+  createEventStamper,
+  lineToEvent,
+  type RunLogEvent,
+} from './run-tail.js'
 import { createLog, type LogFn } from './util/log.js'
 import { postJson, type FetchLike } from './util/post.js'
 
@@ -559,6 +564,11 @@ export async function runCommand(
 
   const buffer: EventBuffer = { pending: [], bytes: 0, truncated: false }
   let nextSeq = 0
+  // Issue #106: one stamper per command. Its floor carries across batches, so a
+  // buffered line stamped 4 ms earlier than the one before it is clamped
+  // forward instead of making the feed's clock go backwards — and only a line's
+  // own ISO prefix can raise that floor.
+  const stamper = createEventStamper(now)
   let timedOut = false
   let exitCode: number | null = null
   let lastErrorLine: string | null = null
@@ -594,7 +604,9 @@ export async function runCommand(
   }
 
   const capture = (line: string, source: 'stdout' | 'stderr') => {
-    const event = lineToEvent(nextSeq++, line, source, now)
+    // Issue #106: the stamper clamps to the newest ISO prefix seen, so the feed
+    // is monotonic with seq even when the log's own prefixes are not.
+    const event = stamper.stamp(nextSeq++, line, source)
     if (event.level === 'error') lastErrorLine = event.message
     bufferPush(buffer, event, config)
     linesSinceFlush++

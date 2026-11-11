@@ -33,6 +33,7 @@ import {
   type AgentSpawn,
 } from '../src/agent.js'
 import { createCommandReporter, runLogMarkerTempPath } from '../src/command-report.js'
+import { createEventStamper } from '../src/run-tail.js'
 import {
   clearRunLockMetadataSync,
   defaultLockProbe,
@@ -102,7 +103,8 @@ type RecordedPost = { url: string; body: unknown; auth: string | undefined }
 /** Fake fetch recording scrape events + finish posts; everything answers 200. */
 function fakeApi() {
   const posts: RecordedPost[] = []
-  const eventsBatches: Array<Array<{ seq: number; message: string; level: string }>> = []
+  const eventsBatches: Array<Array<{ seq: number; ts: string; message: string; level: string }>> =
+    []
   const finishes: Array<Record<string, unknown>> = []
   const fetch: typeof globalThis.fetch = async (url, init) => {
     const u = String(url)
@@ -241,6 +243,87 @@ describe('lineToEvent', () => {
     expect(event.ts).toBe('2026-10-28T09:09:09.000Z')
     expect(lineToEvent(0, 'x'.repeat(9000), 'stdout').message).toHaveLength(8000)
   })
+
+  // Issue #106: the log's ISO prefixes are not monotonic — one file holds both
+  // stdio streams, stderr is unbuffered while stdout is buffered, so a line
+  // stamped 4 ms earlier can reach the file after one stamped later (QA #103:
+  // seq 17 at .596Z after seq 14–16 at .600Z). seq is the file order and stays
+  // authoritative; the emitted ts never moves backwards.
+  it('clamps ts forward when the line prefix predates the previous event', () => {
+    const event = lineToEvent(
+      17,
+      '2026-11-11T01:52:42.596Z [pipeline] buffered stdout flushed late',
+      'stdout',
+      () => new Date('2026-11-11T02:00:00Z'),
+      '2026-11-11T01:52:42.600Z'
+    )
+    expect(event.ts).toBe('2026-11-11T01:52:42.600Z')
+    expect(event.seq).toBe(17)
+    expect(event.message).toContain('flushed late')
+  })
+
+  it('keeps a line ts at or after the floor — equal is not backwards', () => {
+    const floor = '2026-11-11T01:52:42.600Z'
+    expect(lineToEvent(1, `${floor} [x] a`, 'stdout', undefined, floor).ts).toBe(floor)
+    expect(lineToEvent(2, '2026-11-11T01:52:42.601Z [x] b', 'stdout', undefined, floor).ts).toBe(
+      '2026-11-11T01:52:42.601Z'
+    )
+  })
+
+  it('stamps a prefixless line with the previous event ts, not the read clock', () => {
+    // Raw stderr lines (a CLI guard, a signal report) carry no prefix; the run
+    // and the agent must derive the same stamp for the same line, so the floor
+    // wins over `now()`.
+    const event = lineToEvent(
+      4,
+      '[scraper] raw stderr line',
+      'stderr',
+      () => new Date('2026-11-11T03:00:00Z'),
+      '2026-11-11T01:52:42.600Z'
+    )
+    expect(event.ts).toBe('2026-11-11T01:52:42.600Z')
+    expect(event.level).toBe('error')
+  })
+
+  // Issue #106 review A1: only a line's OWN ISO prefix may become the clamp
+  // floor. A prefixless line takes the reporter clock and must never raise the
+  // floor — the run's fallback reads the log at FINISH time, later than every
+  // prefix, so seeding the floor from `now()` would pin the whole tail.
+  it('never lets a prefixless line become the clamp floor', () => {
+    const stamper = createEventStamper(() => new Date('2026-11-11T03:00:00Z'))
+    const warning = stamper.stamp(0, 'warn: runtime warning before the first log line', 'stderr')
+    // No prefix has been seen yet: the line takes the reporter clock...
+    expect(warning.ts).toBe('2026-11-11T03:00:00.000Z')
+    // ...and the next prefixed line keeps its own real stamp, not the finish
+    // clock. This is the exact A1 reproduction.
+    expect(stamper.stamp(1, '2026-11-11T01:52:42.600Z [pipeline] three', 'stdout').ts).toBe(
+      '2026-11-11T01:52:42.600Z'
+    )
+    expect(stamper.stamp(2, '2026-11-11T01:52:42.596Z [pipeline] four', 'stdout').ts).toBe(
+      '2026-11-11T01:52:42.600Z'
+    )
+    expect(stamper.stamp(3, '2026-11-11T01:52:43.100Z [pipeline] five', 'stdout').ts).toBe(
+      '2026-11-11T01:52:43.100Z'
+    )
+  })
+
+  it('orders a zone-offset prefix by its real instant, not its wall-clock digits', () => {
+    // `2026-11-11T08:52:41+07:00` IS 01:52:41Z. A truncated prefix parsed as
+    // UTC would look ~7 h later than the Z lines and pin them (review A1's
+    // second trigger).
+    const stamper = createEventStamper()
+    expect(stamper.stamp(0, '2026-11-11T08:52:41+07:00 [x] a', 'stdout').ts).toBe(
+      '2026-11-11T08:52:41+07:00'
+    )
+    expect(stamper.stamp(1, '2026-11-11T01:52:42.000Z [x] b', 'stdout').ts).toBe(
+      '2026-11-11T01:52:42.000Z'
+    )
+    // 08:52:40+07:00 is 01:52:40Z — EARLIER than the floor, so it is clamped
+    // forward instead of looking ~7 h later.
+    expect(stamper.stamp(2, '2026-11-11T08:52:40+07:00 [x] c', 'stdout').ts).toBe(
+      '2026-11-11T01:52:42.000Z'
+    )
+  })
 })
 
 describe('runCommand lifecycle', () => {
@@ -290,6 +373,63 @@ describe('runCommand lifecycle', () => {
       error: null,
       logTruncated: false,
     })
+  })
+
+  // Issue #106: seq is the file order and the only ordering key. The log's own
+  // ISO prefixes can go backwards (stderr is unbuffered, stdout is buffered, so
+  // a line stamped .596Z can land after one stamped .600Z). The feed must not
+  // inherit that: from the first log-derived stamp on, ts is non-decreasing
+  // with seq, across batch boundaries too. The one documented exception is a
+  // prefixless line BEFORE that first stamp: it takes the reporter clock (seq 0
+  // here, 02:00:00Z, later than the log's 01:52:42Z) and does not seed the
+  // floor, so it can sit outside the log clock — see docs/DEPLOY.md.
+  it('posts event timestamps monotonic with seq from seq 1 — seq 0 is the leading-prefixless exception (issue #106)', async () => {
+    const dir = await tempStateDir('rumaq-agent-ts-order')
+    const api = fakeApi()
+    const { spawn } = fakeSpawn([
+      // Review A1: a prefixless line before the first ISO prefix takes the
+      // reporter clock and must not become the floor (which would pin the rest
+      // of the feed to it).
+      'warn: runtime warning before the first log line',
+      '2026-11-11T01:52:42.600Z [pipeline] three',
+      '2026-11-11T01:52:42.596Z [pipeline] four (buffered stdout)',
+      '2026-11-11T01:52:42.600Z [pipeline] five',
+    ])
+    // One line per batch, so the rule is proven ACROSS batches — the running
+    // floor, not just per-batch sorting.
+    await runCommand(
+      { ...command, id: 'cmd-ts-order' },
+      { ...baseConfig, stateDir: dir, flushBatchLines: 1 },
+      {
+        fetch: api.fetch,
+        spawn,
+        now: () => new Date('2026-11-11T02:00:00Z'),
+        log: () => {},
+      }
+    )
+    const events = api.eventsBatches.flat()
+    expect(events.map((event) => event.seq)).toEqual([0, 1, 2, 3])
+    expect(events.map((event) => event.ts)).toEqual([
+      // Prefixless, no floor yet: the agent's own clock — and seq 1 keeps its
+      // real prefix instead of inheriting this.
+      '2026-11-11T02:00:00.000Z',
+      '2026-11-11T01:52:42.600Z',
+      // Its own prefix is .596Z; the floor from seq 1 (.600Z) wins.
+      '2026-11-11T01:52:42.600Z',
+      '2026-11-11T01:52:42.600Z',
+    ])
+    // The contract is "non-decreasing from the first log-derived stamp": every
+    // line after the leading prefixless one climbs or holds.
+    const logStamps = events.slice(1).map((event) => Date.parse(event.ts))
+    for (let index = 1; index < logStamps.length; index++) {
+      expect(logStamps[index]!).toBeGreaterThanOrEqual(logStamps[index - 1]!)
+    }
+    // And seq 0 is explicitly the documented exception: it is LATER than the
+    // first log stamp and still did not seed the floor (a re-seeded floor would
+    // have pinned seq 1–3 to 02:00:00Z, which the array above rejects).
+    expect(Date.parse(events[0]!.ts)).toBeGreaterThan(logStamps[0]!)
+    // The clamp never rewrites seq (the dedupe key) or the line itself.
+    expect(events[2]!.seq).toBe(2)
   })
 
   // Issue #90: the run's wait is progress-based, so the agent must publish

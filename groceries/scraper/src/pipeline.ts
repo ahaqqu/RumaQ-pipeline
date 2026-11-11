@@ -88,6 +88,7 @@ import {
   type RunMonitoring,
 } from './status/monitoring.js'
 import {
+  failureStage,
   runLevelFailure,
   scrapeFailureCode,
   storeFailure,
@@ -278,6 +279,17 @@ const REJECTED_ITEMS_CAP = 10
 
 export interface PipelineStatus {
   runStartedAt: string
+  /**
+   * Where the run failed — or `done` on success (issue #106). The stage is
+   * advanced as the run progresses (`scrape` → `match` → `publish` → `done`)
+   * and, on the failure path, re-attributed to the stage that OWNS the
+   * failure (`failureStage`): a run red because a store's fetch timed out
+   * reports `scrape` even though match/publish ran over the staged data
+   * afterwards. The same value rides status.json and the run report, so the
+   * monitor's "where did it fail" and the box's file cannot disagree; what
+   * the run still did is recorded by the `match`/`publish` blocks and the
+   * `timing` spans.
+   */
   stage: PipelineStage
   /**
    * Machine-readable failure recorded on the error path. `code` is the same
@@ -3181,6 +3193,13 @@ export function runPipeline(
         // status.json carries the same reason the report's error opens with;
         // the journal gets one clear line for the operator.
         status.failure = { code: failure.code, message: failure.message }
+        // Issue #106: `stage` answers "where did it fail", so it names the
+        // stage that owns the failure — not the last one the run reached.
+        // A store failure is recorded in the scrape loop; match/publish then
+        // ran over the already-staged data, which the `match`/`publish`
+        // blocks and `timing` still show. status.json and the run report stay
+        // identical because both read this one field.
+        status.stage = failureStage(status.failure, status.stage)
         log(
           `[pipeline] run failed at stage ${status.stage} (exit ${failure.exitCode}): ${failure.message}`
         )

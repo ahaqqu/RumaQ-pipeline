@@ -670,6 +670,26 @@ fetch(es) timed out; M skipped at the run deadline): …`) next to
 the full untruncated messages; the report copy's `failure.message` is truncated
 to the contract's cap so an over-long string cannot 400 the whole report.
 
+**`stage` names the failing stage, not the last one reached (issue #106).** A
+store failure is recorded inside the scrape loop — the fetch timeout, the
+run-deadline cut-off, a bot block or a failed OCR page — and match/publish then
+run over whatever was already staged. A fetch-only night therefore _reaches_
+publish but does not _fail_ there; the report used to say `publish`, which
+pointed the Scraper Monitor's "where did it fail" at the wrong subsystem (QA
+run #103: alfamart `fetch_timed_out`, 0 items, report `stage: "publish"`). The
+stage is now re-attributed on the failure path to the stage that OWNS the
+failure: `scrape` for every store failure, `match` for the embedding aborts and
+for the match-stage cache load (that loader runs after `stage` is already
+`match`), `publish` for `publish_failed`, and still `scrape` for the run-start
+guards (missing credential, no matching stores, the run-start cache-budget
+check). `status.json`
+carries the same value — one field, one meaning, so the box's file and the
+monitor cannot disagree. **How far the run got is not lost:** the
+`match`/`publish` blocks and the per-stage `timing` spans record the work after
+the store loop, so "failed in scrape, published N rows for the healthy stores"
+is readable from the same report. No contract change: `scrape` is already in
+the report schema's stage picklist, and the admin monitor already renders it.
+
 **A blocked store does not fail the night (pipeline #75).** A store that keeps
 answering a bot challenge (Incapsula on `lotte-mart`, a Trend Micro/F5
 interstitial on the plain tier) is an external block of this egress, not a
@@ -765,6 +785,37 @@ Two halves keep the restart from leaving a stuck row:
   below), so the operator's closing summary survives the restart. The agent's
   post stays as the backstop for a run that died before it could report; the
   Worker only accepts `running → terminal`, so the two are idempotent.
+
+**Events are ordered by `seq`, and `ts` follows it wherever the log carries a
+timestamp (issue #106).** `seq` is the line's zero-based position in the run
+log — the Worker's `(command_id, seq)` key and the only ordering key
+(`GET …/commands/:id/events` returns `ORDER BY seq`, and the admin page appends
+by `afterSeq`). `ts` is derived from the line's own ISO prefix, and the merged
+stdout/stderr file can hold a line stamped 4 ms earlier after one stamped later
+(stdout is buffered, stderr is not; QA run #103: seq 17 at `…42.596Z` after
+seq 14–16 at `…42.600Z`), so both reporters clamp a prefix forward to the
+newest prefix already seen:
+
+- **Only a line's own ISO prefix may raise the floor.** A line without a
+  prefix (a runtime warning, a raw stderr write) inherits the last log-derived
+  `ts`; before the log's first prefix it takes the reporter's own clock — the
+  agent's read time, or the run's finish time on the fallback path — and does
+  **not** become the floor. Without that rule the finish clock, which is later
+  than every prefix in the file, pinned every line after a leading prefixless
+  warning (review A1 on issue #106). The leading line can therefore be stamped
+  later than the line that follows it; `seq` still orders the feed.
+- **Zone offsets are kept and ordered by instant.** A prefix like
+  `2026-11-11T08:52:41+07:00` is emitted with its offset and compared as
+  01:52:41Z, so it neither looks ~7 h later than the `Z` lines nor pins them.
+- **The clamp has no upper bound (trade-off).** A forward clock step, or a
+  third-party line whose prefix is parsed late, pins every following event to
+  that timestamp until the log catches up, and a backward NTP step flattens
+  the feed's time column. That is inherent to "`ts` never moves backwards";
+  `seq` remains the authority.
+
+`seq` is never rewritten — it stays the dedupe key and the ordering key. The
+monitor renders the feed in seq order and time follows it; if `ts` and `seq`
+ever disagree, `seq` wins.
 
 ### The two reporters must not race (review A1)
 
