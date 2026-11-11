@@ -1961,10 +1961,12 @@ const FETCH_BUDGET_POLL_MS = 250
  *   by the run deadline only.
  * - `'spent'` when the fetch work reaches the budget while the leg is still
  *   running.
- * - `'run-deadline'` when the wall clock reaches the run deadline. The earlier
- *   bound owns the outcome (see `budgetClass` in the store loop); polling the
- *   wall clock here is also what makes a stepped clock deterministic in tests
- *   instead of waiting out the run deadline's real-time sleep.
+ * - `'run-deadline'` when the wall clock reaches the run deadline. This check
+ *   runs AFTER the fetch-work bound, so a stepped clock that crosses both
+ *   resolves through `budgetClass` (the earlier bound owns the class, review
+ *   A1); polling the wall clock here is also what makes such a step
+ *   deterministic in tests instead of waiting out the run deadline's
+ *   real-time sleep.
  *
  * `overrun` closes the polling gap — a fetch leg that finishes past its budget
  * is still recorded as a timeout instead of slipping through on the last poll.
@@ -1985,14 +1987,18 @@ function waitForStoreFetchBudget(input: {
   const { budgetMs, fetchMs, runDeadlineAtMs, now, fetchLeg, nearBudgetAtMs, onNearBudget } = input
   if (fetchLeg.overrun) return Effect.succeed('spent')
   if (fetchLeg.done) return Effect.succeed('disarmed')
-  if (now() >= runDeadlineAtMs) return Effect.succeed('run-deadline')
   const spentMs = fetchMs()
-  // The warning is evaluated BEFORE the spent check: a leg that jumps past
-  // 80 % and straight to 100 % between two polls still crossed the mark, and an
-  // operator reading the timeout row should see that it was approaching the
-  // wire first.
+  // The fetch-work bound is checked BEFORE the run deadline's wall clock: when
+  // a stepped clock crosses both, the class must follow the EARLIER bound (the
+  // store budget when it is the earlier one, the run deadline when it is — the
+  // store loop's `budgetClass` maps a fetch-budget 'spent' accordingly), not
+  // whichever check happened to run first (issue #104 review A1). The warning
+  // is evaluated before the spent check too: a leg that jumps past the mark and
+  // straight to 100 % between two polls still crossed it, and an operator
+  // reading the timeout row should see it was approaching the wire first.
   if (nearBudgetAtMs !== undefined && spentMs >= nearBudgetAtMs) onNearBudget?.(spentMs)
   if (spentMs >= budgetMs) return Effect.succeed('spent')
+  if (now() >= runDeadlineAtMs) return Effect.succeed('run-deadline')
   return Effect.sleep(FETCH_BUDGET_POLL_MS).pipe(
     Effect.andThen(Effect.suspend(() => waitForStoreFetchBudget(input)))
   )
@@ -2098,11 +2104,14 @@ export function runPipeline(
   }
   const runStartedAtMs = Date.parse(scrapedAt)
   const runDeadlineAtMs = runStartedAtMs + deadlines.runDeadlineMs
+  // Issue #104: the near-wire warning's threshold as the operator reads it —
+  // one derivation from the exported ratio, never a second literal.
+  const nearBudgetPercent = Math.round(FETCH_NEAR_BUDGET_RATIO * 100)
   log(
     `[deadline] store fetch budget ${deadlines.storeFetchTimeoutMs}ms of fetch work ` +
       `(fetch leg only — upload and OCR are outside it; warn at ` +
-      `${Math.round(FETCH_NEAR_BUDGET_RATIO * 100)}% of that budget ` +
-      `[issue #104]), run fetch deadline ${deadlines.runDeadlineMs}ms ` +
+      `${nearBudgetPercent}% of that budget [issue #104]), run fetch deadline ` +
+      `${deadlines.runDeadlineMs}ms ` +
       '(match/publish follow the deadline)'
   )
   const deadlineStatus: RunDeadlineStatus = {
@@ -2328,8 +2337,9 @@ export function runPipeline(
           nearBudget.warned = true
           nearBudget.spentMs = spentMs
           log(
-            `[deadline] ${slug} fetch at 80% of its budget (${spentMs}ms of ` +
-              `${deadlines.storeFetchTimeoutMs}ms fetch work; upload and OCR time are outside it)`
+            `[deadline] ${slug} fetch crossed ${nearBudgetPercent}% of its budget ` +
+              `(${spentMs}ms of ${deadlines.storeFetchTimeoutMs}ms fetch work; upload and OCR ` +
+              'time are outside it)'
           )
         }
         const storeOptions: PipelineOptions = {
@@ -2441,8 +2451,9 @@ export function runPipeline(
               if (nearBudget.warned) {
                 entry.warnings = [
                   ...(entry.warnings ?? []),
-                  `fetch leg at 80% of its ${deadlines.storeFetchTimeoutMs}ms budget ` +
-                    `(${nearBudget.spentMs}ms of fetch work; upload/OCR time is outside it)`,
+                  `fetch leg crossed ${nearBudgetPercent}% of its ` +
+                    `${deadlines.storeFetchTimeoutMs}ms budget (${nearBudget.spentMs}ms of ` +
+                    'fetch work; upload/OCR time is outside it)',
                 ]
               }
             })

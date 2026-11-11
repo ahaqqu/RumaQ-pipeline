@@ -24,7 +24,7 @@ import {
   fakeChatClient,
   fakeEmbeddingClient,
 } from './helpers.js'
-import { POST_DEADLINE_HEADROOM_MS } from '../src/deadlines.js'
+import { FETCH_NEAR_BUDGET_RATIO, POST_DEADLINE_HEADROOM_MS } from '../src/deadlines.js'
 import { readRunLockMetadata, writeRunLockMetadata } from '../src/run-lock.js'
 import { OCR_PROMPT_HASH, OCR_PROMPT_ID } from '../src/ocr/vision.js'
 import {
@@ -3479,6 +3479,56 @@ describe('run deadlines (issues #54, #64, #104)', () => {
     }
   })
 
+  it('lets the earlier STORE budget own the class when the run clock steps past both (issue #104 review A1)', async () => {
+    const stateDir = await tempStateDir('rumaq-pipeline')
+    const katalogHtml = await readFile(
+      path.join(__dirname, 'fixtures/superindo/katalog-super-hemat.html'),
+      'utf8'
+    )
+    const koranHtml = await readFile(
+      path.join(__dirname, 'fixtures/superindo/promo-koran.html'),
+      'utf8'
+    )
+    const baseFetch = makeFetchMock(katalogHtml, koranHtml, fakeJpegBytes())
+    const startedAt = Date.parse('2026-10-24T23:00:05Z')
+    let atNow = startedAt
+    // The store budget (5 min) is the EARLIER bound; the run deadline is
+    // 10 min. A clock step of 20 min crosses both, and the class must follow
+    // the earlier bound — `fetch_timed_out` — not whichever poll check runs
+    // first. Base behaviour (pre-#104) was `fetch timed out` here.
+    const steppingFetch = async (url: string, init?: RequestInit): Promise<Response> => {
+      if (url.includes('katalog-super-hemat')) {
+        atNow += 20 * 60 * 1000
+        return new Promise<Response>(() => {})
+      }
+      return baseFetch(url, init)
+    }
+    try {
+      const exit = await Effect.runPromiseExit(
+        runPipeline(
+          scopedOptions(stateDir, ['superindo'], {
+            dryRun: true,
+            fetch: steppingFetch,
+            now: () => new Date(atNow),
+            deadlines: { storeFetchTimeoutMs: 5 * 60 * 1000, runDeadlineMs: 10 * 60 * 1000 },
+          })
+        )
+      )
+      expect(exitError(exit)).not.toBeNull()
+      const status = await readStatus(stateDir)
+      const entry = status.stores['superindo']!
+      expect(entry.failureClass).toBe('fetch timed out')
+      expect(entry.failure).toMatchObject({ store: 'superindo', code: 'fetch_timed_out' })
+      expect(status.deadlines!.fetchTimedOutStores).toEqual(['superindo'])
+      // The run deadline did not own this store: no global hit was recorded.
+      expect(status.deadlines!.hitAt).toBeUndefined()
+      expect(status.deadlines!.interruptedStore).toBeUndefined()
+      expect(status.deadlines!.skippedStores).toEqual([])
+    } finally {
+      await rm(stateDir, { recursive: true, force: true })
+    }
+  })
+
   it('extends the lock lease when fetching ends EARLY, so a publishing run is never reaped (issue #54)', async () => {
     const stateDir = await tempStateDir('rumaq-pipeline')
     const astroHtml = await astroFixture()
@@ -3590,15 +3640,17 @@ describe('run deadlines (issues #54, #64, #104)', () => {
     const baseFetch = makeFetchMock(katalogHtml, koranHtml, fakeJpegBytes())
     const startedAt = Date.parse('2026-10-24T23:00:05Z')
     const storeBudgetMs = 15 * 60 * 1000
+    const nearBudgetMs = Math.ceil(storeBudgetMs * FETCH_NEAR_BUDGET_RATIO)
+    const nearBudgetPercent = Math.round(FETCH_NEAR_BUDGET_RATIO * 100)
     let atNow = startedAt
     let calls = 0
-    // The first fetch burns exactly 80 % of the 15-min budget; the second
-    // holds the fetch span open for a few real poll intervals, so the running
-    // poll AND the leg's completion both see the crossing. The warning must
-    // still fire exactly once (issue #104).
+    // The first fetch burns the near-budget threshold; the second holds the
+    // fetch span open for a few real poll intervals, so the running poll AND
+    // the leg's completion both see the crossing. The warning must still fire
+    // exactly once (issue #104).
     const fetchMock = async (url: string, init?: RequestInit): Promise<Response> => {
       calls += 1
-      if (calls === 1) atNow += Math.ceil(storeBudgetMs * 0.8)
+      if (calls === 1) atNow += nearBudgetMs
       if (calls === 2) await new Promise<void>((resolve) => setTimeout(resolve, 600))
       return baseFetch(url, init)
     }
@@ -3624,17 +3676,19 @@ describe('run deadlines (issues #54, #64, #104)', () => {
       expect(entry.failure).toBeUndefined()
       expect(status.deadlines!.storeFetchTimeoutMs).toBe(storeBudgetMs)
       expect(status.deadlines!.fetchTimedOutStores).toEqual([])
-      expect(entry.timing!.fetchMs).toBeGreaterThanOrEqual(Math.ceil(storeBudgetMs * 0.8))
+      expect(entry.timing!.fetchMs).toBeGreaterThanOrEqual(nearBudgetMs)
       expect(entry.timing!.fetchMs).toBeLessThan(storeBudgetMs)
 
       const nearBudget = (entry.warnings ?? []).filter((warning) =>
-        warning.includes('fetch leg at 80%')
+        warning.includes(`crossed ${nearBudgetPercent}%`)
       )
       expect(nearBudget).toHaveLength(1)
       expect(nearBudget[0]).toContain(`${storeBudgetMs}ms budget`)
       // One log line, at the crossing — not one per poll.
       expect(
-        logs.filter((line) => line.includes('[deadline] superindo fetch at 80% of its budget'))
+        logs.filter((line) =>
+          line.includes(`[deadline] superindo fetch crossed ${nearBudgetPercent}% of its budget`)
+        )
       ).toHaveLength(1)
 
       // The report the admin reads carries the same warning, and the strict
@@ -3642,7 +3696,7 @@ describe('run deadlines (issues #54, #64, #104)', () => {
       expect(capture.reported).toHaveLength(1)
       expect(
         (capture.reported[0]!.perStore['superindo']!.warnings ?? []).filter((warning) =>
-          warning.includes('fetch leg at 80%')
+          warning.includes(`crossed ${nearBudgetPercent}%`)
         )
       ).toHaveLength(1)
     } finally {
@@ -3713,9 +3767,11 @@ describe('run deadlines (issues #54, #64, #104)', () => {
       expect(entry.timing!.fetchMs).toBeLessThan(storeBudgetMs)
       expect(entry.timing!.totalMs).toBeGreaterThan(storeBudgetMs)
       // Zero fetch work can never be near the fetch wire.
-      expect((entry.warnings ?? []).some((warning) => warning.includes('fetch leg at 80%'))).toBe(
-        false
-      )
+      expect(
+        (entry.warnings ?? []).some((warning) =>
+          warning.includes(`crossed ${Math.round(FETCH_NEAR_BUDGET_RATIO * 100)}%`)
+        )
+      ).toBe(false)
       expect(capture.reported).toHaveLength(1)
       expect(capture.reported[0]!.perStore['alfamart']!.failure).toBeUndefined()
     } finally {
@@ -3775,7 +3831,7 @@ describe('run deadlines (issues #54, #64, #104)', () => {
     }
   })
 
-  it('keeps the run deadline as the outer bound for a 15-minute store budget (issue #104)', async () => {
+  it('keeps the run deadline as the outer bound for a 15-minute store budget (issue #104 review A2)', async () => {
     const stateDir = await tempStateDir('rumaq-pipeline')
     const katalogHtml = await readFile(
       path.join(__dirname, 'fixtures/superindo/katalog-super-hemat.html'),
@@ -3787,14 +3843,20 @@ describe('run deadlines (issues #54, #64, #104)', () => {
     )
     const baseFetch = makeFetchMock(katalogHtml, koranHtml, fakeJpegBytes())
     const startedAt = Date.parse('2026-10-24T23:00:05Z')
+    const storeBudgetMs = 15 * 60 * 1000
+    const nearBudgetPercent = Math.round(FETCH_NEAR_BUDGET_RATIO * 100)
     let atNow = startedAt
-    // The raised per-store budget must not loosen the run's bounding: the 5
-    // min run deadline is the earlier bound, so a clock that steps past both
-    // names the run deadline (and its `deadline` class), never the store
-    // budget.
+    // The run deadline (13 min) is the earlier bound, so the store budget can
+    // never fire and the near-budget line must NOT appear — even though the
+    // clock steps to 12.5 min (above 80 % of the 15-min store budget) and the
+    // poll observes it during the hold. Mutating the warning to arm
+    // unconditionally makes this test fail; the old clamped test only stepped
+    // to 6 min, below the threshold, so it could never catch that.
     const steppingFetch = async (url: string, init?: RequestInit): Promise<Response> => {
       if (url.includes('katalog-super-hemat')) {
-        atNow += 6 * 60 * 1000
+        atNow += 12.5 * 60 * 1000
+        await new Promise<void>((resolve) => setTimeout(resolve, 600))
+        atNow += 60 * 1000
         return new Promise<Response>(() => {})
       }
       return baseFetch(url, init)
@@ -3806,7 +3868,7 @@ describe('run deadlines (issues #54, #64, #104)', () => {
             dryRun: true,
             fetch: steppingFetch,
             now: () => new Date(atNow),
-            deadlines: { storeFetchTimeoutMs: 15 * 60 * 1000, runDeadlineMs: 5 * 60 * 1000 },
+            deadlines: { storeFetchTimeoutMs: storeBudgetMs, runDeadlineMs: 13 * 60 * 1000 },
           })
         )
       )
@@ -3821,9 +3883,72 @@ describe('run deadlines (issues #54, #64, #104)', () => {
       expect(entry.failure).toMatchObject({ store: 'superindo', code: 'deadline' })
       // The near-budget line names the per-store wire, which cannot fire under
       // a clamped run deadline — it must not appear.
-      expect((entry.warnings ?? []).some((warning) => warning.includes('fetch leg at 80%'))).toBe(
-        false
+      expect(
+        (entry.warnings ?? []).some((warning) => warning.includes(`crossed ${nearBudgetPercent}%`))
+      ).toBe(false)
+    } finally {
+      await rm(stateDir, { recursive: true, force: true })
+    }
+  })
+
+  it('keeps the near-budget warning on a store that then times out (issue #104)', async () => {
+    const stateDir = await tempStateDir('rumaq-pipeline')
+    const katalogHtml = await readFile(
+      path.join(__dirname, 'fixtures/superindo/katalog-super-hemat.html'),
+      'utf8'
+    )
+    const koranHtml = await readFile(
+      path.join(__dirname, 'fixtures/superindo/promo-koran.html'),
+      'utf8'
+    )
+    const baseFetch = makeFetchMock(katalogHtml, koranHtml, fakeJpegBytes())
+    const startedAt = Date.parse('2026-10-24T23:00:05Z')
+    const storeBudgetMs = 5 * 60 * 1000
+    const nearBudgetMs = Math.ceil(storeBudgetMs * FETCH_NEAR_BUDGET_RATIO)
+    const nearBudgetPercent = Math.round(FETCH_NEAR_BUDGET_RATIO * 100)
+    let atNow = startedAt
+    const logs: string[] = []
+    // The operator story: the store crosses the mark (warning + report line),
+    // then keeps fetching and eventually hits the wire. The near-budget signal
+    // must survive as the timeout's explanation, not be replaced by it.
+    const steppingFetch = async (url: string, init?: RequestInit): Promise<Response> => {
+      if (url.includes('katalog-super-hemat')) {
+        atNow += nearBudgetMs + 30_000 // above the mark, still inside the budget
+        // Let the 250 ms poll observe the crossing before the timeout.
+        await new Promise<void>((resolve) => setTimeout(resolve, 600))
+        atNow += 2 * 60 * 1000 // now past the 5-min budget
+        return new Promise<Response>(() => {})
+      }
+      return baseFetch(url, init)
+    }
+    try {
+      const exit = await Effect.runPromiseExit(
+        runPipeline(
+          scopedOptions(stateDir, ['superindo'], {
+            dryRun: true,
+            fetch: steppingFetch,
+            now: () => new Date(atNow),
+            log: (line) => logs.push(line),
+            deadlines: { storeFetchTimeoutMs: storeBudgetMs, runDeadlineMs: 90 * 60 * 1000 },
+          })
+        )
       )
+      expect(exitError(exit)).not.toBeNull()
+      const status = await readStatus(stateDir)
+      const entry = status.stores['superindo']!
+      expect(entry.failureClass).toBe('fetch timed out')
+      expect(entry.failure).toMatchObject({ store: 'superindo', code: 'fetch_timed_out' })
+      expect(status.deadlines!.fetchTimedOutStores).toEqual(['superindo'])
+      expect(status.deadlines!.hitAt).toBeUndefined()
+      const nearBudget = (entry.warnings ?? []).filter((warning) =>
+        warning.includes(`crossed ${nearBudgetPercent}%`)
+      )
+      expect(nearBudget).toHaveLength(1)
+      expect(
+        logs.filter((line) =>
+          line.includes(`[deadline] superindo fetch crossed ${nearBudgetPercent}% of its budget`)
+        )
+      ).toHaveLength(1)
     } finally {
       await rm(stateDir, { recursive: true, force: true })
     }

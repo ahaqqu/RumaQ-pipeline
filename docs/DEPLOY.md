@@ -592,11 +592,12 @@ green. The pipeline disarms the budget the moment that leg reports done
 really is wedged (the #54 Alfamart loop) still aborts at the budget.
 
 **Near-budget warning (issue #104).** Crossing **80 %** of the store's fetch
-budget is not a failure — the store keeps fetching — but it is the operator's
-early signal. The run logs once per store:
-`[deadline] <slug> fetch at 80% of its budget (<spent>ms of <budget>ms fetch
-work; upload and OCR time are outside it)`, and adds the equivalent sentence
-to the store's `warnings` (status.json and the run report), so
+budget (`FETCH_NEAR_BUDGET_RATIO` in `deadlines.ts`; the displayed percentage
+is derived from it) is not a failure — the store keeps fetching — but it is
+the operator's early signal. The run logs once per store, at the crossing:
+`[deadline] <slug> fetch crossed 80% of its budget (<spent>ms of <budget>ms
+fetch work; upload and OCR time are outside it)`, and adds the equivalent
+sentence to the store's `warnings` (status.json and the run report), so
 `/api/admin/price-runs` shows a store approaching the wire before it fails.
 The warning is armed only when the per-store budget is the earlier bound; under
 a clamped `RUN_DEADLINE_MS` the run deadline is the wire and owns its own
