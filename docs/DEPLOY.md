@@ -1040,6 +1040,71 @@ enough to measure a ~1,000-row night without materially raising the AI bill
 Uses `RUMAQ_VPS_HOST` (default `rumaq-vps`); sudo-cats the group-only state
 dir — expect one sudo password prompt over the TTY.
 
+## 1 kg catalog anchor repair (guarded, dry-run by default)
+
+The local `catalog.json` anchor for the 1 kg Fitmee pack was damaged to the
+280 g price (62,700 instead of 206,100) by the sizeless-key bug (#116). The
+anchor is gate 5's price-ratio plausibility input and the verifier's price
+hint, so the wrong value flags a correct 1 kg match on the first post-guard
+run. `scripts/repair-catalog.sh` repairs exactly that anchor:
+
+```sh
+./scripts/repair-catalog.sh --remote rumaq-vps          # dry run (default)
+./scripts/repair-catalog.sh --remote rumaq-vps --apply  # repair
+```
+
+The dry run prints the state-dir facts, the run-lock state, the target entry
+with its **actual** key spelling and current values, the Fitmee rows in
+`catalog.json` and in the cached canonical index (read-only), and the planned
+repair. It writes nothing — not even `run.lock`.
+
+`--apply` is the only writer, and the guard must confirm all of:
+
+- the entry is **Fitmee Beras Porang**: all three family tokens (fitmee, beras,
+  porang) appear across the key, name, brand and `nameVariants` (for an index
+  row: key, canonical name, brand and alias names). A same-brand different
+  product such as `fitmee-saus----1kg` is reported, never repaired;
+- the key's unit segment is spelled exactly `1kg` (another 1 kg spelling is
+  reported, never rewritten — the publication uses the entry's own key);
+- `unit` is `"1kg"`;
+- `lastPrice` is 62,700 and `lastEffectiveUnitPrice` is 62,700 or `null` (an
+  absent field is not null and is refused).
+
+It then writes a `catalog.json.bak-<UTC>` backup, a random `mktemp` temp file
+in the state dir (its mode set on the open descriptor, never by path), renames
+it over `catalog.json` after proving the renamed file is the very inode it
+verified, and reloads to verify the same entry count with exactly those two
+fields changed. `lastSeenAt`, `appearanceCount`, `firstSeenAt`, `storesFound`,
+the sizeless `----` entry and the canonical index are never touched.
+`--apply` creates `catalog.json.bak-*` and, if missing, `run.lock`; neither
+mode ever removes `run.lock`.
+
+Both modes refuse while a run holds `<state-dir>/run.lock` (`flock -n`), so run
+it outside the nightly window. `--apply` creates the lock file if it is
+missing; a dry run only ever opens an existing one, read-only. A local run
+must be the state dir's owner: it refuses root (a root run would leave a
+root-owned catalog and `run.lock`, breaking the next `saveCatalog`). Exit
+codes: `0` repaired, already repaired or a dry run; `1` write/verification
+failure (the catalog is left, or restored from the backup); `2` usage — an
+invalid `--remote` host, a local run as root; `3` lock held; `4` state error
+(missing state dir/catalog, corrupt JSON, a catalog owned by another user, no
+runtime); `5` guard refusal (nothing written); `255` in `--remote` mode means
+ssh itself failed and is named as such (the remote exit code is relayed
+otherwise).
+
+`--remote` requires a plain `host` or `user@host` (an ssh alias is fine):
+anything else — including a host that starts with `-` — is a usage error, and
+`ssh` is still called with `--` before the destination. It ships this same
+script over ssh and runs it as `rumaq-scraper` (`sudo -u`, one password prompt
+over the TTY) against `/var/lib/rumaq-scraper`, so a repair never leaves a
+root-owned catalog behind. The JSON is read and edited with bun (or node) —
+`jq` is not installed on the box.
+
+Run the apply only after the sized-key guard (#124) is deployed: before it, the
+next unguarded run can re-damage the anchor by writing the 1 kg item's price
+onto the wrong key. Once the guard is live the repair is idempotent (a second
+run is a no-op) and the first 1 kg sighting would also self-heal the anchor.
+
 ## Publish contract sync
 
 `contract/` is vendored from RumaQ at `contract/CONTRACT_SOURCE_SHA` — the
