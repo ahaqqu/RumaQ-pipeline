@@ -25,11 +25,8 @@ import {
   toCatalogItem,
 } from '../../src/stores/alfamart.js'
 import { ScrapeStructureError, type FetchError } from '../../src/fetch/errors.js'
-import type {
-  CardCapture,
-  CardCaptureOptions,
-  RenderedFetchOptions,
-} from '../../src/fetch/browser.js'
+import type { RenderedFetchOptions } from '../../src/fetch/browser.js'
+import type { CardCapture, CardCaptureOptions } from '../../src/fetch/card-capture.js'
 import { ITEM_EVIDENCE_MAX_BYTES, ITEM_EVIDENCE_MAX_CARDS } from '../../src/stores/evidence.js'
 import { exitError, fullFetchContext } from '../helpers.js'
 import { loadConfig, storeBySlug } from '../../src/config.js'

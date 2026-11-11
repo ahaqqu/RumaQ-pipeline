@@ -41,7 +41,8 @@ import * as cheerio from 'cheerio'
 import { Effect } from 'effect'
 
 import type { StoreConfig } from '../config.js'
-import type { CardCapture, RenderedCards } from '../fetch/browser.js'
+import type { RenderedCards } from '../fetch/browser.js'
+import type { CardCapture } from '../fetch/card-capture.js'
 import { ScrapeStructureError, type FetchError } from '../fetch/errors.js'
 import {
   captureKeyPath,

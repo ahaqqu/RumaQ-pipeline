@@ -7,7 +7,8 @@
 // errors (FetchError from the strategy ladder) instead of exceptions.
 
 import type { StoreConfig } from '../config.js'
-import type { CardCaptureOptions, RenderedCards, RenderedFetchOptions } from '../fetch/browser.js'
+import type { RenderedCards, RenderedFetchOptions } from '../fetch/browser.js'
+import type { CardCaptureOptions } from '../fetch/card-capture.js'
 import type { FetchError, PdfRenderError } from '../fetch/errors.js'
 import type { DownloadedImage } from '../fetch/strategy.js'
 import type { RenderedPage } from '../util/pdf.js'

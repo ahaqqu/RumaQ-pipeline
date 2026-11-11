@@ -29,7 +29,7 @@ import {
   unsettledEvidenceWarning,
   type PipelineStatus,
 } from '../../src/pipeline.js'
-import type { CardCapture } from '../../src/fetch/browser.js'
+import type { CardCapture } from '../../src/fetch/card-capture.js'
 import { itemEvidenceFilename } from '../../src/publish/brochures.js'
 import {
   createAlfamartPlugin,

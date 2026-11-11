@@ -44,7 +44,8 @@ import { Effect } from 'effect'
 
 import { parseIdrValue } from '../ocr/parse.js'
 import type { StoreConfig } from '../config.js'
-import type { CardCapture, RenderedCards } from '../fetch/browser.js'
+import type { RenderedCards } from '../fetch/browser.js'
+import type { CardCapture } from '../fetch/card-capture.js'
 import type { FetchError } from '../fetch/errors.js'
 import { indexCaptures, itemCardCapture, settlePageEvidence, warnCaptureGap } from './evidence.js'
 import type {

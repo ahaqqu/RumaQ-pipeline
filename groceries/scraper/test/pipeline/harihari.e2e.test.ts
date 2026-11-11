@@ -21,7 +21,8 @@ import { runPipeline, type PipelineOptions } from '../../src/pipeline.js'
 import { fakeChatClient } from '../helpers.js'
 import { itemEvidenceFilename } from '../../src/publish/brochures.js'
 import { parseStatusIds, PROFILE_URL } from '../../src/stores/harihari.js'
-import type { BrowserLauncher, BrowserPage, CardCapture } from '../../src/fetch/browser.js'
+import type { BrowserLauncher, BrowserPage } from '../../src/fetch/browser.js'
+import type { CardCapture } from '../../src/fetch/card-capture.js'
 import {
   canonicalIndexFixture,
   emptyLotte,
