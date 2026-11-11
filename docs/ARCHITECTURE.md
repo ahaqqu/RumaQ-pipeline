@@ -485,8 +485,9 @@ page whose scrolling is slow loses the warm-up, never every crop.
   and `<log>.drained` from the agent), and that wait is a **stall bound, not a
   wall clock** (issue #90): the agent renews its heartbeat while it drains, so
   how long a working agent takes is not what the timeout measures. An absolute
-  cap (issue #102, `DRAIN_MAX_WAIT_MS` = 120 s) bounds a drain that keeps
-  beating but never acks, with a typed `tail abandoned` warning in the run log.
+  cap (issue #102, `DRAIN_MAX_WAIT_MS` = 120 s; its doc-comment holds the
+  sizing) bounds a drain that keeps beating but never acks, with a typed
+  `tail abandoned` warning in the run log.
   On every path it guarantees the terminal state, in order and exactly once:
   the run stops writing before any finish, the events a row records precede
   that finish, and a repeat finish is a no-op. An alive agent keeps the whole

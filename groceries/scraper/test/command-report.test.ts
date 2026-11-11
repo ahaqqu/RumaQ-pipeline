@@ -21,6 +21,7 @@ import {
   DRAIN_MAX_WAIT_MS,
   deriveScrapeBase,
   FINISH_ERROR_MAX,
+  FINISH_POST_TIMEOUT_MS,
   installCrashReport,
   readRunEnd,
   runLogMarkerOwner,
@@ -34,10 +35,13 @@ import {
 } from '../src/command-report.js'
 import {
   RUN_TAIL_MAX_EVENTS,
+  RUN_TAIL_MAX_LINE_BYTES,
+  RUN_TAIL_READ_CHUNK_BYTES,
   createEventStamper,
   lineToEvent,
   readRunLogTail,
 } from '../src/run-tail.js'
+import { POST_ATTEMPTS, POST_TIMEOUT_MS } from '../src/util/post.js'
 
 import { tempStateDir } from './support/temp-dir.js'
 
@@ -104,6 +108,15 @@ function fakeCommandWorker(seed: Array<ReturnType<typeof lineToEvent>> = []) {
     return new Response('{"error":"not found"}', { status: 404 })
   }
   return { fetch: fetch as typeof globalThis.fetch, events, finishes }
+}
+
+/** A command whose run log holds the lines the agent stopped short of. */
+async function seededTailLog(commandId: string, lines: string[]) {
+  const stateDir = await tempStateDir('rumaq-run-tail')
+  const paths = runLogPaths(stateDir, commandId)
+  await mkdir(path.dirname(paths.logPath), { recursive: true })
+  await writeFile(paths.logPath, lines.length === 0 ? '' : `${lines.join('\n')}\n`)
+  return { stateDir, paths }
 }
 
 describe('deriveScrapeBase / commandFinishUrl', () => {
@@ -386,6 +399,26 @@ async function waitFor(
   }
 }
 
+/**
+ * Record every `AbortSignal.timeout` a reporter's POSTs arm, then restore the
+ * global. Issue #111 review B3: the policy claims must be pinned by the values
+ * the code actually passes, not only by counting attempts.
+ */
+async function capturePostTimeouts(run: () => Promise<unknown>): Promise<number[]> {
+  const timeouts: number[] = []
+  const original = AbortSignal.timeout
+  AbortSignal.timeout = ((ms: number) => {
+    timeouts.push(ms)
+    return original.call(AbortSignal, ms)
+  }) as typeof AbortSignal.timeout
+  try {
+    await run()
+  } finally {
+    AbortSignal.timeout = original
+  }
+  return timeouts
+}
+
 describe('run-log handshake (issue #56 review A1)', () => {
   /** A run that the agent is tailing: the log file exists. */
   async function seededRun(commandId: string) {
@@ -583,8 +616,11 @@ describe('run-log handshake (issue #56 review A1)', () => {
     expect(elapsed).toBeGreaterThanOrEqual(150)
     expect(elapsed).toBeLessThan(2_000)
     const logged = lines.join('\n')
-    expect(logged).toContain('tail abandoned after')
-    expect(logged).toContain('of unbroken heartbeats')
+    // Exact ms text (issue #111 B2/review B3): a `toContain('tail abandoned
+    // after')` alone would accept the old derived-seconds format.
+    expect(logged).toContain(
+      'tail abandoned after 160 ms of unbroken heartbeats — the run posts its own tail and finish'
+    )
     // The run then owns the tail and the terminal state (issue #105), and the
     // warning is IN that tail: it was logged before `postTail` read the file.
     expect(api.posts.map((entry) => entry.url.split('/').pop())).toEqual(['events', 'finish'])
@@ -735,15 +771,6 @@ describe('the run posts its own final tail (issue #105)', () => {
     '2026-11-11T01:52:42.500Z [pipeline] published 16 prices (FINAL SUMMARY)',
   ]
 
-  /** A command whose run log holds the lines the agent stopped short of. */
-  async function seededTailLog(commandId: string, lines: string[]) {
-    const stateDir = await tempStateDir('rumaq-run-tail')
-    const paths = runLogPaths(stateDir, commandId)
-    await mkdir(path.dirname(paths.logPath), { recursive: true })
-    await writeFile(paths.logPath, `${lines.join('\n')}\n`)
-    return { stateDir, paths }
-  }
-
   it('delivers the tail exactly once when the agent was restarted mid-run', async () => {
     const { stateDir } = await seededTailLog(COMMAND_ID, SUMMARY)
     // The agent posted line 0 before the restart took it away. The run owns
@@ -830,6 +857,51 @@ describe('the run posts its own final tail (issue #105)', () => {
       [...worker.events.values()].every((event) => event.order < worker.finishes[0]!.order)
     ).toBe(true)
   })
+
+  // Issue #111 A5.2: the fallback batch's seqs must be the LOG's line indices,
+  // not 0..99 of the window. A 130-line log makes the two unambiguous — the
+  // window starts at seq 30 — which the real-bun deploy test's 2-line log
+  // cannot show.
+  it('numbers its fallback batch from the log origin, not from the window', async () => {
+    const lines = Array.from({ length: 130 }, (_, index) => `line ${index}`)
+    const { stateDir } = await seededTailLog(COMMAND_ID, lines)
+    const worker = fakeCommandWorker()
+    const reporter = createCommandReporter({
+      commandId: COMMAND_ID,
+      stateDir,
+      env: ENV,
+      fetch: worker.fetch,
+      log: () => {},
+      drainTimeoutMs: 30,
+      pollMs: 5,
+    })!
+    expect(await reporter.finish({ status: 'success', exitCode: 0, error: null })).toBe(true)
+
+    expect(worker.events.size).toBe(RUN_TAIL_MAX_EVENTS)
+    expect([...worker.events.keys()].sort((a, b) => a - b)).toEqual(
+      Array.from({ length: RUN_TAIL_MAX_EVENTS }, (_, index) => index + 30)
+    )
+    expect(worker.events.has(29)).toBe(false)
+    expect(worker.events.get(129)!.message).toBe('line 129')
+  })
+
+  // Issue #111 A5.2 (empty log): nothing to rescue, so the run must not send an
+  // empty batch the schema (1..100 events) would reject — only the finish.
+  it('posts no event batch for an empty log', async () => {
+    const { stateDir } = await seededTailLog(COMMAND_ID, [])
+    const api = fakeApi()
+    const reporter = createCommandReporter({
+      commandId: COMMAND_ID,
+      stateDir,
+      env: ENV,
+      fetch: api.fetch,
+      log: () => {},
+      drainTimeoutMs: 30,
+      pollMs: 5,
+    })!
+    expect(await reporter.finish({ status: 'success', exitCode: 0, error: null })).toBe(true)
+    expect(api.posts.map((entry) => entry.url.split('/').pop())).toEqual(['finish'])
+  })
 })
 
 describe('readRunLogTail (issue #105)', () => {
@@ -853,6 +925,112 @@ describe('readRunLogTail (issue #105)', () => {
     expect(tail![tail!.length - 1]!.message).toBe('line 149')
   })
 
+  // Issue #111 A5.2: 100/101 is where an off-by-one would drop the oldest line
+  // or renumber the window; an empty log is the "nothing to tail" case. These
+  // were only covered indirectly (150 lines, and the 2-line real-bun deploy
+  // test, which cannot tell global from tail-relative numbering).
+  it('returns the whole log at exactly the 100-line batch cap', async () => {
+    const stateDir = await tempStateDir('rumaq-run-tail-100')
+    const logPath = path.join(stateDir, 'run.log')
+    const lines = Array.from({ length: 100 }, (_, index) => `line ${index}`)
+    await writeFile(logPath, `${lines.join('\n')}\n`)
+    const tail = await readRunLogTail(logPath)
+    expect(tail).toHaveLength(RUN_TAIL_MAX_EVENTS)
+    expect(tail!.map((event) => event.seq)).toEqual(lines.map((_, index) => index))
+    expect(tail![0]!.message).toBe('line 0')
+    expect(tail![99]!.message).toBe('line 99')
+  })
+
+  it('drops exactly the oldest line at 101 and keeps the true indices', async () => {
+    const stateDir = await tempStateDir('rumaq-run-tail-101')
+    const logPath = path.join(stateDir, 'run.log')
+    const lines = Array.from({ length: 101 }, (_, index) => `line ${index}`)
+    await writeFile(logPath, `${lines.join('\n')}\n`)
+    const tail = await readRunLogTail(logPath)
+    expect(tail).toHaveLength(RUN_TAIL_MAX_EVENTS)
+    expect(tail!.map((event) => event.seq)).toEqual(
+      Array.from({ length: RUN_TAIL_MAX_EVENTS }, (_, index) => index + 1)
+    )
+    expect(tail![0]!.message).toBe('line 1')
+    expect(tail![99]!.message).toBe('line 100')
+  })
+
+  it('treats an empty log as zero events, not as a missing log', async () => {
+    const stateDir = await tempStateDir('rumaq-run-tail-empty')
+    const logPath = path.join(stateDir, 'run.log')
+    await writeFile(logPath, '')
+    expect(await readRunLogTail(logPath)).toEqual([])
+    // The other "no tail" case stays distinct: the file was never there.
+    expect(await readRunLogTail(path.join(stateDir, 'missing.log'))).toBeNull()
+  })
+
+  // Issue #111 A4: the reader streams the log instead of materialising it. A
+  // 19.5 MB log cost 41 ms and +23 MB RSS when read whole; this synthetic
+  // ~5.8 MB log is the same shape. seq and the timestamp floor must not depend
+  // on size: the window keeps its true line indices, and the floor from line 0
+  // (far in the future) still clamps every window line.
+  it('walks a multi-megabyte log with the same seq and floor semantics', async () => {
+    const stateDir = await tempStateDir('rumaq-run-tail-large')
+    const logPath = path.join(stateDir, 'run.log')
+    const lineCount = 100_000
+    const filler = 'x'.repeat(48)
+    const head = '2099-01-01T00:00:00.000Z [pipeline] head floor'
+    const body = Array.from({ length: lineCount - 1 }, (_, index) => `${filler} ${index}`)
+    await writeFile(logPath, [head, ...body].join('\n') + '\n')
+    const tail = await readRunLogTail(logPath)
+    expect(tail).toHaveLength(RUN_TAIL_MAX_EVENTS)
+    expect(tail![0]!.seq).toBe(lineCount - RUN_TAIL_MAX_EVENTS)
+    expect(tail![tail!.length - 1]!.seq).toBe(lineCount - 1)
+    expect(tail![tail!.length - 1]!.message).toBe(`${filler} ${lineCount - 2}`)
+    // Every window line is prefixless and inherits the head's 2099 floor: only
+    // a pass over the whole head can produce that stamp.
+    expect(new Set(tail!.map((event) => event.ts))).toEqual(new Set(['2099-01-01T00:00:00.000Z']))
+  })
+
+  // Issue #111 A4: lines are split on bytes at chunk boundaries, so a
+  // multibyte character can straddle one and a line must not be cut there.
+  // The `é` starts at the last byte of the first 64 KiB chunk and ends in the
+  // next, while the line itself is well under RUN_TAIL_MAX_LINE_BYTES — so this
+  // exercises the assembly path, not the per-line cap.
+  it('keeps lines whole across read-chunk boundaries', async () => {
+    const stateDir = await tempStateDir('rumaq-run-tail-chunk')
+    const logPath = path.join(stateDir, 'run.log')
+    // First line ends so the second starts at byte 65001; 534 `b`s put the
+    // first byte of `é` at 65535, i.e. the last byte of the first read chunk.
+    const first = 'a'.repeat(RUN_TAIL_READ_CHUNK_BYTES - 536)
+    const straddler = `${'b'.repeat(534)}é${'c'.repeat(400)}`
+    await writeFile(logPath, `${[first, straddler, 'after the boundary'].join('\n')}\n`)
+    const tail = await readRunLogTail(logPath, 3)
+    expect(tail?.map((event) => event.seq)).toEqual([0, 1, 2])
+    expect(tail![1]!.message).toBe(straddler)
+    expect(tail![2]!.message).toBe('after the boundary')
+  })
+
+  // Issue #111 review A3: a line is retained only up to RUN_TAIL_MAX_LINE_BYTES.
+  // A newline-free log is the pathological case the cap exists for — the old
+  // reader held it whole (and the streaming reader would have held it whole
+  // too). seq, ts and the 8000-char message must still be exact, and the
+  // level token in the dropped remainder must still be seen.
+  it('bounds a newline-free log to the line cap and still sees its level token', async () => {
+    const stateDir = await tempStateDir('rumaq-run-tail-newline-free')
+    const logPath = path.join(stateDir, 'run.log')
+    const prefix = '2026-11-11T01:52:42.000Z [pipeline] '
+    // ~20 MB without a newline, then one normal line: the cap must also reset
+    // cleanly for the line after a truncated one.
+    const huge = `${prefix}${'x'.repeat(20 * 1024 * 1024)}fail`
+    await writeFile(logPath, `${huge}\nsecond line\n`)
+    const tail = await readRunLogTail(logPath)
+    expect(tail).toHaveLength(2)
+    expect(tail!.map((event) => event.seq)).toEqual([0, 1])
+    expect(tail![0]!.ts).toBe('2026-11-11T01:52:42.000Z')
+    expect(tail![0]!.message).toBe(huge.slice(0, 8000))
+    // `fail` sits ~20 MB past the retained prefix: only the dropped-byte scan
+    // can produce the error level, and the retained prefix alone would be info.
+    expect(tail![0]!.level).toBe('error')
+    expect(tail![1]!.message).toBe('second line')
+    expect(huge.length).toBeGreaterThan(RUN_TAIL_MAX_LINE_BYTES)
+  })
+
   // The agent's `pumpLines` emits every newline-terminated line and the final
   // unterminated remainder, never an extra empty line for a trailing newline.
   // The seq numbering only matches if this split does too.
@@ -865,9 +1043,164 @@ describe('readRunLogTail (issue #105)', () => {
     expect(tail?.map((event) => event.seq)).toEqual([0, 1, 2])
   })
 
+  // Issue #111 review A1': the cap cut is NOT aligned to the 64 KiB read
+  // chunk, so the <= 4 retained bytes a straddling token needs may sit in an
+  // earlier piece — or the cap may be filled exactly at a chunk boundary,
+  // where no partial piece is ever seen. The scan's lookback must roll across
+  // pieces, or the level silently flips to info for those alignments.
+  for (const room of [0, 1, 2, 3]) {
+    it(`keeps a truncated line’s level when the cap cut leaves ${room} byte(s) in its piece`, async () => {
+      const stateDir = await tempStateDir(`rumaq-run-tail-cap-${room}`)
+      const logPath = path.join(stateDir, 'run.log')
+      // The truncated line starts `room` bytes past the second read chunk's
+      // start minus 32 KiB, so its 32 KiB cap cut lands `room` bytes INTO the
+      // second chunk: room = 0 is the exact chunk boundary.
+      const lineStart = RUN_TAIL_READ_CHUNK_BYTES / 2 + room
+      const first = 'a'.repeat(lineStart - 1)
+      // The token straddles the cut with room + 1 chars retained, so the old
+      // <= 4-bytes-of-this-piece lookback is always one char short.
+      const tokenStart = RUN_TAIL_MAX_LINE_BYTES - (room + 1)
+      const huge = `${'x'.repeat(tokenStart)}error${'y'.repeat(1_000)}`
+      await writeFile(logPath, `${first}\n${huge}\nafter\n`)
+      const tail = await readRunLogTail(logPath, 2)
+      expect(tail?.map((event) => event.seq)).toEqual([1, 2])
+      expect(tail![0]!.message).toBe(huge.slice(0, 8000))
+      expect(tail![0]!.level).toBe('error')
+      expect(tail![1]!.message).toBe('after')
+    })
+  }
+
   it('is null when no log was tailed (a direct CLI run)', async () => {
     const stateDir = await tempStateDir('rumaq-run-tail-missing')
     expect(await readRunLogTail(path.join(stateDir, 'missing.log'))).toBeNull()
+  })
+})
+
+// Issue #111 A3: the rescue tail is the one request that fires only when the
+// network is degraded, so it must not be the weakest one in the handshake. It
+// uses the agent's events-batch policy; only the signal path keeps one short
+// attempt (a stopping run must not hold the box).
+describe('the rescue tail POST policy (issue #111 A3)', () => {
+  const ONE_LINE = ['2026-11-11T01:52:42.000Z [pipeline] published 16 prices']
+
+  it('shares the agent’s events-batch policy (30 s × 3), not 10 s × 1', () => {
+    // The single source is util/post.ts; the agent's postTimeoutMs and this
+    // rescue both read it, so the two cannot drift.
+    expect(POST_TIMEOUT_MS).toBe(30_000)
+    expect(POST_ATTEMPTS).toBe(3)
+    // The terminal report keeps its shorter timeout: the run is going away,
+    // and the finish is idempotent.
+    expect(FINISH_POST_TIMEOUT_MS).toBe(10_000)
+  })
+
+  it('retries a failed rescue batch instead of giving up after one attempt', async () => {
+    const { stateDir } = await seededTailLog(COMMAND_ID, ONE_LINE)
+    let eventAttempts = 0
+    const seen: string[] = []
+    const fetch = async (url: string | URL | Request) => {
+      const target = String(url)
+      seen.push(target.split('/').pop()!)
+      if (target.endsWith('/events')) {
+        eventAttempts++
+        // The degraded network that ended the drain: the first attempts fail.
+        if (eventAttempts < POST_ATTEMPTS) throw new Error('fetch failed: ECONNRESET')
+      }
+      return new Response('{"ok":true}')
+    }
+    const reporter = createCommandReporter({
+      commandId: COMMAND_ID,
+      stateDir,
+      env: ENV,
+      fetch: fetch as typeof globalThis.fetch,
+      log: () => {},
+      drainTimeoutMs: 20,
+      pollMs: 5,
+      postSleep: async () => {},
+    })!
+    expect(await reporter.finish({ status: 'success', exitCode: 0, error: null })).toBe(true)
+    expect(eventAttempts).toBe(POST_ATTEMPTS)
+    // Every rescue attempt precedes the finish: the terminal state still goes
+    // out exactly once, after the tail.
+    expect(seen).toEqual([...Array.from({ length: POST_ATTEMPTS }, () => 'events'), 'finish'])
+  })
+
+  it('holds a rescue attempt to the agent’s 30 s and the finish to 10 s', async () => {
+    const { stateDir } = await seededTailLog(COMMAND_ID, ONE_LINE)
+    const api = fakeApi()
+    const reporter = createCommandReporter({
+      commandId: COMMAND_ID,
+      stateDir,
+      env: ENV,
+      fetch: api.fetch,
+      log: () => {},
+      drainTimeoutMs: 20,
+      pollMs: 5,
+    })!
+    const timeouts = await capturePostTimeouts(() =>
+      reporter.finish({ status: 'success', exitCode: 0, error: null })
+    )
+    expect(timeouts).toEqual([POST_TIMEOUT_MS, FINISH_POST_TIMEOUT_MS])
+  })
+
+  it('keeps the signal rescue to one short attempt (a stopping run must stop)', async () => {
+    const { stateDir } = await seededTailLog(COMMAND_ID, ONE_LINE)
+    let eventAttempts = 0
+    const fetch = async (url: string | URL | Request) => {
+      if (String(url).endsWith('/events')) {
+        eventAttempts++
+        return new Response('nope', { status: 503 })
+      }
+      return new Response('{"ok":true}')
+    }
+    const reporter = createCommandReporter({
+      commandId: COMMAND_ID,
+      stateDir,
+      env: ENV,
+      fetch: fetch as typeof globalThis.fetch,
+      log: () => {},
+      drainTimeoutMs: 20,
+      pollMs: 5,
+      postSleep: async () => {},
+    })!
+    const timeouts = await capturePostTimeouts(async () => {
+      expect(await reporter.finishForSignal('SIGTERM')).toBe(true)
+    })
+    // The supervisor is stopping us: a 30 s × 3 tail would be SIGKILLed by
+    // systemd before it landed, taking the finish with it. Both posts keep the
+    // finish's 10 s per-attempt timeout.
+    expect(eventAttempts).toBe(1)
+    expect(timeouts).toEqual([FINISH_POST_TIMEOUT_MS, FINISH_POST_TIMEOUT_MS])
+  })
+
+  // The crash handler calls `finish(outcome, 1)` because a dying run must not
+  // hold the box. That urgency has to cover the rescue as well, or a crash
+  // would spend the full 93 s chain before its one finish attempt.
+  it('shortens the rescue when the caller says the run is already going down', async () => {
+    const { stateDir } = await seededTailLog(COMMAND_ID, ONE_LINE)
+    let eventAttempts = 0
+    const fetch = async (url: string | URL | Request) => {
+      if (String(url).endsWith('/events')) eventAttempts++
+      return new Response('nope', { status: 503 })
+    }
+    const reporter = createCommandReporter({
+      commandId: COMMAND_ID,
+      stateDir,
+      env: ENV,
+      fetch: fetch as typeof globalThis.fetch,
+      log: () => {},
+      drainTimeoutMs: 20,
+      pollMs: 5,
+      postSleep: async () => {},
+    })!
+    const timeouts = await capturePostTimeouts(async () => {
+      expect(await reporter.finish({ status: 'failed', exitCode: 1, error: 'kaboom' }, 1)).toBe(
+        false
+      )
+    })
+    // A dying run gets the short timeout on both posts, not just fewer
+    // attempts: 1 × 30 s would still be longer than the base 1 × 10 s.
+    expect(eventAttempts).toBe(1)
+    expect(timeouts).toEqual([FINISH_POST_TIMEOUT_MS, FINISH_POST_TIMEOUT_MS])
   })
 })
 

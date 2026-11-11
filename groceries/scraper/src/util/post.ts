@@ -22,13 +22,21 @@ export interface PostJsonOptions {
   timeoutMs?: number
   /** Total attempts (default 3). */
   attempts?: number
+  /** Sleep between attempts (default the 1 s/2 s backoff); tests inject a no-op. */
+  sleep?: (ms: number) => Promise<void>
   /** Log prefix — `agent` for the poller, `scraper` for the run's reporter. */
   tag?: string
   log: LogFn
 }
 
-const DEFAULT_TIMEOUT_MS = 30_000
-const DEFAULT_ATTEMPTS = 3
+/**
+ * The scrape POST policy: 30 s per attempt and 3 attempts with the 1 s/2 s
+ * backoff between them (the agent's events batches). The run's rescue tail
+ * deliberately reuses this pair (issue #111 A3): it fires exactly when the
+ * network is degraded, so it must not be the weakest request in the handshake.
+ */
+export const POST_TIMEOUT_MS = 30_000
+export const POST_ATTEMPTS = 3
 
 /**
  * POST JSON with a couple of retries; resolves false when every attempt fails.
@@ -36,8 +44,10 @@ const DEFAULT_ATTEMPTS = 3
  * retrying a rejected bearer secret only delays the agent's next poll.
  */
 export async function postJson(options: PostJsonOptions): Promise<boolean> {
-  const attempts = Math.max(1, options.attempts ?? DEFAULT_ATTEMPTS)
-  const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS
+  const attempts = Math.max(1, options.attempts ?? POST_ATTEMPTS)
+  const timeoutMs = options.timeoutMs ?? POST_TIMEOUT_MS
+  const sleep =
+    options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)))
   const tag = options.tag ?? 'agent'
   for (let attempt = 0; attempt < attempts; attempt++) {
     try {
@@ -57,7 +67,7 @@ export async function postJson(options: PostJsonOptions): Promise<boolean> {
       options.log(`[${tag}] POST ${options.url} failed (attempt ${attempt + 1}): ${String(cause)}`)
     }
     if (attempt + 1 < attempts) {
-      await new Promise((resolve) => setTimeout(resolve, 1000 * (attempt + 1)))
+      await sleep(1000 * (attempt + 1))
     }
   }
   return false

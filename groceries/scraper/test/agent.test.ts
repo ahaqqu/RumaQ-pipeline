@@ -28,11 +28,18 @@ import {
   pruneRunLogs,
   runCommand,
   runLogPath,
+  RUN_EXIT_GRACE_MS,
+  RUN_KILL_WAIT_MS,
   type AgentChild,
   type AgentConfig,
   type AgentSpawn,
 } from '../src/agent.js'
-import { createCommandReporter, runLogMarkerTempPath } from '../src/command-report.js'
+import {
+  createCommandReporter,
+  DEFAULT_DRAIN_TIMEOUT_MS,
+  FINISH_POST_TIMEOUT_MS,
+  runLogMarkerTempPath,
+} from '../src/command-report.js'
 import { createEventStamper } from '../src/run-tail.js'
 import {
   clearRunLockMetadataSync,
@@ -40,6 +47,7 @@ import {
   readRunLockMetadata,
   writeRunLockMetadata,
 } from '../src/run-lock.js'
+import { POST_ATTEMPTS, POST_TIMEOUT_MS } from '../src/util/post.js'
 
 import { tempStateDir } from './support/temp-dir.js'
 
@@ -186,6 +194,43 @@ describe('agentConfigFromEnv', () => {
     expect(config!.childTimeoutMs).toBe(120 * 60 * 1000)
     expect(config!.maxBufferBytes).toBe(512 * 1024)
     expect(config!.maxBufferEvents).toBe(5000)
+    // Issue #111 review B3: the POST timeout must come from the shared scrape
+    // policy, not a literal that silently stops tracking it.
+    expect(config!.postTimeoutMs).toBe(POST_TIMEOUT_MS)
+  })
+
+  // Issue #111 review B3: an equality assertion cannot tell the shared constant
+  // from a re-typed literal while both are 30_000. The config therefore takes
+  // the policy through its seam; a hardcoded 30_000 fails this test.
+  it('takes the POST timeout from the policy it is given, not a literal', () => {
+    const config = agentConfigFromEnv(
+      { RUMAQ_INGEST_URL: 'https://x/api/internal/ingest/prices', RUMAQ_INGEST_SECRET: 'k' },
+      12_345
+    )
+    expect(config!.postTimeoutMs).toBe(12_345)
+  })
+
+  // Issue #111 review A1: the grace after the drain must cover the run's OWN
+  // fallback report, because on the withheld-ack path that report starts one
+  // quiet window after the agent stops beating and runs the rescue tail plus
+  // the finish. Killing at the old 30 s cut it short.
+  it('sizes the post-drain grace above the run’s whole fallback report', () => {
+    const backoffMs = (attempts: number): number =>
+      Array.from({ length: Math.max(0, attempts - 1) }, (_, index) => 1_000 * (index + 1)).reduce(
+        (total, wait) => total + wait,
+        0
+      )
+    const fallbackReportMs =
+      DEFAULT_DRAIN_TIMEOUT_MS +
+      POST_ATTEMPTS * POST_TIMEOUT_MS +
+      backoffMs(POST_ATTEMPTS) +
+      POST_ATTEMPTS * FINISH_POST_TIMEOUT_MS +
+      backoffMs(POST_ATTEMPTS)
+    expect(RUN_EXIT_GRACE_MS).toBeGreaterThanOrEqual(fallbackReportMs)
+    // The post-kill wait is a separate bound, not a second grace: if it ever
+    // grew past the grace, a run that ignores SIGTERM would hold the agent's
+    // poll loop longer after the kill than before it.
+    expect(RUN_KILL_WAIT_MS).toBeLessThan(RUN_EXIT_GRACE_MS)
   })
 
   it('derives the stale-lock threshold and child kill from RUN_DEADLINE_MS', () => {
