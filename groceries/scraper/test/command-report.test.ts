@@ -3,6 +3,7 @@
 // plain, bounded POST whose failure is never fatal — the run is already over
 // when it happens, and the agent's backstop covers a miss.
 
+import { existsSync } from 'node:fs'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 
@@ -11,6 +12,7 @@ import { describe, expect, it } from 'vite-plus/test'
 import {
   clampScrapeError,
   clampScrapeExitCode,
+  clearRunHandshake,
   commandFinishUrl,
   createCommandReporter,
   createSignalReport,
@@ -24,6 +26,7 @@ import {
   runLogPaths,
   waitForRunDrained,
   writeRunDrained,
+  writeRunDraining,
   writeRunEnd,
   type CommandReporter,
 } from '../src/command-report.js'
@@ -342,6 +345,7 @@ describe('run-log handshake (issue #56 review A1)', () => {
     const paths = runLogPaths('/var/lib/rumaq-scraper', COMMAND_ID)
     expect(paths.logPath).toBe(`/var/lib/rumaq-scraper/runs/${COMMAND_ID}.log`)
     expect(paths.endPath).toBe(`${paths.logPath}.end`)
+    expect(paths.drainingPath).toBe(`${paths.logPath}.draining`)
     expect(paths.drainedPath).toBe(`${paths.logPath}.drained`)
   })
 
@@ -356,6 +360,11 @@ describe('run-log handshake (issue #56 review A1)', () => {
     expect(runLogMarkerOwner(temp)).toBe(paths.logPath)
     expect(runLogMarkerOwner(paths.endPath)).toBe(paths.logPath)
     expect(runLogMarkerOwner(paths.drainedPath)).toBe(paths.logPath)
+    // Issue #90: the drain heartbeat is a marker too, and it is pruned with
+    // its log like the other two (a file per drain would otherwise accumulate).
+    expect(runLogMarkerOwner(paths.drainingPath)).toBe(paths.logPath)
+    expect(runLogMarkerOwner(runLogMarkerTempPath(paths.drainingPath, 4100))).toBe(paths.logPath)
+    expect(runLogMarkerOwner('run-1000.log.drainingish')).toBeNull()
   })
 
   // The dangerous direction is the other one: a rule one character too greedy
@@ -393,6 +402,95 @@ describe('run-log handshake (issue #56 review A1)', () => {
     expect(await readRunEnd(paths)).toBeNull()
     await writeFile(paths.endPath, 'not json')
     expect(await readRunEnd(paths)).toBeNull()
+  })
+
+  it('clears the heartbeat with the other markers when a new run starts', async () => {
+    const { paths } = await seededRun(COMMAND_ID)
+    for (const marker of [paths.endPath, paths.drainingPath, paths.drainedPath]) {
+      await writeFile(marker, 'stale')
+    }
+    expect(await clearRunHandshake(paths)).toBe(true)
+    for (const marker of [paths.endPath, paths.drainingPath, paths.drainedPath]) {
+      expect(existsSync(marker)).toBe(false)
+    }
+  })
+
+  // Issue #90: the wait is a STALL bound, not a wall clock. The run renews it
+  // while the agent's heartbeat advances, so a live-but-slow agent (a stalled
+  // events POST, production 30 s) still delivers the tail; a dead one stops
+  // beating and is bounded exactly as before.
+  it('keeps waiting while the agent heartbeat advances past the window', async () => {
+    const { paths } = await seededRun(COMMAND_ID)
+    const started = Date.now()
+    const beating = setInterval(() => void writeRunDraining(paths), 25)
+    const acking = setTimeout(() => void writeRunDrained(paths), 700)
+    try {
+      expect(await waitForRunDrained(paths, 200, 5)).toBe(true)
+    } finally {
+      clearInterval(beating)
+      clearTimeout(acking)
+    }
+    // It waited well past its 200 ms patience: the beat renewed the window.
+    expect(Date.now() - started).toBeGreaterThanOrEqual(600)
+  })
+
+  it('reports itself after a quiet window once the agent stops beating', async () => {
+    const { paths } = await seededRun(COMMAND_ID)
+    // A stale heartbeat from an earlier invocation is not progress this wait
+    // can credit: without new beats the window still expires.
+    await writeRunDraining(paths)
+    const started = Date.now()
+    expect(await waitForRunDrained(paths, 60, 5)).toBe(false)
+    const elapsed = Date.now() - started
+    expect(elapsed).toBeGreaterThanOrEqual(55)
+    expect(elapsed).toBeLessThan(2_000)
+  })
+
+  it('does not renew on progress when asked not to (the signal path)', async () => {
+    const { paths } = await seededRun(COMMAND_ID)
+    const started = Date.now()
+    const beating = setInterval(() => void writeRunDraining(paths), 10)
+    try {
+      // A stopping run keeps its hard bound: its supervisor is the deadline.
+      expect(await waitForRunDrained(paths, 60, 5, { progress: false })).toBe(false)
+    } finally {
+      clearInterval(beating)
+    }
+    expect(Date.now() - started).toBeLessThan(300)
+  })
+
+  it('keeps the report with the agent when its events POST is slow (issue #90)', async () => {
+    const { stateDir, paths } = await seededRun(COMMAND_ID)
+    const api = fakeApi()
+    const reporter = createCommandReporter({
+      commandId: COMMAND_ID,
+      stateDir,
+      env: ENV,
+      fetch: api.fetch,
+      log: () => {},
+      drainTimeoutMs: 300,
+      pollMs: 5,
+    })!
+    const finishing = reporter.finish({ status: 'success', exitCode: 0, error: null })
+    await waitFor(
+      async () => (await readRunEnd(paths)) !== null,
+      2_000,
+      'the run to announce `.end`'
+    )
+    // The agent is alive and its events POST is stalled (30 s in production,
+    // far past the run's 300 ms window): it renews the heartbeat while it
+    // works, so the run must keep waiting instead of posting a finish the
+    // Worker would refuse the late events for.
+    const started = Date.now()
+    const beating = setInterval(() => void writeRunDraining(paths), 30)
+    await new Promise((resolve) => setTimeout(resolve, 900))
+    clearInterval(beating)
+    expect(api.posts).toHaveLength(0)
+    await writeRunDrained(paths)
+    expect(await finishing).toBe(true)
+    expect(Date.now() - started).toBeGreaterThanOrEqual(850)
+    // The ack landed, so the run never posted its own finish.
+    expect(api.posts).toHaveLength(0)
   })
 
   // The ordering guarantee: the run that finished its log waits to be drained

@@ -78,6 +78,7 @@ import {
   runLogPath,
   runLogPathsFor,
   writeRunDrained,
+  writeRunDraining,
 } from './command-report.js'
 import { POST_DEADLINE_HEADROOM_MS, resolveDeadlines } from './deadlines.js'
 import { breakStaleRunLock, type StaleLockOptions, type StaleLockResult } from './run-lock.js'
@@ -192,10 +193,24 @@ export const RUN_LOG_POLL_MS = 200
 export const RUN_LOG_KEEP = 20
 
 /**
+ * How often the agent renews the run's drain heartbeat while it drains (issue
+ * #90). The run treats the file's mtime as progress and reports itself only
+ * after `DEFAULT_DRAIN_TIMEOUT_MS` (15 s) with no renewal, so this must stay far
+ * below it: at 1 s a slow POST is bounded by the POST timeout, never by the
+ * run's patience.
+ *
+ * The timer runs on the same event loop as the drain itself, so a heartbeat is
+ * evidence that loop is still turning — a run does not have to trust that a
+ * live pid means live work.
+ */
+export const DRAIN_HEARTBEAT_MS = 1_000
+
+/**
  * How long a run that already reported itself may take to exit after the
- * agent's drain ack (issue #56). Its own drain wait is bounded
- * (`DEFAULT_DRAIN_TIMEOUT_MS`), so this is a ceiling above it: past it the run
- * is wedged and gets killed rather than wedging the agent's poll loop.
+ * agent's drain ack (issue #56). The run's own wait is over by then — it ended
+ * at the ack, or at a quiet heartbeat window (issue #90) — so all that is left
+ * is noticing `.drained` and exiting: past this the run is wedged and gets
+ * killed rather than wedging the agent's poll loop.
  */
 export const RUN_EXIT_GRACE_MS = 30_000
 
@@ -231,10 +246,11 @@ export async function pruneRunLogs(logDir: string, keep = RUN_LOG_KEEP): Promise
     }
     // The handshake markers (A1) are not logs: they are pruned with their log,
     // and swept when the log is already gone (a run before #56, a manual rm).
-    // Without this the directory grows three files per run for ever. The
+    // Without this the directory grows four files per run for ever. The
     // marker's atomic-write temp (`<log>.end.<pid>.tmp`, issue #81 D6) is the
     // same file: a crash before the rename leaves one behind per crash, and
-    // `runLogMarkerOwner` names the marker it belongs to.
+    // `runLogMarkerOwner` names the marker it belongs to. The drain heartbeat
+    // (issue #90) is one of those markers, so it is swept by the same rule.
     const remaining = new Set(await readdir(logDir).catch(() => [] as string[]))
     for (const name of remaining) {
       const owner = runLogMarkerOwner(name)
@@ -629,6 +645,10 @@ export async function runCommand(
 
   // Time-based flush cadence while the child runs.
   const flushTimer = setInterval(scheduleFlush, config.flushIntervalMs)
+  // The drain heartbeat (issue #90), started when the drain phase begins and
+  // cleared by both the normal path and the finally. Declared outside the try
+  // so the error paths can stop it too.
+  let drainHeartbeatTimer: ReturnType<typeof setInterval> | undefined
 
   try {
     // Issue #56 review A1: the run announces the end of its log with
@@ -641,6 +661,15 @@ export async function runCommand(
     // Bounded: a wedged reader must not block the report.
     await Promise.race([readerDone, new Promise((resolve) => setTimeout(resolve, 5000))])
     clearInterval(flushTimer)
+
+    // Issue #90: the drain starts here and can outlast the run's patience (a
+    // stalled events POST is bounded by `postTimeoutMs`, production 30 s, while
+    // the run waits 15 s). Renew the heartbeat while this phase is alive — at
+    // once, then every DRAIN_HEARTBEAT_MS — so the run distinguishes a slow
+    // agent from a dead one and keeps the tail. Cleared once the finish is
+    // posted (and in the finally for the error paths).
+    void writeRunDraining(paths)
+    drainHeartbeatTimer = setInterval(() => void writeRunDraining(paths), DRAIN_HEARTBEAT_MS)
 
     // Drain whatever the final lines left below the batch threshold — the
     // readers may have captured events after the last scheduled flush.
@@ -696,6 +725,9 @@ export async function runCommand(
       // own, which is the whole point of having two reporters.
       await writeRunDrained(paths)
     }
+    // The drain is over (acked or not): stop claiming progress. The run's wait
+    // then ends on its own ack or after a quiet window, exactly as documented.
+    clearInterval(drainHeartbeatTimer)
     // Logged after the post, so the journal line means "reported", not "about
     // to report" — and with the real exit code when there is one.
     log(`[agent] command ${command.id}: finished ${status} (exit ${exitCode ?? reportedExit})`)
@@ -721,6 +753,7 @@ export async function runCommand(
   } finally {
     clearTimeout(killTimer)
     clearInterval(flushTimer)
+    clearInterval(drainHeartbeatTimer)
   }
 }
 

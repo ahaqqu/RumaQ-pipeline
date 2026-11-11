@@ -33,7 +33,7 @@
 // vars, same derivation as the agent (deriveScrapeBase, which lives here so
 // the run bundle does not have to import the agent).
 
-import { access, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { access, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 
 import { postJson, type FetchLike } from './util/post.js'
@@ -87,24 +87,31 @@ export function clampScrapeError(error: string | null | undefined): string | nul
   return trimmed.length > FINISH_ERROR_MAX ? trimmed.slice(0, FINISH_ERROR_MAX) : trimmed
 }
 
-// --- the run log and its two handshake markers (issue #56) --------------------
+// --- the run log and its handshake markers (issues #56, #90) ------------------
 //
 // The run's stdout/stderr are a FILE the agent tails (agent.ts), which is what
-// lets the run outlive its supervisor. Two empty-ish files beside it carry the
-// ordering handshake A1 needs:
+// lets the run outlive its supervisor. Files beside it carry the ordering
+// handshake A1 needs:
 //
 //   <log>.end      written by the RUN once it has finished writing the log
 //                  (content: its terminal outcome) — the agent stops tailing
 //                  there, drains, and posts; the run is still alive
+//   <log>.draining written by the AGENT while the drain makes progress (a
+//                  heartbeat, issue #90) — the run renews its wait while this
+//                  file keeps moving, so a live but slow agent (a 30 s POST)
+//                  still delivers the tail
 //   <log>.drained  written by the AGENT once the log's events are posted and
 //                  the finish is terminal — the run then exits without posting
 //
 // With no agent (a deploy killed it, a direct CLI run) `<log>.drained` never
-// appears and the run reports itself after a bounded wait. The wait is what
-// keeps the ordering on every path: events, then the terminal state.
+// appears and the heartbeat stops moving, so the run reports itself after a
+// bounded stall — not after a fixed wall clock. The wait is what keeps the
+// ordering on every path: events, then the terminal state.
 
 /** Marker suffixes beside `<stateDir>/runs/<command>.log`. */
 export const RUN_LOG_END_SUFFIX = '.end'
+/** The agent's drain heartbeat (issue #90): the run renews its wait while it moves. */
+export const RUN_LOG_DRAINING_SUFFIX = '.draining'
 export const RUN_LOG_DRAINED_SUFFIX = '.drained'
 
 /**
@@ -120,8 +127,8 @@ export function runLogMarkerTempPath(markerPath: string, pid: number = process.p
 }
 
 /**
- * The `<command>.log` a handshake marker (`.end`, `.drained`) or its
- * atomic-write temp belongs to; null for any other directory entry. The
+ * The `<command>.log` a handshake marker (`.end`, `.draining`, `.drained`) or
+ * its atomic-write temp belongs to; null for any other directory entry. The
  * run-log prune deletes an entry exactly when this owner is gone, so the
  * marker naming is decided here, next to the writer that produces it.
  */
@@ -130,9 +137,11 @@ export function runLogMarkerOwner(name: string): string | null {
   const markerName = temp === null ? name : name.slice(0, -temp[0].length)
   const marker = markerName.endsWith(RUN_LOG_END_SUFFIX)
     ? RUN_LOG_END_SUFFIX
-    : markerName.endsWith(RUN_LOG_DRAINED_SUFFIX)
-      ? RUN_LOG_DRAINED_SUFFIX
-      : null
+    : markerName.endsWith(RUN_LOG_DRAINING_SUFFIX)
+      ? RUN_LOG_DRAINING_SUFFIX
+      : markerName.endsWith(RUN_LOG_DRAINED_SUFFIX)
+        ? RUN_LOG_DRAINED_SUFFIX
+        : null
   return marker === null ? null : markerName.slice(0, -marker.length)
 }
 
@@ -150,15 +159,18 @@ export type RunLogPaths = {
   logPath: string
   /** `<logPath>.end` — the run's "my log is complete" marker + outcome. */
   endPath: string
+  /** `<logPath>.draining` — the agent's drain heartbeat (issue #90). */
+  drainingPath: string
   /** `<logPath>.drained` — the agent's "events + finish are in" ack. */
   drainedPath: string
 }
 
-/** The three paths for a known log path (the agent's side). */
+/** The handshake paths for a known log path (the agent's side). */
 export function runLogPathsFor(logPath: string): RunLogPaths {
   return {
     logPath,
     endPath: `${logPath}${RUN_LOG_END_SUFFIX}`,
+    drainingPath: `${logPath}${RUN_LOG_DRAINING_SUFFIX}`,
     drainedPath: `${logPath}${RUN_LOG_DRAINED_SUFFIX}`,
   }
 }
@@ -230,6 +242,22 @@ export async function readRunEnd(paths: RunLogPaths): Promise<ScrapeCommandFinis
   }
 }
 
+/**
+ * The agent's drain heartbeat (issue #90): called when the drain starts and
+ * renewed while it makes progress, so the run can tell "slow" from "dead".
+ * Content is the wall clock, so a human `cat` of the file sees when the last
+ * beat was; the run only needs the mtime to move. Best effort — a heartbeat
+ * that cannot be written costs the tail, never the run.
+ */
+export async function writeRunDraining(paths: RunLogPaths): Promise<boolean> {
+  try {
+    await writeFile(paths.drainingPath, `${Date.now()}\n`, 'utf8')
+    return true
+  } catch {
+    return false
+  }
+}
+
 /** The agent's ack: the run log is drained and the command is terminal. */
 export async function writeRunDrained(paths: RunLogPaths): Promise<boolean> {
   try {
@@ -249,7 +277,7 @@ export async function writeRunDrained(paths: RunLogPaths): Promise<boolean> {
  */
 export async function clearRunHandshake(paths: RunLogPaths): Promise<boolean> {
   let cleared = true
-  for (const marker of [paths.endPath, paths.drainedPath]) {
+  for (const marker of [paths.endPath, paths.drainingPath, paths.drainedPath]) {
     try {
       await rm(marker, { force: true })
     } catch {
@@ -259,16 +287,56 @@ export async function clearRunHandshake(paths: RunLogPaths): Promise<boolean> {
   return cleared
 }
 
-/** Wait (bounded) for the agent's ack. */
+export type DrainWaitOptions = {
+  /**
+   * Renew the wait while the agent's heartbeat advances (default true). The
+   * signal path passes false: its supervisor is what is stopping the run, so
+   * that wait stays a hard bound.
+   */
+  progress?: boolean
+}
+
+/**
+ * The drain heartbeat's mtime, or null when the agent has not beaten yet (or
+ * the file is unreadable — either way there is no progress to credit).
+ */
+async function heartbeatMtimeMs(paths: RunLogPaths): Promise<number | null> {
+  try {
+    return (await stat(paths.drainingPath)).mtimeMs
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Wait for the agent's ack, bounded by a STALL window rather than a wall clock
+ * (issue #90): every advance of `<log>.draining` renews the wait, so a live
+ * agent whose events POST is stalled (production's 30 s post timeout) still
+ * wins the argument and keeps the tail. A dead or wedged agent stops beating,
+ * so the run still reports itself after `timeoutMs` of silence — the bound is
+ * on genuine stalls, never on how long a working agent takes.
+ */
 export async function waitForRunDrained(
   paths: RunLogPaths,
   timeoutMs: number,
-  pollMs: number = RUN_HANDSHAKE_POLL_MS
+  pollMs: number = RUN_HANDSHAKE_POLL_MS,
+  options: DrainWaitOptions = {}
 ): Promise<boolean> {
-  const deadline = Date.now() + timeoutMs
+  const renew = options.progress ?? true
+  let lastProgress = Date.now()
+  let lastBeat = renew ? await heartbeatMtimeMs(paths) : null
   for (;;) {
     if (await isFile(paths.drainedPath)) return true
-    if (Date.now() >= deadline) return false
+    if (renew) {
+      const beat = await heartbeatMtimeMs(paths)
+      // Strictly newer: a heartbeat that was already there when the wait began
+      // is not progress this wait can credit.
+      if (beat !== null && (lastBeat === null || beat > lastBeat)) {
+        lastBeat = beat
+        lastProgress = Date.now()
+      }
+    }
+    if (Date.now() - lastProgress >= timeoutMs) return false
     await new Promise((resolve) => setTimeout(resolve, pollMs))
   }
 }
@@ -301,13 +369,14 @@ export type CommandReporterOptions = {
   attempts?: number
   /**
    * The run's `--state-dir`. Set by the agent's on-demand spawn: it is where
-   * the agent's run log and the two handshake markers live. Unset for a
-   * direct CLI run — nothing is tailing it, so it reports at once.
+   * the agent's run log and the handshake markers live. Unset for a direct
+   * CLI run — nothing is tailing it, so it reports at once.
    */
   stateDir?: string
   /**
-   * How long the run waits for the agent's drain ack before reporting itself
-   * (default 15 s). 0 disables the handshake.
+   * How long the run waits without drain progress (no advance of the agent's
+   * `.draining` heartbeat) before reporting itself (default 15 s, issue #90).
+   * 0 disables the handshake.
    */
   drainTimeoutMs?: number
   /** Handshake poll cadence (default 100 ms). */
@@ -351,12 +420,16 @@ export function createCommandReporter(options: CommandReporterOptions): CommandR
    * Skipped when there is no run log: nothing is tailing this process (a
    * direct CLI run, the nightly), so the wait could only ever be a timeout.
    */
-  const handOff = async (outcome: ScrapeCommandFinish, waitMs: number): Promise<boolean> => {
+  const handOff = async (
+    outcome: ScrapeCommandFinish,
+    waitMs: number,
+    progress: boolean
+  ): Promise<boolean> => {
     if (paths === null) return false
     if (!(await isFile(paths.logPath))) return false
     if (!(await writeRunEnd(paths, outcome))) return false
     if (waitMs <= 0) return false
-    return waitForRunDrained(paths, waitMs, pollMs)
+    return waitForRunDrained(paths, waitMs, pollMs, { progress })
   }
   const post = (body: ScrapeCommandFinish, attempts: number): Promise<boolean> =>
     postJson({
@@ -372,7 +445,7 @@ export function createCommandReporter(options: CommandReporterOptions): CommandR
   return {
     commandId,
     finish: async (outcome, attempts) => {
-      if (await handOff(outcome, drainTimeoutMs)) return true
+      if (await handOff(outcome, drainTimeoutMs, true)) return true
       return post(outcome, attempts ?? options.attempts ?? 3)
     },
     // One attempt: a stopping run must not hold the box (or the deploy) for a
@@ -384,7 +457,11 @@ export function createCommandReporter(options: CommandReporterOptions): CommandR
         exitCode: 1,
         error: `scrape terminated by ${signal} before it finished`,
       }
-      if (await handOff(outcome, Math.min(drainTimeoutMs, SIGNAL_DRAIN_TIMEOUT_MS))) return true
+      // A stopping run does not renew on progress: the supervisor stopping it
+      // is the deadline, so this stay a hard 5 s.
+      if (await handOff(outcome, Math.min(drainTimeoutMs, SIGNAL_DRAIN_TIMEOUT_MS), false)) {
+        return true
+      }
       return post(outcome, 1)
     },
   }

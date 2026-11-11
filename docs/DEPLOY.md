@@ -739,25 +739,30 @@ run's final lines. It did: on a measured run the per-store summary, the match
 summary and `published N prices (FINAL SUMMARY)` — the lines an operator reads
 first — were refused on **every** normal run, with `logTruncated` false.
 
-So the run hands the terminal state over instead of racing for it, through two
+So the run hands the terminal state over instead of racing for it, through
 markers beside its log:
 
-| marker                       | written by | meaning                                              |
-| ---------------------------- | ---------- | ---------------------------------------------------- |
-| `runs/<command>.log.end`     | the run    | "my log is complete"; content is its outcome         |
-| `runs/<command>.log.drained` | the agent  | "my events and the finish are in" — the run may exit |
+| marker                        | written by | meaning                                                  |
+| ----------------------------- | ---------- | -------------------------------------------------------- |
+| `runs/<command>.log.end`      | the run    | "my log is complete"; content is its outcome             |
+| `runs/<command>.log.draining` | the agent  | "I am draining" — renewed while the drain makes progress |
+| `runs/<command>.log.drained`  | the agent  | "my events and the finish are in" — the run may exit     |
 
 The sequence: the run writes `.end` and **keeps running**; the agent's tailer
 stops at `.end`, drains the file, posts the events, posts the finish from the
 run's own outcome, and only then writes `.drained`; the run sees the ack and
-exits without posting. If no ack arrives (a deploy killed the agent) the run
-posts the finish itself after a bounded wait — 15 s, 5 s on SIGTERM/SIGINT.
-A successful post is what triggers the ack: if the Worker refused the finish,
-the run retries on its own. A run with no log file (a direct CLI run, the
-nightly) never waits: nothing is tailing it.
+exits without posting. While it drains, the agent renews `.draining` — at once
+when the drain starts, then every second — and the run renews its wait while
+that file keeps moving. If no ack arrives (a deploy killed the agent) the run
+posts the finish itself once the heartbeat has been quiet for 15 s (5 s on
+SIGTERM/SIGINT, and that wait does not renew). A successful post is what
+triggers the ack: if the Worker refused the finish, the run retries on its
+own. A run with no log file (a direct CLI run, the nightly) never waits:
+nothing is tailing it.
 
-**What is guaranteed, precisely.** The wait is a _time bound, not a progress
-bound_: it bounds the run's patience, not the agent's posting.
+**What is guaranteed, precisely.** The wait is a _stall bound, not a wall
+clock_ (issue #90): the timeout measures how long the agent has been **silent**,
+not how long it has been working.
 
 - **On every path: the terminal state, in order and exactly once.** The run
   stops writing its log before any finish is posted (`.end` first), the Worker
@@ -765,23 +770,24 @@ bound_: it bounds the run's patience, not the agent's posting.
   finish and a second finish is a no-op. A deploy no longer leaves a stuck row:
   the run closes its own row, or reports it from SIGTERM as `failed`, instead of
   leaving it `running` for the Worker's 2 h sweep.
-- **Inside the ack window: the whole tail.** Only when the agent is alive and
-  its events POST is accepted within those 15 s (5 s on a signal). Production
-  `postTimeoutMs` is 30 s, so one stalled batch outlives the wait: the run
-  posts its own finish, the Worker's terminal guard refuses the agent's late
-  events (409, non-retryable), and the unposted tail is lost **by design** — a
-  dead agent and a live but slow one alike — silently, with `logTruncated`
-  false, exactly as before this PR. Nothing is reordered or duplicated; what
-  is lost is the unposted tail.
+- **Through a slow agent: the whole tail.** The agent is alive but its events
+  POST is stalled — production `postTimeoutMs` is 30 s — and the heartbeat
+  still moves, so the run keeps waiting, the batch is accepted, and the tail
+  lands. This is the gap #81's delta review reproduced (`accepted=0 refused=2`
+  with a terminal guard applied after the window): the run's finish overtook
+  the agent's batch and the Worker refused the late events. The progress-based
+  ack is issue #90; the slow-agent case is pinned in
+  `groceries/scraper/test/agent.test.ts`.
+- **A dead or wedged agent is still bounded.** The heartbeat is written from
+  the same event loop that does the draining, so it is evidence that loop is
+  still turning — not merely that the pid exists. When it stops, the run waits
+  out one quiet window (15 s, 5 s on a signal) and reports itself, exactly as
+  it did before: a run does not hang on a dead supervisor. Nothing is
+  reordered or duplicated; what is lost is the unposted tail.
 - **Not fixed here.** Without `KillMode=process` in
   [ahaqqu/vps](https://github.com/ahaqqu/vps) the run still dies with the
   agent's cgroup (the row is closed, the night's work is not), and a run that
   crashes on its own still dies with its work.
-
-The progress-based ack — the agent publishes its flush progress and the run
-extends its wait while that marker is fresh, so an alive agent always wins the
-argument — is tracked in
-[ahaqqu/RumaQ-pipeline#90](https://github.com/ahaqqu/RumaQ-pipeline/issues/90).
 
 The agent's hard timeout (`RUN_DEADLINE_MS` + 30 min of publish headroom, 120
 min with the shipped defaults) is unchanged and authoritative: a timed-out
