@@ -9,8 +9,9 @@ scores the results without human labels.
   under `prompts/`, marked as a proposal, and only the lab reads it.
 - It does **not** touch the pipeline, the state directory, or RumaQ. The
   `fetch` command copies pages off the box read-only; `run` only reads local
-  files and calls Gemini.
-- It never prints, logs, or writes `GEMINI_API_KEY`. Every send — retries
+  files and calls the model through the same OpenRouter chat client the
+  pipeline's OCR stage uses (`src/util/openrouter.ts`).
+- It never prints, logs, or writes `OPEN_ROUTER_KEY`. Every send — retries
   included — is metered against `--max-calls` **before** it is sent.
 
 ## Commands
@@ -22,8 +23,8 @@ scores the results without human labels.
 # 0 calls: copy that sample off the box (read-only ssh/scp)
 ./scripts/ocr-lab.sh fetch --dest /tmp/ocr-pages --pages 20
 
-# bounded live calls (requires GEMINI_API_KEY in the environment)
-GEMINI_API_KEY=... ./scripts/ocr-lab.sh run \
+# bounded live calls (requires OPEN_ROUTER_KEY in the environment)
+OPEN_ROUTER_KEY=... ./scripts/ocr-lab.sh run \
   --plan /tmp/ocr-pages/plan.json \
   --candidate groceries/scraper/scripts/ocr-lab/prompts/candidate-ocr-v2.md \
   --repeats 2 --pinned-pages 10 --pinned-repeats 2 --candidate-pages 10 \
@@ -33,10 +34,10 @@ GEMINI_API_KEY=... ./scripts/ocr-lab.sh run \
 ./scripts/ocr-lab.sh run --resume --dry-run
 
 # fill only the gaps: successful cells are skipped, recorded failures retried
-GEMINI_API_KEY=... ./scripts/ocr-lab.sh run --resume --out /tmp/ocr-lab-run
+OPEN_ROUTER_KEY=... ./scripts/ocr-lab.sh run --resume --out /tmp/ocr-lab-run
 
 # same, restricted to one page-id group
-GEMINI_API_KEY=... ./scripts/ocr-lab.sh run --resume --out /tmp/ocr-lab-run \
+OPEN_ROUTER_KEY=... ./scripts/ocr-lab.sh run --resume --out /tmp/ocr-lab-run \
   --only hypermart/JAWA
 
 # 0 calls: re-score a saved run (no key needed)
@@ -51,7 +52,7 @@ GEMINI_API_KEY=... ./scripts/ocr-lab.sh run --resume --out /tmp/ocr-lab-run \
 ```
 
 `run --dry-run` prints the exact call matrix and exits without a key or a
-call. If `GEMINI_API_KEY` is unset and there is at least one cell to send,
+call. If `OPEN_ROUTER_KEY` is unset and there is at least one cell to send,
 `run` refuses and prints that hint (a resume with no gaps needs no key). The
 wrapper runs Bun with `--no-env-file`, so a `.env` in the working directory is
 never loaded; only an exported key is trusted.
