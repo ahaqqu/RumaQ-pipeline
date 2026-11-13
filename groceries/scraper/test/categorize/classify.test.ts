@@ -90,6 +90,7 @@ function item(name: string, storeSlug = 'superindo'): ClassifyItem {
       brand: null,
       unit: null,
       price: 10000,
+      memberPrice: null,
       originalPrice: null,
       promo: null,
       period: null,

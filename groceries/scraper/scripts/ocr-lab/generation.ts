@@ -17,9 +17,9 @@ import { ITEM_JSON_SCHEMA } from './prompt.js'
 import type { ConfigKind, GenerationConfig } from './types.js'
 
 /**
- * The SDK-shaped config slice the lab sends (a structural subset of
- * @google/genai's GenerateContentConfig). Kept here — not imported from the
- * SDK — so this module stays pure and testable offline.
+ * The SDK-shaped config slice the lab records and sends (fields map onto the
+ * OpenRouter `ChatRequest` in main.ts's callOnce). Kept here — not imported
+ * from any SDK — so this module stays pure and testable offline.
  */
 export interface LabSdkConfig {
   temperature?: number

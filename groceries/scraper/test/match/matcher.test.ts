@@ -26,6 +26,7 @@ function product(over: Partial<ValidatedProduct> = {}): ValidatedProduct {
     brand: 'Indomie',
     unit: '85 g',
     price: 3500,
+    memberPrice: null,
     originalPrice: null,
     promo: null,
     period: null,

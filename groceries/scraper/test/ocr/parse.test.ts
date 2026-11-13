@@ -13,6 +13,7 @@ import {
   reasonBucket,
   validateProduct,
 } from '../../src/ocr/parse.js'
+import { memberPriceTiles } from '../helpers.js'
 
 describe('parseIdrValue', () => {
   // Review B2 (PR #366): the bounds wrapper cleanPrice had no production
@@ -309,6 +310,110 @@ describe('originalPrice sanitize (issue #367)', () => {
       'test.jpg'
     )
     expect(product!.originalPrice).toBe(99_999_999)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// memberPrice (issue #627 part 2)
+// ---------------------------------------------------------------------------
+//
+// The member/app price is a SECOND printed price, not a discount: when a tile
+// prints both, `price` is the shelf price and the member number rides
+// `memberPrice`. The backend compares on the lower of the two, so the pipeline
+// carries the printed value as-is (a member premium must not raise the price).
+// A member-only tile keeps today's representation — `price` is the member price
+// and `memberPrice` stays null, because the contract still requires `price`.
+describe('memberPrice (issue #627 part 2)', () => {
+  const tiles = memberPriceTiles()
+
+  it('both prices: price is the shelf price, memberPrice is the member price', () => {
+    const [product, reason] = validateProduct(tiles['bothPrices']![0]!, 'page.jpg')
+    expect(reason).toBeNull()
+    expect(product!.price).toBe(34900)
+    expect(product!.memberPrice).toBe(32900)
+    // The member price never leaks into the published promo/original fields.
+    expect(product!.promo).toBeNull()
+    expect(product!.originalPrice).toBeNull()
+  })
+
+  it('member-only: price is that price and memberPrice stays null', () => {
+    const [product, reason] = validateProduct(tiles['memberOnly']![0]!, 'page.jpg')
+    expect(reason).toBeNull()
+    expect(product!.price).toBe(18900)
+    expect(product!.memberPrice).toBeNull()
+    // The badge text may be promo text; the member NUMBER is not.
+    expect(product!.promo).toEqual(['Harga Member'])
+  })
+
+  it('shelf-only: memberPrice is null', () => {
+    const [product, reason] = validateProduct(tiles['shelfOnly']![0]!, 'page.jpg')
+    expect(reason).toBeNull()
+    expect(product!.price).toBe(69900)
+    expect(product!.memberPrice).toBeNull()
+  })
+
+  it('member > shelf (premium): the printed member price rides as-is', () => {
+    // The backend compares on the LOWER of member and shelf, so a member
+    // premium can never raise the payable price. The pipeline does not
+    // silently drop the printed number: it is the honest observation.
+    const [product, reason] = validateProduct(tiles['memberPremium']![0]!, 'page.jpg')
+    expect(reason).toBeNull()
+    expect(product!.price).toBe(39900)
+    expect(product!.memberPrice).toBe(42900)
+  })
+
+  it('discount + member: shelf, strikethrough and member prices coexist', () => {
+    const [product, reason] = validateProduct(tiles['discountAndMember']![0]!, 'page.jpg')
+    expect(reason).toBeNull()
+    expect(product!.price).toBe(42000)
+    expect(product!.originalPrice).toBe(52000)
+    expect(product!.memberPrice).toBe(39900)
+  })
+
+  it('parses a printed member string with Indonesian separators', () => {
+    const [product] = validateProduct(
+      { name: 'A 1 L', price: 34900, priceText: 'Rp 34.900', memberPrice: 'Rp 32.900' },
+      'p.jpg'
+    )
+    expect(product!.memberPrice).toBe(32900)
+  })
+
+  it('nulls absent, blank, unparsable, negative and sub-floor member prices', () => {
+    for (const memberPrice of [undefined, null, '', '   ', 'N/A', -5000, 0, 50]) {
+      const [product, reason] = validateProduct(
+        { name: 'A 1 L', price: 34900, memberPrice },
+        'p.jpg'
+      )
+      expect(reason).toBeNull()
+      expect(product!.memberPrice).toBeNull()
+    }
+  })
+
+  it('never rejects a row over a bad member price — the shelf price still publishes', () => {
+    const [product, reason] = validateProduct(
+      { name: 'A 1 L', price: 34900, priceText: 'Rp 34.900', memberPrice: '???' },
+      'p.jpg'
+    )
+    expect(reason).toBeNull()
+    expect(product!.price).toBe(34900)
+    expect(product!.memberPrice).toBeNull()
+  })
+
+  it('flows through parseOcrJson untouched (model-controlled, like originalPrice)', () => {
+    expect(parseOcrJson('[{"name": "A 1 L", "price": 34900, "memberPrice": 32900}]')).toEqual([
+      { name: 'A 1 L', price: 34900, memberPrice: 32900 },
+    ])
+  })
+
+  it('rejects a row whose priceText quotes the member price instead of the shelf price', () => {
+    // The prompt makes priceText the SHELF string when both are printed; a
+    // model that quotes the member badge is self-inconsistent about `price`.
+    const [product, reason] = validateProduct(
+      { name: 'Minyak Goreng 2 L', price: 34900, priceText: 'Rp 32.900', memberPrice: 32900 },
+      'p.jpg'
+    )
+    expect(product).toBeNull()
+    expect(reason).toBe('price_text_mismatch: Rp 32.900')
   })
 })
 

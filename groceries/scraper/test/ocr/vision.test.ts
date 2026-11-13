@@ -54,7 +54,7 @@ describe('getPrompt', () => {
     expect(prompt).toContain('If they disagree, the extraction is wrong: omit the item.')
   })
 
-  it('carries the member/app-price rule WITHOUT recording the member price (§5.3, revised)', () => {
+  it('records the member/app price in its own memberPrice field (issue #627 part 2)', () => {
     const prompt = getPrompt('superindo')
     expect(prompt).toContain('The shelf price is the NON-member price.')
     expect(prompt).toContain('OVO')
@@ -62,13 +62,21 @@ describe('getPrompt', () => {
     // Both printed → shelf price wins; only a member price → no invented shelf.
     expect(prompt).toContain('When a tile prints both a shelf price and a member/app price')
     expect(prompt).toContain('do not invent a shelf price')
-    // The verdict's "put the member price in promo" half is deliberately NOT
-    // shipped (thermo C1): promo is published as promoLabel and parsed into
-    // unitPrice, so a member price there is a published number. The rule must
-    // forbid every field, not just `price`.
-    expect(prompt).toContain('the member/app price is recorded in NO field')
-    expect(prompt).toContain('not "price", not "promo", not "originalPrice"')
+    // The deliberate replacement of the verdict's "record it in NO field"
+    // rule: the contract now carries an additive optional memberPrice
+    // (Worker-first), so the number rides there — still never in the
+    // published promo/original fields.
+    expect(prompt).toContain('"memberPrice": <integer in IDR')
+    expect(prompt).toContain(
+      '"memberPrice" is the member/app price (integer in IDR, same rule as "price")'
+    )
+    expect(prompt).toContain(
+      'do NOT put the member/app price in "promo", "originalPrice" or "price"'
+    )
+    expect(prompt).toContain('set "memberPrice" to null')
     expect(prompt).not.toContain('belongs in "promo"')
+    // The shelf price is the grounding quote when both are printed.
+    expect(prompt).toContain('"priceText" MUST quote the shelf price string')
   })
 
   it('does NOT adopt the candidate prompt\'s priceQty or "package size only" unit rule', () => {
@@ -401,7 +409,10 @@ describe('createOcr — deterministic generation config (issue #373 review item 
   })
 
   it('records a prompt id and a hash of the prompt text actually sent', () => {
-    expect(OCR_PROMPT_ID).toBe('ocr-brochure-v1')
+    // Issue #627 (part 2): the load-bearing prompt gained a published field
+    // (memberPrice), so its identity moves with its text — one version for the
+    // whole prompt body, not just the hash.
+    expect(OCR_PROMPT_ID).toBe('ocr-brochure-v2')
     // Truncated SHA-256 of PROMPT_BODY — a real digest, not a placeholder.
     expect(OCR_PROMPT_HASH).toMatch(/^sha256:[0-9a-f]{16}$/)
     expect(OCR_PROMPT_HASH).not.toBe('sha256:0000000000000000')
@@ -414,10 +425,12 @@ describe('createOcr — deterministic generation config (issue #373 review item 
     // parameter PR unnoticed, so the literal is pinned: changing PROMPT_BODY
     // must update this line, in a PR that names the lab run that cleared it.
     // Cleared by: OCR prompt lab verdict (docs/OCR-LAB-VERDICT.md §5.2–5.3,
-    // #46 follow-up) — priceText grounding + the member/app-price rule, with
-    // the member price recorded in NO field instead of "promo" (thermo C1:
-    // promo is published as promoLabel and parsed into unitPrice). Candidate
-    // priceQty/unit wording deliberately not.
-    expect(OCR_PROMPT_HASH).toBe('sha256:d523de71aca2bedc')
+    // #46 follow-up) for priceText grounding + the original member/app rule,
+    // with the member price recorded in NO field instead of "promo" (thermo
+    // C1: promo is published as promoLabel and parsed into unitPrice).
+    // Issue #627 (part 2) replaces that no-field rule with memberPrice; its
+    // live lab run is pending — no lab key or copied page plan exists on the
+    // implementation host, and the owner verifies live per #627.
+    expect(OCR_PROMPT_HASH).toBe('sha256:8f6aaeb92e772099')
   })
 })

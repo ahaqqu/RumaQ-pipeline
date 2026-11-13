@@ -9,20 +9,23 @@ The prompt is load-bearing for extraction quality, so its text is pinned by a
 test: any edit moves `OCR_PROMPT_HASH` and must update that literal in
 `groceries/scraper/test/ocr/vision.test.ts`, in a PR that names the lab run or
 verdict that cleared it. This document records the contract shipped after the
-OCR prompt lab verdict (`docs/OCR-LAB-VERDICT.md`).
+OCR prompt lab verdict (`docs/OCR-LAB-VERDICT.md`), plus the deliberate
+issue-#627 (part 2) member-price field. The current prompt identity is
+`ocr-brochure-v2`.
 
 ## Item fields
 
-| field           | type                | meaning                                                                                                  |
-| --------------- | ------------------- | -------------------------------------------------------------------------------------------------------- |
-| `name`          | string              | full product name as shown                                                                               |
-| `brand`         | string \| null      | brand if visible                                                                                         |
-| `unit`          | string \| null      | **size as shown** (`85 g`, `1.5 L`, `6 x 45 ml`) — printed sale units such as `Pack`, `Pcs`, `Ekor` stay |
-| `price`         | integer IDR         | paid/shelf price, Indonesian separator (`Rp 8.500` → `8500`), never a calculated per-unit price          |
-| `priceText`     | string \| null      | the printed Rupiah string **exactly as printed** (`Rp 6.550`) — the grounding quote for `price`          |
-| `originalPrice` | integer IDR \| null | strikethrough/original price when printed                                                                |
-| `promo`         | string[] \| null    | promo texts printed on the tile (`MAX 1`, `Dapat 5 pcs`, …)                                              |
-| `period`        | string \| null      | validity dates printed on the page                                                                       |
+| field           | type                | meaning                                                                                                                                                           |
+| --------------- | ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `name`          | string              | full product name as shown                                                                                                                                        |
+| `brand`         | string \| null      | brand if visible                                                                                                                                                  |
+| `unit`          | string \| null      | **size as shown** (`85 g`, `1.5 L`, `6 x 45 ml`) — printed sale units such as `Pack`, `Pcs`, `Ekor` stay                                                          |
+| `price`         | integer IDR         | shelf price (the NON-member price); the member/app price when only that is printed, Indonesian separator (`Rp 8.500` → `8500`), never a calculated per-unit price |
+| `priceText`     | string \| null      | the printed Rupiah string **exactly as printed** (`Rp 6.550`) — the grounding quote for `price`                                                                   |
+| `memberPrice`   | integer IDR \| null | the member/app/loyalty price printed beside the shelf price (issue #627); null when absent or when only a member price is printed                                 |
+| `originalPrice` | integer IDR \| null | strikethrough/original price when printed                                                                                                                         |
+| `promo`         | string[] \| null    | promo texts printed on the tile (`MAX 1`, `Dapat 5 pcs`, …)                                                                                                       |
+| `period`        | string \| null      | validity dates printed on the page                                                                                                                                |
 
 There is deliberately **no `priceQty`** field (see "Not adopted" below).
 
@@ -59,32 +62,62 @@ quote is validated and then dropped — a published price is not re-auditable
 against it. An absent or blank `priceText` is "not measured", never a mismatch —
 every row extracted before this field existed omits it.
 
-### 2. Member / app price is not the shelf price
+### 2. The member / app price is `memberPrice`, not the shelf price
 
 > The shelf price is the NON-member price. A loyalty, app or membership badge
 > (e.g. OVO, "harga member", "harga khusus", app-only price) is NOT the shelf
 > price. When a tile prints both a shelf price and a member/app price, `price`
-> is the shelf price; the member/app price is recorded in NO field — not
-> `price`, not `promo`, not `originalPrice`. When only a member/app price is
-> printed, use it as `price` — do not invent a shelf price.
+> is the shelf price and `memberPrice` is the member/app price (integer IDR,
+> same parsing rule); the member/app price never goes in `promo`,
+> `originalPrice` or `price`. When only a member/app price is printed, `price`
+> is that price and `memberPrice` is null — do not invent a shelf price.
 
 This is the one confirmed wrong price in the lab run: a red `Rp 34.900` shelf
 price beside a blue `OVO Rp 32.900` badge was stored as `32900` by one arm. The
-validator cannot catch that class — only this rule and the human spot-check
-can.
+validator only catches the **inconsistent** pair: when `price` is one of the two
+printed numbers and `priceText` quotes the other, the row rejects as
+`price_text_mismatch`. A **consistent** substitution — `price` and `priceText`
+both taken from the badge — passes validation, so the validator cannot prove
+which printed number `price` came from; only the prompt rule and the human
+spot-check can. The lab therefore has to measure (a) member-in-price inversions
+(`price` = the badge number on a tile that also prints a shelf price) and
+(b) member-price digit accuracy.
 
-**The member/app price is recorded nowhere** (thermo review C1, PR #47). This is
-a deliberate deviation from `docs/OCR-LAB-VERDICT.md` §5.3, which suggested
-putting it in `promo`: `promo` is not a private note — it is published (joined
-into `promoLabel`) and parsed by `parsePromo` (`src/match/promo.ts`) into
+**Rule order is a known hazard (issue #627 review F3):** the generic
+"if both prices shown, put discounted_price in price" rule precedes the member
+rule, so on a tile whose member/app badge is printed in a sale colour
+(red/blue), the model can read the badge as the discounted price and satisfy
+every generic rule — the member rule has to undo that reading. The lab plan must
+therefore include a **real both-price page with a coloured member badge**. The
+wording is deliberately not reordered in this part: any prompt edit moves
+`OCR_PROMPT_HASH` and needs its own live lab run.
+
+**Why the member price used to be recorded nowhere** (thermo review C1, PR
+#47): `promo` is not a private note — it is published (joined into
+`promoLabel`) and parsed by `parsePromo` (`src/match/promo.ts`) into
 `promoType`/`unitPrice`, which the ingest persists. A member price there would
 become a published number, and a range form (`Rp 32.900 / Rp 34.900`) matches
 the parser's `multi_price` pattern and publishes a nonsense per-unit price
-(measured: `effectiveUnitPrice` 38 and 1). Keeping it out of every field costs
-nothing — `price` is already the shelf price — and closes the wrong-data path.
-The verdict run has 44 promo entries carrying an `Rp …` string, all from the
-unprompted model, and all classify as `single`; the shipped rule now forbids
-adding more. The live lab run validates this final wording.
+(measured: `effectiveUnitPrice` 38 and 1). Keeping it out of `promo` still
+holds; the verdict run's 44 promo entries carrying an `Rp …` string (all from
+the unprompted model, all classifying as `single`) are exactly why.
+
+**The deliberate change (issue #627 part 2, RumaQ@b1ed7753):** the contract now
+carries an additive optional `memberPrice` on the v1 and v2 ingest items, and
+the backend compares on the lower of member and shelf/promo. The prompt records
+the printed member/app price in `memberPrice` and nowhere else; the payload
+carries it through (`src/publish/payload.ts`) and the prompt identity moves to
+`ocr-brochure-v2`. A member price ABOVE the shelf price is kept as printed —
+the backend's lower-of rule means it can never raise the payable price — and an
+unusable value (`N/A`, negative, 0 or below the 100 IDR printed-price floor) is
+sanitized to null like `originalPrice`, never a row reject. `memberPrice` has
+no separate grounding quote in this part; `priceText` remains the shelf-price
+quote.
+
+**Member-only tiles:** `price` stays the member price and `memberPrice` is
+null. The contract still requires `price`; a member-only representation (a
+nullable shelf price or a `memberOnly` flag) is a later part. Never invent a
+shelf price for these tiles.
 
 ### 3. Unit wording is unchanged
 
@@ -101,11 +134,15 @@ adopted.
 4. `price_invalid: <raw>` — unparsable, below 100 IDR, or above the 1,000,000 IDR OCR misread cap (the ceiling is waived for DOM-priced catalog rows)
 5. `price_text_mismatch: <quote>` — quote present and disagreeing with the price
 6. `originalPrice` sanitize — no bounds, garbage becomes `null`; never rejects the row
+7. `memberPrice` sanitize (issue #627) — garbage, negative, `0` or below the 100 IDR
+   printed-price floor becomes `null`; never rejects the row, and no upper bound
+   is needed (a value above the shelf price can never win the backend's lower-of
+   comparison)
 
 Only `ValidatedProduct` fields (`name`, `brand`, `unit`, `price`,
-`originalPrice`, `promo`, `period`, `ocrRawPrice`) leave this function —
-`priceText` is consumed by validation and by the lab's review trail, never
-published.
+`memberPrice`, `originalPrice`, `promo`, `period`, `ocrRawPrice`) leave this
+function — `priceText` is consumed by validation and by the lab's review trail,
+never published.
 
 ## Not adopted (deliberately)
 
@@ -120,6 +157,10 @@ published.
   the current prompt: same products, same prices, zero banner rows either way,
   fewer units. Only the `priceText` field and the member/app-price rule were
   ported.
+- **A second member-badge quote (`memberPriceText`)** — `priceText` grounds the
+  shelf price, which is the field a member badge can be confused with; a
+  separate quote for `memberPrice` would need its own reject path for a review
+  trail the lab does not score. Not adopted in issue #627 part 2.
 
 ## How a prompt change is judged
 
@@ -143,5 +184,8 @@ Revert the change commit (`git revert <sha>`) — no data migration is involved:
   `priceText`) still validate normally — the validator is inert on them; if
   only the validator is reverted, the prompt's `priceText` field is simply not
   checked;
+- `memberPrice` is optional in the contract and nullish on the payload: a
+  rolled-back prompt stops emitting it, a rolled-back validator ignores it, and
+  legacy rows simply carry `null`. Nothing already published is rewritten;
 - nothing already published is rewritten, and previously rejected rows are not
   re-extracted. The next run simply stops applying the check.

@@ -4,7 +4,7 @@
 # locates the repo and hands off to bun, so `./scripts/ocr-lab.sh help` works
 # from any directory.
 #
-# Live runs read GEMINI_API_KEY from the caller's environment. This script
+# Live runs read OPEN_ROUTER_KEY from the caller's environment. This script
 # never reads an env file, never echoes the key, and spends nothing unless the
 # `run` command is invoked without --dry-run.
 set -euo pipefail

@@ -175,9 +175,11 @@ describe('runVision request shape', () => {
       expect('reasoning' in body).toBe(false)
       // Pinned from the bench's request BEFORE reasoning existed: the prompt is
       // IMPORTED, never retyped, so this digest covers prompt + data URL +
-      // temperature + seed in one assertion.
+      // temperature + seed in one assertion. A deliberate prompt edit (issue
+      // #627 part 2: the memberPrice field) moves the digest with it — the
+      // same tripwire role as OCR_PROMPT_HASH's literal in the scraper suite.
       expect(createHash('sha256').update(raws[0]!).digest('hex')).toBe(
-        '57a719a3d6b1f1304fe8869fd7e4bf85998f9c95e106f8efd2cdc39449dccb83'
+        'c30a98cf4f8af960eac8189030fffa69c1b67e5417f9a4c639b2baf515e1ed53'
       )
     } finally {
       repo.cleanup()

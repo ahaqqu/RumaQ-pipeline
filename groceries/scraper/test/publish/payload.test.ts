@@ -550,6 +550,76 @@ describe('buildPayload — sourceUrl (issue #380)', () => {
   })
 })
 
+describe('buildPayload — memberPrice (issue #627 part 2)', () => {
+  const config = loadConfig()
+  const superindo = storeBySlug(config, 'superindo')!
+
+  const build = (raw: RawOcrItem) => {
+    const [product] = validateProduct(raw, 'page.jpg')
+    if (!product) throw new Error('fixture product failed validation')
+    const payload = buildPayload({
+      stores: [superindo],
+      images: [
+        {
+          storeSlug: 'superindo',
+          brochureUrl: '/api/brochures/superindo/20261114/page-1.jpg',
+          products: [product],
+        },
+      ],
+      scrapedAt: '2026-11-14T23:00:05Z',
+    })
+    return { payload, product }
+  }
+
+  it('carries the member price into the v2 item and validates against the contract', () => {
+    const { payload } = build({
+      name: 'Minyak Goreng Sania 2 L',
+      brand: 'Sania',
+      unit: '2 L',
+      price: 34900,
+      priceText: 'Rp 34.900',
+      memberPrice: 32900,
+    })
+    const item = payload.items[0]!
+    expect(item.price).toBe(34900)
+    expect(item.memberPrice).toBe(32900)
+    // The producer's own gate and the shared schema both accept the item.
+    expect(() => assertPayloadValid(payload)).not.toThrow()
+    expect(v.safeParse(ingestItemV2Schema, item).success).toBe(true)
+  })
+
+  it('emits explicit null when the tile printed no member price (legacy rows too)', () => {
+    const { payload } = build({ name: 'Beras Pandan Wangi 5 kg', price: 69900 })
+    expect(payload.items[0]!.memberPrice).toBeNull()
+    // Null, not a dropped key: the payload convention is explicit nulls.
+    expect(JSON.stringify(payload.items[0])).toContain('"memberPrice":null')
+    expect(() => assertPayloadValid(payload)).not.toThrow()
+  })
+
+  it('accepts a member price above the shelf price (the backend compares lower)', () => {
+    const { payload } = build({
+      name: 'Bimoli Minyak Goreng 2 L',
+      brand: 'Bimoli',
+      unit: '2 L',
+      price: 39900,
+      priceText: 'Rp 39.900',
+      memberPrice: 42900,
+    })
+    expect(payload.items[0]!.price).toBe(39900)
+    expect(payload.items[0]!.memberPrice).toBe(42900)
+    expect(() => assertPayloadValid(payload)).not.toThrow()
+  })
+
+  it('the contract rejects out-of-domain member prices (schema proof)', () => {
+    const { payload } = build({ name: 'Beras Pandan Wangi 5 kg', price: 69900 })
+    for (const memberPrice of [-1, 1.5, '32900']) {
+      expect(v.safeParse(ingestItemV2Schema, { ...payload.items[0]!, memberPrice }).success).toBe(
+        false
+      )
+    }
+  })
+})
+
 describe('buildPayload — taxonomy (issue #373)', () => {
   const config = loadConfig()
   const superindo = storeBySlug(config, 'superindo')!

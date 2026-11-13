@@ -20,6 +20,7 @@ import { errorStatus } from '../src/util/retry.js'
 
 import type { BrowserLauncher, BrowserPage } from '../src/fetch/browser.js'
 import type { CardCapture, CardCaptureOptions } from '../src/fetch/card-capture.js'
+import type { RawOcrItem } from '../src/ocr/parse.js'
 import type { FetchContext, ScrapeSignal } from '../src/stores/types.js'
 
 /** Zero usage for fakes that do not care about accounting. */
@@ -36,6 +37,19 @@ const FIXTURES_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fi
  */
 export function challengeHtml(): string {
   return readFileSync(path.join(FIXTURES_DIR, 'challenge/tsp-interstitial.html'), 'utf8')
+}
+
+/**
+ * Issue #627 (part 2): model-shaped responses for the member/app-price tile
+ * shapes — both prices, member-only, shelf-only, a member premium and a
+ * discount+member tile. Synthetic (not a captured run): it pins what the
+ * prompt asks the model for, and the parse/validate tests read it through the
+ * same `parseOcrJson` + `validateProduct` path a real response takes.
+ */
+export function memberPriceTiles(): Record<string, RawOcrItem[]> {
+  return JSON.parse(
+    readFileSync(path.join(FIXTURES_DIR, 'ocr/member-price-tiles.json'), 'utf8')
+  ) as Record<string, RawOcrItem[]>
 }
 
 /** The REAL F5 "Request Rejected" policy block, support ID sanitized (issue #13). */

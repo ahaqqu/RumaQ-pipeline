@@ -8,14 +8,14 @@
 //   scripts/ocr-lab.sh score    --run <run-dir>                # re-score, 0 calls
 //   scripts/ocr-lab.sh report   --status <status.json>         # metrics block
 //
-// The tool reads GEMINI_API_KEY from the environment when (and only when) it
+// The tool reads OPEN_ROUTER_KEY from the environment when (and only when) it
 // makes a call, and never prints it. Every call is metered against --max-calls
 // before it is sent — retries included; the matrix is printed up front and
 // written to matrix.json. A transient provider failure (503/UNAVAILABLE, 429,
 // abort/timeout, connection reset) gets one short-backoff retry; auth errors,
 // hard quota and deterministic 400s fail immediately.
 
-import { GoogleGenAI } from '@google/genai'
+import { Effect } from 'effect'
 import { execFileSync } from 'node:child_process'
 import {
   appendFileSync,
@@ -28,7 +28,14 @@ import {
 } from 'node:fs'
 import path from 'node:path'
 
+import { DEFAULT_VISION_MODEL } from '../../src/config.js'
 import { OCR_PROMPT_HASH } from '../../src/ocr/vision.js'
+import {
+  createOpenRouterClient,
+  resolveOpenRouterKey,
+  type ChatReasoning,
+  type OpenRouterClient,
+} from '../../src/util/openrouter.js'
 
 import { generationConfigFor, type LabSdkConfig } from './generation.js'
 import { assertWithinCallBudget, planMatrix, type PlannedVariant } from './matrix.js'
@@ -73,15 +80,13 @@ import { renderRunSummary, renderSpotCheck } from './summary.js'
 import type { LabRunPlan, PageScore } from './types.js'
 
 /**
- * The lab's default model: a BARE Google AI Studio id, deliberately not the
- * pipeline's `DEFAULT_VISION_MODEL`. The lab talks Google's
- * `generateContent` directly with `GEMINI_API_KEY`, and that endpoint takes
- * `gemini-3.8-flash`, not OpenRouter's `google/gemini-3.8-flash`. The nightly
- * pipeline moved its vision calls to OpenRouter (docs/OPENROUTER.md); this
- * manual benchmark tool is the one remaining Google-SDK surface, and moving
- * it rides the benchmark task's wire decisions, not this migration.
+ * The lab's default model is the pipeline's own vision pin: the lab sends
+ * through the SAME OpenRouter chat client production OCR uses
+ * (src/ocr/vision.ts, docs/OPENROUTER.md), so a default other than
+ * `DEFAULT_VISION_MODEL` would not measure production. --model still
+ * overrides with any OpenRouter chat id.
  */
-const LAB_DEFAULT_MODEL = 'gemini-3.8-flash'
+const LAB_DEFAULT_MODEL = DEFAULT_VISION_MODEL
 
 const DEFAULT_STORES = ['superindo', 'hypermart', 'indomaret', 'yogya'] as const
 const DEFAULT_MAX_CALLS = 60
@@ -383,42 +388,44 @@ function buildCalls(
 }
 
 async function callOnce(
-  client: GoogleGenAI,
-  call: PlannedCall,
-  timeoutMs: number
+  client: OpenRouterClient,
+  call: PlannedCall
 ): Promise<{ text: string; latencyMs: number; usage?: unknown }> {
   const bytes = readFileSync(call.cell.pagePath)
-  // One controller per attempt: a retry gets its own full timeout rather than
-  // inheriting the dead attempt's abort.
-  const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), timeoutMs)
   const started = Date.now()
-  try {
-    const response = await client.models.generateContent({
+  // Same wire as production OCR (src/ocr/vision.ts): the shared OpenRouter
+  // chat client builds the request body, so the lab measures exactly what the
+  // nightly sends. The per-attempt abort timeout lives in the client
+  // (--timeout-ms); the lab's executeCells ladder owns retries, so the client
+  // is built with retries: 0 — one HTTP attempt per ladder attempt.
+  const reasoning = reasoningOf(call.sdk)
+  const response = await Effect.runPromise(
+    client.chat({
       model: call.cell.model,
-      contents: [
-        {
-          parts: [
-            { text: call.prompt },
-            {
-              inlineData: {
-                mimeType: mimeTypeOf(call.cell.filename),
-                data: bytes.toString('base64'),
-              },
-            },
-          ],
-        },
-      ],
-      config: { ...call.sdk, abortSignal: controller.signal },
+      text: call.prompt,
+      image: { mimeType: mimeTypeOf(call.cell.filename), base64: bytes.toString('base64') },
+      ...(call.sdk.temperature !== undefined ? { temperature: call.sdk.temperature } : {}),
+      ...(call.sdk.seed !== undefined ? { seed: call.sdk.seed } : {}),
+      ...(reasoning ? { reasoning } : {}),
     })
-    return {
-      text: response.text ?? '',
-      latencyMs: Date.now() - started,
-      usage: response.usageMetadata,
-    }
-  } finally {
-    clearTimeout(timer)
-  }
+  )
+  return { text: response.text, latencyMs: Date.now() - started, usage: response.usage }
+}
+
+/**
+ * Map the lab's SDK-shaped thinking config onto OpenRouter's normalised
+ * reasoning field: budget 0 is the shared "no thinking" shape
+ * (`{ max_tokens: 0 }`); a positive Gemini thinkingBudget has no exact
+ * OpenRouter equivalent, so it is refused instead of silently re-interpreted.
+ */
+function reasoningOf(sdk: LabSdkConfig): ChatReasoning | null {
+  const budget = sdk.thinkingConfig?.thinkingBudget
+  if (budget === undefined) return null
+  if (budget === 0) return { max_tokens: 0 }
+  throw new Error(
+    `thinkingBudget ${budget} has no exact OpenRouter reasoning shape — drop ` +
+      '--pinned-thinking-budget or pin 0'
+  )
 }
 
 interface MatrixSettings {
@@ -768,6 +775,12 @@ async function cmdRun(args: Args): Promise<void> {
     }
   }
   const payloads = new Map(calls.map((call) => [call.cell.id, call]))
+  if (calls.some((call) => call.sdk.responseJsonSchema !== undefined)) {
+    console.error(
+      '[lab] NOTE: the OpenRouter chat wire carries no response schema — candidate cells ' +
+        'send their prompt text without `responseSchema`; calls.jsonl keeps the recorded intent.'
+    )
+  }
   const resumeState = buildResumeState(priorLog.records)
   const selection = selectPendingCells(
     calls.map((call) => call.cell),
@@ -872,16 +885,15 @@ async function cmdRun(args: Args): Promise<void> {
     return
   }
 
-  let client: GoogleGenAI | undefined
+  let client: OpenRouterClient | undefined
   if (pending.length > 0) {
-    const apiKey = process.env.GEMINI_API_KEY
-    if (!apiKey) {
+    if (!resolveOpenRouterKey()) {
       throw new Error(
-        'GEMINI_API_KEY is not set. Export it in this shell (the tool never prints it), ' +
+        'OPEN_ROUTER_KEY is not set. Export it in this shell (the tool never prints it), ' +
           'or use --dry-run to inspect the call matrix without spending quota.'
       )
     }
-    client = new GoogleGenAI({ apiKey })
+    client = createOpenRouterClient({ timeoutMs, retries: 0 })
   } else {
     console.log('nothing to send — every selected cell already has a recorded outcome')
   }
@@ -908,7 +920,7 @@ async function cmdRun(args: Args): Promise<void> {
             const call = payloads.get(cell.id)
             if (!call) throw new Error(`internal: no planned payload for ${cell.id}`)
             if (!client) throw new Error('internal: no Gemini client')
-            return callOnce(client, call, timeoutMs)
+            return callOnce(client, call)
           },
           maxCalls,
           retries,
@@ -950,7 +962,7 @@ async function cmdRun(args: Args): Promise<void> {
     const why =
       result.stoppedByKind === 'quota'
         ? 'hard provider quota is exhausted (the provider message usually says when it resets)'
-        : 'authentication failed (check GEMINI_API_KEY)'
+        : 'authentication failed (check OPEN_ROUTER_KEY)'
     console.error(
       `STOPPED: ${why} — ${result.notAttempted.length} remaining cell(s) were not attempted. ` +
         'Rerun with --resume after the quota window resets / the key is fixed; successful cells are kept. ' +
@@ -1113,7 +1125,7 @@ Retries and resume
   directory. --only <substr> restricts the matrix to matching page ids (e.g.
   hypermart/JAWA) for a targeted fill.
 
-The run reads GEMINI_API_KEY from the environment; it is never printed or
+The run reads OPEN_ROUTER_KEY from the environment; it is never printed or
 written. Calls are capped by --max-calls before anything is sent.`
 }
 
