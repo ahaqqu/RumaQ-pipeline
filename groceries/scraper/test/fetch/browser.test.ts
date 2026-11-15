@@ -587,4 +587,31 @@ describe('createBrowserFetcher', () => {
     expect(read.cards).toEqual([])
     await fetcher.close()
   })
+
+  it('carries the nav evidence through the capture-success return too (review A4)', async () => {
+    const nav = { status: 200, contentType: 'text/html', redirects: null }
+    const capturedCard = { key: '/status/123' }
+    const launcher: BrowserLauncher = {
+      launch: async () => ({
+        newPage: async () => ({
+          goto: async () => nav,
+          waitFor: async () => {},
+          content: async () => '<html><body>tweets</body></html>',
+          captureCards: async () => [capturedCard],
+          close: async () => {},
+        }),
+        close: async () => {},
+      }),
+    }
+    const fetcher = createBrowserFetcher(browserStore, { launcher, sleep: async () => {} })
+    const read = await Effect.runPromise(
+      fetcher.fetchRenderedCards('https://x.com/hariharips', { capture: { selector: 'article' } })
+    )
+    // The evidence survives the SAME read that carries crops — the hari-hari
+    // blocked-day log reads it from this return site in production.
+    expect(read.nav).toEqual(nav)
+    expect(read.cards).toEqual([capturedCard])
+    expect(read.captureAttempted).toBe(true)
+    await fetcher.close()
+  })
 })

@@ -13,6 +13,7 @@ import { describe, expect, it } from 'vite-plus/test'
 import { Effect } from 'effect'
 
 import {
+  blockedDayEvidence,
   blockedDayExcerpt,
   compareStatusIds,
   createHariHariPlugin,
@@ -511,6 +512,15 @@ describe('profileTitleText', () => {
     expect(profileTitleText('<html><body>no title here</body></html>')).toBeNull()
     expect(profileTitleText(`<title>${'y'.repeat(200)}</title>`)).toHaveLength(120)
   })
+
+  it('decodes entities log-safely: named entities decode once, numeric drop (review A2)', () => {
+    expect(profileTitleText('<title>Promo &amp; Diskon</title>')).toBe('Promo & Diskon')
+    // A double-escaped entity decodes ONCE, back to the literal text the
+    // page showed — never re-armed into a tag.
+    expect(profileTitleText('<title>see &amp;lt;here&amp;gt;</title>')).toBe('see &lt;here&gt;')
+    // Numeric entities drop (bidi/control chars must not spoof the line).
+    expect(profileTitleText('<title>a &#x1f600; b &#8238; c</title>')).toBe('a b c')
+  })
 })
 
 describe('blockedDayExcerpt', () => {
@@ -520,6 +530,12 @@ describe('blockedDayExcerpt', () => {
       blockedDayExcerpt('<script>var bobcmn = "challenge";</script><body>Wall text</body>')
     ).toBe('Wall text')
     expect(blockedDayExcerpt('a &amp; b &lt;c&gt; &#x1f600; end')).toBe('a & b <c> end')
+  })
+
+  it('decodes a double-escaped entity exactly once — it never re-arms a tag (review A2)', () => {
+    // The page's literal text "&lt;b&gt;" must not become a live-looking tag
+    // inside the quoted excerpt.
+    expect(blockedDayExcerpt('&amp;lt;b&amp;gt;')).toBe('&lt;b&gt;')
   })
 
   it('bounds the excerpt at 400 chars with a trailing ellipsis when cut', () => {
@@ -635,5 +651,34 @@ describe('blocked-day evidence (issue #133)', () => {
     await Effect.runPromise(plugin.listHybrid(f5))
     expect(f5.warnings[0]).toContain('branch=challenge: F5 policy block')
     expect(f5.warnings[0]).toContain('title="Request Rejected"')
+  })
+
+  it('names structure drift, not a wall, when articles rendered but no ids parsed (review A1)', async () => {
+    const plugin = createHariHariPlugin(storeBySlug(loadConfig(), 'hari-hari')!)
+    // Login copy is X chrome on EVERY guest page, so a page that rendered
+    // article cards none of which carried a parseable status link is a
+    // redesign suspicion — never "login-wall" (which sends the operator to
+    // the proxy config).
+    const context = blockedContext(
+      '<html><body><header><a href="/i/flow/login">Log in</a></header>' +
+        '<main><article>tweet one</article><article>tweet two</article></main></body></html>'
+    )
+    await Effect.runPromise(plugin.listHybrid(context))
+    const warning = context.warnings[0]!
+    expect(warning).toContain('branch=articles-no-status-ids')
+    expect(warning).toContain('login: 1')
+    expect(warning).toContain('articles: 2')
+    expect(warning).not.toContain('branch=login-wall')
+  })
+
+  it('does not count article tags inside script payloads (review A1)', () => {
+    // The same no-script-noise rule as the login count: script-embedded DOM
+    // copies are markup noise, not rendered articles.
+    const evidence = blockedDayEvidence(
+      storeBySlug(loadConfig(), 'hari-hari')!,
+      '<script>const x = "<article><article></article>";</script><article>real</article>'
+    )
+    expect(evidence.markers).toContain('articles: 1')
+    expect(evidence.branch).toBe('articles-no-status-ids')
   })
 })

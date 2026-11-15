@@ -287,6 +287,12 @@ export const BLOCKED_DAY_EXCERPT_CHARS = 400
 /** The X wall's login copy: "Sign in to X to see…", the header "Log in". */
 const LOGIN_COPY = /\b(?:sign|log)\s*in\b/gi
 
+/** An `<article>` open tag — the zero-ids branch's "did the DOM render cards" marker. */
+const ARTICLE_TAG = /<article[\s>]/gi
+
+/** Script/style elements WITH their content — a challenge page is mostly script. */
+const SCRIPT_OR_STYLE = /<(script|style)\b[\s\S]*?<\/\1>/gi
+
 /** Every case-insensitive match of `pattern` in `text` (no empty matches — both anchors exclude one). */
 function countMatches(text: string, pattern: RegExp): number {
   const global = new RegExp(
@@ -304,15 +310,33 @@ function boundText(value: string, max: number): string {
 }
 
 /**
- * The page's `<title>` text, whitespace-collapsed and bounded; null when
- * there is none — the absence itself is evidence (the TSP interstitial's
- * no-title shape is the fetch tiers' own gate).
+ * The page's `<title>` text, entity-decoded (decodeLogText — numeric
+ * entities dropped exactly like the body, so a bidi-override payload in a
+ * crafted title cannot spoof the line), whitespace-collapsed and bounded;
+ * null when there is none — the absence itself is evidence (the TSP
+ * interstitial's no-title shape is the fetch tiers' own gate).
  */
 export function profileTitleText(html: string): string | null {
   const title = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(html)
   if (title === null) return null
-  const text = title[1]!.replace(/\s+/g, ' ').trim()
+  const text = decodeLogText(title[1]!).replace(/\s+/g, ' ').trim()
   return text.length === 0 ? null : boundText(text, TITLE_MAX_CHARS)
+}
+
+/**
+ * Log-safe text decode: the five safe named entities decode, with `&amp;`
+ * LAST so a double-escaped `&amp;lt;` reads back as the literal text it
+ * names instead of re-arming a tag inside the log line; numeric entities
+ * drop to spaces rather than be trusted in — they can encode control or
+ * bidi-override characters that would spoof a grepped line.
+ */
+function decodeLogText(text: string): string {
+  return text
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#(?:\d+|[xX][0-9a-fA-F]+);/g, ' ')
+    .replace(/&amp;/g, '&')
 }
 
 /**
@@ -320,28 +344,26 @@ export function profileTitleText(html: string): string | null {
  * dropped (a challenge page is mostly script — the fingerprint is reported
  * in the markers, not flooded into the line), tags become spaces (markup
  * noise like an `/i/flow/login` href or a comment never inflates the
- * login-copy count), the safe named entities decode, and numeric entities
- * are dropped rather than trusted into the log line. Whitespace-collapsed.
+ * login-copy count), entities decode log-safely (decodeLogText), and the
+ * result is whitespace-collapsed.
  */
 function bodyText(html: string): string {
-  return html
-    .replace(/<(script|style)\b[\s\S]*?<\/\1>/gi, ' ')
-    .replace(/<[^>]*>/g, ' ')
-    .replace(/&amp;/g, '&')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&#(?:\d+|x[0-9a-fA-F]+);/g, ' ')
+  return decodeLogText(html.replace(SCRIPT_OR_STYLE, ' ').replace(/<[^>]*>/g, ' '))
     .replace(/\s+/g, ' ')
     .trim()
 }
 
 /**
- * A bounded body excerpt (issue #133): bodyText, cut at
- * BLOCKED_DAY_EXCERPT_CHARS with a trailing ellipsis when truncated.
+ * A bounded body excerpt (issue #133): bodyText (stripped BEFORE the cut —
+ * no partial-tag garbage), sliced at BLOCKED_DAY_EXCERPT_CHARS with a
+ * trailing ellipsis when truncated.
  */
 export function blockedDayExcerpt(html: string): string {
-  const text = bodyText(html)
+  return excerptOf(bodyText(html))
+}
+
+/** The text-side cut behind `blockedDayExcerpt`, shared with the evidence assembly. */
+function excerptOf(text: string): string {
   return text.length <= BLOCKED_DAY_EXCERPT_CHARS
     ? text
     : `${text.slice(0, BLOCKED_DAY_EXCERPT_CHARS)}…`
@@ -371,8 +393,12 @@ export interface BlockedDayEvidence {
   proxy: string
   /**
    * Which detection branch fired: `challenge: <kind>` when an anti-bot
-   * fingerprint the code already sniffs for is present, `login-wall` when
-   * login copy is on an otherwise empty page, `zero-article` otherwise.
+   * fingerprint the code already sniffs for is present; `articles-no-status-ids`
+   * when the DOM rendered article cards none of which carried a parseable
+   * status link (structure-drift suspicion, not a wall — X's chrome carries
+   * login copy on every guest page, so login copy alone must not name a
+   * wall); `login-wall` when login copy sits on an article-free page;
+   * `zero-article` otherwise.
    */
   branch: string
   /** The page's `<title>` text; null = no title (the interstitial shape). */
@@ -395,10 +421,16 @@ export function blockedDayEvidence(
   nav?: NavigationResponse
 ): BlockedDayEvidence {
   const kind = incapsulaChallengeKind(html) ?? sentinelChallengeKind(html)
-  // The login copy counts on the STRIPPED text: the wall's readable copy is
-  // the evidence, not how many hrefs or comments say "login" (issue #133).
-  const logins = countMatches(bodyText(html), LOGIN_COPY)
-  const articles = countMatches(html, /<article[\s>]/gi)
+  // The stripped text is computed ONCE: the login copy counts on it (the
+  // wall's readable copy is the evidence, not how many hrefs or comments say
+  // "login" — issue #133) and the excerpt cuts it (review: one bodyText per
+  // evidence assembly, never two that could drift).
+  const text = bodyText(html)
+  const logins = countMatches(text, LOGIN_COPY)
+  // The article tags count OUTSIDE script/style content — the same
+  // no-script-noise rule as the login count: X embeds DOM copies of its
+  // payloads in script JSON, which is markup, not rendered articles.
+  const articles = countMatches(html.replace(SCRIPT_OR_STYLE, ' '), ARTICLE_TAG)
   const markers: string[] = []
   if (kind !== null) markers.push(`challenge: ${kind}`)
   if (logins > 0) markers.push(`login: ${logins}`)
@@ -411,10 +443,22 @@ export function blockedDayEvidence(
         : boundText(nav.contentType, CONTENT_TYPE_MAX_CHARS),
     redirects: nav?.redirects ?? null,
     proxy: proxyEvidenceLabel(store),
-    branch: kind !== null ? `challenge: ${kind}` : logins > 0 ? 'login-wall' : 'zero-article',
+    // The declared contract (interface above): login-wall needs an
+    // article-free page — login copy is X chrome on EVERY guest page, so a
+    // page that rendered articles but zero parseable status links is
+    // structure drift, and labelling it a wall would send the operator
+    // chasing the proxy (review A1).
+    branch:
+      kind !== null
+        ? `challenge: ${kind}`
+        : articles > 0
+          ? 'articles-no-status-ids'
+          : logins > 0
+            ? 'login-wall'
+            : 'zero-article',
     title: profileTitleText(html),
     markers,
-    excerpt: blockedDayExcerpt(html),
+    excerpt: excerptOf(text),
   }
 }
 
