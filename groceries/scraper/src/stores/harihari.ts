@@ -43,9 +43,14 @@
 import { Effect } from 'effect'
 
 import { parseIdrValue } from '../ocr/parse.js'
-import type { StoreConfig } from '../config.js'
-import type { RenderedCards } from '../fetch/browser.js'
+import { storeProxyUrl, type StoreConfig } from '../config.js'
+import {
+  incapsulaChallengeKind,
+  type NavigationResponse,
+  type RenderedCards,
+} from '../fetch/browser.js'
 import type { CardCapture } from '../fetch/card-capture.js'
+import { sentinelChallengeKind } from '../fetch/challenge.js'
 import type { FetchError } from '../fetch/errors.js'
 import { indexCaptures, itemCardCapture, settlePageEvidence, warnCaptureGap } from './evidence.js'
 import type {
@@ -259,6 +264,224 @@ export function mediaPagesFromTweet(tweet: TweetResult, statusId: string): Broch
   return pages
 }
 
+// ---------------------------------------------------------------------------
+// Blocked-day evidence (issue #133): the zero-ids branch used to say "login
+// wall or interstitial" with NO evidence of which wall. The evidence block
+// rides the SAME warning line, naming what the transport saw (status,
+// content-type, bounded redirect tail), what the body carries (title,
+// login-copy count, article count, challenge markers, bounded tag-stripped
+// excerpt), which detection branch fired, and whether the store's Tier-3
+// proxy was in effect. Everything is bounded; the proxy is named by ENV VAR
+// ONLY — its URL (and any credentials in it) must never reach the log.
+// ---------------------------------------------------------------------------
+
+/** The `<title>` text's bound in the evidence block. */
+const TITLE_MAX_CHARS = 120
+
+/** The content-type field's bound (charset noise never eats the line). */
+const CONTENT_TYPE_MAX_CHARS = 60
+
+/** The tag-stripped body excerpt's bound (issue #133: ~400 chars). */
+export const BLOCKED_DAY_EXCERPT_CHARS = 400
+
+/** The X wall's login copy: "Sign in to X to see…", the header "Log in". */
+const LOGIN_COPY = /\b(?:sign|log)\s*in\b/gi
+
+/** An `<article>` open tag — the zero-ids branch's "did the DOM render cards" marker. */
+const ARTICLE_TAG = /<article[\s>]/gi
+
+/** Script/style elements WITH their content — a challenge page is mostly script. */
+const SCRIPT_OR_STYLE = /<(script|style)\b[\s\S]*?<\/\1>/gi
+
+/** Every case-insensitive match of `pattern` in `text` (no empty matches — both anchors exclude one). */
+function countMatches(text: string, pattern: RegExp): number {
+  const global = new RegExp(
+    pattern.source,
+    pattern.flags.includes('g') ? pattern.flags : `${pattern.flags}g`
+  )
+  let count = 0
+  while (global.exec(text) !== null) count += 1
+  return count
+}
+
+/** `value` trimmed to `max` chars — a bound, not an ellipsis-marked excerpt. */
+function boundText(value: string, max: number): string {
+  return value.length <= max ? value : value.slice(0, max)
+}
+
+/**
+ * The page's `<title>` text, entity-decoded (decodeLogText — numeric
+ * entities dropped exactly like the body, so a bidi-override payload in a
+ * crafted title cannot spoof the line), whitespace-collapsed and bounded;
+ * null when there is none — the absence itself is evidence (the TSP
+ * interstitial's no-title shape is the fetch tiers' own gate).
+ */
+export function profileTitleText(html: string): string | null {
+  const title = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(html)
+  if (title === null) return null
+  const text = decodeLogText(title[1]!).replace(/\s+/g, ' ').trim()
+  return text.length === 0 ? null : boundText(text, TITLE_MAX_CHARS)
+}
+
+/**
+ * Log-safe text decode: the five safe named entities decode, with `&amp;`
+ * LAST so a double-escaped `&amp;lt;` reads back as the literal text it
+ * names instead of re-arming a tag inside the log line; numeric entities
+ * drop to spaces rather than be trusted in — they can encode control or
+ * bidi-override characters that would spoof a grepped line.
+ */
+function decodeLogText(text: string): string {
+  return text
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#(?:\d+|[xX][0-9a-fA-F]+);/g, ' ')
+    .replace(/&amp;/g, '&')
+}
+
+/**
+ * The page's human-readable body text (issue #133): script/style CONTENT is
+ * dropped (a challenge page is mostly script — the fingerprint is reported
+ * in the markers, not flooded into the line), tags become spaces (markup
+ * noise like an `/i/flow/login` href or a comment never inflates the
+ * login-copy count), entities decode log-safely (decodeLogText), and the
+ * result is whitespace-collapsed.
+ */
+function bodyText(html: string): string {
+  return decodeLogText(html.replace(SCRIPT_OR_STYLE, ' ').replace(/<[^>]*>/g, ' '))
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+/**
+ * A bounded body excerpt (issue #133): bodyText (stripped BEFORE the cut —
+ * no partial-tag garbage), sliced at BLOCKED_DAY_EXCERPT_CHARS with a
+ * trailing ellipsis when truncated.
+ */
+export function blockedDayExcerpt(html: string): string {
+  return excerptOf(bodyText(html))
+}
+
+/** The text-side cut behind `blockedDayExcerpt`, shared with the evidence assembly. */
+function excerptOf(text: string): string {
+  return text.length <= BLOCKED_DAY_EXCERPT_CHARS
+    ? text
+    : `${text.slice(0, BLOCKED_DAY_EXCERPT_CHARS)}…`
+}
+
+/**
+ * The Tier-3 proxy's effect for the evidence block, by ENV VAR NAME only
+ * (issue #133): `per-store (HARIHARI_PROXY_URL)` when set, `none
+ * (HARIHARI_PROXY_URL unset)` when not — read through the same storeProxyUrl
+ * the fetch ladder reads, so the label cannot disagree with the transport.
+ */
+export function proxyEvidenceLabel(store: StoreConfig): string {
+  return storeProxyUrl(store) !== undefined
+    ? `per-store (${store.proxyEnv})`
+    : `none (${store.proxyEnv ?? 'per-store proxy'} unset)`
+}
+
+/** One blocked-day evidence block: the transport's view plus the body's markers. */
+export interface BlockedDayEvidence {
+  /** Effective HTTP status of the last response; null when unobserved. */
+  status: number | null
+  /** The last response's content-type, bounded; null when absent/unobserved. */
+  contentType: string | null
+  /** The redirect chain's bounded tail, final URL last; null when none seen. */
+  redirects: string | null
+  /** The proxy label (env-var name only, never the URL). */
+  proxy: string
+  /**
+   * Which detection branch fired: `challenge: <kind>` when an anti-bot
+   * fingerprint the code already sniffs for is present; `articles-no-status-ids`
+   * when the DOM rendered article cards none of which carried a parseable
+   * status link (structure-drift suspicion, not a wall — X's chrome carries
+   * login copy on every guest page, so login copy alone must not name a
+   * wall); `login-wall` when login copy sits on an article-free page;
+   * `zero-article` otherwise.
+   */
+  branch: string
+  /** The page's `<title>` text; null = no title (the interstitial shape). */
+  title: string | null
+  /** The discriminating markers: challenge kind, login-copy count, article count. */
+  markers: string[]
+  /** The bounded tag-stripped body excerpt. */
+  excerpt: string
+}
+
+/**
+ * Assemble the evidence from the zero-id profile read (issue #133). The nav
+ * metadata is optional: a path that could not observe a response (a test
+ * context without capture support) degrades to body-only markers and an
+ * unknown status, never a fabricated one.
+ */
+export function blockedDayEvidence(
+  store: StoreConfig,
+  html: string,
+  nav?: NavigationResponse
+): BlockedDayEvidence {
+  const kind = incapsulaChallengeKind(html) ?? sentinelChallengeKind(html)
+  // The stripped text is computed ONCE: the login copy counts on it (the
+  // wall's readable copy is the evidence, not how many hrefs or comments say
+  // "login" — issue #133) and the excerpt cuts it (review: one bodyText per
+  // evidence assembly, never two that could drift).
+  const text = bodyText(html)
+  const logins = countMatches(text, LOGIN_COPY)
+  // The article tags count OUTSIDE script/style content — the same
+  // no-script-noise rule as the login count: X embeds DOM copies of its
+  // payloads in script JSON, which is markup, not rendered articles.
+  const articles = countMatches(html.replace(SCRIPT_OR_STYLE, ' '), ARTICLE_TAG)
+  const markers: string[] = []
+  if (kind !== null) markers.push(`challenge: ${kind}`)
+  if (logins > 0) markers.push(`login: ${logins}`)
+  markers.push(`articles: ${articles}`)
+  return {
+    status: nav?.status ?? null,
+    contentType:
+      nav?.contentType === undefined || nav.contentType === null
+        ? null
+        : boundText(nav.contentType, CONTENT_TYPE_MAX_CHARS),
+    redirects: nav?.redirects ?? null,
+    proxy: proxyEvidenceLabel(store),
+    // The declared contract (interface above): login-wall needs an
+    // article-free page — login copy is X chrome on EVERY guest page, so a
+    // page that rendered articles but zero parseable status links is
+    // structure drift, and labelling it a wall would send the operator
+    // chasing the proxy (review A1).
+    branch:
+      kind !== null
+        ? `challenge: ${kind}`
+        : articles > 0
+          ? 'articles-no-status-ids'
+          : logins > 0
+            ? 'login-wall'
+            : 'zero-article',
+    title: profileTitleText(html),
+    markers,
+    excerpt: excerptOf(text),
+  }
+}
+
+/**
+ * The evidence block as the warning line's parenthesized suffix (issue
+ * #133): one bounded, greppable line — `status=200, ct=text/html, proxy=…,
+ * branch=…, title=…, markers=[…], body="…"`. Title and body ride
+ * JSON.stringify so an embedded quote cannot break the single-line shape.
+ */
+export function formatBlockedDayEvidence(evidence: BlockedDayEvidence): string {
+  const fields = [
+    `status=${evidence.status ?? '?'}`,
+    `ct=${evidence.contentType ?? '?'}`,
+    ...(evidence.redirects ? [`redirect=${evidence.redirects}`] : []),
+    `proxy=${evidence.proxy}`,
+    `branch=${evidence.branch}`,
+    `title=${JSON.stringify(evidence.title)}`,
+    `markers=[${evidence.markers.join(', ')}]`,
+    `body=${JSON.stringify(evidence.excerpt)}`,
+  ]
+  return `(${fields.join(', ')})`
+}
+
 export function createHariHariPlugin(config: StoreConfig): HybridStorePlugin {
   return {
     config,
@@ -282,9 +505,15 @@ export function createHariHariPlugin(config: StoreConfig): HybridStorePlugin {
         const evidenceByStatus = indexCaptures(profile.cards, statusIdFromHref)
         const ids = parseStatusIds(profile.html)
         if (ids.length === 0) {
+          // Issue #133: the blocked-day verdict now carries its evidence —
+          // which wall (status/content-type/redirect, title, markers,
+          // bounded excerpt), which branch fired, proxy in effect or not.
+          // Blocked-day semantics are unchanged: window stays null, the
+          // watermark is kept, the day is spent.
           ctx.warn(
             `X profile rendered 0 status ids — treated as a blocked day (login wall or ` +
-              `interstitial): ${PROFILE_URL}`
+              `interstitial): ${PROFILE_URL} ` +
+              formatBlockedDayEvidence(blockedDayEvidence(config, profile.html, profile.nav))
           )
           return { items: [], pages: [], window: null, failedEmbedIds: [] }
         }

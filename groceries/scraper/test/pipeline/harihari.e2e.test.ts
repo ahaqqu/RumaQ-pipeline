@@ -84,6 +84,10 @@ function hariHariBrowser(
             async goto(next: string) {
               url = next
               state.navigations.push(next)
+              // Issue #133: the real tier returns what the navigation saw —
+              // the blocked-day evidence block reads it. No redirects on the
+              // fake; the wall test's assertions key on status + body.
+              return { status: 200, contentType: 'text/html', redirects: null }
             },
             async waitFor() {},
             async content() {
@@ -348,17 +352,34 @@ describe('hari-hari hybrid E2E (issue #375)', () => {
       })
     )
     const browser = hariHariBrowser(loadFixture('login-wall.html'))
-    const status = await Effect.runPromise(runPipeline(baseOptions(stateDir, browser.launcher)))
-    const entry = status.stores['hari-hari']!
-    expect(entry.error).toBeUndefined() // green
-    expect(entry.itemsExtracted).toBe(0)
-    expect(entry.warnings![0]).toContain('blocked day')
-    // The day is spent and the watermark untouched.
-    const xState = await readXState(stateDir)
-    expect(xState.lastFetchDate).toBe('2026-11-02')
-    expect(xState.watermark).toBe('2116681631390208100')
-    // Only the profile navigation happened; no embeds on a blocked day.
-    expect(browser.state.navigations).toHaveLength(1)
+    // The proxy flag's label is asserted below, so pin the env: unset for
+    // the run, restored after — the fake launcher makes the value otherwise
+    // moot.
+    const proxyBackup = process.env.HARIHARI_PROXY_URL
+    delete process.env.HARIHARI_PROXY_URL
+    try {
+      const status = await Effect.runPromise(runPipeline(baseOptions(stateDir, browser.launcher)))
+      const entry = status.stores['hari-hari']!
+      expect(entry.error).toBeUndefined() // green
+      expect(entry.itemsExtracted).toBe(0)
+      expect(entry.warnings![0]).toContain('blocked day')
+      // Issue #133: the warning now carries the wall's evidence — status,
+      // body markers, branch, and the unset-proxy flag (labelled by env-var
+      // name, never a URL).
+      expect(entry.warnings![0]).toContain('status=200')
+      expect(entry.warnings![0]).toContain('branch=login-wall')
+      expect(entry.warnings![0]).toContain('proxy=none (HARIHARI_PROXY_URL unset)')
+      expect(entry.warnings![0]).toContain('body="Log in Sign in to X')
+      // The day is spent and the watermark untouched.
+      const xState = await readXState(stateDir)
+      expect(xState.lastFetchDate).toBe('2026-11-02')
+      expect(xState.watermark).toBe('2116681631390208100')
+      // Only the profile navigation happened; no embeds on a blocked day.
+      expect(browser.state.navigations).toHaveLength(1)
+    } finally {
+      if (proxyBackup === undefined) delete process.env.HARIHARI_PROXY_URL
+      else process.env.HARIHARI_PROXY_URL = proxyBackup
+    }
     void emptyLotte
   })
 

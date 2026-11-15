@@ -251,6 +251,17 @@ export function browserChallengeKind(html: string): ChallengeKind | null {
 }
 
 /**
+ * The sentinel walk's bare KIND (issue #133): markers only, no shape gate —
+ * the same evidence sniffSentinelChallengeVerdict keys on, for evidence
+ * blocks that want the kind name (a titled challenge variant a fetch-tier
+ * shape gate deliberately serves is still named a challenge here) without
+ * the full message copy.
+ */
+export function sentinelChallengeKind(html: string): ChallengeKind | null {
+  return matchMarkerFingerprint(html)?.kind ?? null
+}
+
+/**
  * Whether the named shared fingerprint opted into the browser settle
  * window (issue #15 C1): the table DECLARES the capability per row, and a
  * kind outside the table defaults to NO — a future fingerprint must
