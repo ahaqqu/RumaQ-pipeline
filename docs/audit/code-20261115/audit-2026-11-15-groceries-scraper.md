@@ -85,32 +85,36 @@ Migration: none (markers are per-command and cleared at spawn). Proof of no chan
 success `.end`, then calls `finishForSignal` and asserts `.end` and the posted body still say success.
 UX + (the row matches the work) · DX + (one owner) · AX + (terminal is terminal). **Decision: adopt.**
 
+### M3 — the lock-holder identity (dropped)
+
 M3 (lock-holder identity) was dropped at the gate: the probe-first design (`run-lock.ts:696`) already
 clears a free lock before any pid is trusted, and the one unverified `held` return only fails to reap,
 never signals. No reachable bad state survived review.
 
+The machine IDs are rows in Issues too, so the board's `M1 adopt` / `M3 drop` answers land on a work item.
+
 ## Docs
 
-| claim | tested | verdict | replacement |
-| --- | --- | --- | --- |
-| `DEPLOY.md:660` "The run deliberately exits 1 (not 0)" | `main.ts:167-176` exits 0 for every nightly failure except `missing_credential`; `DEPLOY.md:391-394` says so itself | **disagree** | "the run report records `exitCode: 1`; a scoped run exits 1; the nightly unit keeps its soft exit 0" |
-| `ARCHITECTURE.md:464` embedding-quota abort is "exit code 2" | `pipeline.ts:1943` puts 2 on the report; `main.ts:150-157` exits 2 only for scoped runs | **disagree** | "the report carries `exitCode: 2`; a scoped run exits 2; the nightly exits 0" |
-| `ARCHITECTURE.md:286` "`packCount` is part of the identity" | true for the index tier and payload; false for gates 0/3/4 (S1) | **rewrite** | scope it to the index/payload and name the gate flattening as the open defect (S1) |
-| `DEPLOY.md:941` hard timeout is "`RUN_DEADLINE_MS` + 30 min" | the timer is anchored at spawn (S2) | **rewrite** | "measured from the run's start"; until S2 lands, say "from spawn, including the lock wait" |
-| `DEPLOY.md:86` cache "`fetchedAt` is from this run" | equal-version confirmation leaves it untouched (S4) | **disagree** | check `source`/`generatedAt`, or refresh the timestamp (S4) |
-| `ARCHITECTURE.md:436` self-check validates "the vision ids against the chat catalogue" | `selfcheck.ts:344-356` also fails on `EMBEDDING_MODEL` against the embeddings-filtered catalogue | **rewrite** | add "and `EMBEDDING_MODEL` against the embeddings catalogue" |
-| `ARCHITECTURE.md:530` lease "extended once when fetching ends" | `pipeline.ts:2624` | **keep** | none |
-| `README.md:10` "nine stores" | `stores/index.ts:16-24`; contract `SCRAPE_STORE_SLUGS` | **keep** | none |
+| ID | file:line | claim | tested | verdict | replacement |
+| --- | --- | --- | --- | --- | --- |
+| D1 | `DEPLOY.md:660` | "The run deliberately exits 1 (not 0)" | `main.ts:167-176` exits 0 for every nightly failure except `missing_credential`; `DEPLOY.md:391-394` says so itself | **disagree** | "the run report records `exitCode: 1`; a scoped run exits 1; the nightly unit keeps its soft exit 0" |
+| D2 | `ARCHITECTURE.md:464` | embedding-quota abort is "exit code 2" | `pipeline.ts:1943` puts 2 on the report; `main.ts:150-157` exits 2 only for scoped runs | **disagree** | "the report carries `exitCode: 2`; a scoped run exits 2; the nightly exits 0" |
+| D3 | `ARCHITECTURE.md:286` | "`packCount` is part of the identity" | true for the index tier and payload; false for gates 0/3/4 (S1) | **rewrite** | scope it to the index/payload and name the gate flattening as the open defect (S1) |
+| D4 | `DEPLOY.md:941` | hard timeout is "`RUN_DEADLINE_MS` + 30 min" | the timer is anchored at spawn (S2) | **rewrite** | "measured from the run's start"; until S2 lands, say "from spawn, including the lock wait" |
+| D5 | `DEPLOY.md:86` | cache "`fetchedAt` is from this run" | equal-version confirmation leaves it untouched (S4) | **disagree** | check `source`/`generatedAt`, or refresh the timestamp (S4) |
+| D6 | `ARCHITECTURE.md:436` | self-check validates "the vision ids against the chat catalogue" | `selfcheck.ts:344-356` also fails on `EMBEDDING_MODEL` against the embeddings-filtered catalogue | **rewrite** | add "and `EMBEDDING_MODEL` against the embeddings catalogue" |
+| D7 | `ARCHITECTURE.md:530` | lease "extended once when fetching ends" | `pipeline.ts:2624` | **keep** | none |
+| D8 | `README.md:10` | "nine stores" | `stores/index.ts:16-24`; contract `SCRAPE_STORE_SLUGS` | **keep** | none |
 
 ## Comments
 
-| file:line | claim | tested | verdict | replacement |
-| --- | --- | --- | --- | --- |
-| `agent.ts:559` | "The lock serialises runs, so nothing here can belong to a live one" | no flock is held at that line (it wraps the child spawned at `:575`); the safe reason is one command id per claim | **disagree** | "The command id is unique per claim, so any marker here belongs to a finished or abandoned run." |
-| `command-report.ts:324` | "Remove both handshake markers" | the loop removes three (`.end`, `.draining`, `.drained`) | **rewrite** | "Remove the three handshake markers." |
-| `deadlines.ts:71` | headroom refreshed "when the run deadline stops fetching" | refreshed whenever fetching ends — early finish, timeout or deadline (`pipeline.ts:2624`) | **rewrite** | name all three endings |
-| `publish/client.ts:40` | the outbox is retired only after every chunk succeeded | `pipeline.ts:2940-2955` | **keep** | none |
-| `run-lock.ts:26-39` | probe first, start-match before signal, `/proc` owner only | `:676-776` and the `run-lock` tests | **keep** | none |
+| ID | file:line | claim | tested | verdict | replacement |
+| --- | --- | --- | --- | --- | --- |
+| C1 | `agent.ts:559` | "The lock serialises runs, so nothing here can belong to a live one" | no flock is held at that line (it wraps the child spawned at `:575`); the safe reason is one command id per claim | **disagree** | "The command id is unique per claim, so any marker here belongs to a finished or abandoned run." |
+| C2 | `command-report.ts:324` | "Remove both handshake markers" | the loop removes three (`.end`, `.draining`, `.drained`) | **rewrite** | "Remove the three handshake markers." |
+| C3 | `deadlines.ts:71` | headroom refreshed "when the run deadline stops fetching" | refreshed whenever fetching ends — early finish, timeout or deadline (`pipeline.ts:2624`) | **rewrite** | name all three endings |
+| C4 | `publish/client.ts:40` | the outbox is retired only after every chunk succeeded | `pipeline.ts:2940-2955` | **keep** | none |
+| C5 | `run-lock.ts:26-39` | probe first, start-match before signal, `/proc` owner only | `:676-776` and the `run-lock` tests | **keep** | none |
 
 ## Verification
 
@@ -127,10 +131,13 @@ can drive it. A model checker would add nothing the kernel's `flock` does not al
 | S2 | Anchor the agent's hard stop at run start, not spawn | implement — agent/lock PR |
 | S3 | Terminal outcome is first-writer-wins | implement — reporter PR |
 | S4 | Refresh the canonical index confirmation timestamp | implement — publish PR |
+| M1 | The run's clock: queued / running / ending (clears S2) | implement — same PR as S2 |
+| M2 | Terminal outcome: first writer wins (clears S3) | implement — same PR as S3 |
+| M3 | Lock-holder identity | drop — probe-first design leaves no reachable bad state |
 | T1 | One publish retry policy | defer |
 | T2 | Honour `backoffMs` in `withQuotaPolicy` | defer |
-| D1–D6 | Doc corrections above | implement — one docs PR after acceptance |
-| C1–C3 | Comment corrections above | fold into the PRs that touch the files |
+| D1–D6 | Doc corrections above (D7–D8 keep) | implement — one docs PR after acceptance |
+| C1–C3 | Comment corrections above (C4–C5 keep) | fold into the PRs that touch the files |
 
 S1 is the only finding that can put a wrong price on a product page; S2 and S3 corrupt the record of a
 run, not its data. The audit made no code change: accepted IDs go through the project's implementation
