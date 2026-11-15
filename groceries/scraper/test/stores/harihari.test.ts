@@ -13,6 +13,7 @@ import { describe, expect, it } from 'vite-plus/test'
 import { Effect } from 'effect'
 
 import {
+  blockedDayExcerpt,
   compareStatusIds,
   createHariHariPlugin,
   declaredPageCount,
@@ -24,6 +25,7 @@ import {
   parsePriceTweet,
   parseStatusIds,
   PROFILE_URL,
+  profileTitleText,
   priceTweetToCatalogItem,
   tweetResultToken,
   tweetResultUrl,
@@ -31,8 +33,9 @@ import {
 } from '../../src/stores/harihari.js'
 import { loadConfig, storeBySlug } from '../../src/config.js'
 import type { CardCapture } from '../../src/fetch/card-capture.js'
+import type { NavigationResponse } from '../../src/fetch/browser.js'
 import type { FetchContext } from '../../src/stores/types.js'
-import { fullFetchContext } from '../helpers.js'
+import { challengeHtml, f5BlockHtml, fullFetchContext } from '../helpers.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
@@ -499,5 +502,138 @@ describe('hari-hari plugin', () => {
     expect(context.warnings.some((warning) => warning.includes('2 item(s) without a crop'))).toBe(
       true
     )
+  })
+})
+
+describe('profileTitleText', () => {
+  it('extracts the whitespace-collapsed, bounded title; null when absent', () => {
+    expect(profileTitleText('<title>  Request   Rejected </title>')).toBe('Request Rejected')
+    expect(profileTitleText('<html><body>no title here</body></html>')).toBeNull()
+    expect(profileTitleText(`<title>${'y'.repeat(200)}</title>`)).toHaveLength(120)
+  })
+})
+
+describe('blockedDayExcerpt', () => {
+  it('strips tags and script/style content, decodes the safe named entities', () => {
+    expect(blockedDayExcerpt('<p>Hello <b>world</b></p>')).toBe('Hello world')
+    expect(
+      blockedDayExcerpt('<script>var bobcmn = "challenge";</script><body>Wall text</body>')
+    ).toBe('Wall text')
+    expect(blockedDayExcerpt('a &amp; b &lt;c&gt; &#x1f600; end')).toBe('a & b <c> end')
+  })
+
+  it('bounds the excerpt at 400 chars with a trailing ellipsis when cut', () => {
+    const excerpt = blockedDayExcerpt('x'.repeat(1000))
+    expect(excerpt).toHaveLength(401)
+    expect(excerpt.endsWith('…')).toBe(true)
+    expect(blockedDayExcerpt('x'.repeat(400))).toHaveLength(400)
+  })
+})
+
+describe('blocked-day evidence (issue #133)', () => {
+  // A credential-carrying fake: the assertions below prove neither the URL
+  // nor its credentials ever reach the warning line — the env-var NAME is
+  // the only proxy identity the evidence block may carry.
+  const FAKE_PROXY = 'http://scraper:hunter2@proxy.example:8080'
+  const envBackup = process.env.HARIHARI_PROXY_URL
+
+  function restoreEnv(): void {
+    if (envBackup === undefined) delete process.env.HARIHARI_PROXY_URL
+    else process.env.HARIHARI_PROXY_URL = envBackup
+  }
+
+  /** A context whose profile read serves `html` (+ nav when given); anything further dies loudly. */
+  function blockedContext(html: string, nav?: NavigationResponse) {
+    return fullFetchContext({
+      runStartedAt: '2026-11-03T00:00:00Z',
+      captureCards: () =>
+        Effect.succeed({
+          html,
+          cards: [] as CardCapture[],
+          captureAttempted: true,
+          ...(nav ? { nav } : {}),
+        }),
+      fetchRendered: () => Effect.die(new Error('blocked day: no fallback fetch expected')),
+      fetchHtml: () => Effect.die(new Error('blocked day: no embed fetch expected')),
+    })
+  }
+
+  it(
+    'rides the evidence block on the blocked-day warning ' +
+      '(status, markers, proxy flag, branch), leaking no proxy URL',
+    async () => {
+      process.env.HARIHARI_PROXY_URL = FAKE_PROXY
+      try {
+        const plugin = createHariHariPlugin(storeBySlug(loadConfig(), 'hari-hari')!)
+        const context = blockedContext(loadFixture('login-wall.html'), {
+          status: 200,
+          contentType: 'text/html; charset=utf-8',
+          redirects:
+            'https://x.com/hariharips → https://x.com/i/flow/login?redirect_after_login=%2Fhariharips',
+        })
+        // Blocked-day semantics unchanged (issue #375): no window, no embeds,
+        // a warn — never a failure.
+        const result = await Effect.runPromise(plugin.listHybrid(context))
+        expect(result).toEqual({ items: [], pages: [], window: null, failedEmbedIds: [] })
+        const warning = context.warnings[0]!
+        expect(warning).toContain('blocked day')
+        expect(warning).toContain('status=200')
+        expect(warning).toContain('ct=text/html; charset=utf-8')
+        expect(warning).toContain('proxy=per-store (HARIHARI_PROXY_URL)')
+        expect(warning).toContain('branch=login-wall')
+        expect(warning).toContain('title=null')
+        expect(warning).toContain('login: 2')
+        expect(warning).toContain('articles: 0')
+        expect(warning).toContain('redirect=https://x.com/hariharips → https://x.com/i/flow/login')
+        expect(warning).toContain('body="Log in Sign in to X')
+        // The proxy URL and its credentials never reach ANY warning — the
+        // env-var name is the only proxy identity in the log.
+        const logged = context.warnings.join('\n')
+        expect(logged).not.toContain('proxy.example')
+        expect(logged).not.toContain('hunter2')
+        expect(logged).not.toContain('scraper:')
+      } finally {
+        restoreEnv()
+      }
+    }
+  )
+
+  it('degrades to an unknown status and the unset proxy without nav metadata', async () => {
+    delete process.env.HARIHARI_PROXY_URL
+    try {
+      const plugin = createHariHariPlugin(storeBySlug(loadConfig(), 'hari-hari')!)
+      const context = blockedContext(loadFixture('login-wall.html'))
+      await Effect.runPromise(plugin.listHybrid(context))
+      const warning = context.warnings[0]!
+      expect(warning).toContain('status=?')
+      expect(warning).toContain('ct=?')
+      expect(warning).not.toContain('redirect=')
+      expect(warning).toContain('proxy=none (HARIHARI_PROXY_URL unset)')
+      // Body markers alone still classify the wall.
+      expect(warning).toContain('branch=login-wall')
+    } finally {
+      restoreEnv()
+    }
+  })
+
+  it('names the anti-bot fingerprint when the empty page carries its markers', async () => {
+    const plugin = createHariHariPlugin(storeBySlug(loadConfig(), 'hari-hari')!)
+    // TSP interstitial: the fingerprint lives in script content — named by
+    // the challenge marker, never flooded into the body excerpt.
+    const tsp = blockedContext(challengeHtml(), {
+      status: 200,
+      contentType: 'text/html',
+      redirects: null,
+    })
+    await Effect.runPromise(plugin.listHybrid(tsp))
+    expect(tsp.warnings[0]).toContain('branch=challenge: Trend Micro TSP')
+    expect(tsp.warnings[0]).toContain('title=null')
+    expect(tsp.warnings[0]).not.toContain('bobcmn')
+
+    // F5 block page: titled, template text in the excerpt.
+    const f5 = blockedContext(f5BlockHtml())
+    await Effect.runPromise(plugin.listHybrid(f5))
+    expect(f5.warnings[0]).toContain('branch=challenge: F5 policy block')
+    expect(f5.warnings[0]).toContain('title="Request Rejected"')
   })
 })

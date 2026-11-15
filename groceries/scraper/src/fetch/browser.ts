@@ -32,6 +32,24 @@ import {
 const CAPTURE_SCROLL_TIMEOUT_MS = 5_000
 const CAPTURE_SCREENSHOT_TIMEOUT_MS = 10_000
 
+/**
+ * The transport evidence one navigation observed (issue #133): the last
+ * response's status, content-type and bounded redirect tail. A blocked-day
+ * log must name WHICH wall served the empty page, so the tier carries what
+ * it saw instead of leaving the plugin to guess from the body alone.
+ */
+export interface NavigationResponse {
+  /** Effective HTTP status of the last response; null when unobservable. */
+  status: number | null
+  /** The last response's content-type header; null when absent/unobservable. */
+  contentType: string | null
+  /**
+   * The redirect chain's bounded tail, final URL last ("a → b"); null when
+   * the tier observed no redirect.
+   */
+  redirects: string | null
+}
+
 /** The rendered DOM plus its card crops — one navigation, one live read. */
 export interface RenderedCards {
   html: string
@@ -50,11 +68,31 @@ export interface RenderedCards {
    * or simply found no cards.
    */
   captureNote?: string
+  /**
+   * The navigation's transport evidence (issue #133), when the page
+   * implementation could observe it. Absent = unobservable (a test fake, or
+   * a navigation Playwright could not attach a response to) — the blocked-day
+   * evidence block degrades to body-only markers instead of inventing a status.
+   */
+  nav?: NavigationResponse
 }
+
+/**
+ * The redirect chain tail's bound in the evidence (issue #133): the
+ * login-flow hop is the evidence, the long query string in front of it is
+ * not — keep the tail's last characters, mark the cut with an ellipsis.
+ */
+const REDIRECT_TAIL_MAX_CHARS = 240
 
 /** One browser tab: navigate, wait for rendered anchors, read content. */
 export interface BrowserPage {
-  goto(url: string, timeoutMs: number): Promise<void>
+  /**
+   * Navigate and wait for domcontentloaded. Returns the navigation's
+   * observed response (issue #133) when the implementation can see one;
+   * void = unobservable (a test fake), which the evidence block reports as
+   * an unknown status rather than a fabricated one.
+   */
+  goto(url: string, timeoutMs: number): Promise<NavigationResponse | void>
   /**
    * Wait for a rendered-DOM anchor (issue #322, design-arch §2.2): the real
    * implementation is page.waitForSelector. A timeout rejects — the caller
@@ -121,6 +159,18 @@ const CHALLENGE_POLL_INTERVAL_MS = 1_000
 function looksLikeIncapsulaChallenge(html: string): boolean {
   if (html.length >= CHALLENGE_MAX_HTML_BYTES) return false
   return html.includes('_Incapsula_Resource') || /visid_incap_|incap_ses_|___utmvc/.test(html)
+}
+
+/**
+ * The browser-local Incapsula fingerprint, NAMED for evidence consumers
+ * (issue #133): the shared verdict table (challenge.ts) has no row for it —
+ * its size gate is browser-local (real Lotte pages carry the protection
+ * script and the plain tier never sees Lotte HTML) — so evidence code that
+ * names WHICH wall served an empty page imports this instead of re-deriving
+ * the fingerprint and drifting from the tier's own verdict.
+ */
+export function incapsulaChallengeKind(html: string): 'Incapsula' | null {
+  return looksLikeIncapsulaChallenge(html) ? 'Incapsula' : null
 }
 
 type ChallengeKind = 'Incapsula' | SharedChallengeKind
@@ -211,8 +261,33 @@ export function playwrightLauncher(
         async newPage(): Promise<BrowserPage> {
           const page = await context.newPage()
           return {
-            async goto(url: string, timeoutMs: number): Promise<void> {
-              await page.goto(url, { waitUntil: 'domcontentloaded', timeout: timeoutMs })
+            async goto(url: string, timeoutMs: number): Promise<NavigationResponse> {
+              const response = await page.goto(url, {
+                waitUntil: 'domcontentloaded',
+                timeout: timeoutMs,
+              })
+              if (response === null) {
+                return { status: null, contentType: null, redirects: null }
+              }
+              // Redirect chain (issue #133): response.request() is the FINAL
+              // request; redirectedFrom() walks it backwards to the first
+              // hop. Bounded to the tail — a login-flow redirect's URLs are
+              // the evidence, the leading query-string noise is not.
+              const chain = [response.url()]
+              let request = response.request()
+              while (request.redirectedFrom() !== null) {
+                request = request.redirectedFrom()!
+                chain.unshift(request.url())
+              }
+              const joined = chain.join(' → ')
+              return {
+                status: response.status(),
+                contentType: response.headers()['content-type'] ?? null,
+                redirects:
+                  joined.length <= REDIRECT_TAIL_MAX_CHARS
+                    ? joined
+                    : `…${joined.slice(-REDIRECT_TAIL_MAX_CHARS)}`,
+              }
             },
             async waitFor(selector: string, timeoutMs: number): Promise<void> {
               await page.waitForSelector(selector, { timeout: timeoutMs })
@@ -432,6 +507,10 @@ export function createBrowserFetcher(
     // capture leg below has used the live DOM. The session close at store end
     // stays as the backstop.
     let page: BrowserPage | undefined
+    // The LAST attempt's observed response (issue #133): each retry
+    // overwrites it, so the value that survives is the one matching the
+    // returned DOM. Undefined when the page cannot observe one.
+    let navMeta: NavigationResponse | undefined
     return Effect.gen(function* () {
       const active = yield* Effect.tryPromise({
         try: () => ensureSession(),
@@ -479,8 +558,8 @@ export function createBrowserFetcher(
         })
       const html = yield* withRetries(
         Effect.gen(function* () {
-          yield* Effect.tryPromise({
-            try: () => page!.goto(url, timeoutMs),
+          const nav = yield* Effect.tryPromise({
+            try: async () => (await page!.goto(url, timeoutMs)) ?? null,
             catch: (cause: unknown) =>
               new FetchTransport({
                 url,
@@ -488,6 +567,7 @@ export function createBrowserFetcher(
                 message: `Navigation failed for ${url}: ${String(cause)}`,
               }),
           })
+          if (nav !== null) navMeta = nav
           const waitForSelector = opts?.waitForSelector
           if (waitForSelector) {
             // Issue #114: a caller may cap the anchor wait below the
@@ -599,7 +679,9 @@ export function createBrowserFetcher(
       // (test fakes, a plain path) simply reports no cards.
       const capture = opts?.capture
       const captureFn = capture ? page.captureCards?.bind(page) : undefined
-      if (!capture || !captureFn) return { html, cards: [] as CardCapture[] }
+      if (!capture || !captureFn) {
+        return { html, cards: [] as CardCapture[], ...(navMeta ? { nav: navMeta } : {}) }
+      }
       const captured: {
         cards: CardCapture[]
         captureAttempted: boolean
@@ -635,6 +717,7 @@ export function createBrowserFetcher(
         cards: captured.cards,
         captureAttempted: captured.captureAttempted,
         ...(captured.captureNote === undefined ? {} : { captureNote: captured.captureNote }),
+        ...(navMeta ? { nav: navMeta } : {}),
       }
     }).pipe(
       Effect.onExit(() =>

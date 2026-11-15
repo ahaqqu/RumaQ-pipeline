@@ -559,4 +559,32 @@ describe('createBrowserFetcher', () => {
     expect(exitError(failure)).toMatchObject({ _tag: 'BrowserTierRequired' })
     await fetcher.close()
   })
+
+  it('carries the navigation response evidence on the rendered read (issue #133)', async () => {
+    const nav = {
+      status: 302,
+      contentType: 'text/html; charset=utf-8',
+      redirects: 'https://x.com/hariharips → https://x.com/i/flow/login',
+    }
+    const launcher: BrowserLauncher = {
+      launch: async () => ({
+        newPage: async () => ({
+          goto: async () => nav,
+          waitFor: async () => {},
+          content: async () => '<html><body>wall</body></html>',
+          close: async () => {},
+        }),
+        close: async () => {},
+      }),
+    }
+    const fetcher = createBrowserFetcher(browserStore, { launcher, sleep: async () => {} })
+    const read = await Effect.runPromise(
+      fetcher.fetchRenderedCards('https://x.com/hariharips', { capture: { selector: 'article' } })
+    )
+    // The fake page has no capture capability, so the cards are empty — but
+    // the transport evidence still rides the read for the blocked-day log.
+    expect(read.nav).toEqual(nav)
+    expect(read.cards).toEqual([])
+    await fetcher.close()
+  })
 })
