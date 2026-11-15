@@ -159,12 +159,15 @@ export function gate4Embedding(
 ): GateResult {
   if (!cfg.gates.gate4Embedding) return 'pass'
   if (score === null) return 'pass'
+  if (score < cfg.embeddingAmbiguousLow) return 'no_match'
 
   // One size-compat check for BOTH acceptance bands (#135 + its RC2 scope).
   // The score decides how the pair resolves, never whether the sizes agree:
   // the exact path's tuple gate (same type, same pack count, per-pack values
   // within tolerance, one-sided evidence refused, both-sided raw
-  // contradictions refused) applies to the score-based path too.
+  // contradictions refused) applies to the score-based path too. Paid only by
+  // pairs at or above the ambiguous floor — the sub-floor band abstains
+  // without reading size evidence at all.
   const sizeAgrees = sizeEvidenceCompatible(a, b, cfg.unitTolerancePct / 100)
 
   if (score >= cfg.embeddingAutoMatch) {
@@ -177,7 +180,6 @@ export function gate4Embedding(
     // own entry instead.
     return 'no_match'
   }
-  if (score < cfg.embeddingAmbiguousLow) return 'no_match'
   // The ambiguous band feeds the AI verifier, and a verifier YES (or a null
   // verdict, or gate 6 being disabled) attaches the pair. A pair the size
   // evidence already refuses is therefore split HERE (RC2, issue #135): the

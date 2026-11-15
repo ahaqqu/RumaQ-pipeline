@@ -437,6 +437,37 @@ describe('gate4Embedding', () => {
       gate4Embedding({ name: 'A', unit: '320 ml' }, { name: 'B', unit: '330 ml' }, cfg(), 0.7)
     ).toBe('ambiguous')
   })
+
+  // Issue #108 in the RC2 band (#135): the removed "verifier may still attach"
+  // exception. One-sided size evidence refuses in the verifier band too, in
+  // BOTH directions — a TRUE match against a sizeless/stale entry costs a
+  // solo/new entry (a guard rejection emits no review record and never
+  // reaches the verifier), never a wrong attachment.
+  it('ambiguous band with one-sided size evidence is no_match', () => {
+    expect(
+      gate4Embedding({ name: 'A', unit: null }, { name: 'B', unit: '30 ml' }, cfg(), 0.7)
+    ).toBe('no_match')
+    expect(
+      gate4Embedding({ name: 'A', unit: '210 ml' }, { name: 'B', unit: null }, cfg(), 0.7)
+    ).toBe('no_match')
+  })
+
+  it('ambiguous band between two sizeless listings stays ambiguous', () => {
+    expect(gate4Embedding({ name: 'A', unit: null }, { name: 'B', unit: null }, cfg(), 0.7)).toBe(
+      'ambiguous'
+    )
+  })
+
+  it('sub-floor scores abstain regardless of size evidence', () => {
+    // Below the floor the outcome is the plain no_match abstention — never an
+    // attach, never a verifier hand-off — whatever the size evidence says.
+    expect(
+      gate4Embedding({ name: 'A', unit: '6 x 200 ml' }, { name: 'B', unit: '1200 ml' }, cfg(), 0.3)
+    ).toBe('no_match')
+    expect(
+      gate4Embedding({ name: 'A', unit: null }, { name: 'B', unit: '30 ml' }, cfg(), 0.3)
+    ).toBe('no_match')
+  })
 })
 
 // ---------------------------------------------------------------------------
