@@ -206,11 +206,13 @@ export const DEFAULT_EMBEDDING_MODEL = 'qwen/qwen3-embedding-8b'
  * (`400 s`, `Pack 24 x 330 ml`) — is refused when BOTH sides carry raw
  * evidence and disagree (issue #119): two different real sizes no longer merge
  * at gate 3, while a one-sided raw token stays compatible (the canonical
- * one-sided rule above is the refusal). The 0.55–0.80 band still goes to the
- * verifier (which can attach it), and a guard rejection emits no review
+ * one-sided rule above is the refusal). Since #135's RC2 scope the same size
+ * check covers the whole score path: the 0.55–0.80 band reaches the verifier
+ * only when the size evidence agrees, and a guard rejection emits no review
  * record — the split shows up as a solo/new entry in the run report and the
- * catalogue diff. `gates.test.ts` pins the rejection, the one-sided no-match,
- * the both-sizeless match and the raw third-state rejection.
+ * catalogue diff. `gates.test.ts` pins the rejection, the one-sided no-match
+ * (auto band and verifier band), the both-sizeless match and the raw
+ * third-state rejection.
  *
  * What the cutoff decides is how many items the embedding stage settles on its
  * own. 0.80 is the highest sweep cutoff at or below every measured positive
@@ -225,9 +227,11 @@ export const EMBEDDING_AUTO_MATCH = 0.8
 /**
  * Below this cosine the embedding stage abstains (`no_match` — the item founds
  * or attaches by the existing path); the [EMBEDDING_AMBIGUOUS_LOW,
- * EMBEDDING_AUTO_MATCH) band goes to the AI verifier. Unchanged by the qwen
- * switch: it is a floor, not the match cutoff, and qwen's negative spread sits
- * mostly above it, so the verifier still receives every weak candidate.
+ * EMBEDDING_AUTO_MATCH) band goes to the AI verifier — but only when the size
+ * evidence agrees (#135 RC2): a size-refused pair is split at gate 4, before
+ * the verifier. Unchanged by the qwen switch: it is a floor, not the match
+ * cutoff, and qwen's negative spread sits mostly above it, so the verifier
+ * still receives every size-compatible weak candidate.
  */
 export const EMBEDDING_AMBIGUOUS_LOW = 0.55
 

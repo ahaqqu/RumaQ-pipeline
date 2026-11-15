@@ -20,6 +20,16 @@ export interface ParsedUnit {
   /** Quantity in the canonical base unit: grams, milliliters, or pieces. */
   qty: number
   unit: CanonicalUnit
+  /**
+   * Packs the `N x M unit` shape declares ("6 x 200 ml" → 6). Absent for every
+   * other shape — consumers treat a missing packCount as 1. `qty` stays the
+   * LISTED total (6 × 200 = 1200), so unit prices and the publisher never
+   * move; the decomposition rides along for identity comparison only
+   * (pipeline issue #135, audit S1).
+   */
+  packCount?: number
+  /** Quantity of ONE pack in base units ("6 x 200 ml" → 200); present iff packCount is. */
+  perPack?: number
 }
 
 // Number literal: integers and one decimal separator (dot or comma — the
@@ -74,12 +84,19 @@ const COUNT_FAMILY = new Set(['pcs', 'pc', 'buah', 'btg', 'batang'])
 const PACKAGING_RE = /\b(?:pck|pch|btl|tpk)\b/gi
 const BARE_KLG_RE = /(?<![\d.,]\s*)\bklg\b/gi
 
-function tokenToParsed(token: string, qty: number): ParsedUnit | null {
+function tokenToParsed(
+  token: string,
+  qty: number,
+  pack?: { perPackQty: number; packCount: number }
+): ParsedUnit | null {
   const entry = UNIT_TABLE[token.toLowerCase()]
   if (!entry) return null
   const scaled = qty * entry.scale
   if (!Number.isFinite(scaled) || scaled <= 0) return null
-  return { qty: scaled, unit: entry.unit }
+  if (pack === undefined) return { qty: scaled, unit: entry.unit }
+  const perPack = pack.perPackQty * entry.scale
+  if (!Number.isFinite(perPack) || perPack <= 0) return null
+  return { qty: scaled, unit: entry.unit, perPack, packCount: pack.packCount }
 }
 
 // A number literal is a real quantity when it is finite, positive, not a
@@ -135,7 +152,9 @@ function scan(text: string, bareMode: 'all' | 'count'): ParsedUnit | null {
 
   // "6 x 38 g" / "2X500G" / "24 x 330 ml" → (6·38) g. The unit is required:
   // dimension ranges ("100X120CM") and sheet counts ("2X200'S") must not
-  // become phantom piece counts.
+  // become phantom piece counts. The (packCount, perPack) decomposition rides
+  // on the result (#135): qty stays the listed total, but a multipack keeps
+  // its per-pack identity instead of collapsing into a plain total.
   consider(NX_M_RE, 0, (m) => {
     const a = usableQty(m[1]!, text, m.index)
     // The second operand's real offset: the first digit run after the
@@ -147,7 +166,10 @@ function scan(text: string, bareMode: 'all' | 'count'): ParsedUnit | null {
     const b = usableQty(m[2]!, text, bStart)
     if (a.kind === 'blocked' || b.kind === 'blocked') return { status: 'blocked' }
     if (a.kind === 'absent' || b.kind === 'absent') return { status: 'absent' }
-    const parsed = tokenToParsed(m[3]!, a.qty * b.qty)
+    const parsed = tokenToParsed(m[3]!, a.qty * b.qty, {
+      perPackQty: b.qty,
+      packCount: a.qty,
+    })
     return parsed ? { status: 'ok', parsed } : { status: 'absent' }
   })
   // "isi 3" → 3 pcs; "isi 400gr" → 400 g; "KARTON ISI : 40 TPK" → 40 pcs

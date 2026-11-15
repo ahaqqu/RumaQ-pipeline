@@ -327,8 +327,10 @@ page whose scrolling is slow loses the warm-up, never every crop.
   contradiction that a later sized item could match and publish under a
   sizeless key. A pre-existing entry from an older catalogue is not
   re-classified (population was 0 on the v22 cache); a catalogue rebuild or
-  prune owns that seam. The 0.55–0.80 embedding band still goes to the
-  verifier, which can still attach the pair; a guard rejection emits no review
+  prune owns that seam. The 0.55–0.80 embedding band goes to the verifier only
+  when the size evidence agrees (issue #135's RC2 scope: a pair the size tuple
+  or the raw third state refuses is split at gate 4, before the verifier, so no
+  verdict can attach it); a guard rejection emits no review
   record, so the split appears as a solo/new entry in the run report and the
   catalogue diff. The **third size state** (issue #119) is a size present in the
   listing but dropped or flattened by the canonical parser: `400 s` vs `220 s`
@@ -340,8 +342,9 @@ page whose scrolling is slow loses the warm-up, never every crop.
   size-evidence check refuses the pair when **both** sides carry raw evidence
   that visibly disagrees (unit, pack count, or per-pack quantity beyond the
   gate tolerance), even though the canonical parse said "no evidence" or "same
-  pcs". Gate 3 then does not match and gate 4's 0.8+ branch returns `no_match`;
-  the item falls through to the local matcher, which founds or matches its own
+  pcs". Gate 3 then does not match and gate 4 returns `no_match` in both its
+  0.8+ branch and its verifier band; the item falls through to the local
+  matcher, which founds or matches its own
   key, visible as a solo/new entry in the run report and the catalogue diff. The
   same both-sided guard runs on the canonical index's unique stripped-name tier,
   so the v22 sizeless-key rows whose names carry the size (`…-220-s----`,
