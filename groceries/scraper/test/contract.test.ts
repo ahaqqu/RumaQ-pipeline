@@ -350,6 +350,66 @@ describe('reviewItemPairSchema evidence fields (issue #380)', () => {
   })
 })
 
+// Issue #626 part 2: the taxonomy flag's context rides on the pair — `kind`
+// says which way the flag tripped (low_confidence vs disagreement), and
+// `rulesCategory` is the rules classifier's answer at flag time. The scraper
+// emits both on taxonomy pairs only; same no-drift proof as above: these
+// parse against the vendored strict schema, so a contract that lost a field
+// fails here.
+describe('reviewItemPairSchema flag-context fields (issue #626 part 2)', () => {
+  function samplePair(over: Record<string, unknown>) {
+    return safeParse(reviewItemPairSchema, {
+      itemProductKey: 'onigiri-aneh-xyz',
+      itemName: 'Onigiri Aneh XYZ',
+      itemBrand: null,
+      itemUnit: null,
+      itemPrice: 10000,
+      itemEffectiveUnitPrice: 10000,
+      itemStore: 'superindo',
+      entryProductKey: 'onigiri-aneh-xyz',
+      entryName: 'Onigiri Aneh XYZ',
+      entryBrand: null,
+      entryUnit: null,
+      entryPrice: 10000,
+      entryEffectiveUnitPrice: 10000,
+      entryStore: 'superindo',
+      matchMethod: 'ai',
+      confidence: 0.25,
+      reason: 'taxonomy',
+      ...over,
+    })
+  }
+
+  it('accepts a taxonomy pair carrying kind and a non-null rulesCategory', () => {
+    const result = samplePair({ kind: 'disagreement', rulesCategory: 'susu-formula' })
+    expect(result.success).toBe(true)
+  })
+
+  it('accepts a low-confidence pair whose rulesCategory is null', () => {
+    const result = samplePair({ kind: 'low_confidence', rulesCategory: null })
+    expect(result.success).toBe(true)
+  })
+
+  it('accepts explicit nulls and absent fields — pairs frozen before #626 still validate', () => {
+    expect(samplePair({ kind: null, rulesCategory: null }).success).toBe(true)
+    expect(samplePair({}).success).toBe(true)
+  })
+
+  it('rejects an unknown kind — picklist, only the two flag kinds parse', () => {
+    expect(samplePair({ kind: 'verifier' }).success).toBe(false)
+  })
+
+  it('rejects a rulesCategory over the 64-char cap', () => {
+    expect(samplePair({ kind: 'low_confidence', rulesCategory: 'a'.repeat(65) }).success).toBe(
+      false
+    )
+  })
+
+  it('rejects unknown keys — strictObject, so a NEW report fails loudly on an OLD Worker', () => {
+    expect(samplePair({ flagKind: 'nope' }).success).toBe(false)
+  })
+})
+
 // Issue #463: the additive run-report receipt fields — top-level indexVersion
 // and the bounded products summary of the v2 receipt, plus the per-store
 // provisionalMatches count. Same no-drift proof as above: these parse against

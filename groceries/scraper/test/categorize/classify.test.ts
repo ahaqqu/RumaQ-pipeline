@@ -375,6 +375,12 @@ describe('classifyItems (#373)', () => {
     expect(record.itemName).toBe('Onigiri Aneh XYZ')
     expect(record.itemStore).toBe('superindo')
     expect(record.itemBrochureUrl).toBe('/api/brochures/superindo/20261101/p.jpg')
+    // Issue #626 part 2: the flag context rides on the pair itself, not just
+    // the status.json wrapper — and a rules-AGREED answer still flags
+    // low-confidence with a non-null rulesCategory (kind is the authority;
+    // rulesCategory's presence never implies disagreement).
+    expect(record.kind).toBe('low_confidence')
+    expect(record.rulesCategory).toBe('makanan-siap-saji')
     expect(TAXONOMY_LOW_CONFIDENCE).toBe(0.5)
   })
 
@@ -396,6 +402,31 @@ describe('classifyItems (#373)', () => {
     expect(outcome.flags[0]!.kind).toBe('disagreement')
     expect(outcome.flags[0]!.rulesCategory).toBe('susu-formula')
     expect(outcome.flags[0]!.record.confidence).toBe(0.9)
+    // The pair carries the same context as the wrapper (issue #626 part 2).
+    expect(outcome.flags[0]!.record.kind).toBe('disagreement')
+    expect(outcome.flags[0]!.record.rulesCategory).toBe('susu-formula')
+  })
+
+  it('a flag whose rules answer is null carries rulesCategory: null on the pair (issue #626 part 2)', async () => {
+    // The rules head has no answer for this name (it falls through every
+    // sealed bucket), so the pair's rulesCategory is null — nullish in the
+    // contract, where null and absent both parse. kind stays the authority.
+    const decision = decisionStub({
+      'Zzq Barang Aneh 123': { choice: 'makanan-siap-saji', confidence: 0.2 },
+    })
+    const outcome = await Effect.runPromise(
+      classifyItems([item('Zzq Barang Aneh 123')], {
+        decision: decision.client,
+        cache: emptyCache('v0.2'),
+        cacheFile: null,
+      })
+    )
+    expect(outcome.stats.lowConfidence).toBe(1)
+    const flag = outcome.flags[0]!
+    expect(flag.kind).toBe('low_confidence')
+    expect(flag.record.kind).toBe('low_confidence')
+    expect(flag.rulesCategory).toBeNull()
+    expect(flag.record.rulesCategory).toBeNull()
   })
 
   it('an agreeing high-confidence answer flags nothing', async () => {
@@ -414,6 +445,8 @@ describe('classifyItems (#373)', () => {
       lowConfidence: 0,
       disagreements: 0,
     })
+    // No pair at all — kind/rulesCategory never ride a non-flagged pair
+    // (issue #626 part 2: only taxonomy flags carry the context).
     expect(outcome.flags).toEqual([])
   })
 

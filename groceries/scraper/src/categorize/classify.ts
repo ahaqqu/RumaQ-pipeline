@@ -101,6 +101,10 @@ export interface TaxonomyFlag {
     matchMethod: 'ai'
     confidence: number
     reason: 'taxonomy'
+    /** Which way the flag tripped — the pair-level twin of the flag's `kind`. */
+    kind: 'low_confidence' | 'disagreement'
+    /** The rules classifier's answer at flag time (null when it had none). */
+    rulesCategory: string | null
     /**
      * The product is provisional in the canonical index (v2 §6.2). Set by
      * the pipeline once the index is loaded; status.json's queue keeps it,
@@ -350,11 +354,17 @@ export function classifyItems(
         // effective-unit-price semantics must agree (raw price only when no
         // promo parses).
         const effective = parsePromo(item.product.promo, item.product.price).effectiveUnitPrice
+        // Issue #626 part 2: the flag context rides on the pair too (not just
+        // this status.json wrapper) — the strict review-pair schema carries
+        // both nullish now, so the stored review blob keeps which way the
+        // flag tripped beside the live join's assigned category (the join
+        // stays authoritative; the model's chosen category is NOT emitted).
+        const rulesCategory = classifyByRules(name)
         flags.push({
           name,
           confidence: classification.confidence,
           kind: classification.flagged,
-          rulesCategory: classifyByRules(name),
+          rulesCategory,
           record: {
             itemProductKey: productKey,
             itemName: item.product.name,
@@ -378,6 +388,13 @@ export function classifyItems(
             matchMethod: 'ai',
             confidence: classification.confidence,
             reason: 'taxonomy',
+            // Why the flag fired, on the pair itself: `kind` is the UI's
+            // authority (a rules-agreed answer can still be low-confidence),
+            // `rulesCategory` is the rules layer's answer at flag time (null
+            // when the rules had none). Matcher pairs carry neither — the
+            // contract fields are nullish, absence parses as null there.
+            kind: classification.flagged,
+            rulesCategory,
           },
         })
       }
