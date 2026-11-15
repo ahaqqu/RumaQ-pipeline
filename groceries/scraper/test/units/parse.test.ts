@@ -34,17 +34,43 @@ describe('parseUnit — unit field first (real catalog entries)', () => {
     ['JUNGLE JUICE', '1,5L', { qty: 1500, unit: 'ml' }],
     ['Pewangi pch 1,7L', '1,7L', { qty: 1700, unit: 'ml' }],
     ['BISKUAT Coklat & original', '106,4gr', { qty: 106.4, unit: 'g' }],
-    // multiplier forms the live unit fields actually carry
-    ['CARNATION KENTAL MANIS SCT 6X38GR', '6 x 38 g', { qty: 228, unit: 'g' }],
-    ['AQUA AIR MINERAL BTL 330ML, KARTON ISI : 24 BTL', '24 x 330 ml', { qty: 7920, unit: 'ml' }],
-    ['NESCAFE COFFEE ICE ROAST SCT 10X2GR', '10 x 2 g', { qty: 20, unit: 'g' }],
-    ['KAPAL API SUPER INSTANT BLACK COFFEE SCT 10X2.2GR', '10 x 2.2 g', { qty: 22, unit: 'g' }],
-    ['BEBEK IN-TANK PEMBERSIH TOILET BLUEY TWIN PCK 2X40G', '2 x 40 g', { qty: 80, unit: 'g' }],
-    ['MAMA SUKA RUMPUT LAUT PANGGANG', '6 x 4.5 g', { qty: 27, unit: 'g' }],
+    // multiplier forms the live unit fields actually carry. `qty` stays the
+    // listed total (what unit prices divide); the (perPack, packCount)
+    // decomposition rides along for identity comparison (#135).
+    [
+      'CARNATION KENTAL MANIS SCT 6X38GR',
+      '6 x 38 g',
+      { qty: 228, unit: 'g', perPack: 38, packCount: 6 },
+    ],
+    [
+      'AQUA AIR MINERAL BTL 330ML, KARTON ISI : 24 BTL',
+      '24 x 330 ml',
+      { qty: 7920, unit: 'ml', perPack: 330, packCount: 24 },
+    ],
+    [
+      'NESCAFE COFFEE ICE ROAST SCT 10X2GR',
+      '10 x 2 g',
+      { qty: 20, unit: 'g', perPack: 2, packCount: 10 },
+    ],
+    [
+      'KAPAL API SUPER INSTANT BLACK COFFEE SCT 10X2.2GR',
+      '10 x 2.2 g',
+      { qty: 22, unit: 'g', perPack: 2.2, packCount: 10 },
+    ],
+    [
+      'BEBEK IN-TANK PEMBERSIH TOILET BLUEY TWIN PCK 2X40G',
+      '2 x 40 g',
+      { qty: 80, unit: 'g', perPack: 40, packCount: 2 },
+    ],
+    [
+      'MAMA SUKA RUMPUT LAUT PANGGANG',
+      '6 x 4.5 g',
+      { qty: 27, unit: 'g', perPack: 4.5, packCount: 6 },
+    ],
     [
       'NUSANTARA MADU SUPER, MADUJAE MADU JAHE MERAH DAN SEREH BOX 10X20GR',
       '10 x 20 g',
-      { qty: 200, unit: 'g' },
+      { qty: 200, unit: 'g', perPack: 20, packCount: 10 },
     ],
     ['PAKAIAN DALAM WANITA isi 3', 'isi 3', { qty: 3, unit: 'pcs' }],
     ['SURI Bakso jumbo isi 400gr', '400gr', { qty: 400, unit: 'g' }],
@@ -120,6 +146,17 @@ describe('parseUnit — name fallback (unit field absent)', () => {
     ).toEqual({
       qty: 1,
       unit: 'pcs',
+    })
+  })
+
+  it('keeps the pack decomposition of a name-borne multipack (#135)', () => {
+    // The name fallback reads the same N x M grammar: qty stays the total,
+    // the (perPack, packCount) identity rides along.
+    expect(parseUnit(null, 'INDOMIE GORENG 5 X 85 G')).toEqual({
+      qty: 425,
+      unit: 'g',
+      perPack: 85,
+      packCount: 5,
     })
   })
 })

@@ -264,6 +264,69 @@ describe('sizeEvidenceCompatible', () => {
 })
 
 // ---------------------------------------------------------------------------
+// Multipack size identity (#135, audit S1) — the gate evidence carries the
+// canonical parse's pack decomposition, never its flattened total
+// ---------------------------------------------------------------------------
+
+describe('sizeEvidenceOf — multipack identity (#135)', () => {
+  it('keeps the pack decomposition of a structured multipack unit', () => {
+    // "6 x 200 ml" is 6 packs of 200 ml. The pre-#135 evidence flattened it to
+    // {value: 1200, perPack: 1200, packCount: 1} — indistinguishable from a
+    // plain 1200 ml listing, which is exactly the wrong-price shape.
+    expect(sizeEvidenceOf({ unit: '6 x 200 ml' })).toMatchObject({
+      value: 1200,
+      type: 'volume',
+      perPack: 200,
+      packCount: 6,
+    })
+  })
+
+  it('keeps the pack decomposition of a name-borne multipack (Alfamart)', () => {
+    expect(sizeEvidenceOf({ unit: null, name: 'SCT 6X38GR' })).toMatchObject({
+      value: 228,
+      type: 'weight',
+      perPack: 38,
+      packCount: 6,
+    })
+  })
+
+  it('reads a single pack as packCount 1', () => {
+    expect(sizeEvidenceOf({ unit: '1200 ml' })).toMatchObject({
+      value: 1200,
+      type: 'volume',
+      perPack: 1200,
+      packCount: 1,
+    })
+  })
+})
+
+describe('sizeEvidenceCompatible — multipack identity (#135)', () => {
+  // The audit's probe: both sides used to carry {1200, volume, packCount 1},
+  // so gate 3 matched at Jaccard 1 and gate 4 at any score >= 0.8 while the
+  // payload carried {quantity: 200, packCount: 6} — a 6-pack price under the
+  // 1200 ml product's key.
+  it('refuses a multipack against a plain total of the same volume', () => {
+    expect(sizeEvidenceCompatible({ unit: '6 x 200 ml' }, { unit: '1200 ml' })).toBe(false)
+    expect(sizeEvidenceCompatible({ unit: '1200 ml' }, { unit: '6 x 200 ml' })).toBe(false)
+  })
+
+  it('refuses a multipack against a single pack of its per-pack size', () => {
+    expect(sizeEvidenceCompatible({ unit: '6 x 200 ml' }, { unit: '200 ml' })).toBe(false)
+  })
+
+  it('keeps identical multipacks compatible', () => {
+    expect(sizeEvidenceCompatible({ unit: '6 x 200 ml' }, { unit: '6 x 200 ml' })).toBe(true)
+    expect(sizeEvidenceCompatible({ unit: '6 x 200 ml' }, { unit: '6X200ML' })).toBe(true)
+  })
+
+  it('keeps the tolerance rule on per-pack values of equal pack counts', () => {
+    // 6 x 190 ml vs 6 x 200 ml: a 5% per-pack spread, inside the 15% allowance.
+    expect(sizeEvidenceCompatible({ unit: '6 x 190 ml' }, { unit: '6 x 200 ml' })).toBe(true)
+    expect(sizeEvidenceCompatible({ unit: '6 x 100 ml' }, { unit: '6 x 200 ml' })).toBe(false)
+  })
+})
+
+// ---------------------------------------------------------------------------
 // Raw third state — sizes present but dropped/flattened by parseUnit (#119)
 // ---------------------------------------------------------------------------
 

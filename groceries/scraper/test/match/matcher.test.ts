@@ -337,6 +337,103 @@ describe('runMatch — embedding tier', () => {
       expect(catalog.entries[staleKey]!.unit).toBeNull()
       expect(catalog.entries[staleKey]!.appearanceCount).toBe(1)
     })
+
+    // Issue #135 RC2 scope (ahaqqu/RumaQ#691 Phase B, pairs b0c67fc5/3fb68798):
+    // production accepted a 320 ml kaleng against a 500 ml bottle via the
+    // score path. The ambiguous band hands the pair to the AI verifier and a
+    // YES attaches it — so the size gate must refuse the pair BEFORE the
+    // verifier, making a wrong-variant attach impossible whatever the verdict.
+    it('splits a 320 ml kaleng vs 500 ml botol pair even when the verifier says YES', async () => {
+      const mid = (EMBEDDING_AUTO_MATCH + EMBEDDING_AMBIGUOUS_LOW) / 2
+      const vectors = {
+        'GIV Shampoo Kaleng 320 ml': [1, 0],
+        'GIV Shampoo Botol 500 ml': at(mid),
+      }
+      const seeded = emptyCatalog()
+      const seed: MatchInputItem = {
+        storeSlug: 'superindo',
+        product: product({
+          name: 'GIV Shampoo Kaleng 320 ml',
+          brand: 'GIV',
+          unit: '320 ml',
+          price: 20000,
+        }),
+      }
+      await run([seed], deps({ cfg: CFG, embedClient: embedClient(vectors) }), seeded)
+      const seedKey = Object.keys(seeded.entries)[0]!
+
+      const fresh: MatchInputItem = {
+        storeSlug: 'lotte-mart',
+        product: product({
+          name: 'GIV Shampoo Botol 500 ml',
+          brand: 'GIV',
+          unit: '500 ml',
+          price: 28000,
+        }),
+      }
+      const { outcomes, catalog, stats } = await run(
+        [fresh],
+        deps({
+          cfg: CFG,
+          embedClient: embedClient(vectors),
+          verifyClient: verifyClient(['YES']),
+        }),
+        seeded
+      )
+      // The verifier never decides this pair: the sizes already contradict.
+      expect(outcomes[0]!.matchMethod).toBe('solo')
+      expect(outcomes[0]!.isNew).toBe(true)
+      expect(outcomes[0]!.productKey).not.toBe(seedKey)
+      expect(catalog.entries[seedKey]!.appearanceCount).toBe(1)
+      expect(catalog.entries[seedKey]!.lastPrice).toBe(20000)
+      expect(stats.ai).toBe(0)
+    })
+
+    // Issue #135 (audit S1): the multipack flattening let a 6 x 200 ml item
+    // match a 1200 ml entry at Jaccard 1 (gate 3) — publishing a 6-pack price
+    // under the 1200 ml product's key. One size identity: the gates now carry
+    // the same (perPack, packCount) tuple as the payload and the index tier.
+    it('splits a 6 x 200 ml item from a 1200 ml entry with identical name tokens', async () => {
+      const vectors = {
+        'Sania Minyak Goreng 1200 ml': [1, 0],
+        'Sania Minyak Goreng 6 x 200 ml': [1, 0],
+      }
+      const seeded = emptyCatalog()
+      const seed: MatchInputItem = {
+        storeSlug: 'superindo',
+        product: product({
+          name: 'Sania Minyak Goreng 1200 ml',
+          brand: 'Sania',
+          unit: '1200 ml',
+          price: 30000,
+        }),
+      }
+      await run([seed], deps({ cfg: CFG, embedClient: embedClient(vectors) }), seeded)
+      const seedKey = Object.keys(seeded.entries)[0]!
+
+      const fresh: MatchInputItem = {
+        storeSlug: 'lotte-mart',
+        product: product({
+          name: 'Sania Minyak Goreng 6 x 200 ml',
+          brand: 'Sania',
+          unit: '6 x 200 ml',
+          price: 36000,
+        }),
+      }
+      const { outcomes, catalog } = await run(
+        [fresh],
+        deps({ cfg: CFG, embedClient: embedClient(vectors) }),
+        seeded
+      )
+      // Pre-fix this attached at gate 3 ('exact', confidence 1.0): the flattened
+      // evidence read both sides as {1200 ml, packCount 1}. Now the item founds
+      // its own sized key.
+      expect(outcomes[0]!.matchMethod).toBe('solo')
+      expect(outcomes[0]!.isNew).toBe(true)
+      expect(outcomes[0]!.productKey).not.toBe(seedKey)
+      expect(catalog.entries[seedKey]!.appearanceCount).toBe(1)
+      expect(catalog.entries[seedKey]!.lastPrice).toBe(30000)
+    })
   })
 
   it('fails the run when embeddings are unavailable — no exact-only fallback', async () => {

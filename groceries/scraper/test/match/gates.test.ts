@@ -231,6 +231,29 @@ describe('gate3ExactMatch', () => {
     ).toBe('match')
   })
 
+  // Issue #135 (audit S1): equal token sets used to make this a 'match' at
+  // confidence 1.0 because the gate evidence flattened 6 x 200 ml to 1200 ml
+  // (packCount 1) — a 6-pack price under the 1200 ml product's key.
+  it('passes the multipack-vs-total pair (6 x 200 ml vs 1200 ml)', () => {
+    expect(
+      gate3ExactMatch(
+        { name: 'Indomie Goreng', unit: '6 x 200 ml' },
+        { name: 'Indomie Goreng', unit: '1200 ml' },
+        cfg()
+      )
+    ).toBe('pass')
+  })
+
+  it('matches two listings with the same multipack identity', () => {
+    expect(
+      gate3ExactMatch(
+        { name: 'Indomie Goreng', unit: '6 x 200 ml' },
+        { name: 'Indomie Goreng', unit: '6X200ML' },
+        cfg()
+      )
+    ).toBe('match')
+  })
+
   it('passes everything when disabled', () => {
     const c = gatesOff('gate3ExactMatch')
     const a = { name: 'Indomie Goreng', unit: '85 g' }
@@ -380,6 +403,39 @@ describe('gate4Embedding', () => {
 
   it('ambiguous between floor and auto-match', () => {
     expect(gate4Embedding(a, b, cfg(), 0.7)).toBe('ambiguous')
+  })
+
+  // Issue #135 (audit S1): the flattened evidence made the multipack pair
+  // compatible, so gate 4 matched it at any score >= 0.8.
+  it('high similarity between a multipack and a plain total is no_match', () => {
+    expect(
+      gate4Embedding({ name: 'A', unit: '6 x 200 ml' }, { name: 'B', unit: '1200 ml' }, cfg(), 0.95)
+    ).toBe('no_match')
+  })
+
+  // Issue #135 RC2 scope (ahaqqu/RumaQ#691 Phase B): the ambiguous band feeds
+  // the AI verifier, and the verifier's YES attaches the pair. A pair the size
+  // evidence already refuses (320 ml kaleng vs 500 ml bottle, two Giv
+  // variants) must be split HERE — the verifier never sees it, so no verifier
+  // verdict can create the wrong pair.
+  it('ambiguous-band pair with contradicting sizes is no_match (RC2)', () => {
+    expect(
+      gate4Embedding(
+        { name: 'Aqua Kaleng 320 ml', unit: '320 ml' },
+        { name: 'Aqua Botol 500 ml', unit: '500 ml' },
+        cfg(),
+        0.7
+      )
+    ).toBe('no_match')
+    expect(
+      gate4Embedding({ name: 'A', unit: '6 x 200 ml' }, { name: 'B', unit: '1200 ml' }, cfg(), 0.7)
+    ).toBe('no_match')
+  })
+
+  it('ambiguous-band pair with compatible sizes stays ambiguous', () => {
+    expect(
+      gate4Embedding({ name: 'A', unit: '320 ml' }, { name: 'B', unit: '330 ml' }, cfg(), 0.7)
+    ).toBe('ambiguous')
   })
 })
 

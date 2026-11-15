@@ -117,13 +117,14 @@ export function gate2TokenJaccard(
 /**
  * Gate 3: Match if canonical tokens are equal AND size evidence agrees.
  *
- * Size evidence is the canonical `parseUnit` plus the raw third-state detector
- * (issue #119): a both-sided raw size the canonical parser drops or flattens
- * (`400 s` vs `220 s`, `Pack 24 x 330 ml` vs `Pack 24 x 600 ml`) refuses the
- * match even when the canonical parse says "no evidence" or "same pcs". A pair
- * refused here founds its own key; it never attaches. A one-sided raw token
- * stays compatible — #117's one-sided refusal belongs to the canonical
- * evidence.
+ * Size evidence is the §6.4 tuple — same type, same pack count, per-pack
+ * values within tolerance (#135, audit S1: "6 x 200 ml" is not a 1200 ml
+ * product) — plus the raw third-state detector (issue #119): a both-sided raw
+ * size the canonical parser drops or flattens (`400 s` vs `220 s`, `Pack 24 x
+ * 330 ml` vs `Pack 24 x 600 ml`) refuses the match even when the canonical
+ * parse says "no evidence" or "same pcs". A pair refused here founds its own
+ * key; it never attaches. A one-sided raw token stays compatible — #117's
+ * one-sided refusal belongs to the canonical evidence.
  */
 export function gate3ExactMatch(
   a: MatchableItem,
@@ -159,8 +160,15 @@ export function gate4Embedding(
   if (!cfg.gates.gate4Embedding) return 'pass'
   if (score === null) return 'pass'
 
+  // One size-compat check for BOTH acceptance bands (#135 + its RC2 scope).
+  // The score decides how the pair resolves, never whether the sizes agree:
+  // the exact path's tuple gate (same type, same pack count, per-pack values
+  // within tolerance, one-sided evidence refused, both-sided raw
+  // contradictions refused) applies to the score-based path too.
+  const sizeAgrees = sizeEvidenceCompatible(a, b, cfg.unitTolerancePct / 100)
+
   if (score >= cfg.embeddingAutoMatch) {
-    if (sizeEvidenceCompatible(a, b, cfg.unitTolerancePct / 100)) return 'match'
+    if (sizeAgrees) return 'match'
     // High similarity cannot overrule a size contradiction, one-sided
     // canonical evidence (issue #108), or a both-sided raw third-state
     // disagreement (issue #119): a sizeless stale entry must not absorb a sized
@@ -170,7 +178,14 @@ export function gate4Embedding(
     return 'no_match'
   }
   if (score < cfg.embeddingAmbiguousLow) return 'no_match'
-  return 'ambiguous'
+  // The ambiguous band feeds the AI verifier, and a verifier YES (or a null
+  // verdict, or gate 6 being disabled) attaches the pair. A pair the size
+  // evidence already refuses is therefore split HERE (RC2, issue #135): the
+  // production pairs (320 ml kaleng vs 500 ml botol, two Giv variants) were
+  // accepted exactly because the verifier saw what the gate should have
+  // refused. The verifier judges name/price nuance the tokens miss; it never
+  // overrules a size contradiction.
+  return sizeAgrees ? 'ambiguous' : 'no_match'
 }
 
 // ---------------------------------------------------------------------------

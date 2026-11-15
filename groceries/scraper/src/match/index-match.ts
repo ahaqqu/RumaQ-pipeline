@@ -278,10 +278,12 @@ function brandAccepts(
  * is no size at all rather than a guessed one.
  *
  * This tier deliberately keeps its own tuple builder (`parseSizeTuple`):
- * unlike the gates' value/type evidence, the index identity also carries
- * `packCount` and range bounds, which the canonical `parseUnit` shape does not
- * expose. The shared primitive is the fraction/no-evidence rule and the
- * canonical parser wherever the shape allows (gate 0/3/4).
+ * unlike the gates' evidence — which since #135 carries the canonical parse's
+ * `(perPack, packCount)` — the index identity is built straight from the
+ * structured unit and also carries range bounds, which the canonical
+ * `parseUnit` shape does not expose. The shared primitive is the
+ * fraction/no-evidence rule and the canonical parser wherever the shape
+ * allows (gate 0/3/4).
  */
 function itemSizeEvidence(unit: string | null | undefined): SizeTuple | null {
   if (hasFractionalSize(unit)) return null

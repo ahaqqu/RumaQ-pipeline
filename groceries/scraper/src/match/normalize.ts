@@ -244,13 +244,24 @@ export function sizeForPayload(unit: string | null | undefined): IngestSize | un
 const SIZE_EVIDENCE_CACHE_LIMIT = 4096
 const sizeEvidenceCache = new Map<string, ParsedUnit | null>()
 
-/** Map the canonical parser's `{ qty, unit }` onto the gates' size shape. */
-function toMatchSize(parsed: { qty: number; unit: 'g' | 'ml' | 'pcs' }): ParsedUnit {
+/**
+ * Map the canonical parser's `{ qty, unit }` onto the gates' size shape. The
+ * pack decomposition rides through when the canonical parse found an
+ * `N x M unit` shape (#135): a multipack's gate evidence is
+ * `(perPack, packCount)`, the same tuple the payload and the index tier
+ * carry, never its flattened total.
+ */
+function toMatchSize(parsed: {
+  qty: number
+  unit: 'g' | 'ml' | 'pcs'
+  perPack?: number
+  packCount?: number
+}): ParsedUnit {
   return {
     value: parsed.qty,
     type: parsed.unit === 'g' ? 'weight' : parsed.unit === 'ml' ? 'volume' : 'count',
-    perPack: parsed.qty,
-    packCount: 1,
+    perPack: parsed.perPack ?? parsed.qty,
+    packCount: parsed.packCount ?? 1,
   }
 }
 
@@ -330,14 +341,21 @@ export function rawSizeEvidenceCompatible(
  * True when two items can share a size identity.
  *
  * One-sided canonical evidence is INCOMPATIBLE, not a wildcard (issue #108): a
- * sizeless or stale entry cannot auto-match a sized item. The verifier may
- * still attach such a pair in the embedding-ambiguous band, and a guard
- * rejection emits no review record — the split appears as a solo/new entry in
- * the run report and the catalogue diff. A pair with NO readable size evidence
- * on either side stays compatible — there is nothing to contradict, and the
- * gates must not break legitimate sizeless listings. Both names and structured
- * units count as evidence, so Alfamart's name-borne sizes still match a sized
- * unit from another store.
+ * sizeless or stale entry cannot auto-match a sized item, and — since #135's
+ * RC2 scope — the embedding-ambiguous band refuses such a pair too, so no
+ * verifier verdict can attach it either. A guard rejection emits no review
+ * record — the split appears as a solo/new entry in the run report and the
+ * catalogue diff. A pair with NO readable size evidence on either side stays
+ * compatible — there is nothing to contradict, and the gates must not break
+ * legitimate sizeless listings. Both names and structured units count as
+ * evidence, so Alfamart's name-borne sizes still match a sized unit from
+ * another store.
+ *
+ * The comparison is the §6.4 tuple: same unit type, same pack count, and
+ * per-pack values within tolerance (#135, audit S1 — the gate evidence used to
+ * flatten "6 x 200 ml" to its 1200 ml total, so a multipack could match a
+ * plain 1200 ml listing while the payload carried `{quantity: 200,
+ * packCount: 6}`). One identity for gates, index and payload.
  *
  * The raw third state (issue #119) is checked on top of that: when BOTH sides
  * carry a raw size `parseUnit` drops or flattens and the two disagree, the pair
@@ -351,7 +369,9 @@ export function sizeEvidenceCompatible(a: SizeCarrier, b: SizeCarrier, tolerance
   const canonical =
     p1 === null || p2 === null
       ? p1 === null && p2 === null
-      : p1.type === p2.type && sizeValuesCompatible(p1.value, p2.value, tolerance)
+      : p1.type === p2.type &&
+        p1.packCount === p2.packCount &&
+        sizeValuesCompatible(p1.perPack, p2.perPack, tolerance)
   if (!canonical) return false
   return rawSizeEvidenceCompatible(a, b, tolerance)
 }
