@@ -9,9 +9,10 @@
           card text holds three Rp values and the LAST one (8.000) is what the customer
           pays. The price-grammar must survive this shape unchanged.
        3. Sania — another plain card (price pair at the anchor level).
-       4. The out-of-area shape live on the same page (9 of 50 cards): name + shipping
-          labels + "Produk tidak tersedia di area Anda", NO Rp anywhere in the card —
-          rejected as unpriced, never priced from a neighbour.
+     4. The out-of-area shape live on the same page (9 of 50 cards): name + shipping
+        labels + "Produk tidak tersedia di area Anda", NO Rp anywhere in the card —
+        rejected (its climb lands in the shared priced row, so the #120 class is
+        ambiguous, not unpriced), never priced from a neighbour.
      The full grid is one .row list-product of .list-product-items cards; Vue scope
      attributes are kept verbatim. Captured for issue #142's grammar research. -->
 <html><head><title>Murah Banget 13-19 November 2026 | Alfagift</title></head><body><main><h1>Murah Banget 13-19 November 2026</h1>
