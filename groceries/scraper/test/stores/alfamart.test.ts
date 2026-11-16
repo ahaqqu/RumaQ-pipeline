@@ -28,6 +28,7 @@ import {
   PRODUCT_ANCHOR_SELECTOR,
   toCatalogItem,
 } from '../../src/stores/alfamart.js'
+import { bindEvidenceIdentity } from '../../src/stores/evidence.js'
 import { ScrapeStructureError } from '../../src/fetch/errors.js'
 import type { RenderedFetchOptions } from '../../src/fetch/browser.js'
 import type { CardCapture, CardCaptureOptions } from '../../src/fetch/card-capture.js'
@@ -1167,6 +1168,338 @@ describe('alfamart plugin — item-card evidence (issue #29)', () => {
       ctx.warnings.every((warning) => warning.includes('TimeoutError: locator.screenshot'))
     ).toBe(true)
     expect(ctx.warnings.some((warning) => warning.includes('item-card crops'))).toBe(false)
+  })
+})
+
+/**
+ * Issue #142: the phantom-sighting shapes behind the #691 review-card noise,
+ * rebuilt from the production evidence on the page-captured card grammar
+ * (promo-detail-murah-banget-live.html). The two phantom fixtures carry their
+ * provenance in their headers: PAGE-CAPTURED live grammar, EVIDENCE-DERIVED
+ * phantom cards (the cited campaigns ended before this fix and hold no
+ * Wayback snapshots — disclosed in the fixture headers and the PR body).
+ */
+describe('parseProductCards — the #142 phantom shapes', () => {
+  const liveHtml = loadFixture('promo-detail-murah-banget-live.html')
+  const climbHtml = loadFixture('promo-detail-142-climb-phantom.html')
+  const sameKeyHtml = loadFixture('promo-detail-142-same-key-phantom.html')
+
+  it('pins the live 2026-11-16 grammar: bundle-price card, plain cards, out-of-area skips', () => {
+    // No-regression pin for the grammar the phantom fixtures were rebuilt on.
+    const analysis = analyzeCampaignPage(liveHtml)
+    expect(analysis.productAnchors).toBe(4)
+    expect(analysis.productCards).toBe(4)
+    // The bundle card carries THREE Rp values in its own anchor ("Beli 2 :
+    // Rp 5.750/pcs" before the del+promo pair) — the LAST Rp is what the
+    // customer pays, so the bundle price must not win.
+    expect(analysis.cards.map((entry) => [entry.name, entry.price])).toEqual([
+      ['Bimoli Minyak Goreng Pouch 2 L', 41900],
+      ['ABC Sambal Asli Botol 130 ml', 8000],
+      ['Sania Minyak Goreng Pouch 2 L', 41000],
+    ])
+    // The Soulyu card is the page's out-of-area shape: no Rp anywhere in its
+    // card — rejected, never priced from a neighbour. Its climb lands in the
+    // shared priced row (the live page's 9 such cards do the same), so it
+    // counts as ambiguous: the scope held other products' prices.
+    expect(analysis.unscopedCards).toBe(1)
+    expect(analysis.ambiguousCards).toBe(1)
+    expect(analysis.hydrated).toBe(true)
+  })
+
+  it('rejects the climb scope whose name belongs to another product (the Giv 560.000 shape)', () => {
+    // The phantom scope: ONE bare /p/ anchor (no name, no price of its own)
+    // inside a priced tile naming a DIFFERENT product. Pre-#142 the climb
+    // accepted it — foreign name, neighbour's 560.000, crop bound to the
+    // anchor's (Mulberry) href. The grammar rule: the scope's name must be
+    // attributable to this product's own anchor, or the card is rejected.
+    const analysis = analyzeCampaignPage(climbHtml)
+    // 4 anchors over 3 distinct products: the mis-linked Giv anchor and the
+    // real Mulberry card share one href (that shared identity IS the
+    // crop-file double-bind vector).
+    expect(analysis.productAnchors).toBe(4)
+    expect(analysis.productCards).toBe(3)
+    // The phantoms never publish, and nothing carries a neighbour price.
+    expect(analysis.cards.map((entry) => [entry.name, entry.price])).toEqual([
+      ['Giv Mulberry & Collagen Refill 770 ml', 13900],
+      ['Giv White Flower & Vanilla Refill 770 ml', 13900],
+    ])
+    for (const card of analysis.cards) {
+      expect(card.price).not.toBe(560000)
+      expect(card.price).not.toBe(126000)
+    }
+    // The mis-linked Giv anchor did not steal the Mulberry identity: its
+    // real card (own name, own price) is the one row for that href.
+    expect(
+      analysis.cards.filter(
+        (entry) => entry.productHref === '/p/giv-mulberry-collagen-refill-844763'
+      )
+    ).toHaveLength(1)
+    expect(
+      analysis.cards.find((entry) => entry.productHref === '/p/giv-mulberry-collagen-refill-844763')
+        ?.name
+    ).toBe('Giv Mulberry & Collagen Refill 770 ml')
+    // The standalone phantom (the Rhino 126.000 shape — no real card behind
+    // the href) is counted once, as ambiguous: the scope held another
+    // product's naming. The mis-linked Giv anchor's rejection does NOT count
+    // (issue #120 review B1): its product published through its real card.
+    expect(analysis.unscopedCards).toBe(1)
+    expect(analysis.ambiguousCards).toBe(1)
+  })
+
+  it('plugin run over the climb fixture: publishes the two real Giv cards and warns the skip', async () => {
+    const listing = loadFixture('promo.html')
+    const { plugin, ctx, warnings } = makeCtx({
+      fetchRendered: (url) => Effect.succeed(url === PROMO_LISTING_URL ? listing : climbHtml),
+      maxPages: 1,
+    })
+    const items = await Effect.runPromise(plugin.listItems(ctx))
+    expect(items.map((item) => [item.name, item.price])).toEqual([
+      ['Giv Mulberry & Collagen Refill 770 ml', 13900],
+      ['Giv White Flower & Vanilla Refill 770 ml', 13900],
+    ])
+    // The standalone phantom is the one skip (3 of 4 anchors parsed to 3
+    // distinct products; its scope named another product).
+    expect(warnings).toHaveLength(1)
+    expect(warnings[0]).toContain('skipped 1 of 3 product card(s)')
+    expect(warnings[0]).toContain('no unambiguous own price')
+  })
+
+  it('emits ONE sighting per product key: the Leci 6.500/20.900 same-key phantom', () => {
+    // Two DIFFERENT /p/ hrefs whose rendered names normalize to one product
+    // key, at two prices (6.500 true, 20.900 the neighbour's) — the base
+    // parser publishes BOTH (the plugin dedupes only by href), which is the
+    // entry-vs-item disagreement by construction. The parse still emits both
+    // cards (it cannot tell which incohered); the PLUGIN resolves one
+    // sighting per key. Pinned here at the analysis level: both hrefs parse,
+    // and the plugin-level resolution is pinned in its own describe below.
+    const analysis = analyzeCampaignPage(sameKeyHtml)
+    expect(analysis.productAnchors).toBe(4)
+    const leciHrefs = analysis.cards
+      .filter((entry) => entry.name === 'Leci 320 ml Kaleng')
+      .map((entry) => entry.productHref)
+    expect(leciHrefs).toEqual(['/p/leci-320-ml-kaleng-844901', '/p/leci-teh-kaleng-promo-844905'])
+    expect(
+      analysis.cards.find((entry) => entry.productHref === '/p/leci-320-ml-kaleng-844901')?.price
+    ).toBe(6500)
+  })
+})
+
+/**
+ * Issue #142 scope 3: deterministic same-key-per-scrape resolution. One
+ * sighting per product key per scrape; equal prices dedupe (counted); a price
+ * CONFLICT is a grammar defect the dedupe must not paper over — the lowest
+ * price (the actual customer-facing promo) survives, the conflict is warned
+ * through the typed channel and counted for the run report. Never silent.
+ */
+describe('alfamart plugin — same-key-per-scrape resolution (issue #142)', () => {
+  const listing = loadFixture('promo.html')
+
+  /** Serve `pages` by campaign URL for the first N campaigns (maxPages N). */
+  function serveCampaigns(pages: Record<string, string>) {
+    return makeCtx({
+      fetchRendered: (url) =>
+        Effect.succeed(
+          url === PROMO_LISTING_URL ? listing : (pages[url] ?? '<html><body>teaser</body></html>')
+        ),
+      maxPages: Object.keys(pages).length,
+    })
+  }
+
+  it('resolves the same-key fixture to one sighting at the lowest price, with typed warnings', async () => {
+    const firstCampaign = parsePromoCampaigns(listing)[0]!
+    const { plugin, ctx, warnings } = serveCampaigns({
+      [firstCampaign]: loadFixture('promo-detail-142-same-key-phantom.html'),
+    })
+    const items = await Effect.runPromise(plugin.listItems(ctx))
+    // One Leci sighting survives — the lowest price, the true row. The
+    // phantom (20.900, different href) is dropped, never published.
+    const leci = items.filter((item) => item.name === 'Leci 320 ml Kaleng')
+    expect(leci).toHaveLength(1)
+    expect(leci[0]!.price).toBe(6500)
+    expect(items.map((item) => item.name)).toEqual([
+      'Leci 320 ml Kaleng',
+      'Larutan Penyegar 500 ml',
+      'Indomie Goreng Asin 40 g',
+    ])
+    // Typed warning channel: the summary count plus the bounded per-conflict
+    // detail, greppable as "same-key resolution" and naming both prices.
+    const resolution = warnings.filter((warning) => warning.includes('same-key resolution'))
+    expect(resolution.length).toBeGreaterThanOrEqual(2)
+    expect(resolution.some((warning) => warning.includes('1 price conflict(s) resolved'))).toBe(
+      true
+    )
+    expect(
+      resolution.some(
+        (warning) =>
+          warning.includes('Leci 320 ml Kaleng') &&
+          warning.includes('6500') &&
+          warning.includes('20900')
+      )
+    ).toBe(true)
+    // The phantom pressure rides the existing warnings into the run report —
+    // the operator sees it per store per run without a contract change.
+  })
+
+  it('dedupes equal-price same-key sightings across campaign pages and counts them', async () => {
+    const [first, second] = parsePromoCampaigns(listing)
+    const card = (href: string, name: string, price: string) =>
+      `<div class="list-product-items"><div class="card">` +
+      `<a href="${href}"><p>${name}</p><p>Rp ${price}</p></a></div></div>`
+    const { plugin, ctx, warnings } = serveCampaigns({
+      [first!]: `<html><body><h1>C1</h1><div class="row list-product">${card(
+        '/p/indomie-goreng-asin-40-g-845010',
+        'Indomie Goreng Asin 40 g',
+        '3.500'
+      )}</div></body></html>`,
+      [second!]: `<html><body><h1>C2</h1><div class="row list-product">${card(
+        '/p/indomie-goreng-asin-promo-845011',
+        'Indomie Goreng Asin 40 g',
+        '3.500'
+      )}</div></body></html>`,
+    })
+    const items = await Effect.runPromise(plugin.listItems(ctx))
+    // Equal prices: one sighting survives — the FIRST page's row (deterministic).
+    expect(items).toHaveLength(1)
+    expect(items[0]).toMatchObject({ name: 'Indomie Goreng Asin 40 g', price: 3500 })
+    expect(items[0]!.pageUrl).toBe(first)
+    const resolution = warnings.filter((warning) => warning.includes('same-key resolution'))
+    expect(resolution.some((warning) => warning.includes('1 duplicate sighting(s) deduped'))).toBe(
+      true
+    )
+    // No conflict fired: equal prices are a plain dedupe, not a defect.
+    expect(resolution.some((warning) => warning.includes('price conflict'))).toBe(false)
+  })
+
+  it('keeps the lowest price across pages even when the true row is scraped SECOND', async () => {
+    // Determinism check: the winner must not depend on page order luck — the
+    // lower price wins wherever it appears, and the already-appended (higher)
+    // sighting is replaced before the run's item list is returned.
+    const [first, second] = parsePromoCampaigns(listing)
+    const card = (href: string, name: string, price: string) =>
+      `<div class="list-product-items"><div class="card">` +
+      `<a href="${href}"><p>${name}</p><p>Rp ${price}</p></a></div></div>`
+    const name = 'Kecap Manis Sederhana 520 ml'
+    const { plugin, ctx, warnings } = serveCampaigns({
+      [first!]: `<html><body><h1>C1</h1><div class="row list-product">${card(
+        '/p/kecap-manis-520-ml-845020',
+        name,
+        '20.900'
+      )}</div></body></html>`,
+      [second!]: `<html><body><h1>C2</h1><div class="row list-product">${card(
+        '/p/kecap-manis-promo-520-ml-845021',
+        name,
+        '6.500'
+      )}</div></body></html>`,
+    })
+    const items = await Effect.runPromise(plugin.listItems(ctx))
+    expect(items).toHaveLength(1)
+    expect(items[0]).toMatchObject({ name, price: 6500 })
+    expect(warnings.some((warning) => warning.includes('same-key resolution'))).toBe(true)
+    expect(warnings.some((warning) => warning.includes('6500') && warning.includes('20900'))).toBe(
+      true
+    )
+  })
+
+  it('the surviving sighting keeps its OWN crop; the phantom crop never rides it', async () => {
+    const firstCampaign = parsePromoCampaigns(listing)[0]!
+    const html = loadFixture('promo-detail-142-same-key-phantom.html')
+    const trueCrop = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x11])
+    const phantomCrop = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x22])
+    const ctx = fullFetchContext({
+      runStartedAt: '2026-10-31T00:00:00Z',
+      fetchRendered: (url) => Effect.succeed(url === PROMO_LISTING_URL ? listing : html),
+      captureCards: (url, opts) => {
+        void opts
+        return Effect.succeed({
+          html: url === PROMO_LISTING_URL ? listing : html,
+          captureAttempted: url !== PROMO_LISTING_URL,
+          cards:
+            url === PROMO_LISTING_URL
+              ? []
+              : [
+                  {
+                    key: '/p/leci-320-ml-kaleng-844901',
+                    bytes: trueCrop,
+                    contentType: 'image/jpeg',
+                  },
+                  {
+                    key: '/p/leci-teh-kaleng-promo-844905',
+                    bytes: phantomCrop,
+                    contentType: 'image/jpeg',
+                  },
+                ],
+        })
+      },
+    })
+    const plugin = createAlfamartPlugin(storeBySlug(loadConfig(), 'alfamart')!)
+    const items = await Effect.runPromise(plugin.listItems(ctx))
+    const leci = items.filter((item) => item.name === 'Leci 320 ml Kaleng')
+    expect(leci).toHaveLength(1)
+    expect(leci[0]!.price).toBe(6500)
+    // The survivor's crop is its own anchor's — the dropped sighting's crop
+    // (the misbound-file vector) must not ride the survivor. (Larutan's own
+    // 20.900 card is a different product and legitimately publishes.)
+    expect(leci[0]!.evidence?.bytes).toEqual(trueCrop)
+    expect(items.filter((item) => item.evidence?.bytes?.[4] === 0x22)).toHaveLength(0)
+    void firstCampaign
+  })
+
+  it('a later equal-price sighting with a crop donates it to a crop-less survivor', async () => {
+    // Evidence adoption is safe only when prices AGREE (the same product, the
+    // same deal): the first sighting had no crop (oversize capture), the
+    // second page's sighting did.
+    const [first, second] = parsePromoCampaigns(listing)
+    const card = (href: string, name: string, price: string) =>
+      `<div class="list-product-items"><div class="card">` +
+      `<a href="${href}"><p>${name}</p><p>Rp ${price}</p></a></div></div>`
+    const crop = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x33])
+    const pageHtml = (url: string): string =>
+      url === first
+        ? `<html><body><h1>C1</h1><div class="row list-product">${card(
+            '/p/sari-roti-kasur-162-g-845030',
+            'Sari Roti Kasur Susu 162 g',
+            '12.000'
+          )}</div></body></html>`
+        : `<html><body><h1>C2</h1><div class="row list-product">${card(
+            '/p/sari-roti-kasur-promo-845031',
+            'Sari Roti Kasur Susu 162 g',
+            '12.000'
+          )}</div></body></html>`
+    const ctx = fullFetchContext({
+      runStartedAt: '2026-10-31T00:00:00Z',
+      fetchRendered: (url) => Effect.succeed(url === PROMO_LISTING_URL ? listing : pageHtml(url)),
+      captureCards: (url) =>
+        Effect.succeed({
+          html: url === PROMO_LISTING_URL ? listing : pageHtml(url),
+          captureAttempted: url !== PROMO_LISTING_URL,
+          cards:
+            url === second
+              ? [{ key: '/p/sari-roti-kasur-promo-845031', bytes: crop, contentType: 'image/jpeg' }]
+              : [{ key: '/p/sari-roti-kasur-162-g-845030', skipped: 'oversize' }],
+        }),
+    })
+    const plugin = createAlfamartPlugin({
+      ...storeBySlug(loadConfig(), 'alfamart')!,
+      maxPages: 2,
+    })
+    const items = await Effect.runPromise(plugin.listItems(ctx))
+    expect(items).toHaveLength(1)
+    expect(items[0]!.evidence?.bytes).toEqual(crop)
+    expect(items[0]!.evidence?.key).toBe('/p/sari-roti-kasur-promo-845031')
+  })
+
+  it('binds one crop identity to exactly one product key (crop-to-key guard)', () => {
+    // The executable invariant behind "a shared crop file across two product
+    // keys must become impossible at parse time": an identity already bound to
+    // key A refuses key B. (Unreachable through the href grammar today — the
+    // item href IS the capture identity — so this is pinned at the helper,
+    // not through a mocked plugin run.)
+    const bindings = new Map<string, string>()
+    expect(bindEvidenceIdentity(bindings, '/p/a-1', 'a-1--')).toBe('ok')
+    expect(bindEvidenceIdentity(bindings, '/p/a-1', 'a-1--')).toBe('ok')
+    expect(bindEvidenceIdentity(bindings, null, 'b--')).toBe('ok')
+    expect(bindEvidenceIdentity(bindings, '/p/a-1', 'b--')).toBe('conflict')
+    expect(bindEvidenceIdentity(bindings, '/p/c-3', 'c-3--')).toBe('ok')
   })
 })
 

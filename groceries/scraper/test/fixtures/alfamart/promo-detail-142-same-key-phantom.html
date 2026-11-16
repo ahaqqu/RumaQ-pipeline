@@ -1,0 +1,51 @@
+<!-- EVIDENCE-DERIVED FIXTURE — NOT a page capture. Disclosed per issue #142's
+     research-first discipline: the cited campaign page
+     (https://alfagift.id/promo/Murah-Sejagat-Double-Poin-8-15-November-2026)
+     ended 2026-11-15 and renders only the bare Nuxt shell today, and the Wayback
+     Machine holds no snapshot of it (checked 2026-11-16). This fixture rebuilds
+     the PRODUCTION phantom shape on the page-captured card grammar of
+     promo-detail-murah-banget-live.html (same template, captured 2026-11-16),
+     from the evidence quoted in ahaqqu/RumaQ#691's Phase B diagnosis:
+       - review pair 42a3e6a8: entry "Leci 320 ml kaleng" frozen @ 20.900 with
+         crop bc63c865 at the 13:00Z run vs the same product name @ 6.500 with
+         crop 3f26c137 at the 07:08Z run — the same product key sighted at two
+         prices, each sighting under a DIFFERENT /p/ href (two crops).
+       - review pair b0c67fc5: 20.900 is "Larutan Penyegar 500 ml"'s price — the
+         neighbour whose price the phantom sighting carried.
+     Shape under test: two DIFFERENT /p/ hrefs whose rendered name normalizes to
+     ONE product key, at two prices, on one page (plus the price-source
+     neighbour and a healthy control card). The parse cannot tell which card
+     incohered; the plugin's same-key-per-scrape resolution (#142 scope 3) must
+     emit ONE sighting — the lowest price (the customer-facing promo) — and
+     warn with a run-report count, never silently. -->
+<html><head><title>Murah Sejagat Double Poin 8-15 November 2026 | Alfagift</title></head><body><main><h1>Murah Sejagat Double Poin 8-15 November 2026</h1>
+<div class="row list-product">
+
+<!-- The TRUE sighting: own price 6.500 (crop 3f26c137's card). -->
+<div class="list-product-items col-sm-6 col-md-6 col-lg-2 col-6"><div class="card border-0 shadow-sm rounded-slg overflow-hidden mb-4"><a rel="noopener" href="/p/leci-320-ml-kaleng-844901" class="text-decoration-none"><span class="badge badge-disc">23%</span> <div class="p-2 text-center position-relative"><img src="https://c.alfagift.id/product/1/1_A09350004001_20261107091200001_small.jpg" alt="Leci 320 ml Kaleng" loading="lazy" class="img-fluid"> <div class="block-promo"><!----></div></div> <p class="mb-0 px-2 product_name text-default">
+        Leci 320 ml Kaleng
+      </p> <div><div class="normal-price px-2"><del class="mb-0 text-xs text-neutral-60">
+            Rp&nbsp;8.500
+          </del></div> <p class="price text-lg fw7 text-primary px-2 mb-0"><span>Rp&nbsp;6.500</span></p></div></a></div></div>
+
+<!-- The PHANTOM sighting: a DIFFERENT href whose rendered name normalizes to the
+     same product key, carrying the neighbour's 20.900 (crop bc63c865's card).
+     Pre-#142 the plugin published BOTH sightings; the ingest canonicalized one
+     into the entry while the matcher paired the other. -->
+<div class="list-product-items col-sm-6 col-md-6 col-lg-2 col-6"><div class="card border-0 shadow-sm rounded-slg overflow-hidden mb-4"><a rel="noopener" href="/p/leci-teh-kaleng-promo-844905" class="text-decoration-none"><div class="p-2 text-center position-relative"><img src="https://c.alfagift.id/product/1/1_A09350004002_20261107091200002_small.jpg" alt="Leci 320 ml Kaleng" loading="lazy" class="img-fluid"> <div class="block-promo"><!----></div></div> <p class="mb-0 px-2 product_name text-default">
+        Leci 320 ml Kaleng
+      </p> <div><p class="price text-lg fw7 text-primary px-2 mb-0"><span>Rp&nbsp;20.900</span></p></div></a></div></div>
+
+<!-- The price-source neighbour (b0c67fc5's item side). -->
+<div class="list-product-items col-sm-6 col-md-6 col-lg-2 col-6"><div class="card border-0 shadow-sm rounded-slg overflow-hidden mb-4"><a rel="noopener" href="/p/larutan-penyegar-500-ml-845001" class="text-decoration-none"><div class="p-2 text-center position-relative"><img src="https://c.alfagift.id/product/1/1_A09350004003_20261107091200003_small.jpg" alt="Larutan Penyegar 500 ml" loading="lazy" class="img-fluid"> <div class="block-promo"><!----></div></div> <p class="mb-0 px-2 product_name text-default">
+        Larutan Penyegar 500 ml
+      </p> <div><p class="price text-lg fw7 text-primary px-2 mb-0"><span>Rp&nbsp;20.900</span></p></div></a></div></div>
+
+<!-- Healthy control card. -->
+<div class="list-product-items col-sm-6 col-md-6 col-lg-2 col-6"><div class="card border-0 shadow-sm rounded-slg overflow-hidden mb-4"><a rel="noopener" href="/p/indomie-goreng-asin-40-g-845010" class="text-decoration-none"><span class="badge badge-disc">10%</span> <div class="p-2 text-center position-relative"><img src="https://c.alfagift.id/product/1/1_A09350004004_20261107091200004_small.jpg" alt="Indomie Goreng Asin 40 g" loading="lazy" class="img-fluid"> <div class="block-promo"><!----></div></div> <p class="mb-0 px-2 product_name text-default">
+        Indomie Goreng Asin 40 g
+      </p> <div><div class="normal-price px-2"><del class="mb-0 text-xs text-neutral-60">
+            Rp&nbsp;3.900
+          </del></div> <p class="price text-lg fw7 text-primary px-2 mb-0"><span>Rp&nbsp;3.500</span></p></div></a></div></div>
+</div>
+</main></body></html>

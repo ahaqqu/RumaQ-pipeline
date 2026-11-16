@@ -18,10 +18,22 @@
 //     ancestor holding other anchors) is rejected, never priced from a
 //     neighbour: out-of-area cards render no Rp of their own, and the old
 //     nearest-price climb turned 38 Festival-Segar produce cards into the
-//     first card's name/price. Rejected cards are counted per distinct
+//     first card's name/price. Issue #142: the accepted scope's NAME must
+//     also be this card's own — it has to render inside one of this
+//     product's /p/ anchors within the scope, so a bare link inside another
+//     product's priced tile (the #691 Giv phantom: neighbour name, neighbour
+//     560.000, crop bound to the anchor's href) is rejected as ambiguous,
+//     never climbed into. Rejected cards are counted per distinct
 //     product (`unscopedCards`, `ambiguousCards`) and the page warning and
 //     churn verdict name the cause — out of area/unpriced, or no unambiguous
 //     own price — instead of silently blaming the card grammar.
+//   - emission: ONE sighting per product key per scrape (issue #142). Equal
+//     prices dedupe with a count; disagreeing prices (the #691 phantom — the
+//     same key at 6.500 and 20.900 from two hrefs) are resolved
+//     deterministically to the lowest price (the customer-facing promo) with
+//     a typed same-key warning and a run-report count, and each emitted
+//     item's crop identity binds to exactly one product key — the shared
+//     crop file across two keys becomes impossible at parse time.
 // Teaser/event campaigns render zero product anchors by design (issue
 // #360) — the detail-page anchor wait is optional and CAPPED (issue #114:
 // ~9 s instead of the navigation's 30 s), so they ride the zero-card warning
@@ -73,7 +85,9 @@ import type { StoreConfig } from '../config.js'
 import type { RenderedCards } from '../fetch/browser.js'
 import type { CardCapture } from '../fetch/card-capture.js'
 import { ScrapeStructureError, type FetchError } from '../fetch/errors.js'
+import { makeProductKey } from '../publish/payload.js'
 import {
+  bindEvidenceIdentity,
   captureKeyPath,
   indexCaptures,
   itemCardCapture,
@@ -92,6 +106,7 @@ import type {
   CatalogItem,
   CatalogStorePlugin,
   FetchContext,
+  ItemEvidence,
 } from './types.js'
 
 export const PROMO_LISTING_URL = 'https://alfagift.id/promo'
@@ -335,6 +350,38 @@ function parseCardsFrom($: ReturnType<typeof cheerio.load>): {
     return hrefs
   }
 
+  /**
+   * Issue #142: the first heading-like name that renders inside one of THIS
+   * product's own `/p/` anchors within the card scope (the scope itself when
+   * the scope IS the anchor — a level-0 card, where every healthy alfagift
+   * card carries its name). Anchors of other products inside the scope are
+   * skipped, and so is every heading that belongs to no product anchor at
+   * all — that text is the scope's foreign content, and naming the card from
+   * it is how the #691 phantom bound a neighbour's name and price to this
+   * card's href. Same normalization as the scope-wide scan (cleanName, ≥3
+   * chars, first in DOM order per own anchor).
+   */
+  const ownProductName = ($card: Node, productHref: string): string => {
+    let name = ''
+    const scanAnchor = ($scope: Node): void => {
+      $scope.find('p, h1, h2, h3, h4, h5, h6').each((_, nameElement) => {
+        if (name) return
+        const candidate = cleanName($(nameElement).text() ?? '')
+        if (candidate.length >= 3) name = candidate
+      })
+    }
+    if (resolveProductHref($card.attr('href')) === productHref) {
+      scanAnchor($card)
+      if (name) return name
+    }
+    $card.find('a[href]').each((_, anchorElement) => {
+      if (name) return
+      if (resolveProductHref($(anchorElement).attr('href')) !== productHref) return
+      scanAnchor($(anchorElement))
+    })
+    return name
+  }
+
   $('a[href]').each((_, anchorElement) => {
     const anchor = $(anchorElement)
     const productHref = resolveProductHref(anchor.attr('href'))
@@ -385,7 +432,23 @@ function parseCardsFrom($: ReturnType<typeof cheerio.load>): {
       const candidate = cleanName($(nameElement).text() ?? '')
       if (candidate.length >= 3) name = candidate
     })
+    // Issue #142: that first line must be attributable to THIS product — it
+    // has to render inside one of this product's own /p/ anchors within the
+    // card scope (the scope itself when the scope IS the anchor). A scope
+    // that passes the href check but names another product (a bare link
+    // inside foreign card content — the #691 Giv shape: neighbour name,
+    // neighbour price, crop bound to the anchor's href) would publish a
+    // misbound name/price/crop triple, so it is rejected as ambiguous and
+    // counted — never climbed into. A scope with NO heading-like text at all
+    // stays the old signal: a name-grammar change (the unparsed-grid class),
+    // not a phantom.
+    const ownName = ownProductName(card, productHref)
     if (!name) return
+    if (!ownName) {
+      if (!rejected.has(productHref)) rejected.set(productHref, 'ambiguous')
+      return
+    }
+    name = ownName
 
     const discountMatch = card.text().match(/(\d+)\s*%/)
     const image = card.find('img[src]').first().attr('src') ?? null
@@ -554,6 +617,34 @@ export function createAlfamartPlugin(config: StoreConfig): CatalogStorePlugin {
         // change; the churn verdict must name that instead of blaming the
         // site structure. Counted per distinct card, not per anchor.
         const emptyScopeSkips = { cards: 0, ambiguous: 0, pages: 0 }
+        // Issue #142: deterministic same-key-per-scrape resolution. One
+        // sighting per product key survives a scrape (the payload's product
+        // key — makeProductKey of the card name, the identity these
+        // null-brand/unit items publish under). Equal prices dedupe with a
+        // count; DISAGREEING prices are the grammar defect the #691 pairs
+        // proved: the lowest price (the actual customer-facing promo) is kept
+        // deterministically and every conflict is warned through the typed
+        // channel and counted for the run report — never silently, and never
+        // papered over. A settled loser is tombstoned (`droppedRun`) so the
+        // survivor can replace it wherever it appeared; page-local losers are
+        // spliced out before the shortfall measure and the settle see them.
+        type SameKeySlot = { kind: 'page'; ref: CatalogItem } | { kind: 'run'; index: number }
+        type SameKeySighting = {
+          slot: SameKeySlot
+          price: number
+          name: string
+          hasEvidence: boolean
+        }
+        const sameKey = new Map<string, SameKeySighting>()
+        const droppedRun = new Set<number>()
+        let sameKeyDuplicates = 0
+        const sameKeyConflicts: { name: string; kept: number; dropped: number }[] = []
+        // Issue #142 scope 4: one crop identity serves exactly one product
+        // key per scrape (bindEvidenceIdentity). A conflict drops the
+        // EVIDENCE (never the price) and warns — the item falls back to the
+        // campaign URL.
+        const evidenceIdentities = new Map<string, string>()
+        let evidenceIdentityConflicts = 0
         for (const campaignUrl of plan) {
           // One navigation per campaign, exactly as before: when the tier can
           // screenshot, the visit ALSO crops each /p/ card while the page is
@@ -720,7 +811,88 @@ export function createAlfamartPlugin(config: StoreConfig): CatalogStorePlugin {
             // resolved — a skipped or oversize crop leaves no evidence, and
             // the item keeps today's campaign-URL evidence.
             const evidence = evidenceByPath.get(card.productHref) ?? null
-            pageItems.push(evidence ? { ...item, evidence } : item)
+            // Issue #142: one sighting per product key per scrape (the
+            // payload key these items publish under).
+            const productKey = makeProductKey(card.name, null, null)
+            // Issue #142: a crop binds to exactly the product whose anchor
+            // yielded it — an identity already owned by another product key
+            // must not serve a second one (the #691 shared-crop-file
+            // artifact). The evidence drops; the price data stays.
+            let bound: ItemEvidence | null = evidence
+            if (
+              evidence &&
+              bindEvidenceIdentity(evidenceIdentities, evidence.key, productKey) === 'conflict'
+            ) {
+              bound = null
+              evidenceIdentityConflicts += 1
+              ctx.warn(
+                `Alfamart: card crop "${evidence.key}" is already bound to another product ` +
+                  'key — evidence dropped, the item keeps its page URL ' +
+                  '(issue #142 crop-to-key binding)'
+              )
+            }
+            const existing = sameKey.get(productKey)
+            if (!existing) {
+              pageItems.push(bound ? { ...item, evidence: bound } : item)
+              sameKey.set(productKey, {
+                slot: { kind: 'page', ref: pageItems[pageItems.length - 1]! },
+                price: card.price,
+                name: card.name,
+                hasEvidence: bound !== null,
+              })
+              continue
+            }
+            if (existing.price === card.price) {
+              // The same product at the same deal: the first sighting stays
+              // (deterministic), the duplicate is counted. A crop-less
+              // survivor may adopt the duplicate's own crop — the price
+              // agrees, so the deal is identical and the crop's identity was
+              // bound to this same product key above. A settled survivor is
+              // copied forward (tombstoned) so its page's shortfall measure
+              // and settle are not re-run for it.
+              sameKeyDuplicates += 1
+              if (!existing.hasEvidence && bound !== null) {
+                const base =
+                  existing.slot.kind === 'page' ? existing.slot.ref : items[existing.slot.index]!
+                const adopted: CatalogItem = { ...base, evidence: bound }
+                if (existing.slot.kind === 'page') {
+                  pageItems[pageItems.indexOf(existing.slot.ref)] = adopted
+                } else {
+                  droppedRun.add(existing.slot.index)
+                  pageItems.push(adopted)
+                }
+                sameKey.set(productKey, {
+                  slot: { kind: 'page', ref: adopted },
+                  price: existing.price,
+                  name: existing.name,
+                  hasEvidence: true,
+                })
+              }
+              continue
+            }
+            // Disagreeing prices for one product key: the grammar defect the
+            // #691 pairs proved (a neighbour's price riding a sighting).
+            // Deterministic winner: the LOWEST price — what the customer
+            // actually pays at the campaign; the higher value is by
+            // definition not the promo the customer-facing card sells. The
+            // winner keeps its OWN item and its OWN crop (the loser's crop
+            // never rides it — that is the misbind vector), and the conflict
+            // is warned + counted below.
+            sameKeyConflicts.push({
+              name: card.name,
+              kept: Math.min(existing.price, card.price),
+              dropped: Math.max(existing.price, card.price),
+            })
+            if (card.price >= existing.price) continue
+            if (existing.slot.kind === 'run') droppedRun.add(existing.slot.index)
+            else pageItems.splice(pageItems.indexOf(existing.slot.ref), 1)
+            pageItems.push(bound ? { ...item, evidence: bound } : item)
+            sameKey.set(productKey, {
+              slot: { kind: 'page', ref: pageItems[pageItems.length - 1]! },
+              price: card.price,
+              name: card.name,
+              hasEvidence: bound !== null,
+            })
           }
           // A shortfall is a warning, never a failure (issue #29): the run
           // keeps publishing, and the affected items fall back to the page
@@ -742,7 +914,49 @@ export function createAlfamartPlugin(config: StoreConfig): CatalogStorePlugin {
           // was scraped was the ~2.5 GB worst case; the run's peak is one
           // page's crops, and a failed upload is a warning with the item on
           // the campaign URL — never a failed store.
-          items.push(...(yield* settlePageEvidence(ctx.uploadEvidence, campaignUrl, pageItems)))
+          const settled = yield* settlePageEvidence(ctx.uploadEvidence, campaignUrl, pageItems)
+          const settledBase = items.length
+          items.push(...settled)
+          // Issue #142: the settle returns index-aligned items (new objects —
+          // the bytes are released), so every sighting still tracked as a
+          // page slot becomes a run index for the rest of the scrape.
+          for (const sighting of sameKey.values()) {
+            if (sighting.slot.kind !== 'page') continue
+            const at = pageItems.indexOf(sighting.slot.ref)
+            sighting.slot = { kind: 'run', index: settledBase + at }
+          }
+        }
+        // Issue #142: the typed same-key summary — the operator's (and the
+        // run report's, via the existing per-store warnings) view of the
+        // phantom pressure this scrape saw. Zero-count segments are omitted
+        // so a clean read never mentions defects it did not see; the
+        // per-conflict detail is bounded so a poisoned page cannot flood the
+        // journal.
+        if (sameKeyDuplicates > 0 || sameKeyConflicts.length > 0 || evidenceIdentityConflicts > 0) {
+          const parts: string[] = []
+          if (sameKeyDuplicates > 0)
+            parts.push(`${sameKeyDuplicates} duplicate sighting(s) deduped`)
+          if (sameKeyConflicts.length > 0) {
+            parts.push(`${sameKeyConflicts.length} price conflict(s) resolved to the lowest price`)
+          }
+          if (evidenceIdentityConflicts > 0) {
+            parts.push(`${evidenceIdentityConflicts} crop(s) unbound from a second product key`)
+          }
+          ctx.warn(`Alfamart same-key resolution: ${parts.join(', ')} (issue #142)`)
+          for (const conflict of sameKeyConflicts.slice(0, 5)) {
+            ctx.warn(
+              `Alfamart same-key resolution: "${conflict.name}" sighted at ${conflict.dropped} ` +
+                `and ${conflict.kept} in one scrape — kept ${conflict.kept} (lowest, the ` +
+                'customer-facing promo); the higher sighting is a card-grammar defect ' +
+                '(issue #142)'
+            )
+          }
+          if (sameKeyConflicts.length > 5) {
+            ctx.warn(
+              `Alfamart same-key resolution: +${sameKeyConflicts.length - 5} more price ` +
+                'conflict(s) resolved to the lowest price (issue #142)'
+            )
+          }
         }
         // Issue #114 review A1: a COMPLETED all-empty cycle must never publish
         // as a green store with zero items — including a cycle too small for
@@ -761,7 +975,10 @@ export function createAlfamartPlugin(config: StoreConfig): CatalogStorePlugin {
             emptyScopeSkips
           )
         }
-        return items
+        // Issue #142: a same-key loser settled on an earlier page is
+        // tombstoned, never published — the deterministic survivor is the one
+        // sighting that leaves the plugin.
+        return items.filter((_, index) => !droppedRun.has(index))
       })
     },
   }

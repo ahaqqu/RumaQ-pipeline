@@ -207,11 +207,17 @@ describe('item-card evidence (issue #29)', () => {
     expect(oatside.sourceUrl).toBe(campaign)
   })
 
-  it('keys each crop on its own card, not on the product name (thermos A1)', async () => {
-    // Two DISTINCT products (different /p/ hrefs, different prices) that
-    // render the same display name on one campaign page — a name-keyed object
-    // made the second card's crop overwrite the first, so both observations
-    // pointed at the survivor. The capture key is the identity.
+  it('keys each crop on its own card, not on the product name (thermos A1, post-#142 same-key)', async () => {
+    // Two cards (different /p/ hrefs, different prices) that render the same
+    // display name on one campaign page. Pre-#142 both published and a
+    // name-keyed object made the second card's crop overwrite the first —
+    // the capture key became the identity (thermos A1). Since #142 the two
+    // cards are ALSO one product key (alfamart items carry no brand/unit, so
+    // the payload key is the name), and the same-key-per-scrape resolution
+    // emits ONE sighting — the lowest price, deterministically — with the
+    // conflict typed-warned. The invariant survives on the survivor: its
+    // crop is keyed on its OWN capture key (never the name, never the other
+    // card's), and the bytes are its own card's.
     const stateDir = await tempStateDir('rumaq-pipeline')
     const campaign = 'https://alfagift.id/promo/Same-Name-Campaign'
     const listing = `<html><body><a href="${campaign}">campaign</a></body></html>`
@@ -229,7 +235,7 @@ describe('item-card evidence (issue #29)', () => {
       { '/promo/': detail, 'alfagift.id/promo': listing },
       { cards: (url) => (url === campaign ? crops : []) }
     )
-    await Effect.runPromise(
+    const status = await Effect.runPromise(
       runPipeline({
         launcher: browser.launcher,
         embedClient: stubEmbedClient,
@@ -251,22 +257,32 @@ describe('item-card evidence (issue #29)', () => {
     )
 
     const items = posted[0]!.items.filter((item) => item.storeSlug === 'alfamart')
-    expect(items).toHaveLength(2)
-    expect(items.every((item) => item.rawName === 'Indomie Mi Goreng')).toBe(true)
-    // Two objects, two PUTs, and each item points at its OWN crop.
-    expect(puts).toHaveLength(2)
-    expect(new Set(items.map((item) => item.brochureUrl)).size).toBe(2)
-    const byPrice = (price: number) => items.find((item) => item.price === price)!
-    expect(byPrice(3500).brochureUrl).toBe(
+    // One sighting per product key per scrape (issue #142): the lower price
+    // is the deterministic survivor — the same collapse RumaQ's observation
+    // upsert already made, now decided at the source instead of by payload
+    // order.
+    expect(items).toHaveLength(1)
+    expect(items[0]).toMatchObject({ rawName: 'Indomie Mi Goreng', price: 3500 })
+    // The conflict never rides silently: the typed same-key warning names
+    // both prices (and lands in the store's warnings — the run-report
+    // channel).
+    const warnings = status!.stores['alfamart']!.warnings ?? []
+    expect(
+      warnings.some(
+        (warning) =>
+          warning.includes('same-key resolution') &&
+          warning.includes('3500') &&
+          warning.includes('4900')
+      )
+    ).toBe(true)
+    // The survivor's crop is keyed on its OWN capture key — the thermos A1
+    // invariant — and carries its own card's bytes (the dropped sighting's
+    // crop never rides the survivor).
+    expect(items[0]!.brochureUrl).toBe(
       `/api/brochures/alfamart/20261101/${itemEvidenceFilename(campaign, '/p/indomie-goreng-85g-111')}`
     )
-    expect(byPrice(4900).brochureUrl).toBe(
-      `/api/brochures/alfamart/20261101/${itemEvidenceFilename(campaign, '/p/indomie-goreng-129g-222')}`
-    )
-    // The two objects carry their own card's bytes.
-    const bytesFor = (url: string) => puts.find((put) => put.url.endsWith(url.split('/').at(-1)!))!
-    expect([...bytesFor(byPrice(3500).brochureUrl!).bytes]).toEqual([1, 1, 1])
-    expect([...bytesFor(byPrice(4900).brochureUrl!).bytes]).toEqual([2, 2, 2])
+    expect(puts).toHaveLength(1)
+    expect([...puts[0]!.bytes]).toEqual([1, 1, 1])
   })
 
   it('keeps per-item URLs aligned when a captured item is rejected (thermos C1)', async () => {
