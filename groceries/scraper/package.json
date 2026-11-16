@@ -5,7 +5,8 @@
   "type": "module",
   "scripts": {
     "run": "bun src/main.ts",
-    "check:lotte": "bun scripts/check-lotte.ts"
+    "check:lotte": "bun scripts/check-lotte.ts",
+    "check:lotte-order": "bun scripts/check-lotte-order.ts"
   },
   "dependencies": {
     "@google/genai": "^3.3.0",

@@ -122,8 +122,10 @@ the run makes.
 
 ### Supermarkets scraped
 
-- **Brochure/vision:** Superindo, Lotte Mart, Hypermart, Indomaret, Yogya
-- **Structured catalogue (no OCR):** Alfamart, Astro, Tip Top
+- **Brochure/vision:** Superindo, Lotte Mart (dormant by default —
+  `LOTTE_SOURCE=site` revives), Hypermart, Indomaret, Yogya
+- **Structured catalogue (no OCR):** Alfamart, Astro, Tip Top, Lotte Grosir
+  (the ordering site's wholesale catalog, `LOTTE_SOURCE=order` default)
 - **Hybrid:** Hari-Hari (text posts + catalogue page scans)
 
 ## Layout
@@ -135,7 +137,8 @@ contract/           @rumaq/contract — vendored synced copy of the publish
                     the pinned tree byte-for-byte; never edit here)
 groceries/scraper/  rumaq-scraper — the grocery price pipeline (moved
                     verbatim from RumaQ scraper/; Effect-TS, Bun, per-store
-                    plugins: superindo, lotte-mart, hypermart, indomaret,
+                    plugins: superindo, lotte-grosir/lotte-mart (one per
+                    LOTTE_SOURCE mode), hypermart, indomaret,
                     alfamart, astro, tip-top, hari-hari, yogya)
 scripts/            shared deploy/test/style/CI entrypoints
 benchmarks/         append-only vision + embedding + decision model benchmark:
