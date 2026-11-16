@@ -8,8 +8,9 @@
 //   - the cache is usable as a fallback only when BOTH `fetchedAt` and the
 //     snapshot's `generatedAt` are at most 48 hours old;
 //   - a fetched `indexVersion` LOWER than the cached one fails the run
-//     (rollback/freshness violation); equal keeps the cached copy; higher
-//     replaces it;
+//     (rollback/freshness violation); equal keeps the cached copy and
+//     refreshes its `fetchedAt` (an equal-version response is still a full
+//     fetch + validation this run — audit S4); higher replaces it;
 //   - a fetch failure or invalid body falls back to the cache only when it is
 //     fresh — otherwise the run fails before matching/publishing. There is no
 //     fallback to the local catalog (§6.3, last bullet).
@@ -54,9 +55,11 @@ export interface CanonicalIndexSnapshot {
   index: CanonicalIndex
   indexVersion: number
   generatedAt: string
-  /** When this process obtained/fetched the bytes (§6.3's cache age input). */
+  /** When this process last obtained the bytes from the endpoint (§6.3's
+   *  cache-age input) — a same-version confirmation refreshes it (audit S4). */
   fetchedAt: string
-  /** 'fetch' = validated from the endpoint this run; 'cache' = §6.3 fallback. */
+  /** 'fetch' = a new snapshot persisted this run; 'cache' = the bytes came
+   *  from the cached copy (§6.3 fallback or a same-version confirmation). */
   source: 'fetch' | 'cache'
 }
 
@@ -339,15 +342,54 @@ export function loadCanonicalIndex(
       }
       if (cached && index.indexVersion === cached.indexVersion) {
         log(
-          `[index] endpoint confirms v${index.indexVersion} unchanged — keeping the cached snapshot`
+          `[index] endpoint confirms v${index.indexVersion} unchanged — keeping the cached snapshot (fetchedAt refreshed)`
         )
-        return Effect.succeed({
-          index: cached.index,
-          indexVersion: cached.indexVersion,
+        // Audit S4 (issue #138): an equal-version response is still a full
+        // fetch + validation this run, so the confirmation is recorded — the
+        // cache's `fetchedAt` (§6.3's cache-age input, and DEPLOY.md's
+        // post-deploy "fetchedAt is from this run" check) reflects the last
+        // confirmation, not the first fetch. Every other byte is preserved:
+        // the snapshot is the cached copy, and `generatedAt` still bounds
+        // data age at 48 h, so a refresh can never make an older dataset
+        // look younger.
+        const refreshed: CanonicalIndexCacheFile = {
+          fetchedAt: nowIso,
           generatedAt: cached.generatedAt,
-          fetchedAt: cached.fetchedAt,
-          source: 'cache',
-        })
+          indexVersion: cached.indexVersion,
+          index: cached.index,
+        }
+        const write = options.writeCache ?? writeFileAtomic
+        return io('write', file, () => write(file, JSON.stringify(refreshed, null, 2) + '\n')).pipe(
+          Effect.map(
+            () =>
+              ({
+                index: cached.index,
+                indexVersion: cached.indexVersion,
+                generatedAt: cached.generatedAt,
+                fetchedAt: nowIso,
+                source: 'cache',
+              }) satisfies CanonicalIndexSnapshot
+          ),
+          Effect.catchIf(
+            // A failed refresh loses provenance, not data — the cached bytes
+            // are already durable (the version-bump write below fails closed
+            // because there the snapshot is NOT yet on disk). The run keeps
+            // the cached copy and reports the last durably recorded fetch.
+            (error) => error instanceof CanonicalIndexError,
+            (error) => {
+              log(
+                `[index] fetchedAt refresh for v${cached.indexVersion} failed — keeping the cached snapshot: ${error.message}`
+              )
+              return Effect.succeed({
+                index: cached.index,
+                indexVersion: cached.indexVersion,
+                generatedAt: cached.generatedAt,
+                fetchedAt: cached.fetchedAt,
+                source: 'cache',
+              } satisfies CanonicalIndexSnapshot)
+            }
+          )
+        )
       }
 
       // Higher version (or first snapshot): validate succeeded, so persist

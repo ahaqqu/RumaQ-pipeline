@@ -268,7 +268,7 @@ describe('loadCanonicalIndex — §6.3 freshness fallback', () => {
 })
 
 describe('loadCanonicalIndex — §6.3 version rule', () => {
-  it('keeps the cached copy when the fetched version is equal', async () => {
+  it('keeps the cached copy when the fetched version is equal — and refreshes fetchedAt (S4)', async () => {
     const stateDir = await tempStateDir('rumaq-canonical-index')
     const generatedAt = new Date(NOW_MS - 2 * HOUR).toISOString()
     const cached = {
@@ -281,9 +281,17 @@ describe('loadCanonicalIndex — §6.3 version rule', () => {
     const snapshot = await Effect.runPromise(
       load(stateDir, { fetch: respondWith(indexVersion(42, { generatedAt })) })
     )
+    // An equal-version response is still a full fetch + validation this run:
+    // the confirmation is recorded, so DEPLOY.md's post-deploy check
+    // ("fetchedAt is from this run") holds on any night without a version
+    // bump. The bytes are the cached copy, so source stays 'cache' and every
+    // other byte of the file is preserved.
     expect(snapshot.source).toBe('cache')
-    expect(snapshot.fetchedAt).toBe(cached.fetchedAt) // metadata untouched
-    expect(await readCache(stateDir)).toEqual(cached)
+    expect(snapshot.fetchedAt).toBe(new Date(NOW_MS).toISOString())
+    const written = await readCache(stateDir)
+    expect(written).toEqual({ ...cached, fetchedAt: new Date(NOW_MS).toISOString() })
+    // The refreshed metadata still describes the snapshot it wraps.
+    expect(parseCanonicalIndexCache(JSON.stringify(written))).not.toBeNull()
   })
 
   it('replaces the cache when the fetched version is higher', async () => {
@@ -326,6 +334,27 @@ describe('loadCanonicalIndex — cache-write failure', () => {
     // The old snapshot is still exactly what was there — no truncation, no
     // partial v42 metadata.
     expect(await readCache(stateDir)).toEqual(previous)
+  })
+
+  it('equal-version confirmation survives a failed fetchedAt refresh (provenance-only write)', async () => {
+    const stateDir = await tempStateDir('rumaq-canonical-index')
+    const cached = cacheFile({ indexVersion: 42 })
+    await seedCache(stateDir, cached)
+    const snapshot = await Effect.runPromise(
+      load(stateDir, {
+        fetch: respondWith(indexVersion(42, { generatedAt: cached.generatedAt })),
+        writeCache: async () => {
+          throw new Error('disk full')
+        },
+      })
+    )
+    // Unlike the version-bump write (fails closed — there the snapshot is not
+    // yet durable), a failed refresh loses provenance only: the cached bytes
+    // are already on disk. The run proceeds on the cached copy and reports
+    // the last durably recorded fetch time.
+    expect(snapshot.source).toBe('cache')
+    expect(snapshot.fetchedAt).toBe(cached.fetchedAt)
+    expect(await readCache(stateDir)).toEqual(cached)
   })
 })
 
