@@ -4,7 +4,7 @@
 // when it happens, and the agent's backstop covers a miss.
 
 import { appendFileSync, existsSync } from 'node:fs'
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 
 import { describe, expect, it } from 'vite-plus/test'
@@ -756,6 +756,125 @@ describe('run-log handshake (issue #56 review A1)', () => {
     })
     // A failed run still posts its typed failure tail, then the finish (#105).
     expect(api.posts.map((entry) => entry.url.split('/').pop())).toEqual(['events', 'finish'])
+  })
+})
+
+// Issue #137 (audit S3 + machine M2, "terminal is immutable"): the terminal
+// outcome is FIRST-WRITER-WINS. `.end` is published once and never replaced —
+// a SIGTERM inside the drain window (a deploy, a stop, the agent's kill timer)
+// must not turn a published run into `failed`, and every later poster
+// republishes the recorded outcome (the Worker's 409 makes a repeat a no-op).
+describe('the terminal outcome is first-writer-wins (issue #137, audit M2)', () => {
+  // An empty run log: the handshake runs, but the rescue tail has nothing to
+  // post, so every recorded request below is the finish itself.
+  const emptyLog = () => seededTailLog(COMMAND_ID, [])
+
+  it('writeRunEnd never replaces a published outcome (the first writer wins)', async () => {
+    const { paths } = await emptyLog()
+    expect(await writeRunEnd(paths, { status: 'success', exitCode: 0, error: null })).toBe(true)
+    // A second publication — the signal path's `failed` — confirms the marker
+    // is in place (the handshake can go on) but must not touch what it says.
+    expect(await writeRunEnd(paths, { status: 'failed', exitCode: 1, error: 'late signal' })).toBe(
+      true
+    )
+    expect(await readRunEnd(paths)).toEqual({ status: 'success', exitCode: 0, error: null })
+  })
+
+  it('a SIGTERM after `.end` keeps the published run published (the S3 scenario)', async () => {
+    const { stateDir, paths } = await emptyLog()
+    // The run reached its finish and published success; the deploy's SIGTERM
+    // lands while that finish is still inside the drain window.
+    await writeRunEnd(paths, { status: 'success', exitCode: 0, error: null })
+    const api = fakeApi()
+    const reporter = createCommandReporter({
+      commandId: COMMAND_ID,
+      stateDir,
+      env: ENV,
+      fetch: api.fetch,
+      log: () => {},
+      drainTimeoutMs: 20,
+      pollMs: 5,
+    })!
+    expect(await reporter.finishForSignal('SIGTERM')).toBe(true)
+    // `.end` still says success — the run was published, not failed ...
+    expect(await readRunEnd(paths)).toEqual({ status: 'success', exitCode: 0, error: null })
+    // ... and the one attempt a stopping run gets posts exactly that outcome.
+    expect(api.posts).toHaveLength(1)
+    expect(api.posts[0]!.body).toEqual({ status: 'success', exitCode: 0, error: null })
+  })
+
+  it('a finish after `.end` reposts the recorded outcome instead of its own', async () => {
+    const { stateDir, paths } = await emptyLog()
+    // The signal path published the stop first (M2 row 3); a late finish — the
+    // crash handler catching a throw inside the drain window, say — must
+    // reuse the published outcome, never rewrite it with its own.
+    await writeRunEnd(paths, {
+      status: 'failed',
+      exitCode: 1,
+      error: 'scrape terminated by SIGTERM before it finished',
+    })
+    const api = fakeApi()
+    const reporter = createCommandReporter({
+      commandId: COMMAND_ID,
+      stateDir,
+      env: ENV,
+      fetch: api.fetch,
+      log: () => {},
+      drainTimeoutMs: 20,
+      pollMs: 5,
+    })!
+    expect(await reporter.finish({ status: 'failed', exitCode: 1, error: 'kaboom' })).toBe(true)
+    expect(await readRunEnd(paths)).toMatchObject({
+      error: 'scrape terminated by SIGTERM before it finished',
+    })
+    expect(api.posts[0]!.body).toMatchObject({
+      status: 'failed',
+      exitCode: 1,
+      error: 'scrape terminated by SIGTERM before it finished',
+    })
+  })
+
+  it('the drain-window race ends in one outcome: finish publishes, the signal republishes it', async () => {
+    const { stateDir, paths } = await emptyLog()
+    const api = fakeApi()
+    const reporter = createCommandReporter({
+      commandId: COMMAND_ID,
+      stateDir,
+      env: ENV,
+      fetch: api.fetch,
+      log: () => {},
+      drainTimeoutMs: 50,
+      pollMs: 5,
+    })!
+    // finish() is the first terminal writer: its `.end` is up before the
+    // signal starts, and the heartbeat keeps its drain window open — exactly
+    // the deploy window the S3 finding describes.
+    const finishing = reporter.finish({ status: 'success', exitCode: 0, error: null })
+    await waitFor(
+      async () => (await readRunEnd(paths)) !== null,
+      2_000,
+      'the run to publish `.end`'
+    )
+    const published = await stat(paths.endPath)
+    const beating = setInterval(() => void writeRunDraining(paths), 10)
+    try {
+      expect(await reporter.finishForSignal('SIGTERM')).toBe(true)
+    } finally {
+      clearInterval(beating)
+    }
+    expect(await finishing).toBe(true)
+    // Terminal is immutable: the marker is the same file, unmodified ...
+    const after = await stat(paths.endPath)
+    expect(after.ino).toBe(published.ino)
+    expect(after.mtimeMs).toBe(published.mtimeMs)
+    expect(await readRunEnd(paths)).toEqual({ status: 'success', exitCode: 0, error: null })
+    // ... and both posters — the signal's reuse and finish's own — agree on
+    // the one outcome, with no event batch between them (an empty log).
+    expect(api.posts.length).toBeGreaterThan(0)
+    expect(api.posts.map((entry) => entry.url.split('/').pop())).toEqual(['finish', 'finish'])
+    for (const entry of api.posts) {
+      expect(entry.body).toEqual({ status: 'success', exitCode: 0, error: null })
+    }
   })
 })
 

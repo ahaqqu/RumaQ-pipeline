@@ -250,15 +250,28 @@ async function isFile(target: string): Promise<boolean> {
 }
 
 /**
- * Publish the run's terminal state beside its log. Atomic (write + rename):
- * the agent watches for the marker's EXISTENCE, so it must never observe a
- * half-written file. Best effort — a read-only state dir falls back to the run
- * reporting itself.
+ * Publications of `<log>.end` still in flight, per marker path. Two writers
+ * share one process — a finish and a signal report racing inside the drain
+ * window (issue #137) — and one temp name (`<marker>.<pid>.tmp`), so the
+ * check-then-rename below is only first-writer-wins if they cannot interleave:
+ * each publication is chained behind the previous one on the same marker.
+ * Cross-process there is nothing to chain: the lock serialises runs, so one
+ * command id has one writer, and the agent never writes `.end`.
  */
-export async function writeRunEnd(
+const runEndPublications = new Map<string, Promise<boolean>>()
+
+/**
+ * One publication, on the (serialised) writer chain: first writer wins
+ * (issue #137, audit M2 — terminal is immutable), so a published outcome is
+ * THE run's terminal state and is never replaced. A malformed `.end` (never
+ * produced by the atomic write, but possible by hand) is still rewritten, as
+ * it always was.
+ */
+async function publishRunEndOnce(
   paths: RunLogPaths,
   outcome: ScrapeCommandFinish
 ): Promise<boolean> {
+  if ((await readRunEnd(paths)) !== null) return true
   const temp = runLogMarkerTempPath(paths.endPath)
   try {
     await writeFile(
@@ -276,6 +289,41 @@ export async function writeRunEnd(
     await rm(temp, { force: true }).catch(() => undefined)
     return false
   }
+}
+
+/**
+ * Publish the run's terminal state beside its log. Atomic (write + rename):
+ * the agent watches for the marker's EXISTENCE, so it must never observe a
+ * half-written file. Best effort — a read-only state dir falls back to the run
+ * reporting itself.
+ *
+ * The marker is EXCLUSIVE (issue #137, audit M2): when a valid `.end` is
+ * already published, this call leaves it untouched and resolves true — the
+ * marker is in place either way, so a caller cannot tell "wrote" from
+ * "already there" and never needs to. Concurrent publications in one process
+ * (a finish and a signal report racing the drain) are serialised per marker,
+ * which is also what keeps the shared `<marker>.<pid>.tmp` temp honest.
+ */
+export async function writeRunEnd(
+  paths: RunLogPaths,
+  outcome: ScrapeCommandFinish
+): Promise<boolean> {
+  const pending = runEndPublications.get(paths.endPath)
+  // A settled chain never rejects (the publish catches its own I/O errors);
+  // the `catch` only keeps a hypothetical future rejection from wedging it.
+  const publishing =
+    pending === undefined
+      ? publishRunEndOnce(paths, outcome)
+      : pending.catch(() => undefined).then(() => publishRunEndOnce(paths, outcome))
+  runEndPublications.set(paths.endPath, publishing)
+  // Drop the entry when the LAST queued publication settles; a newer writer
+  // has replaced it by then, so the chain never grows unbounded.
+  void publishing.finally(() => {
+    if (runEndPublications.get(paths.endPath) === publishing) {
+      runEndPublications.delete(paths.endPath)
+    }
+  })
+  return publishing
 }
 
 /** The agent's read of the run's own outcome; null when absent or malformed. */
@@ -579,6 +627,19 @@ export function createCommandReporter(options: CommandReporterOptions): CommandR
       tag: 'scraper',
       log,
     })
+  /**
+   * The outcome to post: whatever `.end` PUBLISHES, not what this caller
+   * brought (issue #137, audit M2 — the first terminal writer wins). Both
+   * posters read the marker AFTER their exclusive write attempt, when it is
+   * final: if a concurrent writer won the race — the signal path inside a
+   * finish's drain window, the crash handler inside a signal's — this
+   * reporter republishes the recorded outcome, so the file and the Worker row
+   * can only ever agree (a repeat finish is the Worker's 409 no-op). With no
+   * state dir — or a marker that never appeared — the caller's own outcome is
+   * all there is.
+   */
+  const publishedOutcome = async (own: ScrapeCommandFinish): Promise<ScrapeCommandFinish> =>
+    paths === null ? own : ((await readRunEnd(paths)) ?? own)
   return {
     commandId,
     finish: async (outcome, attempts) => {
@@ -592,7 +653,7 @@ export function createCommandReporter(options: CommandReporterOptions): CommandR
       // timeout (issue #111 review A2).
       const urgency = attempts ?? options.attempts
       await postTail(urgency, urgency === undefined ? POST_TIMEOUT_MS : FINISH_POST_TIMEOUT_MS)
-      return post(outcome, attempts ?? options.attempts ?? POST_ATTEMPTS)
+      return post(await publishedOutcome(outcome), attempts ?? options.attempts ?? POST_ATTEMPTS)
     },
     // One attempt: a stopping run must not hold the box (or the deploy) for a
     // Worker that is not answering. The wait is shorter than a finished run's:
@@ -616,7 +677,10 @@ export function createCommandReporter(options: CommandReporterOptions): CommandR
       // cgroup at its stop timeout, so a 30 s × 3 tail would trade the finish
       // for a tail that cannot land either. A deploy's tail is best-effort.
       await postTail(1, FINISH_POST_TIMEOUT_MS)
-      return post(outcome, 1)
+      // The write above is exclusive, so `.end` holds the run's FIRST terminal
+      // outcome here: a finish() that won the race has the run PUBLISHED, and
+      // this posts that instead of `failed` (issue #137).
+      return post(await publishedOutcome(outcome), 1)
     },
   }
 }
