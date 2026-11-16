@@ -990,3 +990,200 @@ describe('runMatch — review record evidence (issue #380)', () => {
     })
   })
 })
+
+/**
+ * Issue #142's RC3 rider (RumaQ #697): the pair record freezes the ENTRY
+ * side's evidence at flag time — the sighting the frozen entryPrice/
+ * entryStore came from (the catalog entry's last attach), so the review card
+ * renders what the flag saw instead of the entry's live-advanced state
+ * (RumaQ #691). URL fields clamp at the contract's 500; absence stays null.
+ */
+describe('runMatch — flag-time entry evidence (RC3)', () => {
+  it('freezes the entry-side sighting evidence into the record (exact price_ratio pair)', async () => {
+    const seeded = emptyCatalog()
+    // The founding sighting's evidence is what the entry price is read from.
+    await run(
+      [
+        {
+          storeSlug: 'superindo',
+          product: product(),
+          itemBrochureUrl: '/api/brochures/superindo/20261024/page-1.jpg',
+          itemSourceUrl: 'https://www.superindo.co.id/promosi/',
+        },
+      ],
+      deps(),
+      seeded
+    )
+    const incoming: MatchInputItem = {
+      storeSlug: 'lotte-mart',
+      product: product({ price: 35000 }),
+    }
+    const { reviewItems, catalog } = await run([incoming], deps(), seeded)
+    expect(reviewItems).toHaveLength(1)
+    const entry = Object.values(catalog.entries)[0]!
+    // The record's RIGHT side is the observation the frozen entryPrice came
+    // from — the entry's last sighting at match time, observed on the run's
+    // date (`now`'s day), NOT the incoming item's evidence.
+    expect(reviewItems[0]).toMatchObject({
+      reason: 'price_ratio',
+      entryPrice: 3500,
+      entryStore: 'superindo',
+      entryBrochureUrl: '/api/brochures/superindo/20261024/page-1.jpg',
+      entrySourceUrl: 'https://www.superindo.co.id/promosi/',
+      entryObservedAt: '2026-10-25',
+    })
+    // After the sweep the incoming sighting attached: the entry's evidence
+    // moved WITH the price (35000, lotte-mart, its null evidence) — the
+    // triple always describes ONE sighting, which is why the record had to
+    // freeze the pre-attach snapshot above.
+    expect(entry.lastPrice).toBe(35000)
+    expect(entry.lastStoreSlug).toBe('lotte-mart')
+    expect(entry.lastSightingBrochureUrl).toBeNull()
+    expect(entry.lastSightingObservedAt).toBe('2026-10-25')
+  })
+
+  it('the evidence moves WITH the price on a later attach — never a stale sighting', async () => {
+    const seeded = emptyCatalog()
+    await run(
+      [
+        {
+          storeSlug: 'superindo',
+          product: product(),
+          itemBrochureUrl: '/api/brochures/superindo/20261024/page-1.jpg',
+          itemSourceUrl: 'https://www.superindo.co.id/promosi/',
+        },
+        {
+          storeSlug: 'superindo',
+          product: product({ price: 3200 }),
+          itemBrochureUrl: '/api/brochures/superindo/20261025/page-9.jpg',
+          itemSourceUrl: 'https://www.superindo.co.id/promosi-2/',
+        },
+      ],
+      deps(),
+      seeded
+    )
+    const entry = Object.values(seeded.entries)[0]!
+    // The second attach rewrote lastPrice — the sighting evidence must have
+    // moved with it, so (price, store, evidence, observedAt) stay ONE
+    // coherent sighting.
+    expect(entry.lastPrice).toBe(3200)
+    expect(entry.lastSightingBrochureUrl).toBe('/api/brochures/superindo/20261025/page-9.jpg')
+    expect(entry.lastSightingSourceUrl).toBe('https://www.superindo.co.id/promosi-2/')
+    expect(entry.lastSightingObservedAt).toBe('2026-10-25')
+  })
+
+  it('freezes the snapshot at HOLD time: a mid-sweep attach cannot rewrite a held pair', async () => {
+    const vectors = {
+      'Indomie Goreng': [1, 0],
+      'Indomie Goreng Kuah': [1, 1], // cos = 0.707 → ambiguous band
+    }
+    const seeded = emptyCatalog()
+    await run(
+      [
+        {
+          storeSlug: 'superindo',
+          product: product(),
+          itemBrochureUrl: '/api/brochures/superindo/20261024/page-1.jpg',
+          itemSourceUrl: 'https://www.superindo.co.id/promosi/',
+        },
+      ],
+      deps({ embedClient: embedClient(vectors) }),
+      seeded
+    )
+    // First the held ambiguous sighting (snapshot freezes the entry's
+    // evidence), then an exact same-entry sighting that attaches and moves
+    // the entry's evidence BEFORE the verifier answers.
+    const held: MatchInputItem = {
+      storeSlug: 'lotte-mart',
+      product: product({ name: 'Indomie Goreng Kuah', price: 35000 }),
+    }
+    const attacher: MatchInputItem = {
+      storeSlug: 'superindo',
+      product: product({ price: 3600 }),
+      itemBrochureUrl: '/api/brochures/superindo/20261025/page-2.jpg',
+      itemSourceUrl: 'https://www.superindo.co.id/promosi-2/',
+    }
+    const { reviewItems } = await run(
+      [held, attacher],
+      deps({ embedClient: embedClient(vectors), verifyClient: verifyClient(['YES']) }),
+      seeded
+    )
+    expect(reviewItems).toHaveLength(1)
+    // The pair judged (and renders) what the flag saw at HOLD time — the
+    // snapshot's page-1 sighting, never the mid-sweep page-2 attach.
+    expect(reviewItems[0]).toMatchObject({
+      reason: 'price_ratio',
+      matchMethod: 'ai',
+      entryBrochureUrl: '/api/brochures/superindo/20261024/page-1.jpg',
+      entrySourceUrl: 'https://www.superindo.co.id/promosi/',
+      entryObservedAt: '2026-10-25',
+    })
+  })
+
+  it("clamps both sides' URL evidence at the contract cap of 500", async () => {
+    // A >500 URL would 400 the WHOLE run report at publish (the #697 pair
+    // schema caps all four URL fields); the emission clamp is the hard
+    // requirement, pinned at exactly 500 UTF-16 units.
+    const longBrochure = '/api/brochures/x/' + 'a'.repeat(600)
+    const longSource = 'https://retailer.example/' + 'b'.repeat(600)
+    const seeded = emptyCatalog()
+    await run(
+      [
+        {
+          storeSlug: 'superindo',
+          product: product(),
+          itemBrochureUrl: longBrochure,
+          itemSourceUrl: longSource,
+        },
+      ],
+      deps(),
+      seeded
+    )
+    const incoming: MatchInputItem = {
+      storeSlug: 'lotte-mart',
+      product: product({ price: 35000 }),
+      itemBrochureUrl: longBrochure,
+      itemSourceUrl: longSource,
+    }
+    const { reviewItems } = await run([incoming], deps(), seeded)
+    expect(reviewItems).toHaveLength(1)
+    const record = reviewItems[0]!
+    expect(record.itemBrochureUrl).toHaveLength(500)
+    expect(record.itemSourceUrl).toHaveLength(500)
+    expect(record.entryBrochureUrl).toHaveLength(500)
+    expect(record.entrySourceUrl).toHaveLength(500)
+    // The clamped value is a PREFIX of the original — truncate, never drop.
+    expect(longBrochure.startsWith(record.itemBrochureUrl!)).toBe(true)
+    expect(longBrochure.startsWith(record.entryBrochureUrl!)).toBe(true)
+  })
+
+  it('a pre-rider catalog entry (no sighting fields) emits nullish evidence', async () => {
+    // Old persisted catalogs lack the fields; the record normalizes absence
+    // to null per field so the additive-nullish contract stays valid and
+    // RumaQ's live lookup remains the fallback.
+    const seeded = emptyCatalog()
+    seeded.entries['indomie-goreng-indomie--85g'] = {
+      productKey: 'indomie-goreng-indomie--85g',
+      name: 'Indomie Goreng',
+      brand: 'Indomie',
+      unit: '85 g',
+      firstSeenAt: now,
+      lastSeenAt: now,
+      appearanceCount: 1,
+      storesFound: ['superindo'],
+      nameVariants: ['Indomie Goreng'],
+      lastStoreSlug: 'superindo',
+      lastPrice: 3500,
+      lastEffectiveUnitPrice: 3500,
+    }
+    const incoming: MatchInputItem = {
+      storeSlug: 'lotte-mart',
+      product: product({ price: 35000 }),
+    }
+    const { reviewItems } = await run([incoming], deps(), seeded)
+    expect(reviewItems).toHaveLength(1)
+    expect(reviewItems[0]!.entryBrochureUrl).toBeNull()
+    expect(reviewItems[0]!.entrySourceUrl).toBeNull()
+    expect(reviewItems[0]!.entryObservedAt).toBeNull()
+  })
+})

@@ -2803,6 +2803,13 @@ export function runPipeline(
             // the match pair above (classification review rows use it).
             itemBrochureUrl: batch.itemBrochureUrls?.[index] ?? batch.brochureUrl ?? null,
             itemSourceUrl: batch.sourceUrl ?? null,
+            // Issue #142 RC3: the flag's entryObservedAt freezes this
+            // sighting's observation date — the run's scrapedAt day, the
+            // same value the payload's observedDate carries for catalog
+            // items (a replayed OCR batch's per-image date is not carried
+            // here; the corner is the same one CatalogEntry's parity note
+            // documents).
+            observedAt: scrapedAt.slice(0, 10),
             productKey:
               outcome?.productKey ?? makeProductKey(product.name, product.brand, product.unit),
           })

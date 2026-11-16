@@ -17,7 +17,7 @@ import type { OpenRouterUsage } from '../util/openrouter.js'
 import { classifyByRules } from './rules.js'
 import { BUCKETS, TAXO_VERSION } from './taxonomy.js'
 import { parsePromo } from '../match/promo.js'
-import { makeProductKey } from '../publish/payload.js'
+import { capPairUrl, makeProductKey } from '../publish/payload.js'
 import type { ValidatedProduct } from '../ocr/parse.js'
 
 /** Checklist item 2/6: below this decision-model confidence the answer goes to review. */
@@ -98,6 +98,16 @@ export interface TaxonomyFlag {
     entryPrice: number
     entryEffectiveUnitPrice: number
     entryStore: string
+    // Issue #142's RC3 rider (RumaQ #697): a taxonomy flag is a SELF-pair —
+    // the entry price IS this item's sighting — so the flag-time entry
+    // evidence is the item's own observation (its crop/page URL, the
+    // campaign/listing page, the run's observation date). Same fields, same
+    // clamp (capPairUrl, 500) and additive-nullish semantics as the
+    // matcher's pairs; a pair without the fields parses as null on the
+    // Worker, which then falls back to the read-time live lookup (#380).
+    entryBrochureUrl: string | null
+    entrySourceUrl: string | null
+    entryObservedAt: string | null
     matchMethod: 'ai'
     confidence: number
     reason: 'taxonomy'
@@ -156,6 +166,13 @@ export interface ClassifyItem {
   storeSlug: string
   itemBrochureUrl: string | null
   itemSourceUrl: string | null
+  /**
+   * RC3: the sighting's observation date (the run's `scrapedAt` day,
+   * YYYY-MM-DD) — what the flag's entryObservedAt freezes for the self-pair.
+   * Optional so existing callers stay valid; the record normalizes absence
+   * to null (the additive-nullish contract field).
+   */
+  observedAt?: string
   /** The canonical catalog key the payload item will publish. */
   productKey: string
 }
@@ -373,8 +390,8 @@ export function classifyItems(
             itemPrice: item.product.price,
             itemEffectiveUnitPrice: effective,
             itemStore: item.storeSlug,
-            itemBrochureUrl: item.itemBrochureUrl,
-            itemSourceUrl: item.itemSourceUrl,
+            itemBrochureUrl: capPairUrl(item.itemBrochureUrl),
+            itemSourceUrl: capPairUrl(item.itemSourceUrl),
             // Self-pair (reason 'taxonomy' marks it a classification flag,
             // not a match): the queue's (item, entry) natural key keeps
             // re-flags deduped, and the card shows the product itself.
@@ -385,6 +402,13 @@ export function classifyItems(
             entryPrice: item.product.price,
             entryEffectiveUnitPrice: effective,
             entryStore: item.storeSlug,
+            // RC3: the entry evidence is this item's own sighting (the
+            // entry price IS the item price on a self-pair), frozen at flag
+            // time; the URL twins clamp at the contract's 500 like the
+            // matcher's pairs.
+            entryBrochureUrl: capPairUrl(item.itemBrochureUrl),
+            entrySourceUrl: capPairUrl(item.itemSourceUrl),
+            entryObservedAt: item.observedAt ?? null,
             matchMethod: 'ai',
             confidence: classification.confidence,
             reason: 'taxonomy',
