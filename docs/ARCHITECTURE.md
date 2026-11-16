@@ -200,12 +200,13 @@ Lotte's two registrations are switched by `LOTTE_SOURCE` (issue #25, default
 `order`): the ordering site's wholesale catalog runs as `lotte-grosir` — a
 plain-tier store whose items arrive through ENCRYPTED NEXT.JS SERVER ACTIONS
 (page GET warms the incap cookies, the page chunk re-resolves the per-deploy
-action id + AES key with pinned fallbacks, then one `fetchAction` POST per
-20-item page, the flight's AES blob decrypted per page) — while `lotte-mart`
-is dormant: absent from the run's store list entirely, revived by one env
-flip. Both carry `family: 'lotte'`; the fetch ladder's plain tier can issue
-that typed server-action POST (`fetchAction`) riding the same retries, cookie
-jar, proxy and challenge gates as every GET.
+action id — and, when it carries no key, the shared api-client chunk the HTML
+also references resolves the AES key — with pinned fallbacks, then one
+`fetchAction` POST per 20-item page, the flight's AES blob decrypted per
+page) — while `lotte-mart` is dormant: absent from the run's store list
+entirely, revived by one env flip. Both carry `family: 'lotte'`; the fetch
+ladder's plain tier can issue that typed server-action POST (`fetchAction`)
+riding the same retries, cookie jar, proxy and challenge gates as every GET.
 
 Catalogue sources that render cards in a browser page (Alfamart, Hari-Hari)
 also capture each card as a bounded JPEG crop while the card is in the live

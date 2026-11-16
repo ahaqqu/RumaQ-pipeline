@@ -1,13 +1,14 @@
 // Lotte ORDERING-site reachability gate (issue #25) — the operator probe for
 // order.lottemart.co.id, mirroring scripts/check-lotte.ts (the www probe) in
 // invocation (`bun scraper/scripts/check-lotte-order.ts`) and exit-code
-// discipline. The sequence is the plugin's first three steps exactly:
-//   GET /promo-detail/harga-spesial → GET the page chunk → ONE encrypted
-//   page-1 server-action POST (credential-free, read-only).
+// discipline. The sequence is the plugin's resolution ladder exactly:
+//   GET /promo-detail/harga-spesial → GET the page chunk (action id) →
+//   GET the shared api-client chunk (AES key, when the page chunk has none) →
+//   ONE encrypted page-1 server-action POST (credential-free, read-only).
 //
 // Exit codes (§6 — the probe exists to separate the two failure ladders an
 // operator must never confuse):
-//   0 = page + chunk + action POST all clean, flight decrypts OK
+//   0 = page + chunks + action POST all clean, flight decrypts OK
 //       (Tier 1 sufficient end-to-end)
 //   3 = challenge markers on any response (Incapsula / TSP / F5)
 //       → set LOTTE_PROXY_URL; if challenged through the proxy too → typed
@@ -24,6 +25,7 @@ import {
   extractActionIds,
   extractAesKey,
   extractChunkUrl,
+  extractKeyChunkUrl,
   parseFlightResponse,
   buildActionPayload,
   encryptActionPayload,
@@ -95,6 +97,7 @@ try {
   const chunkUrl = extractChunkUrl(pageHtml)
   let actionId = PINNED_ACTION_ID
   let aesKey = PINNED_AES_KEY
+  let keyResolved = false
   let resolution = 'pinned'
   if (chunkUrl === null) {
     worst = Math.max(worst, 5)
@@ -132,7 +135,51 @@ try {
     }
     if (key !== null) {
       aesKey = key
+      keyResolved = true
       resolution += ids.length > 0 ? ' + runtime key' : ' + runtime key (pinned id)'
+    }
+  }
+
+  // 2b. The shared api-client chunk (the AES key's home on the probed build —
+  // the page chunk quotes the id but not the key). Attempted only when the
+  // page-chunk scan left the key unresolved; same discipline as the plugin's
+  // third resolution GET.
+  if (!keyResolved) {
+    const keyChunkUrl = extractKeyChunkUrl(pageHtml)
+    if (keyChunkUrl === null) {
+      worst = Math.max(worst, 5)
+      process.stdout.write(
+        `WARN  no shared api-client chunk (9853) reference in the HTML — proceeding with the pinned key\n`
+      )
+    } else {
+      const keyChunkRes = await fetch(`${PROMO_ORIGIN}${keyChunkUrl}`, {
+        headers: { ...HEADERS, Accept: '*/*' },
+        redirect: 'follow',
+      })
+      noteSetCookies(keyChunkRes)
+      const keyChunkJs = await keyChunkRes.text()
+      if (keyChunkRes.status !== 200) {
+        worst = Math.max(worst, 5)
+        process.stdout.write(
+          `WARN  key-chunk GET → HTTP ${keyChunkRes.status} — proceeding with the pinned key\n`
+        )
+      } else if (challengeMarkers(keyChunkJs).length > 0) {
+        process.stdout.write(
+          `FAIL  key-chunk GET → HTTP 200 but a challenge: ${challengeMarkers(keyChunkJs).join(' + ')}\n`
+        )
+        process.exit(3)
+      } else {
+        const sharedKey = extractAesKey(keyChunkJs)
+        if (sharedKey !== null) {
+          aesKey = sharedKey
+          resolution += ' + runtime key (shared chunk)'
+        } else {
+          worst = Math.max(worst, 5)
+          process.stdout.write(
+            `WARN  the shared api-client chunk carried no key candidate — proceeding with the pinned key\n`
+          )
+        }
+      }
     }
   }
   process.stdout.write(`[probe] using ${resolution}\n`)
@@ -183,10 +230,19 @@ try {
     `OK    action POST → HTTP 200 — totalItems ${parsed.totalItems}, ` +
       `${parsed.records.length} records on page 1\n`
   )
-  process.stdout.write(
-    `\nPASS: Tier 1 reaches order.lottemart.co.id end-to-end (page + chunk + encrypted ` +
-      `action POST, flight decrypted).\n`
-  )
+  if (worst === 0) {
+    process.stdout.write(
+      `\nPASS: Tier 1 reaches order.lottemart.co.id end-to-end (page + chunks + encrypted ` +
+        `action POST, flight decrypted).\n`
+    )
+  } else {
+    // Resolution carried warnings (worst = 5) yet the pinned/runtime pair
+    // still completed the flow: reachable, but the resolver needs a PR.
+    process.stdout.write(
+      `\nDONE (exit ${worst}): the action POST succeeded, but resolution carried ` +
+        `warnings — see the WARN lines above; the resolver regex or pins need a PR.\n`
+    )
+  }
   process.exit(worst)
 } catch (error) {
   process.stdout.write(`ERR   network-level failure: ${String(error)}\n`)

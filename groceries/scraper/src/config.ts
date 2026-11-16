@@ -292,16 +292,18 @@ const LOTTE_MART: StoreConfig = {
  * The ordering-site catalog store (issue #25): order.lottemart.co.id's
  * harga-spesial wholesale list, fetched with the Next.js server-action POST
  * capability (fetchAction) over the plain tier — page GET (cookie warm) →
- * chunk GET (action-id/key resolution, pinned fallbacks) → one encrypted
- * POST per 20-item page, 40 pages ≈ 790 items. Imperva fronts the host
- * (Incapsula verdict row, issue #25) but gated nothing at probe time from a
- * residential IP; the box egress is untested, so LOTTE_PROXY_URL is the
- * sanctioned Tier-3 egress — SHARED with lotte-mart (same WAF account, one
- * credential pool; host-agnostic storeProxyUrl). `family: 'lotte'` groups
- * it with the dormant mart under one brand (X4). The outlet rides the
- * action payload (`str_cd '06007'` Alam Sutera — outlet-scoped labeling,
- * X1); there is no outlet field in the model. maxPages 40 exactly covers
- * today's 790 items; growth truncates the tail with a typed warning.
+ * chunk GETs (action id from the page chunk, AES key from the shared
+ * api-client chunk the HTML references; any resolution failure warns + pins)
+ * → one encrypted POST per 20-item page, 40 pages ≈ 790 items. Imperva
+ * fronts the host (Incapsula verdict row, issue #25) but gated nothing at
+ * probe time from a residential IP; the box egress is untested, so
+ * LOTTE_PROXY_URL is the sanctioned Tier-3 egress — SHARED with lotte-mart
+ * (same WAF account, one credential pool; host-agnostic storeProxyUrl).
+ * `family: 'lotte'` groups it with the dormant mart under one brand (X4).
+ * The outlet rides the action payload (`str_cd '06007'` Alam Sutera —
+ * outlet-scoped labeling, X1); there is no outlet field in the model.
+ * maxPages 40 exactly covers today's 790 items; growth truncates the tail
+ * with a typed warning.
  */
 const LOTTE_GROSIR: StoreConfig = {
   slug: 'lotte-grosir',

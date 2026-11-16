@@ -21,6 +21,7 @@ import {
   extractActionIds,
   extractAesKey,
   extractChunkUrl,
+  extractKeyChunkUrl,
   MAX_CANDIDATE_ATTEMPTS,
   PAGE_SIZE,
   parseFlightResponse,
@@ -63,23 +64,27 @@ function plugin() {
 }
 
 /**
- * The captured page chunk quotes the action id but NO key (the disclosed
- * build shape — the key lives in the shared api-client chunk), so every
- * listItems run over the captured fixtures carries exactly this warning.
+ * The degraded key-resolution warning's stable prefix (fires when BOTH the
+ * page chunk and the shared api-client chunk yield no key candidate).
  */
 const EXPECTED_NO_KEY_WARNING = 'no AES-key candidate in the promo page chunk'
 
 /**
  * Build a REAL flight text for a fake page: the envelope is encrypted with
- * the pinned key and rides `2:T<hexlen>,` exactly as the server's does.
+ * the given key (the pinned one by default) and rides `2:T<hexlen>,` exactly
+ * as the server's does.
  */
-function fakeFlight(records: GrosirProductRecord[], totalItems: number): string {
+function fakeFlight(
+  records: GrosirProductRecord[],
+  totalItems: number,
+  key: string = PINNED_AES_KEY
+): string {
   const envelope = {
     status: true,
     message: 'Request successful',
     data: { product: { totalItems, data: records } },
   }
-  const blob = encryptCryptoJsAes(PINNED_AES_KEY, JSON.stringify(envelope))
+  const blob = encryptCryptoJsAes(key, JSON.stringify(envelope))
   return `0:["$@1",["build",null]]\n2:T${blob.length.toString(16)},${blob}\n`
 }
 
@@ -101,27 +106,35 @@ interface ScriptedAction {
   ) => Effect.Effect<string, FetchError>
 }
 
-function scriptedFetchAction(respond: ScriptedAction['respond']): {
+function scriptedFetchAction(
+  respond: ScriptedAction['respond'],
+  options: { keys?: readonly string[] } = {}
+): {
   fetchAction: NonNullable<FetchContext['fetchAction']>
   calls: ScriptedAction['calls']
 } {
+  const keys = options.keys ?? [PINNED_AES_KEY]
   const calls: ScriptedAction['calls'] = []
   const fetchAction: NonNullable<FetchContext['fetchAction']> = (url, opts) =>
     Effect.suspend(() => {
       // The fake server decrypts the request envelope exactly like the real
-      // one (the page number rides the encrypted payload, not the wire). A
-      // candidate whose body was encrypted with a FOREIGN key cannot be read
-      // here — page 0 marks "the fake could not decrypt this request", which
-      // is itself true to the wire (a server decrypts with its own key).
+      // one (the page number rides the encrypted payload, not the wire), trying
+      // each key it knows. A candidate whose body was encrypted with a FOREIGN
+      // key cannot be read here — page 0 marks "the fake could not decrypt
+      // this request", which is itself true to the wire (a server decrypts
+      // with its own key).
       let page = 0
-      try {
-        page = (
-          JSON.parse(decryptCryptoJsAes(PINNED_AES_KEY, JSON.parse(opts.body)[0] as string)) as {
-            page: number
-          }
-        ).page
-      } catch {
-        // Undecryptable request — keep page 0.
+      for (const key of keys) {
+        try {
+          page = (
+            JSON.parse(decryptCryptoJsAes(key, JSON.parse(opts.body)[0] as string)) as {
+              page: number
+            }
+          ).page
+          break
+        } catch {
+          // Not this key — try the next (page 0 when none decrypt).
+        }
       }
       const call = { actionId: opts.actionId, body: opts.body, page }
       calls.push(call)
@@ -152,6 +165,7 @@ function happyContext(
     fetchHtml: (url: string) => {
       if (url === PROMO_URL) return Effect.succeed(promoPageHtml)
       if (url.includes('page-')) return Effect.succeed(pageChunkJs)
+      if (url.includes('9853-')) return Effect.succeed(keyChunkJs)
       return Effect.die(new Error(`unexpected fetchHtml(${url})`))
     },
     fetchAction: scripted.fetchAction,
@@ -185,6 +199,19 @@ describe('extractChunkUrl', () => {
 
   it('returns null for a page without the chunk grammar', () => {
     expect(extractChunkUrl('<html><body>spinner</body></html>')).toBeNull()
+  })
+})
+
+describe('extractKeyChunkUrl — the shared api-client chunk the HTML references', () => {
+  it('finds the 9853 chunk URL in the CAPTURED promo page (the key-chunk GET source)', () => {
+    // Probe 2026-11-16: the AES key + its marker live in webpack chunk 9853
+    // (the api-client module); the page HTML's initial <script> list carries
+    // its URL, so ONE extra GET resolves the key at runtime.
+    expect(extractKeyChunkUrl(promoPageHtml)).toBe('/_next/static/chunks/9853-1432e197ba8a1cfb.js')
+  })
+
+  it('returns null for a page without the 9853 grammar (degrades to warn+pin)', () => {
+    expect(extractKeyChunkUrl('<html><body>spinner</body></html>')).toBeNull()
   })
 })
 
@@ -268,6 +295,27 @@ describe('parseFlightResponse', () => {
       ok: false,
       reason: 'bad-shape',
     })
+  })
+
+  it('walks EVERY T chunk — a decoy chunk before the item blob does not stop it', () => {
+    // The parser's contract (the disclosed deviation): the first
+    // decrypt+shape match wins, so an unrelated or undecryptable T chunk
+    // ahead of the item blob is walked past, not fatal.
+    const decoy = Buffer.from('this is not an openssl envelope at all').toString('base64')
+    const real = encryptCryptoJsAes(
+      PINNED_AES_KEY,
+      JSON.stringify({
+        status: true,
+        data: { product: { totalItems: 1, data: [record('WALKED PAST 100 GR', '1700', '2100')] } },
+      })
+    )
+    const flight =
+      `2:T${decoy.length.toString(16)},${decoy}\n` + `3:T${real.length.toString(16)},${real}\n`
+    const parsed = parseFlightResponse(flight, PINNED_AES_KEY)
+    expect(parsed.ok).toBe(true)
+    if (!parsed.ok) return
+    expect(parsed.records).toHaveLength(1)
+    expect(parsed.records[0]!.prod_nm).toContain('WALKED PAST')
   })
 
   it('the empty-data variant parses ok with zero records (the plugin churns it)', () => {
@@ -397,12 +445,13 @@ describe('buildCandidates — runtime first, pinned pair last, cap 3', () => {
 // ---------------------------------------------------------------------------
 
 describe('listItems — happy path (runtime resolution + captured fixtures)', () => {
-  it('resolves from the captured chunk, serves every page, warns only the disclosed shape', async () => {
+  it('resolves id AND key from the captured chunks, serves every page, warns only the clamp', async () => {
     const { ctx, scripted } = happyContext()
     const config = { ...plugin().config, maxPages: 2 }
     const items = await Effect.runPromise(createLotteGrosirPlugin(config).listItems(ctx))
-    // 2 GETs (page + chunk) + 2 POSTs (page 1 + page 2; totalItems 790 would
-    // be 40 pages, maxPages 2 clamps the loop).
+    // 3 GETs (page + page chunk + the shared key chunk the HTML references)
+    // + 2 POSTs (page 1 + page 2; totalItems 790 would be 40 pages, maxPages
+    // 2 clamps the loop).
     expect(scripted.calls).toHaveLength(2)
     expect(scripted.calls[0]!.actionId).toBe(PINNED_ACTION_ID)
     expect(scripted.calls[0]!.page).toBe(1)
@@ -412,12 +461,12 @@ describe('listItems — happy path (runtime resolution + captured fixtures)', ()
     expect(items[0]!.name).toContain('BUKRIM')
     expect(items[1]!.pageUrl).toBe(`${PROMO_URL}?page=1`)
     expect(items[2]!.pageUrl).toBe(`${PROMO_URL}?page=2`)
-    // Exactly two warnings: the disclosed build shape (key in a shared
-    // chunk) and the truncation clamp (2 of 40 pages).
-    expect(ctx.warnings).toHaveLength(2)
-    expect(ctx.warnings[0]).toContain(EXPECTED_NO_KEY_WARNING)
-    expect(ctx.warnings[1]).toContain('790 items across 40 pages')
-    expect(ctx.warnings[1]).toContain('maxPages 2 covers the first 40')
+    // A healthy night carries NO resolution warning — the key heals from the
+    // shared api-client chunk (9853) — and exactly the truncation clamp
+    // (2 of 40 pages) as warning.
+    expect(ctx.warnings).toHaveLength(1)
+    expect(ctx.warnings[0]).toContain('790 items across 40 pages')
+    expect(ctx.warnings[0]).toContain('maxPages 2 covers the first 40')
   })
 
   it('the page-1 POST carries the encrypted payload under the Next-Action header', async () => {
@@ -449,11 +498,11 @@ describe('listItems — resolution failures degrade to warn + pinned values (F3 
     expect(ctx.warnings).toHaveLength(2)
     expect(ctx.warnings[0]).toContain('no action-id candidate')
     expect(ctx.warnings[0]).toContain(PINNED_ACTION_ID)
-    expect(ctx.warnings[1]).toContain('no AES-key candidate')
-    expect(ctx.warnings[1]).toContain('shared chunk')
+    expect(ctx.warnings[1]).toContain(EXPECTED_NO_KEY_WARNING)
+    expect(ctx.warnings[1]).toContain('the shared api-client chunk carried no key candidate')
   })
 
-  it('a missing chunk URL (grammar change) warns once and pins id AND key', async () => {
+  it('a missing chunk URL (grammar change) warns for id AND key and pins both', async () => {
     const scripted = scriptedFetchAction((page) =>
       Effect.succeed(fakeFlight([record(`P${page} 100 GR`, '1700', '2100')], 20))
     )
@@ -464,10 +513,137 @@ describe('listItems — resolution failures degrade to warn + pinned values (F3 
     })
     const items = await Effect.runPromise(plugin().listItems(ctx))
     expect(items).toHaveLength(1)
-    expect(ctx.warnings).toHaveLength(1)
+    expect(ctx.warnings).toHaveLength(2)
     expect(ctx.warnings[0]).toContain('no page-chunk URL')
-    // The chunk GET never happened — one GET total, the POSTs still ran.
+    expect(ctx.warnings[1]).toContain(EXPECTED_NO_KEY_WARNING)
+    expect(ctx.warnings[1]).toContain('no shared api-client chunk reference in the HTML either')
+    // Neither chunk GET happened — one GET total, the POSTs still ran.
     expect(scripted.calls).toHaveLength(1)
+  })
+
+  it('a key-chunk GET failing HTTP is a resolution failure, not a store failure', async () => {
+    // The rotated-asset case: the HTML still references the shared chunk but
+    // the CDN 404s it (stale HTML after a redeploy). The pinned key proceeds
+    // and the POSTs arbitrate — the night is NOT thrown away as 'other'.
+    const scripted = scriptedFetchAction((page) =>
+      Effect.succeed(fakeFlight([record(`P${page} 100 GR`, '1700', '2100')], 20))
+    )
+    const ctx = fullFetchContext({
+      runStartedAt: '2026-11-16T00:00:00Z',
+      fetchHtml: (url: string) => {
+        if (url === PROMO_URL) return Effect.succeed(promoPageHtml)
+        if (url.includes('page-')) return Effect.succeed(pageChunkJs)
+        if (url.includes('9853-'))
+          return Effect.fail(
+            new FetchHttpStatus({
+              url,
+              status: 404,
+              statusText: 'Not Found',
+              message: 'HTTP 404 Not Found',
+            })
+          )
+        return Effect.die(new Error(`unexpected fetchHtml(${url})`))
+      },
+      fetchAction: scripted.fetchAction,
+    })
+    const items = await Effect.runPromise(plugin().listItems(ctx))
+    expect(items).toHaveLength(1)
+    expect(ctx.warnings).toHaveLength(1)
+    expect(ctx.warnings[0]).toContain(EXPECTED_NO_KEY_WARNING)
+    expect(ctx.warnings[0]).toContain('the shared api-client chunk GET failed (HTTP 404')
+    expect(scripted.calls).toHaveLength(1)
+    expect(scripted.calls[0]!.actionId).toBe(PINNED_ACTION_ID)
+  })
+
+  it('a page-chunk GET failing HTTP warns + pins the id while the key still heals', async () => {
+    // The stale-HTML case for the OTHER chunk: the page chunk 404s (the
+    // runtime id is unreachable) but the shared key chunk resolves from the
+    // same HTML, so the night proceeds on the pinned id.
+    const scripted = scriptedFetchAction((page) =>
+      Effect.succeed(fakeFlight([record(`P${page} 100 GR`, '1700', '2100')], 20))
+    )
+    const ctx = fullFetchContext({
+      runStartedAt: '2026-11-16T00:00:00Z',
+      fetchHtml: (url: string) => {
+        if (url === PROMO_URL) return Effect.succeed(promoPageHtml)
+        if (url.includes('page-'))
+          return Effect.fail(
+            new FetchHttpStatus({
+              url,
+              status: 404,
+              statusText: 'Not Found',
+              message: 'HTTP 404 Not Found',
+            })
+          )
+        if (url.includes('9853-')) return Effect.succeed(keyChunkJs)
+        return Effect.die(new Error(`unexpected fetchHtml(${url})`))
+      },
+      fetchAction: scripted.fetchAction,
+    })
+    const items = await Effect.runPromise(plugin().listItems(ctx))
+    expect(items).toHaveLength(1)
+    expect(ctx.warnings).toHaveLength(1)
+    expect(ctx.warnings[0]).toContain('the page chunk GET failed (HTTP 404')
+    expect(ctx.warnings[0]).toContain(`pinned action id ${PINNED_ACTION_ID}`)
+    // The key healed from the shared chunk — no no-key warning.
+    expect(ctx.warnings[0]).not.toContain('AES-key')
+    expect(scripted.calls).toHaveLength(1)
+  })
+
+  it('a challenge on a chunk GET propagates typed — access is never eaten as resolution failure', async () => {
+    const scripted = scriptedFetchAction((page) =>
+      Effect.succeed(fakeFlight([record(`P${page} 100 GR`, '1700', '2100')], 20))
+    )
+    const ctx = fullFetchContext({
+      runStartedAt: '2026-11-16T00:00:00Z',
+      fetchHtml: (url: string) => {
+        if (url === PROMO_URL) return Effect.succeed(promoPageHtml)
+        if (url.includes('page-')) return Effect.succeed(pageChunkJs)
+        if (url.includes('9853-'))
+          return Effect.fail(
+            new AntiBotChallenge({
+              url,
+              message: 'HTTP 200 for the URL is an Imperva Incapsula challenge interstitial',
+            })
+          )
+        return Effect.die(new Error(`unexpected fetchHtml(${url})`))
+      },
+      fetchAction: scripted.fetchAction,
+    })
+    const exit = await Effect.runPromiseExit(plugin().listItems(ctx))
+    expect(exitError(exit)?._tag).toBe('AntiBotChallenge')
+    // The resolution failure path never ran — no warn+pin noise on access.
+    expect(ctx.warnings).toEqual([])
+    expect(scripted.calls).toHaveLength(0)
+  })
+
+  it('the AES key heals END-TO-END from the shared chunk (rotated id + rotated key)', async () => {
+    // The full self-healing proof: both values rotate, both resolve at
+    // runtime (id from the page chunk, key from the shared chunk via the
+    // marker), and candidate 1 wins on the first POST — no warnings.
+    const rotatedId = 'b'.repeat(40)
+    const rotatedKey = 'Qq1LmPhf4yb24ziVKB7A1vGJbQ0pVPEjF30G4K0L0TuTVQ5KPQ'
+    const scripted = scriptedFetchAction(
+      (page) =>
+        Effect.succeed(fakeFlight([record(`P${page} 100 GR`, '1700', '2100')], 20, rotatedKey)),
+      { keys: [rotatedKey, PINNED_AES_KEY] }
+    )
+    const ctx = fullFetchContext({
+      runStartedAt: '2026-11-16T00:00:00Z',
+      fetchHtml: (url: string) => {
+        if (url === PROMO_URL) return Effect.succeed(promoPageHtml)
+        if (url.includes('page-')) return Effect.succeed(`"${rotatedId}"`)
+        if (url.includes('9853-'))
+          return Effect.succeed(`"NEXT_PUBLIC_SECRET_KEY is not set!" "${rotatedKey}"`)
+        return Effect.die(new Error(`unexpected fetchHtml(${url})`))
+      },
+      fetchAction: scripted.fetchAction,
+    })
+    const items = await Effect.runPromise(plugin().listItems(ctx))
+    expect(items).toHaveLength(1)
+    expect(scripted.calls).toHaveLength(1)
+    expect(scripted.calls[0]!.actionId).toBe(rotatedId)
+    expect(ctx.warnings).toEqual([])
   })
 })
 

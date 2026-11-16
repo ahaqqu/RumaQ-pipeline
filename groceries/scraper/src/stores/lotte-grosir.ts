@@ -21,24 +21,33 @@
 // constant (`NEXT_PUBLIC_SECRET_KEY`); the outlet rides the payload itself
 // (`str_cd`), so reads are credential-free.
 //
-// Self-healing (PM F3): every run re-resolves the action id (and tries the
-// key) from the page chunk — 2 GETs — falling back to the pinned constants on
-// any resolution failure (a warning, never a failure). Validation IS the
-// page-1 POST: a pair is accepted iff its flight decrypts to the expected
-// shape. Both runtime and pinned values failing page 1 is typed structure
-// churn taken EARLY (degenerate ≥-half churn case — burning 39 more doomed
-// POSTs would be waste with identical semantics). No state cache: two GETs
-// per run is the whole cost.
+// Self-healing (PM F3): every run re-resolves the action id from the page
+// chunk and the AES key from the chunk that actually carries it — 2–3 GETs —
+// falling back to the pinned constants on any resolution failure (a warning,
+// never a failure). Validation IS the page-1 POST: a pair is accepted iff its
+// flight decrypts to the expected shape. Both runtime and pinned values
+// failing page 1 is typed structure churn taken EARLY (degenerate ≥-half
+// churn case — burning 39 more doomed POSTs would be waste with identical
+// semantics). No state cache: 2–3 GETs per run is the whole cost.
 //
-// KNOWN BUILD SHAPE (probe 2026-11-16, disclosed in the PR): the promo page
-// chunk quotes the action id, but the AES key + its
-// `NEXT_PUBLIC_SECRET_KEY is not set!` marker live in a SHARED chunk
-// (`9853-<hash>.js`, the api-client module) — NOT in the page chunk. The
-// designed 2-GET ladder scans the page chunk, so key extraction lands on the
-// warn+pin path on today's build (the warning names exactly that); the
-// `extractAesKey` logic is still pinned by tests (key-chunk.js fixture) so a
-// build that inlines the key into the page chunk heals automatically. The
-// action id — the value that actually rotates on redeploy — heals at runtime.
+// BUILD SHAPE (probe 2026-11-16): the promo page chunk quotes the action id;
+// the AES key + its `NEXT_PUBLIC_SECRET_KEY is not set!` marker live in a
+// SHARED api-client chunk (`9853-<hash>.js`). That chunk is referenced in the
+// page HTML's initial <script> list (Next.js loads every chunk the page's
+// client bundle needs — structural, not incidental), so the ladder's third
+// GET resolves the key from it and a healthy night carries NO resolution
+// warning. When the shared-chunk reference disappears or its GET fails HTTP,
+// key resolution degrades to the pinned constant with ONE explanatory warning
+// (F3 case 2); `extractAesKey` stays pinned by tests (key-chunk.js fixture)
+// so a build that inlines the key into the page chunk heals without the
+// third GET. The action id — the value that actually rotates per redeploy —
+// heals from the page chunk.
+//
+// Chunk GETs are best-effort RESOLUTION steps: a non-200 on a static asset
+// (stale HTML after a redeploy, a rotated asset) is a resolution failure —
+// warn + pinned values, and the page-1 POST arbitrates (both-fail → typed
+// churn). A challenge or a spent transport ladder on a chunk GET propagates
+// typed — access/outage is never eaten as a resolution failure.
 //
 // Mapping (PM X1/X2/F2): price = sale_prc (the rendered number IS the real
 // selling price; wholesale basis, outlet-scoped label); originalPrice =
@@ -91,6 +100,18 @@ const CHUNK_URL_PATTERN =
   /\/_next\/static\/chunks\/app\/promo-detail\/%5Bpromo_id%5D\/page-[a-f0-9]+\.js/
 
 /**
+ * The shared api-client chunk's URL grammar in the promo-detail HTML (probe
+ * 2026-11-16): the AES key + its marker live in webpack chunk `9853` (the
+ * api-client module), which the page HTML references in its initial
+ * `<script src>` list. The chunk NUMBER is a webpack module-graph id — far
+ * more stable than the per-deploy content hash — but it still rotates when
+ * the module graph changes; null then, and key resolution degrades to the
+ * pinned constant (warn+pin, F3 case 2). Scanning every script src for the
+ * marker would cost ~20 GETs; the pinned chunk number costs ONE.
+ */
+const KEY_CHUNK_URL_PATTERN = /\/_next\/static\/chunks\/9853-[a-f0-9]+\.js/
+
+/**
  * The AES key's neighbour marker in the client bundle (probe evidence). The
  * key literal sits ~80 chars before it in the api-client chunk.
  */
@@ -130,6 +151,15 @@ export function encryptActionPayload(key: string, payload: string): string {
 /** The promo-detail HTML's page-chunk URL, or null (a resolution failure). */
 export function extractChunkUrl(html: string): string | null {
   return html.match(CHUNK_URL_PATTERN)?.[0] ?? null
+}
+
+/**
+ * The promo-detail HTML's shared api-client chunk URL (the AES key's home on
+ * the probed build — see the module header), or null (a resolution failure
+ * the ladder degrades to warn+pin on).
+ */
+export function extractKeyChunkUrl(html: string): string | null {
+  return html.match(KEY_CHUNK_URL_PATTERN)?.[0] ?? null
 }
 
 /** All quoted 40-hex action-id literals in the chunk, order-stable, deduped. */
@@ -368,14 +398,18 @@ export function createLotteGrosirPlugin(config: StoreConfig): CatalogStorePlugin
             )
           )
         }
-        // Resolution GET 1/2: the promo page — the chunk-URL source AND the
+        // Resolution GET 1/3: the promo page — the chunk-URL source AND the
         // incap-cookie warmer for every POST (the probe's exact working
         // sequence). Rides fetchMs via processCatalogStore's fetch span.
         const html = yield* ctx.fetchHtml(PROMO_URL)
 
-        // Resolution GET 2/2: the page chunk quoting the action id. A
-        // resolution failure here is a WARNING + pinned values (PM F3 case
-        // 2 — degraded, not dead), never a counter or a failure.
+        // Resolution GET 2/3: the page chunk quoting the action id. A static
+        // asset failing HTTP (a rotated asset, a stale HTML after a redeploy)
+        // is a RESOLUTION failure — warning + pinned values (PM F3 case 2 —
+        // degraded, not dead), never a counter or a store failure; the page-1
+        // POST arbitrates the pins. A challenge or a spent transport ladder
+        // propagates typed — access/outage is never eaten as a resolution
+        // failure.
         const chunkUrl = extractChunkUrl(html)
         let chunkJs: string | null = null
         if (chunkUrl === null) {
@@ -384,23 +418,62 @@ export function createLotteGrosirPlugin(config: StoreConfig): CatalogStorePlugin
               `changed?) — proceeding with the pinned action id ${PINNED_ACTION_ID}`
           )
         } else {
-          chunkJs = yield* ctx.fetchHtml(`${PROMO_ORIGIN}${chunkUrl}`)
+          const fetched = yield* Effect.result(ctx.fetchHtml(`${PROMO_ORIGIN}${chunkUrl}`))
+          if (fetched._tag === 'Failure') {
+            if (fetched.failure instanceof FetchHttpStatus) {
+              ctx.warn(
+                `lotte-grosir: the page chunk GET failed (${fetched.failure.message}) — ` +
+                  `proceeding with the pinned action id ${PINNED_ACTION_ID}`
+              )
+            } else {
+              return yield* fetched.failure
+            }
+          } else {
+            chunkJs = fetched.success
+          }
         }
         const runtimeIds = chunkJs !== null ? extractActionIds(chunkJs) : []
-        const runtimeKey = chunkJs !== null ? extractAesKey(chunkJs) : null
+        const pageChunkKey = chunkJs !== null ? extractAesKey(chunkJs) : null
         if (chunkJs !== null && runtimeIds.length === 0) {
           ctx.warn(
             'lotte-grosir: no action-id candidate in the promo page chunk — proceeding ' +
               `with the pinned action id ${PINNED_ACTION_ID}`
           )
         }
-        if (chunkJs !== null && runtimeKey === null) {
+
+        // Resolution GET 3/3 (only when the page chunk carried no key — a
+        // build that inlines the key skips it): the shared api-client chunk
+        // the HTML references, where the probed build keeps the AES key + its
+        // marker. Same failure semantics as the page chunk above.
+        let resolvedKey = pageChunkKey
+        let keyResolutionNote: string | null = null
+        if (resolvedKey === null) {
+          const keyChunkUrl = extractKeyChunkUrl(html)
+          if (keyChunkUrl === null) {
+            keyResolutionNote = 'no shared api-client chunk reference in the HTML either'
+          } else {
+            const fetched = yield* Effect.result(ctx.fetchHtml(`${PROMO_ORIGIN}${keyChunkUrl}`))
+            if (fetched._tag === 'Failure') {
+              if (fetched.failure instanceof FetchHttpStatus) {
+                keyResolutionNote = `the shared api-client chunk GET failed (${fetched.failure.message})`
+              } else {
+                return yield* fetched.failure
+              }
+            } else {
+              resolvedKey = extractAesKey(fetched.success)
+              if (resolvedKey === null) {
+                keyResolutionNote = 'the shared api-client chunk carried no key candidate'
+              }
+            }
+          }
+        }
+        if (resolvedKey === null) {
           ctx.warn(
-            'lotte-grosir: no AES-key candidate in the promo page chunk (the current ' +
-              'build keeps the key in a shared chunk) — proceeding with the pinned key'
+            `lotte-grosir: no AES-key candidate in the promo page chunk (${keyResolutionNote}) ` +
+              '— proceeding with the pinned key'
           )
         }
-        const candidates = buildCandidates(runtimeIds, runtimeKey)
+        const candidates = buildCandidates(runtimeIds, resolvedKey)
 
         // Page-1 validation IS the first page fetch (the winning pair serves
         // every later page). A candidate is REJECTED by a 404 on the action
