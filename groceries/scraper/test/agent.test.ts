@@ -10,7 +10,16 @@
 
 import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, statSync, writeFileSync } from 'node:fs'
-import { appendFile, chmod, mkdir, readFile, readdir, rm, utimes, writeFile } from 'node:fs/promises'
+import {
+  appendFile,
+  chmod,
+  mkdir,
+  readFile,
+  readdir,
+  rm,
+  utimes,
+  writeFile,
+} from 'node:fs/promises'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import path from 'node:path'
@@ -925,7 +934,13 @@ describe('runCommand lifecycle', () => {
       try {
         await runCommand(
           command,
-          { ...baseConfig, stateDir: dir, lockPath: path.join(dir, 'run.lock'), childTimeoutMs: 20, postReportGraceMs: 50 },
+          {
+            ...baseConfig,
+            stateDir: dir,
+            lockPath: path.join(dir, 'run.lock'),
+            childTimeoutMs: 20,
+            postReportGraceMs: 50,
+          },
           { fetch: api.fetch, spawn, log: () => {} }
         )
       } finally {

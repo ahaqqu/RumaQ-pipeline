@@ -68,10 +68,11 @@ export const FETCH_NEAR_BUDGET_RATIO = 0.8
 
 /**
  * How long the post-deadline phase (match, taxonomy, publish, report) may
- * take. The pipeline refreshes the lock lease by this much when the run
- * deadline stops fetching, so the stale-lock breaker does not kill a run that
- * is legitimately publishing; the agent's hard child kill uses the same
- * headroom. A wedged publish is still reaped 30 min later.
+ * take. The pipeline refreshes the lock lease by this much when fetching
+ * ends — however it ends: every store done, a store's fetch timed out, or
+ * the run deadline stopping the loop — so the stale-lock breaker does not
+ * kill a run that is legitimately publishing; the agent's hard child kill
+ * uses the same headroom. A wedged publish is still reaped 30 min later.
  */
 export const POST_DEADLINE_HEADROOM_MS = 30 * 60 * 1000
 

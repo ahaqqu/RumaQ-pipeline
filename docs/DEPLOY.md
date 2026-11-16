@@ -939,9 +939,14 @@ the second bounds how long a live-but-never-settling drain can hold the run.
   crashes on its own still dies with its work.
 
 The agent's hard timeout (`RUN_DEADLINE_MS` + 30 min of publish headroom, 120
-min with the shipped defaults) is unchanged and authoritative: a timed-out
-run is `failed` / exit 1 even if its own report races the deadline. The
-handshake is bounded on both sides; a run that hangs after the drain is killed
+min with the shipped defaults) is measured from the run's start, not from the
+spawn: the timer anchors at the moment `<stateDir>/run.lock.json` names the
+holder the agent spawned (issue #136), so the `flock -w` queue wait is not
+charged to the run's budget. When the sidecar cannot be read (a read-only
+state dir), the spawn anchor stays as the fallback. It remains authoritative:
+a timed-out run is `failed` / exit 1 even if its own report races the
+deadline. The handshake is bounded on both sides; a run that hangs after the
+drain is killed
 after a grace sized above its own fallback report (`RUN_EXIT_GRACE_MS`, 150 s),
 so a wedged run can never wedge the agent's poll loop and a run that is still
 delivering the fallback is not killed mid-report.
