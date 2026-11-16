@@ -77,11 +77,13 @@ export interface SameKeyResolution {
 }
 
 export function createSameKeyResolution(input: {
+  /** The store's display name for the typed warnings (evidence.ts's convention). */
+  storeName: string
   warn: (message: string) => void
   /** The run's item list — run-level slots index into it as pages settle. */
   items: CatalogItem[]
 }): SameKeyResolution {
-  const { warn, items } = input
+  const { storeName, warn, items } = input
   const slots = new Map<string, SameKeySighting>()
   const droppedRun = new Set<number>()
   let duplicates = 0
@@ -115,7 +117,7 @@ export function createSameKeyResolution(input: {
         bound = null
         evidenceIdentityConflicts += 1
         warn(
-          `Alfamart: card crop "${evidence.key}" is already bound to another product ` +
+          `${storeName}: card crop "${evidence.key}" is already bound to another product ` +
             'key — evidence dropped, the item keeps its page URL ' +
             '(issue #142 crop-to-key binding)'
         )
@@ -203,10 +205,10 @@ export function createSameKeyResolution(input: {
         if (evidenceIdentityConflicts > 0) {
           parts.push(`${evidenceIdentityConflicts} crop(s) unbound from a second product key`)
         }
-        warn(`Alfamart same-key resolution: ${parts.join(', ')} (issue #142)`)
+        warn(`${storeName} same-key resolution: ${parts.join(', ')} (issue #142)`)
         for (const conflict of conflicts.slice(0, 5)) {
           warn(
-            `Alfamart same-key resolution: "${conflict.name}" sighted at ${conflict.dropped} ` +
+            `${storeName} same-key resolution: "${conflict.name}" sighted at ${conflict.dropped} ` +
               `and ${conflict.kept} in one scrape — kept ${conflict.kept} (lowest, the ` +
               'customer-facing promo); the higher sighting is a card-grammar defect ' +
               '(issue #142)'
@@ -214,7 +216,7 @@ export function createSameKeyResolution(input: {
         }
         if (conflicts.length > 5) {
           warn(
-            `Alfamart same-key resolution: +${conflicts.length - 5} more price ` +
+            `${storeName} same-key resolution: +${conflicts.length - 5} more price ` +
               'conflict(s) resolved to the lowest price (issue #142)'
           )
         }

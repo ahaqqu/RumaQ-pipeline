@@ -621,7 +621,7 @@ export function createAlfamartPlugin(config: StoreConfig): CatalogStorePlugin {
         // the shared evidence policy. A settled loser is tombstoned so the
         // survivor can replace it wherever it appeared; page-local losers are
         // spliced out before the shortfall measure and the settle see them.
-        const sameKey = createSameKeyResolution({ warn: ctx.warn, items })
+        const sameKey = createSameKeyResolution({ storeName: 'Alfamart', warn: ctx.warn, items })
         for (const campaignUrl of plan) {
           // One navigation per campaign, exactly as before: when the tier can
           // screenshot, the visit ALSO crops each /p/ card while the page is
