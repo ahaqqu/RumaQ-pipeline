@@ -100,18 +100,25 @@ const COUNT_RE =
 const MAX_SCAN = 1024
 
 // A quantity is usable when it is finite, positive and not a leading-zero
-// model number ("0562"): the same rule the canonical parser applies.
+// model number ("0562"): the same rule the canonical parser applies OUTSIDE
+// the `N x M unit` shape. Inside the shape both operands are quantities by
+// construction, so a zero-padded count is padding noise, not a model number —
+// packQty strips it before usableQty, exactly like units/parse.ts (#145).
 function usableQty(raw: string): number | null {
   if (/^0\d/.test(raw)) return null
   const qty = Number.parseFloat(raw.replace(',', '.'))
   return Number.isFinite(qty) && qty > 0 ? qty : null
 }
 
+function packQty(raw: string): number | null {
+  return usableQty(raw.replace(/^0+(?=\d)/, ''))
+}
+
 /** First usable `N x M unit` pack identity in one field. */
 function packEvidence(text: string): RawSizeEvidence | null {
   for (const m of text.matchAll(PACK_RE)) {
-    const packs = usableQty(m[1]!)
-    const perPack = usableQty(m[2]!)
+    const packs = packQty(m[1]!)
+    const perPack = packQty(m[2]!)
     if (packs === null || perPack === null) continue
     const entry = PACK_UNIT_TABLE[m[3]!.toLowerCase()]!
     return { unit: entry.unit, perPack: perPack * entry.scale, packCount: packs }

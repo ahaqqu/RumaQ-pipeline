@@ -13,6 +13,7 @@ import {
   sizeCompatible,
   sizeEvidenceCompatible,
   sizeEvidenceOf,
+  sizeForPayload,
   sizeValuesCompatible,
   tokenOverlap,
   unitType,
@@ -314,6 +315,18 @@ describe('sizeEvidenceCompatible — multipack identity (#135)', () => {
     expect(sizeEvidenceCompatible({ unit: '6 x 200 ml' }, { unit: '200 ml' })).toBe(false)
   })
 
+  // Issue #145 (PR #144 review A4): a zero-padded count used to split the
+  // identity — the gates read `{200 ml, packCount 1}` (model-number rule)
+  // while payload/index read a 6-pack. One grammar now reads packs everywhere.
+  it('refuses a zero-padded multipack against a plain listing of its per-pack size', () => {
+    expect(sizeEvidenceCompatible({ unit: '06 x 200 ml' }, { unit: '200 ml' })).toBe(false)
+  })
+
+  it('keeps a zero-padded multipack and its unpadded twin compatible', () => {
+    expect(sizeEvidenceCompatible({ unit: '06 x 200 ml' }, { unit: '6 x 200 ml' })).toBe(true)
+    expect(sizeEvidenceCompatible({ unit: '06 x 200 ml' }, { unit: '06X200ML' })).toBe(true)
+  })
+
   it('keeps identical multipacks compatible', () => {
     expect(sizeEvidenceCompatible({ unit: '6 x 200 ml' }, { unit: '6 x 200 ml' })).toBe(true)
     expect(sizeEvidenceCompatible({ unit: '6 x 200 ml' }, { unit: '6X200ML' })).toBe(true)
@@ -323,6 +336,36 @@ describe('sizeEvidenceCompatible — multipack identity (#135)', () => {
     // 6 x 190 ml vs 6 x 200 ml: a 5% per-pack spread, inside the 15% allowance.
     expect(sizeEvidenceCompatible({ unit: '6 x 190 ml' }, { unit: '6 x 200 ml' })).toBe(true)
     expect(sizeEvidenceCompatible({ unit: '6 x 100 ml' }, { unit: '6 x 200 ml' })).toBe(false)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Zero-padded pack counts (#145, PR #144 review A4) — payload/index are the
+// reference reading; the canonical gates parser was aligned to it
+// ---------------------------------------------------------------------------
+
+describe('payload/index reference reading of zero-padded pack counts (#145)', () => {
+  it('parseUnitToBase reads "06 x 200 ml" as 6 packs of 200 ml', () => {
+    expect(parseUnitToBase('06 x 200 ml')).toEqual({
+      value: 1200,
+      type: 'volume',
+      perPack: 200,
+      packCount: 6,
+    })
+  })
+
+  it('sizeForPayload emits {quantity: 200, packCount: 6} for "06 x 200 ml"', () => {
+    expect(sizeForPayload('06 x 200 ml')).toEqual({ quantity: 200, unit: 'ml', packCount: 6 })
+  })
+
+  it('parseSizeTuple carries packCount 6 for "06 x 200 ml"', () => {
+    expect(parseSizeTuple('06 x 200 ml')).toEqual({
+      type: 'volume',
+      perPack: 200,
+      packCount: 6,
+      min: null,
+      max: null,
+    })
   })
 })
 
