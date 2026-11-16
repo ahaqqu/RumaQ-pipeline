@@ -167,7 +167,10 @@ export interface FetchContext {
    * only server-action stores call it. The browser tier OMITS the capability
    * (the browser-POST escape hatch is deliberately unbuilt — issue #25 PR).
    */
-  fetchAction?(url: string, opts: { actionId: string; body: string }): Effect.Effect<string, FetchError>
+  fetchAction?(
+    url: string,
+    opts: { actionId: string; body: string }
+  ): Effect.Effect<string, FetchError>
   /**
    * Rendered-DOM fetch with an optional waitForSelector anchor (issue #322,
    * design-arch §2.2 — Alfamart). The plain tier aliases it to fetchHtml:

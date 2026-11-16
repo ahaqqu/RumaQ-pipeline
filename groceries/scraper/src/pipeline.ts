@@ -1385,9 +1385,7 @@ function captureCapability(fetcher: StoreFetcher): FetchContext['captureCards'] 
  */
 function actionCapability(fetcher: StoreFetcher): FetchContext['fetchAction'] {
   const action = fetcher.fetchAction
-  return action === undefined
-    ? undefined
-    : (url, opts) => action(url, opts)
+  return action === undefined ? undefined : (url, opts) => action(url, opts)
 }
 
 /**

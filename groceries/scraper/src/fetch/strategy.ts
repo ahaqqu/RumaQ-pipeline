@@ -88,7 +88,10 @@ export interface StoreFetcher {
    * escape hatch is deliberately unbuilt (issue #25 PR note: the fallback if
    * Imperva hard-gates plain POSTs even under the proxy).
    */
-  fetchAction?(url: string, opts: { actionId: string; body: string }): Effect.Effect<string, FetchError>
+  fetchAction?(
+    url: string,
+    opts: { actionId: string; body: string }
+  ): Effect.Effect<string, FetchError>
   fetchBytes(url: string): Effect.Effect<DownloadedImage, FetchError>
   /**
    * Raw-byte fetch with NO NonImageContent gate (issue #322, design-arch

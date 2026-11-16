@@ -55,10 +55,7 @@ import { Effect } from 'effect'
 import type { StoreConfig } from '../config.js'
 import { ScrapeStructureError, type FetchError, FetchHttpStatus } from '../fetch/errors.js'
 import { parseIdrValue } from '../ocr/parse.js'
-import {
-  decryptCryptoJsAes,
-  encryptCryptoJsAes,
-} from '../util/cryptojs-aes.js'
+import { decryptCryptoJsAes, encryptCryptoJsAes } from '../util/cryptojs-aes.js'
 import type { CatalogItem, CatalogStorePlugin, FetchContext } from './types.js'
 
 /** The probe's working sequence, pinned: outlet Alam Sutera (owner X1). */
@@ -160,8 +157,7 @@ export function extractAesKey(chunkJs: string): string | null {
       .filter((candidate) => Math.abs(candidate.index - markerIndex) <= AES_KEY_WINDOW_CHARS)
       .sort(
         (a, b) =>
-          Math.abs(a.index - markerIndex) - Math.abs(b.index - markerIndex) ||
-          a.index - b.index
+          Math.abs(a.index - markerIndex) - Math.abs(b.index - markerIndex) || a.index - b.index
       )
     if (inWindow.length > 0) return inWindow[0]!.literal
   }
@@ -246,7 +242,11 @@ export function parseFlightResponse(text: string, key: string): FlightParse {
 /** The record → item mapping outcome: an item, or a typed plugin-level reject. */
 export type ParsedRecord =
   | { kind: 'item'; item: CatalogItem }
-  | { kind: 'reject'; reason: 'bblm_tier_pricing' | 'price_invalid' | 'name_too_short'; name: string | null }
+  | {
+      kind: 'reject'
+      reason: 'bblm_tier_pricing' | 'price_invalid' | 'name_too_short'
+      name: string | null
+    }
 
 /**
  * One decrypted record → a CatalogItem. The reject cases (never guessed, never
@@ -267,10 +267,7 @@ export type ParsedRecord =
  * memberPrice/promoLabels/period/brand/unit null — sizes stay name-borne and
  * the 2023→2099 offer window is program-level, not a promo period.
  */
-export function toCatalogItem(
-  record: GrosirProductRecord,
-  pageUrl: string
-): ParsedRecord {
+export function toCatalogItem(record: GrosirProductRecord, pageUrl: string): ParsedRecord {
   const name = typeof record.prod_nm === 'string' ? record.prod_nm.replace(/\s+/g, ' ').trim() : ''
   if (name.length < 3) return { kind: 'reject', reason: 'name_too_short', name: name || null }
   if (record.bblm_flag === true) {
@@ -357,6 +354,20 @@ export function createLotteGrosirPlugin(config: StoreConfig): CatalogStorePlugin
     config,
     listItems(ctx: FetchContext): Effect.Effect<CatalogItem[], FetchError> {
       return Effect.gen(function* () {
+        // The capability contract: lotte-grosir is plain-strategy, so the
+        // pipeline ALWAYS hands the server-action POST (the browser dispatch
+        // omits it, but this store never rides that tier). A context without
+        // one is a programming error and dies loudly instead of pretending
+        // to fetch — the fullFetchContext tripwire pattern.
+        const postAction = ctx.fetchAction
+        if (!postAction) {
+          return yield* Effect.die(
+            new Error(
+              'fetchAction capability missing in this context — a plain-tier ' +
+                'server-action store cannot run without it (issue #25)'
+            )
+          )
+        }
         // Resolution GET 1/2: the promo page — the chunk-URL source AND the
         // incap-cookie warmer for every POST (the probe's exact working
         // sequence). Rides fetchMs via processCatalogStore's fetch span.
@@ -401,7 +412,7 @@ export function createLotteGrosirPlugin(config: StoreConfig): CatalogStorePlugin
         let winner: { pair: ActionPair; page1: FlightParse & { ok: true } } | null = null
         for (const pair of candidates) {
           const attempted = yield* Effect.result(
-            ctx.fetchAction(PROMO_URL, {
+            postAction(PROMO_URL, {
               actionId: pair.actionId,
               body: encryptActionPayload(pair.key, buildActionPayload(STR_CD, PROMO_SLUG, 1)),
             })
@@ -497,7 +508,7 @@ export function createLotteGrosirPlugin(config: StoreConfig): CatalogStorePlugin
         }
 
         const postPage = (page: number) =>
-          ctx.fetchAction(PROMO_URL, {
+          postAction(PROMO_URL, {
             actionId: pair.actionId,
             body: encryptActionPayload(pair.key, buildActionPayload(STR_CD, PROMO_SLUG, page)),
           })

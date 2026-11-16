@@ -30,11 +30,16 @@ import {
   toCatalogItem,
   type GrosirProductRecord,
 } from '../../src/stores/lotte-grosir.js'
-import { AntiBotChallenge, FetchHttpStatus, ScrapeStructureError } from '../../src/fetch/errors.js'
+import {
+  AntiBotChallenge,
+  FetchHttpStatus,
+  ScrapeStructureError,
+  type FetchError,
+} from '../../src/fetch/errors.js'
 import { decryptCryptoJsAes, encryptCryptoJsAes } from '../../src/util/cryptojs-aes.js'
 import { loadConfig, storeBySlug } from '../../src/config.js'
 import { exitError, fullFetchContext } from '../helpers.js'
-import type { FetchContext, FetchError } from '../../src/stores/types.js'
+import type { FetchContext } from '../../src/stores/types.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
@@ -90,12 +95,16 @@ function record(name: string, sale: string, normal: string): GrosirProductRecord
 /** A scripted fetchAction: keyed by page number (parsed from the request body). */
 interface ScriptedAction {
   calls: { actionId: string; body: string; page: number }[]
-  respond: (page: number, call: { actionId: string; body: string }) => Effect.Effect<string, FetchError>
+  respond: (
+    page: number,
+    call: { actionId: string; body: string }
+  ) => Effect.Effect<string, FetchError>
 }
 
-function scriptedFetchAction(
-  respond: ScriptedAction['respond']
-): { fetchAction: NonNullable<FetchContext['fetchAction']> } & ScriptedAction {
+function scriptedFetchAction(respond: ScriptedAction['respond']): {
+  fetchAction: NonNullable<FetchContext['fetchAction']>
+  calls: ScriptedAction['calls']
+} {
   const calls: ScriptedAction['calls'] = []
   const fetchAction: NonNullable<FetchContext['fetchAction']> = (url, opts) =>
     Effect.suspend(() => {
@@ -107,9 +116,9 @@ function scriptedFetchAction(
       let page = 0
       try {
         page = (
-          JSON.parse(
-            decryptCryptoJsAes(PINNED_AES_KEY, JSON.parse(opts.body)[0] as string)
-          ) as { page: number }
+          JSON.parse(decryptCryptoJsAes(PINNED_AES_KEY, JSON.parse(opts.body)[0] as string)) as {
+            page: number
+          }
         ).page
       } catch {
         // Undecryptable request — keep page 0.
@@ -122,16 +131,18 @@ function scriptedFetchAction(
 }
 
 /** The happy-path context: captured GET fixtures + a fully-served fake action. */
-function happyContext(options: {
-  totalItems?: number
-  maxPages?: number
-  onAction?: (page: number) => Effect.Effect<string, FetchError> | undefined
-} = {}) {
+function happyContext(
+  options: {
+    totalItems?: number
+    maxPages?: number
+    onAction?: (page: number) => Effect.Effect<string, FetchError> | undefined
+  } = {}
+) {
   const totalItems = options.totalItems ?? 790
   const scripted = scriptedFetchAction((page) => {
     const forced = options.onAction?.(page)
     if (forced) return forced
-    const first = page === 1 ? (page1Records[0]!) : record(`PROD P${page} 100 GR`, '1700', '2100')
+    const first = page === 1 ? page1Records[0]! : record(`PROD P${page} 100 GR`, '1700', '2100')
     return Effect.succeed(
       fakeFlight([first, record(`PROD P${page} B 200 GR`, '10000', '12000')], totalItems)
     )
@@ -207,16 +218,14 @@ describe('extractAesKey', () => {
 
   it('never mistakes a pure-hex action id for the key', () => {
     const chunk =
-      `"${PINNED_ACTION_ID}" "NEXT_PUBLIC_SECRET_KEY is not set!" ` +
-      `"${PINNED_AES_KEY}"`
+      `"${PINNED_ACTION_ID}" "NEXT_PUBLIC_SECRET_KEY is not set!" ` + `"${PINNED_AES_KEY}"`
     expect(extractAesKey(chunk)).toBe(PINNED_AES_KEY)
   })
 
   it('prefers the literal nearest the marker inside the window', () => {
     const decoy = 'Kk1LmPhf4yb24ziVKB7A1vGJbQ0pVPEjF30G4K0L0TuTVQ5KPZ'
     const near = 'Qq1LmPhf4yb24ziVKB7A1vGJbQ0pVPEjF30G4K0L0TuTVQ5KPQ'
-    const chunk =
-      `"${decoy}" ${'x'.repeat(3000)} "NEXT_PUBLIC_SECRET_KEY is not set!" ${'y'.repeat(50)} "${near}"`
+    const chunk = `"${decoy}" ${'x'.repeat(3000)} "NEXT_PUBLIC_SECRET_KEY is not set!" ${'y'.repeat(50)} "${near}"`
     expect(extractAesKey(chunk)).toBe(near)
   })
 })
@@ -264,10 +273,7 @@ describe('parseFlightResponse', () => {
   it('the empty-data variant parses ok with zero records (the plugin churns it)', () => {
     const envelope = JSON.parse(loadFixture('empty-data.json')) as Record<string, unknown>
     const blob = encryptCryptoJsAes(PINNED_AES_KEY, JSON.stringify(envelope))
-    const parsed = parseFlightResponse(
-      `2:T${blob.length.toString(16)},${blob}\n`,
-      PINNED_AES_KEY
-    )
+    const parsed = parseFlightResponse(`2:T${blob.length.toString(16)},${blob}\n`, PINNED_AES_KEY)
     expect(parsed.ok).toBe(true)
     if (!parsed.ok) return
     expect(parsed.records).toHaveLength(0)
@@ -382,9 +388,7 @@ describe('buildCandidates — runtime first, pinned pair last, cap 3', () => {
   })
 
   it('total resolution failure: the pinned pair alone', () => {
-    expect(buildCandidates([], null)).toEqual([
-      { actionId: PINNED_ACTION_ID, key: PINNED_AES_KEY },
-    ])
+    expect(buildCandidates([], null)).toEqual([{ actionId: PINNED_ACTION_ID, key: PINNED_AES_KEY }])
   })
 })
 
@@ -396,9 +400,7 @@ describe('listItems — happy path (runtime resolution + captured fixtures)', ()
   it('resolves from the captured chunk, serves every page, warns only the disclosed shape', async () => {
     const { ctx, scripted } = happyContext()
     const config = { ...plugin().config, maxPages: 2 }
-    const items = await Effect.runPromise(
-      createLotteGrosirPlugin(config).listItems(ctx)
-    )
+    const items = await Effect.runPromise(createLotteGrosirPlugin(config).listItems(ctx))
     // 2 GETs (page + chunk) + 2 POSTs (page 1 + page 2; totalItems 790 would
     // be 40 pages, maxPages 2 clamps the loop).
     expect(scripted.calls).toHaveLength(2)
@@ -474,7 +476,14 @@ describe('listItems — page-1 validation and the both-fail ladder (F3 case 3)',
     const rotated = 'c'.repeat(40)
     const scripted = scriptedFetchAction((page, call) =>
       call.actionId === rotated
-        ? Effect.fail(new FetchHttpStatus({ url: PROMO_URL, status: 404, statusText: 'Not Found', message: 'HTTP 404' }))
+        ? Effect.fail(
+            new FetchHttpStatus({
+              url: PROMO_URL,
+              status: 404,
+              statusText: 'Not Found',
+              message: 'HTTP 404',
+            })
+          )
         : Effect.succeed(fakeFlight([record(`P${page} 100 GR`, '1700', '2100')], 20))
     )
     const ctx = fullFetchContext({
@@ -538,7 +547,12 @@ describe('listItems — page-1 validation and the both-fail ladder (F3 case 3)',
     const rotatedKey = 'Qq1LmPhf4yb24ziVKB7A1vGJbQ0pVPEjF30G4K0L0TuTVQ5KPQ'
     const scripted = scriptedFetchAction(() =>
       Effect.fail(
-        new FetchHttpStatus({ url: PROMO_URL, status: 404, statusText: 'Not Found', message: 'HTTP 404' })
+        new FetchHttpStatus({
+          url: PROMO_URL,
+          status: 404,
+          statusText: 'Not Found',
+          message: 'HTTP 404',
+        })
       )
     )
     const ctx = fullFetchContext({
@@ -589,9 +603,7 @@ describe('listItems — page-1 validation and the both-fail ladder (F3 case 3)',
   })
 
   it('an empty page-1 listing is the empty-listing churn signature', async () => {
-    const scripted = scriptedFetchAction(() =>
-      Effect.succeed(fakeFlight([], 0))
-    )
+    const scripted = scriptedFetchAction(() => Effect.succeed(fakeFlight([], 0)))
     const ctx = fullFetchContext({
       runStartedAt: '2026-11-16T00:00:00Z',
       fetchHtml: (url: string) =>
@@ -685,12 +697,10 @@ describe('listItems — truncation at maxPages (the yogya clamp precedent)', () 
     })
     const items = await Effect.runPromise(plugin().listItems(ctx))
     expect(scripted.calls).toHaveLength(40)
-    expect(ctx.warnings.some((warning) => warning.includes('900 items across 45 pages'))).toBe(
-      true
-    )
-    expect(ctx.warnings.some((warning) => warning.includes('maxPages 40 covers the first 800'))).toBe(
-      true
-    )
+    expect(ctx.warnings.some((warning) => warning.includes('900 items across 45 pages'))).toBe(true)
+    expect(
+      ctx.warnings.some((warning) => warning.includes('maxPages 40 covers the first 800'))
+    ).toBe(true)
     expect(items).toHaveLength(40)
   })
 
@@ -721,8 +731,18 @@ describe('listItems — plugin-level rejects ride the recordReject channel (§11
           page === 1
             ? [
                 page1Records[0]!,
-                { prod_nm: 'BBLM ONE 100 GR', sale_prc: '1700', normal_prc: '2100', bblm_flag: true },
-                { prod_nm: 'BBLM TWO 200 GR', sale_prc: '5000', normal_prc: '6000', bblm_flag: true },
+                {
+                  prod_nm: 'BBLM ONE 100 GR',
+                  sale_prc: '1700',
+                  normal_prc: '2100',
+                  bblm_flag: true,
+                },
+                {
+                  prod_nm: 'BBLM TWO 200 GR',
+                  sale_prc: '5000',
+                  normal_prc: '6000',
+                  bblm_flag: true,
+                },
                 { prod_nm: 'BAD PRICE 300 GR', sale_prc: '', normal_prc: '6000', bblm_flag: false },
                 record('GOOD ONE 400 GR', '8000', '9000'),
               ]

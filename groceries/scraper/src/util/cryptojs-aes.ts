@@ -99,10 +99,7 @@ export function encryptCryptoJsAesWithSalt(
   }
   const { aesKey, iv } = derive(key, salt)
   const cipher = createCipheriv('aes-256-cbc', aesKey, iv)
-  const ciphertext = Buffer.concat([
-    cipher.update(Buffer.from(plaintext, 'utf8')),
-    cipher.final(),
-  ])
+  const ciphertext = Buffer.concat([cipher.update(Buffer.from(plaintext, 'utf8')), cipher.final()])
   return Buffer.concat([SALT_MAGIC, salt, ciphertext]).toString('base64')
 }
 

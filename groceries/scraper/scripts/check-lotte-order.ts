@@ -139,7 +139,8 @@ try {
 
   // 3. The page-1 server-action POST (the probe's reason to exist).
   const body = encryptActionPayload(aesKey, buildActionPayload('06007', 'harga-spesial', 1))
-  const cookie = jar.size > 0 ? [...jar.entries()].map(([k, v]) => `${k}=${v}`).join('; ') : undefined
+  const cookie =
+    jar.size > 0 ? [...jar.entries()].map(([k, v]) => `${k}=${v}`).join('; ') : undefined
   const postRes = await fetch(PROMO_URL, {
     method: 'POST',
     headers: {

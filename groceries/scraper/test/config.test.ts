@@ -322,7 +322,7 @@ describe('LOTTE_SOURCE switch (issue #25 dormancy)', () => {
     }
   })
 
-  it("LOTTE_SOURCE=site restores the mart verbatim and drops grosir", () => {
+  it('LOTTE_SOURCE=site restores the mart verbatim and drops grosir', () => {
     const previous = process.env.LOTTE_SOURCE
     try {
       setLotteSource('site')

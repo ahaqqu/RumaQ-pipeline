@@ -59,7 +59,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url))
 // default order mode (grosir in, mart dormant) has its own tests below and
 // in config.test.ts. Per-worker env: vitest isolates per file, so this
 // cannot leak into other suites.
-process.env.LOTTE_SOURCE = "site"
+process.env.LOTTE_SOURCE = 'site'
 
 /** Same fake JPEG shape as test/fetch/state.test.ts, padded past the size gate. */
 function fakeJpegBytes(size = 64 + 60 * 1024): Uint8Array<ArrayBuffer> {

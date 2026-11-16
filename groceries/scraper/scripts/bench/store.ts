@@ -539,6 +539,9 @@ const rejectsSchema = object({
   price_invalid: number(),
   banner_like: number(),
   price_text_mismatch: number(),
+  // Issue #25: the plugin-level bucket (FetchContext.recordReject) — frozen
+  // samples never carry it, so parsed runs read it as 0-present.
+  bblm_tier_pricing: number(),
   other: number(),
 })
 

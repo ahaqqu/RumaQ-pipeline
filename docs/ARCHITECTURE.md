@@ -178,18 +178,18 @@ updates rather than duplicates.
 
 ## Store model
 
-| Store      | Source                        | Extraction | Access  | Constraint                                                 |
-| ---------- | ----------------------------- | ---------- | ------- | ---------------------------------------------------------- |
-| Superindo  | Weekly brochure pages         | Vision     | Plain   | Baseline brochure source.                                  |
-| Lotte Grosir | Ordering-site server actions (harga-spesial) | Structured | Plain | No OCR; encrypted Next-Action POSTs; Imperva possible. |
-| Lotte Mart | Weekly brochure pages         | Vision     | Browser | Bot protection; residential egress may be required. Dormant by default — `LOTTE_SOURCE=site` revives. |
-| Hypermart  | Weekly brochure pages         | Vision     | Plain   | —                                                          |
-| Indomaret  | Weekly brochure PDFs          | Vision     | Plain   | Pages are rendered from the PDF.                           |
-| Yogya      | Digital catalogue pages       | Vision     | Browser | Bot protection; residential egress may be required.        |
-| Alfamart   | Promo product cards           | Structured | Browser | Client fingerprinting; residential egress may be required. |
-| Astro      | Category pages                | Structured | Plain   | No OCR.                                                    |
-| Tip Top    | Promo product cards           | Structured | Plain   | No OCR; promo periods.                                     |
-| Hari-Hari  | Official X posts + page scans | Hybrid     | Browser | One profile fetch per day; missed-window warnings.         |
+| Store        | Source                                       | Extraction | Access  | Constraint                                                                                            |
+| ------------ | -------------------------------------------- | ---------- | ------- | ----------------------------------------------------------------------------------------------------- |
+| Superindo    | Weekly brochure pages                        | Vision     | Plain   | Baseline brochure source.                                                                             |
+| Lotte Grosir | Ordering-site server actions (harga-spesial) | Structured | Plain   | No OCR; encrypted Next-Action POSTs; Imperva possible.                                                |
+| Lotte Mart   | Weekly brochure pages                        | Vision     | Browser | Bot protection; residential egress may be required. Dormant by default — `LOTTE_SOURCE=site` revives. |
+| Hypermart    | Weekly brochure pages                        | Vision     | Plain   | —                                                                                                     |
+| Indomaret    | Weekly brochure PDFs                         | Vision     | Plain   | Pages are rendered from the PDF.                                                                      |
+| Yogya        | Digital catalogue pages                      | Vision     | Browser | Bot protection; residential egress may be required.                                                   |
+| Alfamart     | Promo product cards                          | Structured | Browser | Client fingerprinting; residential egress may be required.                                            |
+| Astro        | Category pages                               | Structured | Plain   | No OCR.                                                                                               |
+| Tip Top      | Promo product cards                          | Structured | Plain   | No OCR; promo periods.                                                                                |
+| Hari-Hari    | Official X posts + page scans                | Hybrid     | Browser | One profile fetch per day; missed-window warnings.                                                    |
 
 The vision path covers brochure page images and rendered PDF pages. The
 structured path reads product cards or category data directly. The hybrid path

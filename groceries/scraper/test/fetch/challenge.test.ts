@@ -211,7 +211,10 @@ describe('Incapsula row (issue #25 — the plain tier reads Lotte HTML now)', ()
   it('returns the Incapsula verdict for the reproduced interstitial', () => {
     const html = incapsulaHtml()
     expect(html.length).toBeLessThan(10_000)
-    const verdict = sniffChallengeVerdict(html, 'https://order.lottemart.co.id/promo-detail/harga-spesial')
+    const verdict = sniffChallengeVerdict(
+      html,
+      'https://order.lottemart.co.id/promo-detail/harga-spesial'
+    )
     expect(verdict?.kind).toBe('Incapsula')
     expect(verdict?.message).toContain('Incapsula')
     expect(verdict?.message).toContain('the egress is challenged')
@@ -231,7 +234,9 @@ describe('Incapsula row (issue #25 — the plain tier reads Lotte HTML now)', ()
     )
     expect(healthyPage).toContain('_Incapsula_Resource')
     expect(healthyPage.length).toBeGreaterThan(10_000)
-    expect(sniffChallengeVerdict(healthyPage, 'https://order.lottemart.co.id/promo-detail/harga-spesial')).toBeNull()
+    expect(
+      sniffChallengeVerdict(healthyPage, 'https://order.lottemart.co.id/promo-detail/harga-spesial')
+    ).toBeNull()
     expect(browserChallengeKind(healthyPage)).toBeNull()
   })
 

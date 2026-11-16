@@ -73,12 +73,8 @@ describe('encryptCryptoJsAesWithSalt — the byte-exact encrypt direction', () =
   })
 
   it('rejects a salt that is not exactly 8 bytes', () => {
-    expect(() => encryptCryptoJsAesWithSalt(vector.key, 'x', new Uint8Array(7))).toThrow(
-      /8 bytes/
-    )
-    expect(() => encryptCryptoJsAesWithSalt(vector.key, 'x', new Uint8Array(9))).toThrow(
-      /8 bytes/
-    )
+    expect(() => encryptCryptoJsAesWithSalt(vector.key, 'x', new Uint8Array(7))).toThrow(/8 bytes/)
+    expect(() => encryptCryptoJsAesWithSalt(vector.key, 'x', new Uint8Array(9))).toThrow(/8 bytes/)
   })
 })
 

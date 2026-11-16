@@ -25,11 +25,10 @@ import {
   TEST_OPENROUTER_KEY,
 } from './pipeline/stubs.js'
 
-
 // Issue #25: these scenarios run the pre-#25 mart flows (the scope names
 // lotte-mart), which live under LOTTE_SOURCE=site now — the revert lever,
 // the mart entry verbatim. Per-worker env: vitest isolates per file.
-process.env.LOTTE_SOURCE = "site"
+process.env.LOTTE_SOURCE = 'site'
 describe('preflightOpenRouter (issue #58)', () => {
   it('fails closed on unset, empty and whitespace-only credentials', () => {
     for (const env of [
