@@ -83,7 +83,13 @@ import {
   writeRunDraining,
 } from './command-report.js'
 import { POST_DEADLINE_HEADROOM_MS, resolveDeadlines } from './deadlines.js'
-import { breakStaleRunLock, type StaleLockOptions, type StaleLockResult } from './run-lock.js'
+import {
+  breakStaleRunLock,
+  processParentPid,
+  readRunLockMetadata,
+  type StaleLockOptions,
+  type StaleLockResult,
+} from './run-lock.js'
 import {
   RUN_TAIL_MAX_EVENTS,
   createEventStamper,
@@ -121,7 +127,11 @@ export type AgentConfig = {
    * Hard kill for a wedged child. Deliberately OUTSIDE the pipeline's fetch
    * deadline: matching/publishing continue after RUN_DEADLINE_MS, so the
    * pipeline must be the one that stops gracefully (the agent's kill is only
-   * the backstop for a process that ignores its own deadlines).
+   * the backstop for a process that ignores its own deadlines). Measured from
+   * the RUN's start (issue #136): the timer arms at the spawn as the fallback
+   * and re-anchors at the sidecar's startedAtMs once <stateDir>/run.lock.json
+   * names this spawn's holder — the `flock -w` queue wait is not charged to
+   * the run's budget.
    */
   childTimeoutMs: number
   /**
@@ -130,6 +140,14 @@ export type AgentConfig = {
    * be tested without a 150 s test.
    */
   postReportGraceMs?: number
+  /**
+   * Issue #136: how often the agent re-reads the run.lock sidecar while a
+   * spawn is queued on `flock -w`, waiting to anchor the hard stop at the
+   * run's start. Defaults to `RUN_LOCK_SIDECAR_POLL_MS`; the seam exists so
+   * the anchor can be tested without a real interval (same pattern as
+   * postReportGraceMs).
+   */
+  sidecarPollMs?: number
   /** Ring-buffer caps for unposted events (head is dropped, tail kept). */
   maxBufferBytes: number
   maxBufferEvents: number
@@ -189,6 +207,13 @@ export interface AgentChild {
   /** Resolves with the exit code, or null when killed by a signal. */
   exited: Promise<number | null>
   kill(): void
+  /**
+   * Issue #136: the spawned wrapper's pid — the flock process whose direct
+   * child is the run holder the sidecar names. Null/undefined when unknown
+   * (a spawn that never happened, a test fake without one): the agent cannot
+   * verify a sidecar's ancestry then and keeps the spawn anchor.
+   */
+  pid?: number | null
 }
 
 /** Everything a spawn needs: the env the run inherits and its log file. */
@@ -202,6 +227,14 @@ export type AgentSpawn = (cmd: string[], opts: AgentSpawnOptions) => AgentChild
 
 /** How often the agent re-reads the run's log file. */
 export const RUN_LOG_POLL_MS = 200
+
+/**
+ * How often the agent re-reads `<stateDir>/run.lock.json` while a spawned run
+ * is queued on `flock -w` (issue #136): the sidecar is what tells the agent
+ * the run STARTED, and the hard stop is re-anchored the moment it does. The
+ * same cadence run-lock.ts's breaker uses for its own sidecar waits.
+ */
+export const RUN_LOCK_SIDECAR_POLL_MS = 100
 
 /**
  * Runs keep their own log file so the agent's death cannot break the run's
@@ -418,6 +451,8 @@ export function defaultSpawn(cmd: string[], opts: AgentSpawnOptions): AgentChild
     stdout: followLogFile(opts.logPath, exited, RUN_LOG_POLL_MS, () => existsSync(paths.endPath)),
     stderr: emptyStream(),
     exited,
+    // Issue #136: the flock wrapper's pid — the ancestry anchor for the sidecar.
+    pid: proc.pid ?? null,
     kill: () => {
       try {
         if (proc.pid !== undefined) process.kill(-proc.pid, 'SIGTERM')
@@ -492,6 +527,13 @@ export type RunCommandDeps = {
    * pids, real `flock -n` probe); tests inject pure fakes.
    */
   lock?: Omit<StaleLockOptions, 'staleAfterMs' | 'flockPath' | 'log'>
+  /**
+   * Issue #136: parent-pid seam for the run-start anchor. Production reads
+   * /proc/<pid>/stat (the sidecar names the run holder, whose parent is this
+   * spawn's flock wrapper); tests inject a fake to tie a sidecar to a fake
+   * child. Null means "cannot verify" — the spawn anchor stays.
+   */
+  lockHolderParent?: (pid: number) => Promise<number | null>
 }
 
 /**
@@ -645,12 +687,77 @@ export async function runCommand(
     pumpLines(child.stdout, (line) => capture(line, 'stdout')),
     pumpLines(child.stderr, (line) => capture(line, 'stderr')),
   ]).then(() => undefined)
-  // Kill a wedged child after the hard timeout (docs/plan: 60min).
-  const killTimer = setTimeout(() => {
-    timedOut = true
-    log(`[agent] command ${command.id}: exceeded ${config.childTimeoutMs}ms — killing child`)
-    child.kill()
-  }, config.childTimeoutMs)
+  // Kill a wedged child at the hard timeout. Issue #136 (audit S2, machine
+  // M1): the timer anchors at the RUN's start — the moment
+  // <stateDir>/run.lock.json names a holder that descends from THIS spawn
+  // (the run writes the sidecar right after acquiring the lock, main.ts
+  // holdRunLockMetadata) — not at the spawn: the `flock -w` queue wait is the
+  // lock's budget, not the run's (childTimeoutMs's doc, docs/DEPLOY.md).
+  // Until the sidecar is observed the SPAWN anchor stays armed as the named
+  // fallback (a read-only state dir writes no sidecar; an unverifiable holder
+  // is never anchored on), so the old bound exists whenever evidence is
+  // missing. With the shipped config (childTimeoutMs = RUN_DEADLINE_MS + 30
+  // min > the 30 min lockWaitSec) the fallback never fires during a queue —
+  // the anchor always replaces it first.
+  const spawnMs = Date.now()
+  let killTimer: ReturnType<typeof setTimeout> | undefined
+  const armKillAt = (deadlineMs: number, anchor: 'spawn' | 'run start'): void => {
+    if (killTimer !== undefined) clearTimeout(killTimer)
+    killTimer = setTimeout(
+      () => {
+        timedOut = true
+        log(
+          `[agent] command ${command.id}: exceeded ${config.childTimeoutMs}ms since ` +
+            `${anchor} — killing child`
+        )
+        child.kill()
+      },
+      Math.max(0, deadlineMs - Date.now())
+    )
+  }
+  armKillAt(spawnMs + config.childTimeoutMs, 'spawn')
+
+  // The queued ──sidecar(pid)──▶ running transition (audit M1): watch the
+  // sidecar while the flock wrapper waits, and re-anchor the hard stop at
+  // `sidecar.startedAtMs + childTimeoutMs` once the holder belongs to this
+  // spawn. Ancestry is the one identity the sidecar carries that this agent
+  // can verify: the run holder's parent is the spawned flock wrapper (see
+  // processParentPid). A pre-existing holder's sidecar — the nightly this run
+  // is queued behind — never matches and never steals the anchor. The
+  // watcher stops when the child is gone; the main flow decides the outcome.
+  let runStartAtMs: number | null = null
+  void (async () => {
+    const holderParent = deps.lockHolderParent ?? processParentPid
+    const pollMs = config.sidecarPollMs ?? RUN_LOCK_SIDECAR_POLL_MS
+    const sleep = deps.sleep ?? ((ms: number) => new Promise((r) => setTimeout(r, ms)))
+    for (;;) {
+      const metadata = await readRunLockMetadata(config.lockPath)
+      if (
+        metadata !== null &&
+        runStartAtMs === null &&
+        typeof child.pid === 'number' &&
+        child.pid > 0
+      ) {
+        const parent = await holderParent(metadata.pid).catch(() => null)
+        if (parent === child.pid) {
+          runStartAtMs = metadata.startedAtMs
+          armKillAt(metadata.startedAtMs + config.childTimeoutMs, 'run start')
+          log(
+            `[agent] command ${command.id}: run.lock acquired by pid ${metadata.pid} — ` +
+              `hard stop armed ${Math.round(config.childTimeoutMs / 60000)}min from run start`
+          )
+          return
+        }
+      }
+      const childGone = await Promise.race([
+        sleep(pollMs).then(() => false),
+        child.exited.then(() => true),
+      ])
+      if (childGone) return
+    }
+  })().catch((cause) =>
+    log(`[agent] command ${command.id}: run-start watcher failed: ${String(cause)}`)
+  )
 
   // Time-based flush cadence while the child runs.
   const flushTimer = setInterval(scheduleFlush, config.flushIntervalMs)
@@ -693,6 +800,32 @@ export async function runCommand(
       // so its exit code is all we have. The kill timer may also fire while we
       // wait here — the composition below re-checks it.
       exitCode = await child.exited
+      // Issue #136 (audit M1, queued → failed): a child that exits before any
+      // sidecar named this spawn's holder, at or past the flock wait budget,
+      // is a run that never acquired run.lock — flock gave up. A run that
+      // STARTED is anchored by the watcher above within one sidecar poll, so
+      // this shape can only be the lock's (and the drain above was a no-op on
+      // the empty log). Report it typed instead of a bare "exited 1": the
+      // operator must see that the lock, not the scrape, failed.
+      if (runStartAtMs === null && Date.now() - spawnMs >= config.lockWaitSec * 1000) {
+        const waitSec = Math.round(config.lockWaitSec)
+        log(
+          `[agent] command ${command.id}: flock gave up after ${waitSec}s — run.lock not acquired`
+        )
+        await post(
+          deps.fetch,
+          config,
+          finishUrl,
+          {
+            status: 'failed',
+            exitCode: 1,
+            error: `lock wait exceeded: run.lock not acquired within ${waitSec}s`,
+            logTruncated: buffer.truncated,
+          },
+          log
+        )
+        return
+      }
     }
     let status: 'success' | 'failed'
     let reportedExit: 0 | 1 | 2

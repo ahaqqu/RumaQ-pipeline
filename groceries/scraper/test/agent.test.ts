@@ -10,7 +10,17 @@
 
 import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, statSync, writeFileSync } from 'node:fs'
-import { appendFile, mkdir, readFile, readdir, rm, utimes, writeFile } from 'node:fs/promises'
+import {
+  appendFile,
+  chmod,
+  copyFile,
+  mkdir,
+  readFile,
+  readdir,
+  rm,
+  utimes,
+  writeFile,
+} from 'node:fs/promises'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import path from 'node:path'
@@ -44,11 +54,13 @@ import { createEventStamper } from '../src/run-tail.js'
 import {
   clearRunLockMetadataSync,
   defaultLockProbe,
+  processParentPid,
   readRunLockMetadata,
   writeRunLockMetadata,
 } from '../src/run-lock.js'
 import { POST_ATTEMPTS, POST_TIMEOUT_MS } from '../src/util/post.js'
 
+import { deadPid } from './support/dead-pid.js'
 import { tempStateDir } from './support/temp-dir.js'
 
 const SRC_DIR = path.dirname(fileURLToPath(import.meta.url))
@@ -781,6 +793,230 @@ describe('runCommand lifecycle', () => {
     expect(api.finishes[0]).toMatchObject({ status: 'failed', exitCode: 1 })
     expect(String(api.finishes[0]!.error)).toContain('timeout')
   })
+
+  // Issue #136 (audit S2, machine M1): the hard stop anchors at the RUN's
+  // start — the moment the run.lock sidecar names a holder that descends from
+  // THIS spawn — not at the spawn. The `flock -w` queue wait is the lock's
+  // budget, not the run's (agentConfigFromEnv's childTimeoutMs doc,
+  // docs/DEPLOY.md). Scaled proof: the run queues for 80ms of a 120ms budget,
+  // then runs 80ms more. On the spawn anchor the kill fires 120ms after the
+  // spawn — mid-run, 40ms before the run's natural end; anchored at the
+  // sidecar's startedAtMs it fires 40ms AFTER the run already finished, so
+  // the run keeps its full budget and reports success.
+  it('anchors the hard stop at the run start the sidecar names, not the spawn (issue #136)', async () => {
+    const dir = await tempStateDir('rumaq-agent-run-start')
+    const lockPath = path.join(dir, 'run.lock')
+    try {
+      const wrapperPid = 999_001
+      const holderPid = 999_002
+      const api = fakeApi()
+      let killed = false
+      let resolveExited: (code: number | null) => void = () => {}
+      const spawn: AgentSpawn = () => ({
+        stdout: textStream(['2026-10-28T01:00:01Z [pipeline] ran to completion']),
+        stderr: textStream([]),
+        // "Queued" (the flock wrapper waiting) until the sidecar appears at
+        // +80ms, running until the natural end at +160ms. A kill ends it too
+        // — with null, like a signal — and `killed` is the assertion.
+        exited: new Promise<number | null>((resolve) => {
+          resolveExited = resolve
+        }),
+        kill: () => {
+          killed = true
+          resolveExited(null)
+        },
+        pid: wrapperPid,
+      })
+      setTimeout(() => resolveExited(0), 160)
+      // The run acquires the lock 80ms into the queue and the holder writes
+      // the sidecar right after (main.ts holdRunLockMetadata): startedAtMs is
+      // the RUN's start the hard stop must anchor at.
+      setTimeout(() => {
+        void writeRunLockMetadata(lockPath, {
+          pid: holderPid,
+          startedAt: new Date().toISOString(),
+          startedAtMs: Date.now(),
+          runDeadlineMs: baseConfig.runDeadlineMs,
+          leaseUntilMs: Date.now() + baseConfig.runDeadlineMs,
+          mode: 'scoped',
+          host: 'test-box',
+        })
+      }, 80)
+      await runCommand(
+        command,
+        {
+          ...baseConfig,
+          stateDir: dir,
+          lockPath,
+          childTimeoutMs: 120,
+          sidecarPollMs: 5,
+          postReportGraceMs: 50,
+        },
+        {
+          fetch: api.fetch,
+          spawn,
+          // The sidecar's holder's parent is THIS spawn's flock wrapper.
+          lockHolderParent: async (pid) => (pid === holderPid ? wrapperPid : null),
+          log: () => {},
+        }
+      )
+      // Full budget from run start: no kill, and the run's own outcome wins.
+      expect(killed).toBe(false)
+      expect(api.finishes[0]).toMatchObject({ status: 'success', exitCode: 0, error: null })
+    } finally {
+      clearRunLockMetadataSync(lockPath)
+    }
+  })
+
+  // Issue #136 (audit M1, queued → failed): a child that exits at or past the
+  // flock wait budget with no sidecar ever naming this spawn's holder is a run
+  // that never acquired run.lock — flock gave up. The report must say so
+  // typed, not leave the operator a bare "scrape exited with code 1" that
+  // reads like the scrape itself failed.
+  it('reports the lock give-up as a typed failure, not a bare exit 1 (issue #136)', async () => {
+    const dir = await tempStateDir('rumaq-agent-lock-wait')
+    const lockPath = path.join(dir, 'run.lock')
+    try {
+      const api = fakeApi()
+      const spawn: AgentSpawn = () => ({
+        stdout: textStream([]),
+        stderr: textStream([]),
+        // `flock -w` gives up: the wrapper exits 1 at (scaled) lockWaitSec,
+        // with no holder sidecar ever written (nothing acquired the lock).
+        exited: new Promise<number | null>((resolve) => {
+          setTimeout(() => resolve(1), 80)
+        }),
+        kill: () => {},
+        pid: 999_003,
+      })
+      await runCommand(
+        command,
+        {
+          ...baseConfig,
+          stateDir: dir,
+          lockPath,
+          lockWaitSec: 0.05,
+          childTimeoutMs: 60_000,
+        },
+        { fetch: api.fetch, spawn, log: () => {} }
+      )
+      expect(api.finishes).toHaveLength(1)
+      expect(api.finishes[0]).toMatchObject({ status: 'failed', exitCode: 1 })
+      expect(String(api.finishes[0]!.error)).toContain('lock wait exceeded')
+    } finally {
+      clearRunLockMetadataSync(lockPath)
+    }
+  })
+
+  // Issue #136: the named fallback. A state dir that cannot carry the sidecar
+  // (read-only) never names a holder, so the agent cannot anchor at the run's
+  // start — the SPAWN anchor stays armed (the old bound), so a wedged child
+  // is still killed, never waited on for ever.
+  it('keeps the spawn-anchored kill when the state dir cannot carry a sidecar (issue #136 fallback)', async () => {
+    const dir = await tempStateDir('rumaq-agent-readonly-fallback')
+    try {
+      const api = fakeApi()
+      let killed = false
+      let resolveExited: (code: number | null) => void = () => {}
+      const spawn: AgentSpawn = () => ({
+        stdout: textStream([]),
+        stderr: textStream([]),
+        exited: new Promise<number | null>((resolve) => {
+          resolveExited = resolve
+        }),
+        kill: () => {
+          killed = true
+          resolveExited(null)
+        },
+        pid: 999_004,
+      })
+      // No writable sidecar, no run log: nothing in this state dir can name a
+      // holder for the anchor to read.
+      await chmod(dir, 0o500)
+      const started = Date.now()
+      try {
+        await runCommand(
+          command,
+          {
+            ...baseConfig,
+            stateDir: dir,
+            lockPath: path.join(dir, 'run.lock'),
+            childTimeoutMs: 20,
+            postReportGraceMs: 50,
+          },
+          { fetch: api.fetch, spawn, log: () => {} }
+        )
+      } finally {
+        await chmod(dir, 0o700).catch(() => undefined)
+      }
+      // The spawn anchor fired at childTimeoutMs, not none and not the
+      // holder's clock.
+      expect(killed).toBe(true)
+      expect(Date.now() - started).toBeGreaterThanOrEqual(15)
+      expect(api.finishes[0]).toMatchObject({ status: 'failed', exitCode: 1 })
+      expect(String(api.finishes[0]!.error)).toContain('timeout')
+    } finally {
+      await chmod(dir, 0o700).catch(() => undefined)
+    }
+  })
+
+  // Issue #136: the anchor must never be stolen by a sidecar that does not
+  // belong to THIS spawn — e.g. the nightly the run is queued behind. Its
+  // startedAtMs is in the past; anchoring on it would fire the kill at once,
+  // murdering the queued run instead of letting it wait out the lock.
+  it('does not anchor the hard stop on another holder’s sidecar (issue #136)', async () => {
+    const dir = await tempStateDir('rumaq-agent-other-holder')
+    const lockPath = path.join(dir, 'run.lock')
+    try {
+      const startedAtMs = Date.now() - 5 * 60_000
+      await writeFile(lockPath, '')
+      await writeRunLockMetadata(lockPath, {
+        pid: 4243,
+        startedAt: new Date(startedAtMs).toISOString(),
+        startedAtMs,
+        runDeadlineMs: baseConfig.runDeadlineMs,
+        leaseUntilMs: startedAtMs + baseConfig.runDeadlineMs,
+        mode: 'nightly',
+        host: 'test-box',
+      })
+      const api = fakeApi()
+      let killed = false
+      let resolveExited: (code: number | null) => void = () => {}
+      const spawn: AgentSpawn = () => ({
+        stdout: textStream([]),
+        stderr: textStream([]),
+        exited: new Promise<number | null>((resolve) => {
+          resolveExited = resolve
+        }),
+        kill: () => {
+          killed = true
+          resolveExited(null)
+        },
+        pid: 999_005,
+      })
+      const started = Date.now()
+      await runCommand(
+        command,
+        { ...baseConfig, stateDir: dir, lockPath, childTimeoutMs: 20, postReportGraceMs: 50 },
+        {
+          fetch: api.fetch,
+          spawn,
+          // The holder's real parent (777) is not THIS spawn's wrapper.
+          lockHolderParent: async (pid) => (pid === 4243 ? 777 : null),
+          lock: { probe: async () => false, isAlive: () => true },
+          log: () => {},
+        }
+      )
+      // The spawn anchor fired (20ms in), not the holder's startedAtMs —
+      // anchoring on that would have killed the queued run immediately.
+      expect(killed).toBe(true)
+      expect(Date.now() - started).toBeGreaterThanOrEqual(15)
+      expect(api.finishes[0]).toMatchObject({ status: 'failed', exitCode: 1 })
+      expect(String(api.finishes[0]!.error)).toContain('timeout')
+    } finally {
+      clearRunLockMetadataSync(lockPath)
+    }
+  })
 })
 
 describe('pollOnce', () => {
@@ -854,6 +1090,52 @@ describe('defaultSpawn (real process group)', () => {
     ])
     expect(closedSoon).toBe(true)
   }, 10_000)
+})
+
+describe('processParentPid (issue #136: the /proc ancestry the run-start anchor trusts)', () => {
+  // The anchor is only as good as this read: the sidecar names the run holder,
+  // and the holder's ppid is the one fact that proves the holder descends from
+  // THIS spawn (the agent's flock wrapper). The parse is live /proc — Linux
+  // only, like the deploy-safety tests; a fake cannot pin what /proc actually
+  // prints.
+  const canProc = process.platform === 'linux'
+
+  it.skipIf(!canProc)(
+    'reads a real child’s spawner as its ppid, through a comm with spaces and parens',
+    async () => {
+      // comm (stat field 2) is the executable's basename truncated to 15
+      // characters and can contain spaces AND parens, so the parser must start
+      // after the LAST ')'. A copy of sleep with such a name makes that the
+      // real input, not a synthetic string.
+      const found = spawnSync('sh', ['-c', 'command -v sleep'], { encoding: 'utf8' })
+      const sleepBin = found.stdout.trim()
+      if (sleepBin === '') throw new Error('no sleep binary for the /proc ppid probe')
+      const dir = await tempStateDir('rumaq-agent-ppid')
+      const weird = path.join(dir, 'weird (proc) name')
+      await copyFile(sleepBin, weird)
+      const child = spawn(weird, ['30'], { stdio: 'ignore' })
+      if (child.pid === undefined) throw new Error(`could not spawn ${weird}`)
+      try {
+        // /proc/<pid>/stat exists from the fork on; the retry covers a slow
+        // box, never a waiting process.
+        let parent: number | null = null
+        for (let attempt = 0; attempt < 20 && parent === null; attempt++) {
+          parent = await processParentPid(child.pid)
+          if (parent === null) await new Promise((resolve) => setTimeout(resolve, 25))
+        }
+        expect(parent).toBe(process.pid)
+      } finally {
+        child.kill('SIGKILL')
+      }
+    }
+  )
+
+  it.skipIf(!canProc)(
+    'returns null for a dead pid (a vanished holder is never anchored on)',
+    async () => {
+      expect(await processParentPid(deadPid())).toBeNull()
+    }
+  )
 })
 
 // --- issue #56: a deploy must not kill the run --------------------------------
