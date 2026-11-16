@@ -317,12 +317,17 @@ export async function writeRunEnd(
       : pending.catch(() => undefined).then(() => publishRunEndOnce(paths, outcome))
   runEndPublications.set(paths.endPath, publishing)
   // Drop the entry when the LAST queued publication settles; a newer writer
-  // has replaced it by then, so the chain never grows unbounded.
-  void publishing.finally(() => {
-    if (runEndPublications.get(paths.endPath) === publishing) {
-      runEndPublications.delete(paths.endPath)
-    }
-  })
+  // has replaced it by then, so the chain never grows unbounded. The trailing
+  // catch keeps the same hypothetical future rejection from surfacing as an
+  // UNHANDLED rejection — installCrashReport would answer it with a crash
+  // report and exit 1 mid-finish, not just wedge the chain.
+  void publishing
+    .finally(() => {
+      if (runEndPublications.get(paths.endPath) === publishing) {
+        runEndPublications.delete(paths.endPath)
+      }
+    })
+    .catch(() => undefined)
   return publishing
 }
 
@@ -369,7 +374,7 @@ export async function writeRunDrained(paths: RunLogPaths): Promise<boolean> {
 }
 
 /**
- * Remove both handshake markers. One command id owns one run log and the lock
+ * Remove the three handshake markers. One command id owns one run log and the lock
  * serialises runs, so a marker present before a spawn belongs to a finished or
  * abandoned run: a stale `.end` would stop the new tailer at its first EOF, and
  * a stale `.drained` would let the new run skip its own report. Best effort —
