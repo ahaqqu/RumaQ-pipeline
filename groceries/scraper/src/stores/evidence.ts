@@ -99,6 +99,39 @@ export function indexCaptures<K>(
 }
 
 /**
+ * Issue #142: the crop-identity → product-key binding for one scrape, the
+ * executable form of "a shared crop file across two product keys must become
+ * impossible at parse time". A capture identity (the card key the crop was
+ * taken under) binds to exactly ONE product key per scrape: 'ok' records the
+ * binding (idempotent for the same key — an image anchor and a name anchor of
+ * one product legitimately share it), 'conflict' means the identity already
+ * belongs to a different product — the caller must NOT let that crop serve
+ * the second key (drop the EVIDENCE, never the price, and warn; the item
+ * falls back to its page URL). Plugins call this once per emitted item's
+ * evidence, keyed by `evidence.key`; the map is per scrape (one store run),
+ * so the invariant holds across campaign pages, not just within one.
+ *
+ * Unreachable through the alfagift href grammar today — an item's href IS its
+ * capture identity and one href emits one item per scrape — which is exactly
+ * why it exists as code: a future grammar change that ever lets one crop
+ * identity reach two product keys fails loud here instead of re-creating the
+ * #691 shared-crop-file artifact (`d40ab6ac` bound to two Giv keys).
+ */
+export function bindEvidenceIdentity(
+  bindings: Map<string, string>,
+  identity: string | null,
+  productKey: string
+): 'ok' | 'conflict' {
+  if (identity === null || identity.length === 0) return 'ok'
+  const owner = bindings.get(identity)
+  if (owner === undefined) {
+    bindings.set(identity, productKey)
+    return 'ok'
+  }
+  return owner === productKey ? 'ok' : 'conflict'
+}
+
+/**
  * How many of a page's parsed items actually carry a crop. This is the honest
  * "captured" measure (thermos A2, PR #30): counting raw capture bytes let a
  * card that never mapped to an item mask the shortfall of one that did, and a

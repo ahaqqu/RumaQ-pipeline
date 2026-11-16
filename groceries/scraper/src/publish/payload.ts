@@ -82,6 +82,28 @@ function clampProductKey(key: string): string {
   return clampToCodePoint(key, INGEST_ITEM_CAPS.productKey - suffix.length) + suffix
 }
 
+/**
+ * The review-pair URL cap (issue #142's RC3 emission rider, RumaQ #697's
+ * contract): `reviewItemPairSchema` caps itemBrochureUrl/itemSourceUrl and
+ * their new entryBrochureUrl/entrySourceUrl twins at `maxLength(500)` — and a
+ * report that violates ANY pair field is refused whole (HTTP 400), so one
+ * long URL would lose every store's night at publish. Truncate-or-null is
+ * therefore a HARD emission requirement, applied where the records are
+ * built: absent/nullish stays null (the additive-nullish fields), anything
+ * longer is clamped to exactly 500 UTF-16 code units (the unit Valibot
+ * measures), on a code-point boundary like every other producer clamp. A
+ * truncated URL can break as a link — that is the honest failure mode
+ * against losing the whole report; the producer's URLs are R2 object URLs
+ * and campaign pages (~225 chars worst case), so the clamp is defense, not
+ * a normal path.
+ */
+export const REVIEW_PAIR_URL_MAX = 500
+
+export function capPairUrl(value: string | null | undefined): string | null {
+  if (value === null || value === undefined) return null
+  return clamp(value, REVIEW_PAIR_URL_MAX)
+}
+
 /** Stable, URL-safe product key — port of haqita make_product_key. */
 export function makeProductKey(name: string, brand: string | null, unit: string | null): string {
   const slug = (value: string | null) =>

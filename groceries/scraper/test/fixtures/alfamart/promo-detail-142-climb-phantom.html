@@ -1,0 +1,61 @@
+<!-- EVIDENCE-DERIVED FIXTURE — NOT a page capture. Disclosed per issue #142's
+     research-first discipline: the cited campaign pages
+     (https://alfagift.id/promo/Habby-8-November-2026 and
+     .../Murah-Sejagat-Double-Poin-8-15-November-2026) ended before this fix and
+     render only the bare Nuxt shell today, and the Wayback Machine holds no
+     snapshot of either (checked 2026-11-16). This fixture rebuilds the
+     PRODUCTION climb/misbind shape on the page-captured card grammar of
+     promo-detail-murah-banget-live.html (same template, captured 2026-11-16),
+     from the evidence quoted in ahaqqu/RumaQ#691's Phase B diagnosis:
+       - review pair 3fb68798: entry "Giv White Flower & Vanilla refill" frozen
+         @ 560.000 (a neighbour-price climb — no Giv refill costs 560.000) with
+         crop d40ab6ac, vs item "Giv Mulberry & Collagen refill" @ 13.900 whose
+         crop is d40ab6ac TOO — ONE crop file bound to TWO product keys.
+       - review pair 20baafe1 (Rhino Stiker Doodle @ 126.000 vs 39.900) is the
+         same class: an accepted price scope whose price belongs to other
+         content.
+     Shape under test: a card scope whose price passes the #120 href-scope check
+     (exactly ONE /p/ anchor inside) but whose NAME text belongs to a different
+     product — the anchor itself is a bare link with no name and no price of its
+     own, so the scope donates a neighbour's name AND a neighbour's price, and
+     the item's crop binds to the anchor's href (the Mulberry product's identity)
+     while the item's key derives from the foreign name. The grammar rule
+     (#142 scope 2/4): the card scope's name must be attributable to THIS
+     product's own /p/ anchor — otherwise the card is rejected (ambiguous,
+     counted, warned), never climbed. -->
+<html><head><title>Habby 8 November 2026 | Alfagift</title></head><body><main><h1>Habby 8 November 2026</h1>
+<div class="row list-product">
+
+<!-- The PHANTOM scope: one bare /p/ anchor (image only, no name, no price of
+     its own) inside a priced tile that names a DIFFERENT product. Pre-#142 the
+     climb accepted the tile: name "Giv White Flower & Vanilla Refill 770 ml",
+     price 560.000, crop bound to the Mulberry href. -->
+<div class="list-product-items col-sm-6 col-md-6 col-lg-2 col-6"><div class="card border-0 shadow-sm rounded-slg overflow-hidden mb-4"><div class="p-2 text-center position-relative"><a rel="noopener" href="/p/giv-mulberry-collagen-refill-844763" class="text-decoration-none"><img src="https://c.alfagift.id/product/1/1_A09350003888_20261106090000001_small.jpg" alt="Giv White Flower &amp; Vanilla Refill 770 ml" loading="lazy" class="img-fluid"></a></div> <p class="mb-0 px-2 product_name text-default">
+        Giv White Flower &amp; Vanilla Refill 770 ml
+      </p> <div><p class="price text-lg fw7 text-primary px-2 mb-0"><span>Rp&nbsp;560.000</span></p></div></div></div>
+
+<!-- The REAL Mulberry card (later in the grid, same href): name and price
+     inside the anchor — the healthy shape. Its crop is d40ab6ac's true owner. -->
+<div class="list-product-items col-sm-6 col-md-6 col-lg-2 col-6"><div class="card border-0 shadow-sm rounded-slg overflow-hidden mb-4"><a rel="noopener" href="/p/giv-mulberry-collagen-refill-844763" class="text-decoration-none"><span class="badge badge-disc">22%</span> <div class="p-2 text-center position-relative"><img src="https://c.alfagift.id/product/1/1_A09350003889_20261106090000002_small.jpg" alt="Giv Mulberry &amp; Collagen Refill 770 ml" loading="lazy" class="img-fluid"> <div class="block-promo"><!----></div></div> <p class="mb-0 px-2 product_name text-default">
+        Giv Mulberry &amp; Collagen Refill 770 ml
+      </p> <div><div class="normal-price px-2"><del class="mb-0 text-xs text-neutral-60">
+            Rp&nbsp;17.900
+          </del></div> <p class="price text-lg fw7 text-primary px-2 mb-0"><span>Rp&nbsp;13.900</span></p></div></a></div></div>
+
+<!-- Healthy control: the real White Flower card at its own price. -->
+<div class="list-product-items col-sm-6 col-md-6 col-lg-2 col-6"><div class="card border-0 shadow-sm rounded-slg overflow-hidden mb-4"><a rel="noopener" href="/p/giv-white-flower-vanilla-refill-844759" class="text-decoration-none"><span class="badge badge-disc">22%</span> <div class="p-2 text-center position-relative"><img src="https://c.alfagift.id/product/1/1_A09350003890_20261106090000003_small.jpg" alt="Giv White Flower &amp; Vanilla Refill 770 ml" loading="lazy" class="img-fluid"> <div class="block-promo"><!----></div></div> <p class="mb-0 px-2 product_name text-default">
+        Giv White Flower &amp; Vanilla Refill 770 ml
+      </p> <div><div class="normal-price px-2"><del class="mb-0 text-xs text-neutral-60">
+            Rp&nbsp;17.900
+          </del></div> <p class="price text-lg fw7 text-primary px-2 mb-0"><span>Rp&nbsp;13.900</span></p></div></a></div></div>
+
+<!-- The STANDALONE phantom (the Rhino 126.000 evidence, review pair
+     20baafe1's entry side): a bare /p/ anchor with no name and no price of
+     its own inside a priced tile that names a DIFFERENT product, and this
+     product has NO real card on the page — so the rejection is final and is
+     what the skip warning counts. -->
+<div class="list-product-items col-sm-6 col-md-6 col-lg-2 col-6"><div class="card border-0 shadow-sm rounded-slg overflow-hidden mb-4"><div class="p-2 text-center position-relative"><a rel="noopener" href="/p/rhino-stiker-doodle-844770" class="text-decoration-none"><img src="https://c.alfagift.id/product/1/1_A09350003891_20261106090000004_small.jpg" alt="Paket Hemat Keluarga" loading="lazy" class="img-fluid"></a></div> <p class="mb-0 px-2 product_name text-default">
+        Paket Hemat Keluarga
+      </p> <div><p class="price text-lg fw7 text-primary px-2 mb-0"><span>Rp&nbsp;126.000</span></p></div></div></div>
+</div>
+</main></body></html>

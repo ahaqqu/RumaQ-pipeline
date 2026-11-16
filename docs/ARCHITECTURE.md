@@ -215,7 +215,16 @@ per anchor; the zero-card warning and the churn verdict name that cause too,
 instead of blaming the card grammar. The parser never takes a shared row's
 last price and first heading, which published a neighbour's name at a
 plausible-looking price. A healthy 50-card campaign page still yields all 50
-cards.
+cards. Issue #142 hardens the same rule on the NAME side: the accepted
+scope's first heading must render inside one of the product's own `/p/`
+anchors, so a bare product link inside another product's priced tile is
+rejected as ambiguous instead of publishing the neighbour's name, price and
+crop identity under the anchor's href (the review-card misbind class).
+Emission is one sighting per product key per scrape: equal-price duplicates
+dedupe with a count, and a same-key price conflict — the grammar defect that
+showed one product at two prices in a day — resolves deterministically to the
+lowest price (the customer-facing promo), typed-warned and counted for the
+run report; one crop identity never serves two product keys.
 
 Each page's crops are uploaded right after that page's items are known and
 before its items join the run, so only the object URLs flow on and the bytes
@@ -414,6 +423,13 @@ page whose scrolling is slow loses the warm-up, never every crop.
 - Ambiguous pairs go to the OpenRouter verifier. A YES keeps the match; a NO starts a
   new product entry; an unavailable or inconclusive verifier leaves the pair
   flagged for human review rather than silently guessed.
+- Review pairs freeze the flag-time entry evidence (issue #142's RC3 rider,
+  RumaQ #697): `entryBrochureUrl` / `entrySourceUrl` / `entryObservedAt` ride
+  the pair blob — the sighting the frozen entry price came from, held pairs
+  frozen at hold time — so the review card renders what the flag saw instead
+  of the entry's live-advanced state. The URL fields clamp at the contract's
+  500 (a longer value would 400 the whole nightly report) and absence stays
+  nullish: pre-rider pairs keep RumaQ's read-time live lookup.
 - Unmatched confident items start new catalogue entries, so later items in the
   same run can match against them.
 - An optional audit re-extracts a sample of fresh pages with a second model and

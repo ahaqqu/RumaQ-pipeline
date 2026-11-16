@@ -18,10 +18,22 @@
 //     ancestor holding other anchors) is rejected, never priced from a
 //     neighbour: out-of-area cards render no Rp of their own, and the old
 //     nearest-price climb turned 38 Festival-Segar produce cards into the
-//     first card's name/price. Rejected cards are counted per distinct
+//     first card's name/price. Issue #142: the accepted scope's NAME must
+//     also be this card's own — it has to render inside one of this
+//     product's /p/ anchors within the scope, so a bare link inside another
+//     product's priced tile (the #691 Giv phantom: neighbour name, neighbour
+//     560.000, crop bound to the anchor's href) is rejected as ambiguous,
+//     never climbed into. Rejected cards are counted per distinct
 //     product (`unscopedCards`, `ambiguousCards`) and the page warning and
 //     churn verdict name the cause — out of area/unpriced, or no unambiguous
 //     own price — instead of silently blaming the card grammar.
+//   - emission: ONE sighting per product key per scrape (issue #142). Equal
+//     prices dedupe with a count; disagreeing prices (the #691 phantom — the
+//     same key at 6.500 and 20.900 from two hrefs) are resolved
+//     deterministically to the lowest price (the customer-facing promo) with
+//     a typed same-key warning and a run-report count, and each emitted
+//     item's crop identity binds to exactly one product key — the shared
+//     crop file across two keys becomes impossible at parse time.
 // Teaser/event campaigns render zero product anchors by design (issue
 // #360) — the detail-page anchor wait is optional and CAPPED (issue #114:
 // ~9 s instead of the navigation's 30 s), so they ride the zero-card warning
@@ -80,6 +92,7 @@ import {
   settlePageEvidence,
   warnCaptureGap,
 } from './evidence.js'
+import { createSameKeyResolution } from './same-key.js'
 import {
   campaignPageClass,
   campaignPageClassCounts,
@@ -335,6 +348,38 @@ function parseCardsFrom($: ReturnType<typeof cheerio.load>): {
     return hrefs
   }
 
+  /**
+   * Issue #142: the first heading-like name that renders inside one of THIS
+   * product's own `/p/` anchors within the card scope (the scope itself when
+   * the scope IS the anchor — a level-0 card, where every healthy alfagift
+   * card carries its name). Anchors of other products inside the scope are
+   * skipped, and so is every heading that belongs to no product anchor at
+   * all — that text is the scope's foreign content, and naming the card from
+   * it is how the #691 phantom bound a neighbour's name and price to this
+   * card's href. Same normalization as the scope-wide scan (cleanName, ≥3
+   * chars, first in DOM order per own anchor).
+   */
+  const ownProductName = ($card: Node, productHref: string): string => {
+    let name = ''
+    const scanAnchor = ($scope: Node): void => {
+      $scope.find('p, h1, h2, h3, h4, h5, h6').each((_, nameElement) => {
+        if (name) return
+        const candidate = cleanName($(nameElement).text() ?? '')
+        if (candidate.length >= 3) name = candidate
+      })
+    }
+    if (resolveProductHref($card.attr('href')) === productHref) {
+      scanAnchor($card)
+      if (name) return name
+    }
+    $card.find('a[href]').each((_, anchorElement) => {
+      if (name) return
+      if (resolveProductHref($(anchorElement).attr('href')) !== productHref) return
+      scanAnchor($(anchorElement))
+    })
+    return name
+  }
+
   $('a[href]').each((_, anchorElement) => {
     const anchor = $(anchorElement)
     const productHref = resolveProductHref(anchor.attr('href'))
@@ -385,7 +430,23 @@ function parseCardsFrom($: ReturnType<typeof cheerio.load>): {
       const candidate = cleanName($(nameElement).text() ?? '')
       if (candidate.length >= 3) name = candidate
     })
+    // Issue #142: that first line must be attributable to THIS product — it
+    // has to render inside one of this product's own /p/ anchors within the
+    // card scope (the scope itself when the scope IS the anchor). A scope
+    // that passes the href check but names another product (a bare link
+    // inside foreign card content — the #691 Giv shape: neighbour name,
+    // neighbour price, crop bound to the anchor's href) would publish a
+    // misbound name/price/crop triple, so it is rejected as ambiguous and
+    // counted — never climbed into. A scope with NO heading-like text at all
+    // stays the old signal: a name-grammar change (the unparsed-grid class),
+    // not a phantom.
+    const ownName = ownProductName(card, productHref)
     if (!name) return
+    if (!ownName) {
+      if (!rejected.has(productHref)) rejected.set(productHref, 'ambiguous')
+      return
+    }
+    name = ownName
 
     const discountMatch = card.text().match(/(\d+)\s*%/)
     const image = card.find('img[src]').first().attr('src') ?? null
@@ -554,6 +615,13 @@ export function createAlfamartPlugin(config: StoreConfig): CatalogStorePlugin {
         // change; the churn verdict must name that instead of blaming the
         // site structure. Counted per distinct card, not per anchor.
         const emptyScopeSkips = { cards: 0, ambiguous: 0, pages: 0 }
+        // Issue #142: deterministic same-key-per-scrape resolution (one
+        // sighting per product key survives a scrape) plus the crop-to-key
+        // identity guard — the policy lives in stores/same-key.ts, next to
+        // the shared evidence policy. A settled loser is tombstoned so the
+        // survivor can replace it wherever it appeared; page-local losers are
+        // spliced out before the shortfall measure and the settle see them.
+        const sameKey = createSameKeyResolution({ storeName: 'Alfamart', warn: ctx.warn, items })
         for (const campaignUrl of plan) {
           // One navigation per campaign, exactly as before: when the tier can
           // screenshot, the visit ALSO crops each /p/ card while the page is
@@ -718,9 +786,11 @@ export function createAlfamartPlugin(config: StoreConfig): CatalogStorePlugin {
             const item = toCatalogItem(card, campaignUrl)
             // The card's crop, keyed by the same /p/ pathname the parse
             // resolved — a skipped or oversize crop leaves no evidence, and
-            // the item keeps today's campaign-URL evidence.
-            const evidence = evidenceByPath.get(card.productHref) ?? null
-            pageItems.push(evidence ? { ...item, evidence } : item)
+            // the item keeps today's campaign-URL evidence. The same-key
+            // resolution decides whether this card's sighting survives the
+            // scrape (first/equal/lowest-price rules) and whether its crop
+            // may ride it.
+            sameKey.admit(item, card, evidenceByPath.get(card.productHref) ?? null, pageItems)
           }
           // A shortfall is a warning, never a failure (issue #29): the run
           // keeps publishing, and the affected items fall back to the page
@@ -742,8 +812,18 @@ export function createAlfamartPlugin(config: StoreConfig): CatalogStorePlugin {
           // was scraped was the ~2.5 GB worst case; the run's peak is one
           // page's crops, and a failed upload is a warning with the item on
           // the campaign URL — never a failed store.
-          items.push(...(yield* settlePageEvidence(ctx.uploadEvidence, campaignUrl, pageItems)))
+          const settled = yield* settlePageEvidence(ctx.uploadEvidence, campaignUrl, pageItems)
+          const settledBase = items.length
+          items.push(...settled)
+          // Issue #142: the settle returns index-aligned items (new objects —
+          // the bytes are released), so every sighting still tracked as a
+          // page slot becomes a run index for the rest of the scrape.
+          sameKey.remapSettled(pageItems, settledBase)
         }
+        // Issue #142: the typed same-key summary — the operator's (and the
+        // run report's, via the existing per-store warnings) view of the
+        // phantom pressure this scrape saw.
+        sameKey.warnSummary()
         // Issue #114 review A1: a COMPLETED all-empty cycle must never publish
         // as a green store with zero items — including a cycle too small for
         // the ratio floor (a /promo listing that shrank to 1–2 campaigns, the
@@ -761,7 +841,10 @@ export function createAlfamartPlugin(config: StoreConfig): CatalogStorePlugin {
             emptyScopeSkips
           )
         }
-        return items
+        // Issue #142: a same-key loser settled on an earlier page is
+        // tombstoned, never published — the deterministic survivor is the one
+        // sighting that leaves the plugin.
+        return sameKey.withoutDropped(items)
       })
     },
   }

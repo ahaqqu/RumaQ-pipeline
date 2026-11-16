@@ -728,4 +728,81 @@ describe('classifyItems — sealed-domain guard (thermos A2, #373)', () => {
     // Nothing cached — a re-run retries the model once the classifier behaves.
     expect(Object.keys(outcome.cache.entries)).toEqual([])
   })
+
+  it('freezes the flag-time entry evidence on the self-pair (RC3)', async () => {
+    // Issue #142's RC3 rider (RumaQ #697): a taxonomy flag is a self-pair, so
+    // the entry evidence IS this item's own sighting — the observation the
+    // frozen entry price came from.
+    const decision = decisionStub({
+      'Onigiri Aneh XYZ': { choice: 'makanan-siap-saji', confidence: 0.25 },
+    })
+    const outcome = await Effect.runPromise(
+      classifyItems(
+        [
+          {
+            ...item('Onigiri Aneh XYZ'),
+            observedAt: '2026-11-01',
+          },
+        ],
+        { decision: decision.client, cache: emptyCache('v0.2'), cacheFile: null }
+      )
+    )
+    expect(outcome.flags).toHaveLength(1)
+    const record = outcome.flags[0]!.record
+    expect(record.reason).toBe('taxonomy')
+    expect(record.entryBrochureUrl).toBe(record.itemBrochureUrl)
+    expect(record.entryBrochureUrl).toBe('/api/brochures/superindo/20261101/p.jpg')
+    expect(record.entrySourceUrl).toBe('https://www.superindo.co.id/promosi/')
+    expect(record.entryObservedAt).toBe('2026-11-01')
+  })
+
+  it('clamps the pair URL evidence at the contract cap of 500 (RC3)', async () => {
+    // A >500 URL would 400 the WHOLE run report at publish (the #697 pair
+    // schema caps item and entry URL fields alike); truncate-or-null is the
+    // hard emission requirement, pinned at exactly 500 UTF-16 units.
+    const decision = decisionStub({
+      'Onigiri Aneh XYZ': { choice: 'makanan-siap-saji', confidence: 0.25 },
+    })
+    const longBrochure = '/api/brochures/x/' + 'a'.repeat(600)
+    const outcome = await Effect.runPromise(
+      classifyItems(
+        [
+          {
+            ...item('Onigiri Aneh XYZ'),
+            itemBrochureUrl: longBrochure,
+            observedAt: '2026-11-01',
+          },
+        ],
+        { decision: decision.client, cache: emptyCache('v0.2'), cacheFile: null }
+      )
+    )
+    const record = outcome.flags[0]!.record
+    expect(record.itemBrochureUrl).toHaveLength(500)
+    expect(record.entryBrochureUrl).toHaveLength(500)
+    expect(longBrochure.startsWith(record.itemBrochureUrl!)).toBe(true)
+    expect(longBrochure.startsWith(record.entryBrochureUrl!)).toBe(true)
+  })
+
+  it('a call without the sighting fields emits nullish evidence (RC3, additive-nullish)', async () => {
+    // Old callers (and tests) construct ClassifyItem without observedAt; the
+    // record normalizes absence to null per field so the additive-nullish
+    // contract stays valid and RumaQ's live lookup remains the fallback.
+    const decision = decisionStub({
+      'Onigiri Aneh XYZ': { choice: 'makanan-siap-saji', confidence: 0.25 },
+    })
+    const bare = item('Onigiri Aneh XYZ')
+    const outcome = await Effect.runPromise(
+      classifyItems([{ ...bare, itemBrochureUrl: null, itemSourceUrl: null }], {
+        decision: decision.client,
+        cache: emptyCache('v0.2'),
+        cacheFile: null,
+      })
+    )
+    const record = outcome.flags[0]!.record
+    expect(record.itemBrochureUrl).toBeNull()
+    expect(record.itemSourceUrl).toBeNull()
+    expect(record.entryBrochureUrl).toBeNull()
+    expect(record.entrySourceUrl).toBeNull()
+    expect(record.entryObservedAt).toBeNull()
+  })
 })

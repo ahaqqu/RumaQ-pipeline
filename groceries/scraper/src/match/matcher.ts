@@ -22,7 +22,7 @@
 
 import { Effect } from 'effect'
 
-import { makeProductKey } from '../publish/payload.js'
+import { capPairUrl, makeProductKey } from '../publish/payload.js'
 import type { ValidatedProduct } from '../ocr/parse.js'
 import { type ChatClient, type OpenRouterUsage } from '../util/openrouter.js'
 import type { QuotaExhausted } from '../util/retry.js'
@@ -69,6 +69,31 @@ export interface CatalogEntry {
   lastStoreSlug: string
   lastPrice: number
   lastEffectiveUnitPrice: number
+  /**
+   * Issue #142's RC3 rider (RumaQ #697): the flag-time ENTRY evidence — the
+   * sighting the frozen `lastPrice`/`lastStoreSlug` came from, frozen beside
+   * them so a review pair can carry the observation the entry price was read
+   * from (the R2 page-image / crop URL, the retailer campaign/listing page,
+   * the observation date = the attach's run date, `scrapedAt`'s day). Every
+   * `attach()` rewrites all of them together, so the blob's price, store and
+   * evidence always describe ONE sighting — the exact invariant RumaQ's
+   * frozen-first read needs; the read-time live lookup (#380, ordered like
+   * the prices read path's LATEST_OBSERVATION_SUBQUERY: observed_date DESC,
+   * scraped_at DESC, id DESC) stays the fallback for fields a pre-rider pair
+   * does not carry. Ordering parity: the catalog's last attach IS the latest
+   * sighting for that (entry, store) — later runs attach over earlier ones
+   * (observed_date DESC across runs), and within a run the sweep order
+   * matches the payload's observation insert order (id DESC). One known
+   * corner: a replayed outbox batch carrying an OLD observed_date attaches
+   * after today's fresh sighting and would donate older evidence — RumaQ's
+   * live lookup still resolves that row by its own ordering. Optional in the
+   * type because pre-rider catalogs on disk lack the fields; foundEntry and
+   * attach always set them, and the record builders normalize absence to
+   * null.
+   */
+  lastSightingBrochureUrl?: string | null
+  lastSightingSourceUrl?: string | null
+  lastSightingObservedAt?: string | null
 }
 
 export interface Catalog {
@@ -180,6 +205,19 @@ export interface ReviewItemRecord {
   entryPrice: number
   entryEffectiveUnitPrice: number
   entryStore: string
+  // Issue #142's RC3 rider (RumaQ #697): the RIGHT side's evidence frozen at
+  // flag time — the sighting the frozen entryPrice/entryStore came from (the
+  // catalog entry's last attach carries exactly that sighting's evidence;
+  // held pairs freeze the snapshot at HOLD time, issue #294). Reads prefer
+  // these per field and fall back to the read-time live lookup (#380) for
+  // what a pair does not carry. The URL fields are clamped to the contract's
+  // 500 at emission (capPairUrl) — a longer value would 400 the WHOLE run
+  // report; entryObservedAt is the observation date (unbounded ISO date).
+  // Additive-nullish (#294 pattern): a pair frozen before the rider carries
+  // no fields, absence parses as null on the Worker.
+  entryBrochureUrl: string | null
+  entrySourceUrl: string | null
+  entryObservedAt: string | null
   matchMethod: 'exact' | 'embedding' | 'ai'
   /** best.score (exact = 1.0). */
   confidence: number
@@ -205,6 +243,10 @@ interface ReviewEntryEvidence {
   lastPrice: number
   lastEffectiveUnitPrice: number
   lastStoreSlug: string
+  /** RC3: the sighting evidence frozen with the price (see CatalogEntry). */
+  lastSightingBrochureUrl?: string | null
+  lastSightingSourceUrl?: string | null
+  lastSightingObservedAt?: string | null
 }
 
 function reviewRecord(
@@ -225,8 +267,11 @@ function reviewRecord(
     itemPrice: product.price,
     itemEffectiveUnitPrice: itemEffective,
     itemStore: item.storeSlug,
-    itemBrochureUrl: item.itemBrochureUrl ?? null,
-    itemSourceUrl: item.itemSourceUrl ?? null,
+    // Both URL twins clamp at the contract's 500 (capPairUrl): the item side
+    // has carried the cap since #380, the entry side since the #142 RC3
+    // rider — same producer, same value class, one clamp.
+    itemBrochureUrl: capPairUrl(item.itemBrochureUrl),
+    itemSourceUrl: capPairUrl(item.itemSourceUrl),
     entryProductKey: entry.productKey,
     entryName: entry.name,
     entryBrand: entry.brand,
@@ -234,6 +279,9 @@ function reviewRecord(
     entryPrice: entry.lastPrice,
     entryEffectiveUnitPrice: entry.lastEffectiveUnitPrice,
     entryStore: entry.lastStoreSlug,
+    entryBrochureUrl: capPairUrl(entry.lastSightingBrochureUrl),
+    entrySourceUrl: capPairUrl(entry.lastSightingSourceUrl),
+    entryObservedAt: entry.lastSightingObservedAt ?? null,
     matchMethod,
     confidence: round4(confidence),
     reason,
@@ -298,6 +346,28 @@ interface HeldForVerify {
   gate5Flagged: boolean
 }
 
+/**
+ * RC3: the entry-side evidence of ONE sighting — everything the review
+ * record's entryBrochureUrl/entrySourceUrl/entryObservedAt freeze. The
+ * observation date is the attach's run date (`scrapedAt`'s day), the same
+ * value the payload's observedDate carries for these sightings, so the
+ * frozen triple is the observation the frozen entryPrice came from (see
+ * CatalogEntry for the ordering-parity notes).
+ */
+function sightingEvidence(
+  item: MatchInputItem,
+  now: string
+): Pick<
+  CatalogEntry,
+  'lastSightingBrochureUrl' | 'lastSightingSourceUrl' | 'lastSightingObservedAt'
+> {
+  return {
+    lastSightingBrochureUrl: item.itemBrochureUrl ?? null,
+    lastSightingSourceUrl: item.itemSourceUrl ?? null,
+    lastSightingObservedAt: now.slice(0, 10),
+  }
+}
+
 function foundEntry(
   item: MatchInputItem,
   now: string,
@@ -324,6 +394,7 @@ function foundEntry(
     lastStoreSlug: item.storeSlug,
     lastPrice: product.price,
     lastEffectiveUnitPrice: parsePromo(product.promo, product.price).effectiveUnitPrice,
+    ...sightingEvidence(item, now),
   }
 }
 
@@ -339,6 +410,9 @@ function attach(entry: CatalogEntry, item: MatchInputItem, now: string): void {
   entry.lastStoreSlug = item.storeSlug
   entry.lastPrice = product.price
   entry.lastEffectiveUnitPrice = parsePromo(product.promo, product.price).effectiveUnitPrice
+  // The evidence moves WITH the price: the three fields always describe the
+  // same sighting as lastPrice/lastStoreSlug, never a stale one.
+  Object.assign(entry, sightingEvidence(item, now))
 }
 
 /**
@@ -575,6 +649,13 @@ export function runMatch(
             lastPrice: best.entry.lastPrice,
             lastEffectiveUnitPrice: best.entry.lastEffectiveUnitPrice,
             lastStoreSlug: best.entry.lastStoreSlug,
+            // RC3: the sighting evidence freezes at HOLD time with the rest
+            // of the snapshot — other sightings may attach before the
+            // verifier answers, and the pair must judge (and later render)
+            // what the flag actually saw (issue #294 honesty rule).
+            lastSightingBrochureUrl: best.entry.lastSightingBrochureUrl,
+            lastSightingSourceUrl: best.entry.lastSightingSourceUrl,
+            lastSightingObservedAt: best.entry.lastSightingObservedAt,
           },
           gate5Flagged,
         })
