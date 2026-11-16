@@ -72,6 +72,23 @@ describe('parseUnit — unit field first (real catalog entries)', () => {
       '10 x 20 g',
       { qty: 200, unit: 'g', perPack: 20, packCount: 10 },
     ],
+    // zero-padded pack counts (#145): inside the `N x M unit` shape a
+    // leading-zero integer is source noise for the count, not a model number —
+    // the shape itself disambiguates; the bare `0562 PCS` guard stays. Same
+    // readings the payload/index parser always carried.
+    ['ASTRO 06 X 200 ML', '06 x 200 ml', { qty: 1200, unit: 'ml', perPack: 200, packCount: 6 }],
+    ['INDOMIE GORENG SCT 06X38GR', '06X38GR', { qty: 228, unit: 'g', perPack: 38, packCount: 6 }],
+    [
+      'MAMA SUKA RUMPUT LAUT 006 x200 ml',
+      '006 x200 ml',
+      { qty: 1200, unit: 'ml', perPack: 200, packCount: 6 },
+    ],
+    // a zero-padded per-pack quantity is the same source noise (second operand)
+    [
+      'MAMA SUKA RUMPUT LAUT PANGGANG',
+      '6 x 0200 ml',
+      { qty: 1200, unit: 'ml', perPack: 200, packCount: 6 },
+    ],
     ['PAKAIAN DALAM WANITA isi 3', 'isi 3', { qty: 3, unit: 'pcs' }],
     ['SURI Bakso jumbo isi 400gr', '400gr', { qty: 400, unit: 'g' }],
     // count units; bare token in a curated field means one piece
@@ -158,6 +175,47 @@ describe('parseUnit — name fallback (unit field absent)', () => {
       perPack: 85,
       packCount: 5,
     })
+  })
+
+  it('keeps the pack decomposition of a zero-padded name-borne multipack (#145)', () => {
+    // The name fallback and the unit field share one grammar (#144's design):
+    // a zero-padded count is packs here too — "06" is 6, the padding noise
+    // the payload/index reading always carried.
+    expect(parseUnit(null, 'INDOMIE GORENG 06 X 85 G')).toEqual({
+      qty: 510,
+      unit: 'g',
+      perPack: 85,
+      packCount: 6,
+    })
+  })
+})
+
+describe('parseUnit — zero-padded pack counts vs the model-number guard (#145)', () => {
+  it('reads a zero-padded count in the x shape as packs (unit field)', () => {
+    expect(parseUnit('06 x 200 ml', '')).toEqual({
+      qty: 1200,
+      unit: 'ml',
+      perPack: 200,
+      packCount: 6,
+    })
+  })
+
+  it('keeps the model-number guard outside the x shape ("0562 PCS" is not 562 pcs)', () => {
+    // The guard's one live sample is bare-shaped (CLARIS TRAVESSA 0562 PCS);
+    // in a curated unit field it stays a model number and the bare rescue
+    // reads one piece.
+    expect(parseUnit('0562 PCS', '')).toEqual({ qty: 1, unit: 'pcs' })
+    expect(parseUnit('TRAVESSA 0562 PCS', 'CLARIS TRAVESSA 0562 PCS LARGE')).toEqual({
+      qty: 1,
+      unit: 'pcs',
+    })
+  })
+
+  it('keeps an explicit zero out of the pack shape ("0 x" / "00 x" are not packs)', () => {
+    // Zero-padding noise starts at a multi-digit count; "0" and "00" carry no
+    // usable count, so neither side ever declared a pack for them.
+    expect(parseUnit('0 x 200 ml', '')).toEqual({ qty: 200, unit: 'ml' })
+    expect(parseUnit('00 x 200 ml', '')).toEqual({ qty: 200, unit: 'ml' })
   })
 })
 

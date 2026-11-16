@@ -14,6 +14,7 @@ import {
   gate5PricePlausibility,
   type MatchGateConfig,
 } from '../../src/match/gates.js'
+import { sizeEvidenceCompatible } from '../../src/match/normalize.js'
 
 function cfg(overrides: Partial<MatchGateConfig> = {}): MatchGateConfig {
   return {
@@ -248,6 +249,36 @@ describe('gate3ExactMatch', () => {
     expect(
       gate3ExactMatch(
         { name: 'Indomie Goreng', unit: '6 x 200 ml' },
+        { name: 'Indomie Goreng', unit: '6X200ML' },
+        cfg()
+      )
+    ).toBe('match')
+  })
+
+  // Issue #145 (PR #144 review A4): the gates' parser used to treat the
+  // zero-padded "06" as a model number and fall through to the plain
+  // quantity — evidence {200 ml, packCount 1} — while the payload and the
+  // index tier read a 6-pack ({quantity: 200, packCount: 6}). A 6-pack price
+  // could attach to a plain 200 ml product key: the audit-S1 wrong-price
+  // shape via one spelling the grammars ranked differently.
+  it('refuses a zero-padded multipack against a plain listing of its per-pack size (#145)', () => {
+    expect(sizeEvidenceCompatible({ unit: '06 x 200 ml' }, { unit: '200 ml' })).toBe(false)
+    expect(sizeEvidenceCompatible({ unit: '200 ml' }, { unit: '06 x 200 ml' })).toBe(false)
+    expect(
+      gate3ExactMatch(
+        { name: 'Indomie Goreng', unit: '06 x 200 ml' },
+        { name: 'Indomie Goreng', unit: '200 ml' },
+        cfg()
+      )
+    ).toBe('pass')
+  })
+
+  it('reads a zero-padded multipack with the same identity as its unpadded twin (#145)', () => {
+    expect(sizeEvidenceCompatible({ unit: '06 x 200 ml' }, { unit: '6 x 200 ml' })).toBe(true)
+    expect(sizeEvidenceCompatible({ unit: '06 x 200 ml' }, { unit: '06X200ML' })).toBe(true)
+    expect(
+      gate3ExactMatch(
+        { name: 'Indomie Goreng', unit: '06 x 200 ml' },
         { name: 'Indomie Goreng', unit: '6X200ML' },
         cfg()
       )

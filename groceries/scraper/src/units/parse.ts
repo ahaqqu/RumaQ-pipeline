@@ -35,7 +35,10 @@ export interface ParsedUnit {
 // Number literal: integers and one decimal separator (dot or comma — the
 // live catalog uses both, e.g. "1.45 kg" and "1,5L"). No thousands grouping
 // exists in the data, and a leading-zero integer ("0562 PCS") is a model
-// number, not a quantity — rejected by leadingZero check below.
+// number, not a quantity — rejected by usableQty's leadingZero check below.
+// The one exception is the `N x M unit` pack shape (packQty): there both
+// operands are quantities by construction, and a zero-padded count ("06 x
+// 200 ml") is source noise for 6, not a model number (issue #145).
 const NUM = String.raw`\d+(?:[.,]\d+)?`
 
 // Unit tokens and their scale to the canonical base (kg/klg→g ×1000,
@@ -117,6 +120,19 @@ function usableQty(raw: string, text: string, index: number): QtyOutcome {
   return { kind: 'ok', qty }
 }
 
+// Quantity reader for the `N x M unit` pack shape's operands. Inside the shape
+// both numbers are quantities by construction — a model number does not get
+// multiplied by a sized second operand — so a zero-padded integer is padding
+// noise for the count, not a model number ("06 x 200 ml" = 6 packs, issue
+// #145). The padding is stripped before usableQty, which keeps every other
+// rule (explicit zero → blocked, minus-glued sign, finiteness) untouched; the
+// index still points at the first digit in the TEXT, so the minus check reads
+// the same neighbor either way. Outside the shape usableQty's model-number
+// rule stays in force ("0562 PCS" is never 562 pieces).
+function packQty(raw: string, text: string, index: number): QtyOutcome {
+  return usableQty(raw.replace(/^0+(?=\d)/, ''), text, index)
+}
+
 type MatchOutcome =
   | { status: 'absent' }
   | { status: 'blocked' }
@@ -156,14 +172,15 @@ function scan(text: string, bareMode: 'all' | 'count'): ParsedUnit | null {
   // on the result (#135): qty stays the listed total, but a multipack keeps
   // its per-pack identity instead of collapsing into a plain total.
   consider(NX_M_RE, 0, (m) => {
-    const a = usableQty(m[1]!, text, m.index)
+    const a = packQty(m[1]!, text, m.index)
     // The second operand's real offset: the first digit run after the
     // separator (searching from past m[1] cannot land inside it). The
     // pattern already guarantees a separator there, so its minus check is
     // structurally inert — the honest anchor keeps usableQty's contract
-    // uniform (thermos B1, PR #372).
+    // uniform (thermos B1, PR #372). packQty: a zero-padded operand inside
+    // the pack shape is a quantity, matching the payload/index parser (#145).
     const bStart = m.index + m[0].indexOf(m[2]!, m[1]!.length)
-    const b = usableQty(m[2]!, text, bStart)
+    const b = packQty(m[2]!, text, bStart)
     if (a.kind === 'blocked' || b.kind === 'blocked') return { status: 'blocked' }
     if (a.kind === 'absent' || b.kind === 'absent') return { status: 'absent' }
     const parsed = tokenToParsed(m[3]!, a.qty * b.qty, {

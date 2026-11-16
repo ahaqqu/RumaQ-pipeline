@@ -95,6 +95,23 @@ describe('rawSizeEvidenceOf', () => {
     expect(rawSizeEvidenceOf({ name: '0562 s' })).toBeNull()
   })
 
+  // Issue #145: inside the `N x M unit` shape a zero-padded integer is the
+  // count's source noise, not a model number — the raw detector reads the
+  // same pack identity the canonical parser (and payload/index) carry, so a
+  // zero-padded listing and its unpadded twin stay one identity end to end.
+  it('reads a zero-padded pack shape like the canonical parser', () => {
+    expect(rawSizeEvidenceOf({ unit: '06 x 200 ml' })).toEqual({
+      unit: 'ml',
+      perPack: 200,
+      packCount: 6,
+    })
+    expect(rawSizeEvidenceOf({ name: 'Crystalin Air Mineral 06 x 330 ml' })).toEqual({
+      unit: 'ml',
+      perPack: 330,
+      packCount: 6,
+    })
+  })
+
   it('treats fractional notation as no evidence (canonical/index parity)', () => {
     // The parser would scan the trailing "2" in "1/2 dus" as a count; a
     // fraction is unprovable, exactly like sizeEvidenceOf and the index guard.
