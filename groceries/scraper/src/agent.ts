@@ -130,6 +130,14 @@ export type AgentConfig = {
    * be tested without a 150 s test.
    */
   postReportGraceMs?: number
+  /**
+   * Issue #136: how often the agent re-reads the run.lock sidecar while a
+   * spawn is queued on `flock -w`, waiting to anchor the hard stop at the
+   * run's start. Defaults to `RUN_LOCK_SIDECAR_POLL_MS`; the seam exists so
+   * the anchor can be tested without a real interval (same pattern as
+   * postReportGraceMs).
+   */
+  sidecarPollMs?: number
   /** Ring-buffer caps for unposted events (head is dropped, tail kept). */
   maxBufferBytes: number
   maxBufferEvents: number
@@ -189,6 +197,13 @@ export interface AgentChild {
   /** Resolves with the exit code, or null when killed by a signal. */
   exited: Promise<number | null>
   kill(): void
+  /**
+   * Issue #136: the spawned wrapper's pid — the flock process whose direct
+   * child is the run holder the sidecar names. Null/undefined when unknown
+   * (a spawn that never happened, a test fake without one): the agent cannot
+   * verify a sidecar's ancestry then and keeps the spawn anchor.
+   */
+  pid?: number | null
 }
 
 /** Everything a spawn needs: the env the run inherits and its log file. */
@@ -418,6 +433,8 @@ export function defaultSpawn(cmd: string[], opts: AgentSpawnOptions): AgentChild
     stdout: followLogFile(opts.logPath, exited, RUN_LOG_POLL_MS, () => existsSync(paths.endPath)),
     stderr: emptyStream(),
     exited,
+    // Issue #136: the flock wrapper's pid — the ancestry anchor for the sidecar.
+    pid: proc.pid ?? null,
     kill: () => {
       try {
         if (proc.pid !== undefined) process.kill(-proc.pid, 'SIGTERM')
@@ -492,6 +509,13 @@ export type RunCommandDeps = {
    * pids, real `flock -n` probe); tests inject pure fakes.
    */
   lock?: Omit<StaleLockOptions, 'staleAfterMs' | 'flockPath' | 'log'>
+  /**
+   * Issue #136: parent-pid seam for the run-start anchor. Production reads
+   * /proc/<pid>/stat (the sidecar names the run holder, whose parent is this
+   * spawn's flock wrapper); tests inject a fake to tie a sidecar to a fake
+   * child. Null means "cannot verify" — the spawn anchor stays.
+   */
+  lockHolderParent?: (pid: number) => Promise<number | null>
 }
 
 /**

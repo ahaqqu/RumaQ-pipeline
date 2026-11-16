@@ -285,6 +285,17 @@ export async function processStartMs(pid: number): Promise<number | null> {
   }
 }
 
+/**
+ * The parent pid of `pid` — the one /proc fact the agent's run-start anchor
+ * (issue #136) needs: the sidecar names the run holder, and that holder's
+ * parent is the flock wrapper the agent spawned (see readProcStat: "flock's
+ * child has flock as its ppid"). Null when unreadable (non-Linux, hidepid, a
+ * vanished pid): the caller must then not anchor on the sidecar.
+ */
+export async function processParentPid(pid: number): Promise<number | null> {
+  return (await readProcStat(pid))?.ppid ?? null
+}
+
 /** Injectable process-start seam (tests fake pids; production reads /proc). */
 export type ProcessStartReader = (pid: number) => Promise<number | null>
 
