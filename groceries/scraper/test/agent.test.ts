@@ -13,6 +13,7 @@ import { existsSync, statSync, writeFileSync } from 'node:fs'
 import {
   appendFile,
   chmod,
+  copyFile,
   mkdir,
   readFile,
   readdir,
@@ -53,11 +54,13 @@ import { createEventStamper } from '../src/run-tail.js'
 import {
   clearRunLockMetadataSync,
   defaultLockProbe,
+  processParentPid,
   readRunLockMetadata,
   writeRunLockMetadata,
 } from '../src/run-lock.js'
 import { POST_ATTEMPTS, POST_TIMEOUT_MS } from '../src/util/post.js'
 
+import { deadPid } from './support/dead-pid.js'
 import { tempStateDir } from './support/temp-dir.js'
 
 const SRC_DIR = path.dirname(fileURLToPath(import.meta.url))
@@ -1087,6 +1090,52 @@ describe('defaultSpawn (real process group)', () => {
     ])
     expect(closedSoon).toBe(true)
   }, 10_000)
+})
+
+describe('processParentPid (issue #136: the /proc ancestry the run-start anchor trusts)', () => {
+  // The anchor is only as good as this read: the sidecar names the run holder,
+  // and the holder's ppid is the one fact that proves the holder descends from
+  // THIS spawn (the agent's flock wrapper). The parse is live /proc — Linux
+  // only, like the deploy-safety tests; a fake cannot pin what /proc actually
+  // prints.
+  const canProc = process.platform === 'linux'
+
+  it.skipIf(!canProc)(
+    'reads a real child’s spawner as its ppid, through a comm with spaces and parens',
+    async () => {
+      // comm (stat field 2) is the executable's basename truncated to 15
+      // characters and can contain spaces AND parens, so the parser must start
+      // after the LAST ')'. A copy of sleep with such a name makes that the
+      // real input, not a synthetic string.
+      const found = spawnSync('sh', ['-c', 'command -v sleep'], { encoding: 'utf8' })
+      const sleepBin = found.stdout.trim()
+      if (sleepBin === '') throw new Error('no sleep binary for the /proc ppid probe')
+      const dir = await tempStateDir('rumaq-agent-ppid')
+      const weird = path.join(dir, 'weird (proc) name')
+      await copyFile(sleepBin, weird)
+      const child = spawn(weird, ['30'], { stdio: 'ignore' })
+      if (child.pid === undefined) throw new Error(`could not spawn ${weird}`)
+      try {
+        // /proc/<pid>/stat exists from the fork on; the retry covers a slow
+        // box, never a waiting process.
+        let parent: number | null = null
+        for (let attempt = 0; attempt < 20 && parent === null; attempt++) {
+          parent = await processParentPid(child.pid)
+          if (parent === null) await new Promise((resolve) => setTimeout(resolve, 25))
+        }
+        expect(parent).toBe(process.pid)
+      } finally {
+        child.kill('SIGKILL')
+      }
+    }
+  )
+
+  it.skipIf(!canProc)(
+    'returns null for a dead pid (a vanished holder is never anchored on)',
+    async () => {
+      expect(await processParentPid(deadPid())).toBeNull()
+    }
+  )
 })
 
 // --- issue #56: a deploy must not kill the run --------------------------------
