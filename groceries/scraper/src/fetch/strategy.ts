@@ -70,6 +70,25 @@ export interface StoreFetcher {
     url: string,
     opts?: RenderedFetchOptions & { capture: CardCaptureOptions }
   ): Effect.Effect<RenderedCards, FetchError>
+  /**
+   * Next.js Server Action POST (issue #25 — order.lottemart.co.id): POSTs
+   * `body` (the wire-ready string, already the JSON array envelope) with the
+   * `Next-Action: <actionId>` header, Content-Type text/plain;charset=UTF-8
+   * and Accept: text/x-component. Rides the SAME machinery as fetchHtml: the
+   * retry ladder, per-attempt timeout + budget signal, cookie jar (the
+   * preceding GET warms the incap cookies this POST reuses), init.proxy, and
+   * the sniffChallengeVerdict gate on the 200 body. Non-2xx fails typed
+   * FetchHttpStatus (permanent 4xx are fatal — a rotated action id 404s and
+   * fails fast, util/retry.ts); a challenge body over HTTP 200 fails typed
+   * AntiBotChallenge — access, never structure. Everything decrypt/parse
+   * beyond the flight text is the PLUGIN's job (its churn accounting).
+   *
+   * Optional, like `fetchRenderedCards`: only the plain tier implements it.
+   * The browser tier OMITS it — the browser-cleared-cookies + page.request.post
+   * escape hatch is deliberately unbuilt (issue #25 PR note: the fallback if
+   * Imperva hard-gates plain POSTs even under the proxy).
+   */
+  fetchAction?(url: string, opts: { actionId: string; body: string }): Effect.Effect<string, FetchError>
   fetchBytes(url: string): Effect.Effect<DownloadedImage, FetchError>
   /**
    * Raw-byte fetch with NO NonImageContent gate (issue #322, design-arch
@@ -176,18 +195,33 @@ export function createFetcher(
   const proxyUrl = options.proxyUrl ?? storeProxyUrl(store)
   const signal = options.signal
   const jar: CookieJar = { jars: new Map() }
+  /**
+   * The one request body every tier-1 capability composes (issue #25:
+   * generalized with an optional POST override). The GET call sites pass
+   * nothing, so their composed headers/init are byte-identical to the
+   * pre-#25 shape; `post` adds method/body plus the extra headers AFTER the
+   * store overrides — the per-request Accept stays the `accept` argument
+   * (fetchAction passes text/x-component), and a store headerOverride can
+   * never shadow the action's own headers.
+   */
   const request = (
     url: string,
-    accept: string
+    accept: string,
+    post?: { body: string; extraHeaders: Record<string, string> }
   ): Effect.Effect<Response, FetchTransport | FetchHttpStatus> => {
     const headers: Record<string, string> = {
       ...DEFAULT_HEADERS,
       ...store.headerOverrides,
       Accept: accept,
+      ...(post?.extraHeaders ?? {}),
     }
     const cookie = jarCookieHeader(jar, url)
     if (cookie) headers.Cookie = cookie
-    const init: RequestInit & { proxy?: string } = { headers, redirect: 'follow' }
+    const init: RequestInit & { proxy?: string } = {
+      headers,
+      redirect: 'follow',
+      ...(post ? { method: 'POST', body: post.body } : {}),
+    }
     if (proxyUrl) init.proxy = proxyUrl
     return Effect.tryPromise({
       // The signal is created inside the attempt body so every retry gets a
@@ -267,8 +301,49 @@ export function createFetcher(
       })
     )
 
+  /**
+   * The server-action POST (issue #25): fetchHtmlEffect minus the HTML Accept
+   * plus the Next-Action/Content-Type headers — the same retry ladder, jar
+   * tap, proxy and challenge sniff, so a challenged POST is the same typed
+   * access failure a challenged GET is. The flight text it returns is NOT
+   * validated here: decrypt/parse/shape are the plugin's page-level churn
+   * domain (a garbage flight is churn data, never a fetch-layer verdict).
+   */
+  const fetchActionEffect = (
+    url: string,
+    opts: { actionId: string; body: string }
+  ): Effect.Effect<string, FetchError> =>
+    request(url, 'text/x-component', {
+      body: opts.body,
+      extraHeaders: {
+        'Next-Action': opts.actionId,
+        'Content-Type': 'text/plain;charset=UTF-8',
+      },
+    }).pipe(
+      Effect.flatMap((response) =>
+        Effect.tryPromise({
+          try: () => response.text(),
+          catch: (cause: unknown) =>
+            new FetchTransport({
+              url,
+              cause,
+              message: `Body read failed for ${url}: ${String(cause)}`,
+            }),
+        })
+      ),
+      Effect.flatMap((text) => {
+        const verdict = sniffChallengeVerdict(text, url)
+        return verdict !== null
+          ? Effect.fail(new AntiBotChallenge({ url, message: verdict.message }))
+          : Effect.succeed(text)
+      })
+    )
+
   return {
     fetchHtml: fetchHtmlEffect,
+    // Issue #25: the plain tier carries the server-action POST (the browser
+    // dispatch below deliberately omits it — the escape hatch is unbuilt).
+    fetchAction: fetchActionEffect,
     // Tier 1 renders nothing — the wait capability is a browser-tier
     // concept, aliased away here (design-arch §2.2). The waitForSelector
     // option is deliberately ignored: a plain GET has nothing to wait for.

@@ -133,8 +133,10 @@ describe('createBrowserFetcher', () => {
     const failure = await Effect.runPromiseExit(fetcher.fetchHtml('https://www.lottemart.co.id/'))
     expect(failure._tag).toBe('Failure')
     expect(exitError(failure)).toMatchObject({ _tag: 'BrowserTierRequired' })
-    // Incapsula is browser-local, so its article does NOT come from the
-    // verdict table — "an Incapsula challenge" is pinned here (issue #15 S2).
+    // "an Incapsula challenge" is pinned here (issue #15 S2): the browser
+    // tier reads the article from its own local constant for the kind it
+    // checks before the shared table (the table's Incapsula row, issue #25,
+    // declares "an" as well — the copies agree).
     expect((exitError(failure) as Error).message).toContain('an Incapsula challenge')
     // The challenge verdict is a Tier-3 decision, not a retry: one navigation
     // even though the settle window polled the page several times.

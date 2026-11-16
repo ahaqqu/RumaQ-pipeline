@@ -66,6 +66,38 @@ export function hasF5BlockPageMarkers(html: string): boolean {
 }
 
 /**
+ * Imperva Incapsula fingerprints (issue #25 — the ordering host
+ * order.lottemart.co.id; same markers as scripts/check-lotte.ts's
+ * `incapsulaScore` and the browser tier's local check): the interstitial's
+ * `/_Incapsula_Resource` script and the incap session cookies it sets. Either
+ * family alone is verdict-grade evidence, matching both existing consumers'
+ * evidence exactly.
+ *
+ * Size gate (ported verbatim from browser.ts's CHALLENGE_MAX_HTML_BYTES —
+ * issue #12 A1's one-gate-both-tiers rule): real Lotte pages carry the
+ * protection script too — the healthy ~19.8 KB promo page embeds
+ * `/_Incapsula_Resource` on EVERY load (captured 2026-11-16) — so
+ * marker-only detection would flag every healthy page and park the store in
+ * a needs-proxy skip no proxy config resolves. The interstitial is tiny; a
+ * rendered listing page is hundreds of KB.
+ */
+const INCAPSULA_BODY_MARKER = '_Incapsula_Resource'
+const INCAPSULA_COOKIE_MARKERS = /visid_incap_|incap_ses_|___utmvc/
+
+/**
+ * Generous ceiling for the Incapsula interstitial (browser.ts's port, counted
+ * in CHARS like the F5 bound above): the healthy grosir page is ~19.8 KB and
+ * over this gate, while the challenge is far under it.
+ */
+const INCAPSULA_MAX_INTERSTITIAL_CHARS = 10_000
+
+/** True when the HTML carries an Incapsula challenge marker under the size gate. */
+export function hasIncapsulaChallengeMarkers(html: string): boolean {
+  if (html.length >= INCAPSULA_MAX_INTERSTITIAL_CHARS) return false
+  return html.includes(INCAPSULA_BODY_MARKER) || INCAPSULA_COOKIE_MARKERS.test(html)
+}
+
+/**
  * The canonical challenge-verdict table (issue #15 B1): ONE row per
  * bot-challenge fingerprint, consumed by every sniff site — the plain-tier
  * 200-sniff (strategy.ts), the browser ladder (browser.ts), and the store
@@ -80,8 +112,15 @@ export function hasF5BlockPageMarkers(html: string): boolean {
  *   - `selfResolves` opts the fingerprint into the browser settle window
  *     (issue #15 C1): the capability is DECLARED per row, so a future
  *     verdict-style gate defaults to NO settle burn until it opts in.
+ *
+ * Issue #25 adds the third row (Incapsula) — the table's designed extension
+ * path. Until #25 the fingerprint was browser-local because the plain tier
+ * never saw Lotte HTML; the order.lottemart.co.id catalog store reads that
+ * host's page + flight bodies on Tier 1, so the row moved here (the #417
+ * lesson: a challenged 200 body without a fetch-tier verdict parses as
+ * garbage and wears the ScrapeStructureError disguise).
  */
-export type ChallengeKind = 'Trend Micro TSP' | 'F5 policy block'
+export type ChallengeKind = 'Trend Micro TSP' | 'F5 policy block' | 'Incapsula'
 
 interface ChallengeFingerprint {
   /** Canonical kind name — flows into the logs and the verdict messages. */
@@ -155,6 +194,23 @@ const CHALLENGE_FINGERPRINTS: readonly ChallengeFingerprint[] = [
     reason: 'the egress is blocked by policy',
     sentinelServed: 'an F5 "Request Rejected" policy block',
     issue: '#13',
+  },
+  {
+    kind: 'Incapsula',
+    matches: hasIncapsulaChallengeMarkers,
+    // The SIZE gate, ported from the browser tier's local check (the row's
+    // whole point — issue #25): healthy Lotte pages carry the protection
+    // script, so only the small interstitial shape is a verdict.
+    shapeGate: (html) => html.length < INCAPSULA_MAX_INTERSTITIAL_CHARS,
+    // The challenge's own JS sets the incap cookies and reloads — the same
+    // self-resolution shape the TSP interstitial has (browser.ts has always
+    // granted it the settle window on this evidence).
+    selfResolves: true,
+    servedArticle: 'an',
+    served: 'an Imperva Incapsula challenge interstitial',
+    reason: 'the egress is challenged',
+    sentinelServed: 'an Imperva Incapsula challenge',
+    issue: '#25',
   },
 ]
 

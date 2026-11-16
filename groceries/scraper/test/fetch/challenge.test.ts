@@ -4,6 +4,10 @@
 // shape gate both fetch tiers read (issue #12 A1), and the markers-only
 // evidence the zero-yield store sentinels use (issue #12 A2).
 
+import { readFileSync } from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+
 import { describe, expect, it } from 'vite-plus/test'
 
 import {
@@ -11,10 +15,13 @@ import {
   challengeSelfResolves,
   challengeServedArticle,
   hasF5BlockPageMarkers,
+  sentinelChallengeKind,
   sniffChallengeVerdict,
   sniffSentinelChallengeVerdict,
   type ChallengeKind,
 } from '../../src/fetch/challenge.js'
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
 /** Marker-only TSP body (no title) — the interstitial's fingerprint half. */
 const TSP_BODY = '<html><body><script>window["bobcmn"]="1";</script>/TSPD/</body></html>'
@@ -23,6 +30,14 @@ const TSP_BODY = '<html><body><script>window["bobcmn"]="1";</script>/TSPD/</body
 const F5_BODY =
   '<html><head><title>Request Rejected</title></head><body>The requested URL was rejected. ' +
   'Your support ID is: 123456</body></html>'
+
+/** The reproduced Incapsula interstitial (issue #25; markers + small size). */
+function incapsulaHtml(): string {
+  return readFileSync(
+    path.join(__dirname, '../fixtures/challenge/incapsula-interstitial.html'),
+    'utf8'
+  )
+}
 
 describe('challenge verdict table (issue #15 B1)', () => {
   it('returns the TSP verdict for a body carrying the TSP markers', () => {
@@ -182,5 +197,76 @@ describe('hasF5BlockPageMarkers size bound (issue #15 A2, unit per S1)', () => {
     expect(nonAscii.length).toBe(4096)
     expect(new TextEncoder().encode(nonAscii).byteLength).toBeGreaterThan(4096)
     expect(hasF5BlockPageMarkers(nonAscii)).toBe(true)
+  })
+})
+
+// Issue #25: the Incapsula row. The plain tier now READS Lotte HTML (the
+// order.lottemart.co.id page + flight bodies), so the browser-local
+// fingerprint had to move into the shared table — the #417 lesson: without a
+// fetch-tier row, a challenged 200 body parses as garbage and wears the
+// ScrapeStructureError disguise. The 10 KB size gate is what keeps the
+// healthy 19.8 KB promo page (which carries the protection script on EVERY
+// load) green in both tiers.
+describe('Incapsula row (issue #25 — the plain tier reads Lotte HTML now)', () => {
+  it('returns the Incapsula verdict for the reproduced interstitial', () => {
+    const html = incapsulaHtml()
+    expect(html.length).toBeLessThan(10_000)
+    const verdict = sniffChallengeVerdict(html, 'https://order.lottemart.co.id/promo-detail/harga-spesial')
+    expect(verdict?.kind).toBe('Incapsula')
+    expect(verdict?.message).toContain('Incapsula')
+    expect(verdict?.message).toContain('the egress is challenged')
+    expect(verdict?.message).toContain('not a site structure change')
+    expect(verdict?.message).toContain('issue #25')
+  })
+
+  it('the healthy 19.8 KB grosir promo page carries the protection script and stays green', () => {
+    // CAPTURED from the live host 2026-11-16: the real page embeds
+    // /_Incapsula_Resource on every load. Marker-only detection would park
+    // the store in a needs-proxy skip no proxy config resolves (the same
+    // false-positive lesson as the TSP shape gate, issue #12 A1) — the size
+    // gate is the verdict boundary.
+    const healthyPage = readFileSync(
+      path.join(__dirname, '../fixtures/lotte-grosir/promo-page.html'),
+      'utf8'
+    )
+    expect(healthyPage).toContain('_Incapsula_Resource')
+    expect(healthyPage.length).toBeGreaterThan(10_000)
+    expect(sniffChallengeVerdict(healthyPage, 'https://order.lottemart.co.id/promo-detail/harga-spesial')).toBeNull()
+    expect(browserChallengeKind(healthyPage)).toBeNull()
+  })
+
+  it('a body over the 10 KB gate stays green even when cookie markers ride along', () => {
+    // Size is the gate, marker presence alone is never enough: a large page
+    // that merely references the incap cookie names is page copy.
+    const big = `<html><body>${'x'.repeat(10_001)}visid_incap_ incap_ses_ ___utmvc _Incapsula_Resource</body></html>`
+    expect(big.length).toBeGreaterThan(10_000)
+    expect(sniffChallengeVerdict(big, 'https://x.test/')).toBeNull()
+  })
+
+  it('each incap marker family alone passes the small-body gate', () => {
+    for (const marker of ['_Incapsula_Resource', 'visid_incap_1', 'incap_ses_1', '___utmvc']) {
+      const body = `<html><body>${marker}</body></html>`
+      expect(sniffChallengeVerdict(body, 'https://x.test/')?.kind).toBe('Incapsula')
+    }
+  })
+
+  it('the sentinel walk names Incapsula on markers only (titled variant included)', () => {
+    const titled =
+      '<html><head><title>Access Denied</title></head><body><script src="/_Incapsula_Resource?SWJIYLWA=x"></script></body></html>'
+    expect(
+      sniffSentinelChallengeVerdict(titled, 'lotte-grosir flight', 'the page-1 flight')?.kind
+    ).toBe('Incapsula')
+    expect(sentinelChallengeKind(titled)).toBe('Incapsula')
+  })
+
+  it('Incapsula opts into the settle window and declares its own article', () => {
+    expect(challengeSelfResolves('Incapsula')).toBe(true)
+    expect(challengeServedArticle('Incapsula')).toBe('an')
+  })
+
+  it('the browser tier keeps serving the healthy page through the shared row too', () => {
+    // One gate, both tiers: the browser-local check and the shared row key on
+    // identical evidence, so a healthy page is green on both (issue #12 A1).
+    expect(browserChallengeKind(incapsulaHtml())).toBe('Incapsula')
   })
 })
