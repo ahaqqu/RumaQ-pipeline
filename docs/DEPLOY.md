@@ -84,7 +84,9 @@ starts a runner at all. It activates when the owner sets repo variable
    and ambiguous keys dropped) and `[publish] N item(s) across M chunk(s)`
    (the 400-item POST split).
 6. Contract v2 state check: `/srv/rumaq-scraper/state/canonical-index.json`
-   exists and its `fetchedAt` is from this run. `status.json` carries
+   exists and its `fetchedAt` is from this run (an equal-version confirmation
+   refreshes it, so this holds on nights without a version bump).
+   `status.json` carries
    `canonicalIndex` (version, generatedAt, fetchedAt, source, plus the
    `matchable`/`exactSizeKeys`/`rangeNames`/`uniqueNames`/`ambiguousKeys`
    lookup coverage) and `publish.products` / `publish.indexVersion` from the
