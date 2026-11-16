@@ -274,13 +274,20 @@ describe('registration parity (issue #322)', () => {
     }
   })
 
-  it('contract ⇔ config: SCRAPE_STORE_SLUGS equals the config slug set', () => {
-    // Array equality (not set equality) is deliberate: it also pins the two
-    // lists to one shared order, so a drift is visible in the diff, not just
-    // detectable. A slug in the contract without a producing store is
-    // triggerable-but-unimplemented; a store missing from the contract is
-    // untriggerable (its Scrape-Now and brochure keys would 404). Both fail.
-    expect([...SCRAPE_STORE_SLUGS]).toEqual(loadConfig().stores.map((store) => store.slug))
+  it('contract ⊇ config: every configured slug is triggerable through SCRAPE_STORE_SLUGS', () => {
+    // Subset, not equality (issue #25): the contract list carries BOTH Lotte
+    // slugs for the LOTTE_SOURCE switch, while the config holds only the
+    // active one at a time — 'lotte-grosir' under the default 'order' mode
+    // (9 of the 10 slugs) or 'lotte-mart' under 'site'. A slug in the config
+    // without its contract entry is untriggerable (Scrape-Now 400s at the CLI
+    // parse, args.ts, and the Worker rejects the command at queue time), so
+    // the subset direction still fails on every real drift; the reverse
+    // (contract slug with no producing store) is now the switch's designed
+    // dormant state, not a bug.
+    const configured = loadConfig().stores.map((store) => store.slug)
+    const contractSlugs = new Set<string>(SCRAPE_STORE_SLUGS)
+    const untriggerable = configured.filter((slug) => !contractSlugs.has(slug))
+    expect(untriggerable).toEqual([])
   })
 })
 
