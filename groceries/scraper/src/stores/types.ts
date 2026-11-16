@@ -151,6 +151,27 @@ export interface FetchContext {
   /** Fetch a document through the store's strategy ladder (§2). */
   fetchHtml(url: string): Effect.Effect<string, FetchError>
   /**
+   * Next.js Server Action POST (issue #25 — order.lottemart.co.id): POSTs
+   * `body` (the wire-ready string, already the JSON array envelope) with the
+   * `Next-Action: <actionId>` header, Content-Type text/plain;charset=UTF-8
+   * and Accept: text/x-component. Rides the SAME machinery as fetchHtml: the
+   * retry ladder, per-attempt timeout + budget signal, cookie jar (the
+   * preceding GET warms the incap cookies the POST reuses), init.proxy, and
+   * the sniffChallengeVerdict gate on the 200 body. Non-2xx fails typed
+   * FetchHttpStatus (permanent 4xx are fatal — a rotated action id 404s and
+   * fails fast); a challenge body over HTTP 200 fails typed
+   * AntiBotChallenge — access, never structure. Decrypt/parse beyond the
+   * flight text is the PLUGIN's job (its churn accounting).
+   *
+   * Optional, like `captureCards`: only the plain tier implements it, and
+   * only server-action stores call it. The browser tier OMITS the capability
+   * (the browser-POST escape hatch is deliberately unbuilt — issue #25 PR).
+   */
+  fetchAction?(
+    url: string,
+    opts: { actionId: string; body: string }
+  ): Effect.Effect<string, FetchError>
+  /**
    * Rendered-DOM fetch with an optional waitForSelector anchor (issue #322,
    * design-arch §2.2 — Alfamart). The plain tier aliases it to fetchHtml:
    * nothing to wait for on Tier 1. `waitForSelectorOptional` (issue #360)
@@ -225,6 +246,23 @@ export interface FetchContext {
    * `warn` is the only channel a test must provide.
    */
   recordScrapeSignal?(signal: ScrapeSignal): void
+  /**
+   * Record PLUGIN-level item rejects into the run's reject histogram
+   * (issue #25, §11.3): a record the plugin saw and refused but validation
+   * would have PASSED (lotte-grosir's `bblm_tier_pricing` rows carry a name
+   * and a number — they cannot honestly flow through validateProduct, and
+   * plugins' only other channels, warn/recordScrapeSignal, lose the count).
+   * One call per reason per page with the page's tally as `count`; the
+   * pipeline bumps the named bucket via reasonBucket (unknown reasons fall
+   * to 'other', so the mechanism cannot mistrinate). The histogram keeps
+   * meaning "rows we saw and refused" — PAGE-level anomalies (a page the
+   * plugin could not decrypt/parse) refused no rows and must NOT land here;
+   * they ride the churn counter + warnings instead (§11.4).
+   *
+   * Optional: a context without a status sink (a plugin unit test) discards
+   * the count — the warn channel is the one channel a test must provide.
+   */
+  recordReject?(reason: string, count: number): void
   /** RFC-3331 timestamp of the current run (shared by all stages). */
   runStartedAt: string
 }

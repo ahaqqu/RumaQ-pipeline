@@ -178,22 +178,35 @@ updates rather than duplicates.
 
 ## Store model
 
-| Store      | Source                        | Extraction | Access  | Constraint                                                 |
-| ---------- | ----------------------------- | ---------- | ------- | ---------------------------------------------------------- |
-| Superindo  | Weekly brochure pages         | Vision     | Plain   | Baseline brochure source.                                  |
-| Lotte Mart | Weekly brochure pages         | Vision     | Browser | Bot protection; residential egress may be required.        |
-| Hypermart  | Weekly brochure pages         | Vision     | Plain   | —                                                          |
-| Indomaret  | Weekly brochure PDFs          | Vision     | Plain   | Pages are rendered from the PDF.                           |
-| Yogya      | Digital catalogue pages       | Vision     | Browser | Bot protection; residential egress may be required.        |
-| Alfamart   | Promo product cards           | Structured | Browser | Client fingerprinting; residential egress may be required. |
-| Astro      | Category pages                | Structured | Plain   | No OCR.                                                    |
-| Tip Top    | Promo product cards           | Structured | Plain   | No OCR; promo periods.                                     |
-| Hari-Hari  | Official X posts + page scans | Hybrid     | Browser | One profile fetch per day; missed-window warnings.         |
+| Store        | Source                                       | Extraction | Access  | Constraint                                                                                            |
+| ------------ | -------------------------------------------- | ---------- | ------- | ----------------------------------------------------------------------------------------------------- |
+| Superindo    | Weekly brochure pages                        | Vision     | Plain   | Baseline brochure source.                                                                             |
+| Lotte Grosir | Ordering-site server actions (harga-spesial) | Structured | Plain   | No OCR; encrypted Next-Action POSTs; Imperva possible.                                                |
+| Lotte Mart   | Weekly brochure pages                        | Vision     | Browser | Bot protection; residential egress may be required. Dormant by default — `LOTTE_SOURCE=site` revives. |
+| Hypermart    | Weekly brochure pages                        | Vision     | Plain   | —                                                                                                     |
+| Indomaret    | Weekly brochure PDFs                         | Vision     | Plain   | Pages are rendered from the PDF.                                                                      |
+| Yogya        | Digital catalogue pages                      | Vision     | Browser | Bot protection; residential egress may be required.                                                   |
+| Alfamart     | Promo product cards                          | Structured | Browser | Client fingerprinting; residential egress may be required.                                            |
+| Astro        | Category pages                               | Structured | Plain   | No OCR.                                                                                               |
+| Tip Top      | Promo product cards                          | Structured | Plain   | No OCR; promo periods.                                                                                |
+| Hari-Hari    | Official X posts + page scans                | Hybrid     | Browser | One profile fetch per day; missed-window warnings.                                                    |
 
 The vision path covers brochure page images and rendered PDF pages. The
 structured path reads product cards or category data directly. The hybrid path
 publishes text prices through the structured path and page scans through the
 vision path.
+
+Lotte's two registrations are switched by `LOTTE_SOURCE` (issue #25, default
+`order`): the ordering site's wholesale catalog runs as `lotte-grosir` — a
+plain-tier store whose items arrive through ENCRYPTED NEXT.JS SERVER ACTIONS
+(page GET warms the incap cookies, the page chunk re-resolves the per-deploy
+action id — and, when it carries no key, the shared api-client chunk the HTML
+also references resolves the AES key — with pinned fallbacks, then one
+`fetchAction` POST per 20-item page, the flight's AES blob decrypted per
+page) — while `lotte-mart` is dormant: absent from the run's store list
+entirely, revived by one env flip. Both carry `family: 'lotte'`; the fetch
+ladder's plain tier can issue that typed server-action POST (`fetchAction`)
+riding the same retries, cookie jar, proxy and challenge gates as every GET.
 
 Catalogue sources that render cards in a browser page (Alfamart, Hari-Hari)
 also capture each card as a bounded JPEG crop while the card is in the live

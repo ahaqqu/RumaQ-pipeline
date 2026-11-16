@@ -162,12 +162,13 @@ function looksLikeIncapsulaChallenge(html: string): boolean {
 }
 
 /**
- * The browser-local Incapsula fingerprint, NAMED for evidence consumers
- * (issue #133): the shared verdict table (challenge.ts) has no row for it —
- * its size gate is browser-local (real Lotte pages carry the protection
- * script and the plain tier never sees Lotte HTML) — so evidence code that
- * names WHICH wall served an empty page imports this instead of re-deriving
- * the fingerprint and drifting from the tier's own verdict.
+ * The browser tier's Incapsula check, NAMED for evidence consumers
+ * (issue #133). Issue #25 moved the fingerprint into the shared verdict
+ * table (challenge.ts) with the same size gate — the plain tier now reads
+ * Lotte HTML (order.lottemart.co.id) — but this local check still runs FIRST
+ * on identical evidence (challengeKind below), so browser behavior is
+ * unchanged and evidence code that names WHICH wall served an empty page
+ * keeps importing this instead of re-deriving the fingerprint.
  */
 export function incapsulaChallengeKind(html: string): 'Incapsula' | null {
   return looksLikeIncapsulaChallenge(html) ? 'Incapsula' : null
@@ -177,19 +178,20 @@ type ChallengeKind = 'Incapsula' | SharedChallengeKind
 
 /**
  * Names the bot challenge an HTML body carries, or null when it looks
- * clean. Incapsula keeps its own size gate here — it is a browser-local
- * fingerprint (real Lotte pages carry the protection script, and the plain
- * tier never sees Lotte HTML), so the shared verdict table has no row for
- * it. The shared fingerprints walk the canonical table (issue #15 B1):
- * each row carries the shape gate the FETCH tiers demand (issue #12 A1
- * made it ONE gate, read by this tier and the plain tier alike), so the TSP
- * entry still demands the markers-AND-no-title interstitial shape — its
- * ~46 KB script-only page is over the Incapsula gate, and a healthy page
- * carrying a TSP beacon must never read as a challenge — while the F5
- * policy block (issue #13) needs NO shape gate: its "Request
- * Rejected"/"Your support ID is" conjunction is block-template text F5
- * never emits on a healthy response. The named kind flows into the logs and
- * the Tier-3 verdict so the operator sees WHICH gate blocked the egress.
+ * clean. The browser-local Incapsula check runs first (same markers, same
+ * 10 KB size gate the shared verdict table's row has carried since issue
+ * #25 — healthy Lotte pages embed the protection script, so size is the
+ * verdict boundary). The shared fingerprints then walk the canonical table
+ * (issue #15 B1): each row carries the shape gate the FETCH tiers demand
+ * (issue #12 A1 made it ONE gate, read by this tier and the plain tier
+ * alike), so the TSP entry still demands the markers-AND-no-title
+ * interstitial shape — its ~46 KB script-only page is over the Incapsula
+ * gate, and a healthy page carrying a TSP beacon must never read as a
+ * challenge — while the F5 policy block (issue #13) needs NO shape gate:
+ * its "Request Rejected"/"Your support ID is" conjunction is block-template
+ * text F5 never emits on a healthy response. The named kind flows into the
+ * logs and the Tier-3 verdict so the operator sees WHICH gate blocked the
+ * egress.
  */
 function challengeKind(html: string): ChallengeKind | null {
   if (looksLikeIncapsulaChallenge(html)) return 'Incapsula'
@@ -198,24 +200,24 @@ function challengeKind(html: string): ChallengeKind | null {
 
 /**
  * Whether the named gate gets the settle window (issue #15 C1: OPT-IN).
- * Incapsula is the browser-local kind and clears itself like the TSP
- * interstitial does (its JS sets cookies and reloads after
- * domcontentloaded); the shared fingerprints must declare `selfResolves`
- * in the verdict table; a kind in neither place defaults to NO settle
- * burn — the old blacklist (`kind !== 'F5 policy block'`) granted every
- * future kind the window by default, the exact burn a verdict-style gate
- * (no script, nothing to self-resolve) must never take.
+ * The Incapsula check above matches the shared table's row (issue #25,
+ * `selfResolves: true` — its JS sets cookies and reloads after
+ * domcontentloaded, exactly what this tier always assumed); the shared
+ * fingerprints must declare `selfResolves` in the verdict table, and a kind
+ * in neither place defaults to NO settle burn — the old blacklist
+ * (`kind !== 'F5 policy block'`) granted every future kind the window by
+ * default, the exact burn a verdict-style gate (no script, nothing to
+ * self-resolve) must never take.
  */
 function challengeSelfResolves(kind: ChallengeKind): boolean {
   return kind === 'Incapsula' || fingerprintSelfResolves(kind)
 }
 
 /**
- * The browser-local Incapsula fingerprint's spoken-form article (issue #15
- * S2): the shared kinds read theirs from the verdict table's own row, so
- * per-KIND knowledge lives in the table — Incapsula is the one kind the table
- * does not own (it is browser-local: real Lotte pages carry the protection
- * script and the plain tier never sees Lotte HTML).
+ * The browser-local Incapsula article (issue #15 S2). The shared row now
+ * declares "an" too (issue #25); the local constant stays so this tier's
+ * escalation copy never depends on the table's phrasing for the one kind it
+ * checks before the table.
  */
 const INCAPSULA_ARTICLE = 'an'
 

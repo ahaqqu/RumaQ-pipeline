@@ -35,6 +35,17 @@ import {
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
 /**
+ * The reproduced Incapsula interstitial (issue #25): lotte-grosir's minimal
+ * honest test state in an unscoped run — a challenged 200 the shared verdict
+ * row types as AntiBotChallenge, which the pipeline reports as the by-design
+ * needsProxy skip while LOTTE_PROXY_URL is unset.
+ */
+const incapsulaInterstitial = await readFile(
+  path.join(__dirname, '../fixtures/challenge/incapsula-interstitial.html'),
+  'utf8'
+)
+
+/**
  * The plain Nuxt shell: zero campaign header, zero product anchors — what a
  * plain curl gets and what a gateway-blanked campaign page leaves behind
  * (live 2026-11-11: 4,398 bytes, no h1, no /p/ anchors). Served by the fake
@@ -137,12 +148,20 @@ describe('alfamart catalog E2E (issue #322)', () => {
           // lives in the launcher mapping above) while its brochure image
           // download still rides this plain tier and fails benignly as a
           // classifyImages skip, so noOcr still never fires (issue #375).
+          // Issue #25: lotte-grosir is a plain catalog store whose sentinels
+          // also refuse emptiness — its honest test state is the CHALLENGE:
+          // the reproduced Incapsula interstitial is typed AntiBotChallenge
+          // (the shared verdict row) and, with LOTTE_PROXY_URL unset, the
+          // by-design needsProxy skip — green, visible, zero fetches spent.
           serveIndomaret(url, () => {
             if (url.includes('tiptop.co.id')) {
               return new Response(
                 '<html><body><h3 class="search-result__main__head">Maaf, Belum ada promo untuk saat ini</h3></body></html>',
                 { status: 200 }
               )
+            }
+            if (url.includes('order.lottemart.co.id')) {
+              return new Response(incapsulaInterstitial, { status: 200 })
             }
             return new Response('<html><body></body></html>', { status: 200 })
           })!,
@@ -172,6 +191,10 @@ describe('alfamart catalog E2E (issue #322)', () => {
     expect(alfamartBrowser.state.navigations.some((url) => url.includes('yogyagroup.com'))).toBe(
       true
     )
+    // Issue #25: the grosir store's honest state in this env — challenged,
+    // proxy unset, needsProxy skip (green, visible, zero items).
+    expect(status.stores['lotte-grosir']!.needsProxy).toBe(true)
+    expect(status.stores['lotte-grosir']!.itemsExtracted).toBe(0)
     // pagesFound counts distinct campaign pages with items (the deduped 3
     // products all carry the first campaign's URL).
     expect(alfamart.pagesFound).toBe(1)

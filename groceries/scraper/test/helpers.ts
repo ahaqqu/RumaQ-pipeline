@@ -188,15 +188,22 @@ export function fullFetchContext(
         | 'renderPdf'
         | 'warn'
         | 'recordScrapeSignal'
+        | 'fetchAction'
+        | 'recordReject'
       >
     >
-): FetchContext & { warnings: string[]; signals: ScrapeSignal[] } {
+): FetchContext & { warnings: string[]; signals: ScrapeSignal[]; rejects: Record<string, number> } {
   const warnings: string[] = []
   // Issue #114: the typed scrape signal collects by default (it is an
   // observation sink, not a fetch capability), so a store test can assert the
   // per-page reads and the `emptyCampaigns: n/visited` summary without owning
   // the sink. A test that fakes it keeps its own assertions.
   const signals: ScrapeSignal[] = []
+  // Issue #25: plugin-level item rejects collect by default (same reasoning
+  // as the scrape signal — an observation sink, not a fetch capability), so
+  // a store test can assert the histogram bumps (e.g. bblm_tier_pricing)
+  // without owning the sink.
+  const rejects: Record<string, number> = {}
   return {
     ...base,
     fetchHtml:
@@ -224,8 +231,23 @@ export function fullFetchContext(
       ((signal: ScrapeSignal) => {
         signals.push(signal)
       }),
+    // Issue #25: a test that does not fake the POST dies loudly instead of
+    // hanging — a server-action store test must fake fetchAction explicitly
+    // (the same tripwire pattern as fetchHtml above).
+    fetchAction:
+      base.fetchAction ??
+      ((url, opts) =>
+        Effect.die(
+          new Error(`unexpected fetchAction(${url}, ${opts.actionId}) in this store test`)
+        )),
+    recordReject:
+      base.recordReject ??
+      ((reason: string, count: number) => {
+        rejects[reason] = (rejects[reason] ?? 0) + count
+      }),
     warnings,
     signals,
+    rejects,
   }
 }
 

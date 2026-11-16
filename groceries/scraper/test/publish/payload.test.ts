@@ -124,7 +124,30 @@ describe('buildPayload', () => {
       name: 'Superindo',
       region: 'jakarta',
       website: 'https://www.superindo.co.id/',
+      // Issue #25: stores outside a family emit explicit null (the payload
+      // convention) — the field is additive in the contract.
+      family: null,
     })
+  })
+
+  it('emits the declared family on the wire for a family store (issue #25)', () => {
+    // lotte-grosir declares family 'lotte' (owner X4); the contract's
+    // ingestStoreSchema carries the field nullish, so this payload validates.
+    const grosir = { ...config.stores.find((s) => s.slug === 'lotte-grosir')! }
+    const payload = buildPayload({
+      stores: [grosir],
+      images: [
+        {
+          storeSlug: 'lotte-grosir',
+          brochureUrl: 'https://order.lottemart.co.id/promo-detail/harga-spesial?page=1',
+          sourceUrl: 'https://order.lottemart.co.id/promo-detail/harga-spesial?page=1',
+          products: [product!],
+        },
+      ],
+      scrapedAt: '2026-11-16T23:00:05Z',
+    })
+    expect(v.safeParse(ingestPayloadV2Schema, payload).success).toBe(true)
+    expect(payload.stores[0]).toMatchObject({ slug: 'lotte-grosir', family: 'lotte' })
   })
 
   it('omits stores with no items', () => {

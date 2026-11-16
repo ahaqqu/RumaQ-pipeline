@@ -72,6 +72,7 @@ import { TAXO_VERSION } from './categorize/taxonomy.js'
 import {
   bumpReject,
   emptyRejectHistogram,
+  reasonBucket,
   validateProduct,
   type RawOcrItem,
   type RejectHistogram,
@@ -1279,6 +1280,11 @@ function processCatalogStore(
   // The browser tier's per-card capture (issue #29) — absent on the plain
   // tier, where the plugin keeps today's page-URL evidence.
   const captureCards = captureCapability(fetcher)
+  // Issue #25: the server-action POST — present on the plain tier only
+  // (the browser dispatch omits it; the escape hatch is deliberately
+  // unbuilt). Absent = the plugin's responsibility to degrade (lotte-grosir
+  // is plain-strategy, so the pipeline always hands it one).
+  const fetchAction = actionCapability(fetcher)
   // Issue #114: the typed churn signal, folded into status.json as it arrives.
   const scrapeSignal = scrapeSignalChannel(entry)
 
@@ -1309,6 +1315,15 @@ function processCatalogStore(
       // `emptyCampaigns: n/visited` summary) lands on status.json, so a store
       // the budget later cuts still names what the cycle saw.
       recordScrapeSignal: scrapeSignal.record,
+      // Issue #25: the server-action POST capability and the plugin-level
+      // reject channel (§11.3) — the plugin's bblm_tier_pricing rows bump the
+      // named histogram bucket here; unknown reasons fall to 'other' via
+      // reasonBucket, so the mechanism cannot mistrinate.
+      fetchAction,
+      recordReject: (reason, count) => {
+        const histogram = (entry.rejects ??= emptyRejectHistogram())
+        histogram[reasonBucket(reason)] += count
+      },
       runStartedAt: scrapedAt,
     })
     clock.stop('fetch')
@@ -1359,6 +1374,18 @@ function processCatalogStore(
 function captureCapability(fetcher: StoreFetcher): FetchContext['captureCards'] {
   const cards = fetcher.fetchRenderedCards
   return cards === undefined ? undefined : (url, opts) => cards(url, opts)
+}
+
+/**
+ * The plain tier's server-action POST capability, expressed once (issue #25,
+ * mirroring captureCapability above): `StoreFetcher.fetchAction` is optional
+ * (the browser tier omits it), and `FetchContext.fetchAction` is the
+ * plugin-facing shape it feeds. One adapter, so the two catalogue entry
+ * points cannot drift on whether a POST is offered.
+ */
+function actionCapability(fetcher: StoreFetcher): FetchContext['fetchAction'] {
+  const action = fetcher.fetchAction
+  return action === undefined ? undefined : (url, opts) => action(url, opts)
 }
 
 /**

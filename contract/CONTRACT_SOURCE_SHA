@@ -1,4 +1,4 @@
-b5c95822528a70a4263a50164468b2cf5be3959d
+e84e871c809762c3e96646c9332cdc66dbb100ec
 # Vendored verbatim from ahaqqu/RumaQ contract/ at the SHA above (first line)
 # via ./scripts/sync-contract.sh. Never edit contract/ directly — the CI
 # check-contract-sync job compares this tree byte-for-byte with the pinned SHA.

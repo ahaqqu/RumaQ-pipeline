@@ -539,6 +539,11 @@ const rejectsSchema = object({
   price_invalid: number(),
   banner_like: number(),
   price_text_mismatch: number(),
+  // Issue #25: the plugin-level bucket (FetchContext.recordReject). The
+  // append-only frozen run files predate it, so the key is optional-with-0
+  // (rawReply's precedent below): old samples parse with the bucket present
+  // at 0, the OUTPUT type stays a full `RejectHistogram`.
+  bblm_tier_pricing: optional(number(), 0),
   other: number(),
 })
 

@@ -218,6 +218,10 @@ async function runWithIndex(
   }
 }
 
+// Issue #25: these scenarios run the pre-#25 mart flows (the scope names
+// lotte-mart), which live under LOTTE_SOURCE=site now — the revert lever,
+// the mart entry verbatim. Per-worker env: vitest isolates per file.
+process.env.LOTTE_SOURCE = 'site'
 describe('provisional canonical-index matches are visible (§6.2)', () => {
   it('marks the outcome, the store status, and the run report warning', async () => {
     const { status, capture, stateDir } = await runWithIndex(provisionalIndex())

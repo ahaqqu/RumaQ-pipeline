@@ -417,3 +417,154 @@ describe('createFetcher', () => {
     }
   })
 })
+
+// Issue #25: the Next.js server-action POST (order.lottemart.co.id). One
+// optional capability on the plain tier riding the SAME machinery as
+// fetchHtml — the tests below pin the exact wire shape, the jar/proxy
+// ride-along, the retry and challenge semantics, and the browser tier's
+// deliberate omission (the escape hatch is deliberately unbuilt).
+describe('fetchAction (issue #25: Next.js server-action POST)', () => {
+  const body = JSON.stringify(['U2FsdGVkX1+capturedEnvelope=='])
+
+  it('sends the exact Next-Action wire shape on the POST', async () => {
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) =>
+      htmlResponse('0:["$@1",["build",null]]', { 'content-type': 'text/x-component' })
+    )
+    const fetcher = createFetcher(plainStore, { fetch: fetchMock, sleep: async () => {} })
+    const text = await Effect.runPromise(
+      fetcher.fetchAction!('https://order.lottemart.co.id/promo-detail/harga-spesial', {
+        actionId: '1824716dcdb994f7b4b884ce14283133893cd982',
+        body,
+      })
+    )
+    expect(text).toContain('$@1')
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    const [url, init] = fetchMock.mock.calls[0]! as [string, RequestInit]
+    expect(url).toBe('https://order.lottemart.co.id/promo-detail/harga-spesial')
+    expect(init.method).toBe('POST')
+    expect(init.body).toBe(body)
+    const headers = init.headers as Record<string, string>
+    // The action-specific headers, exactly as the server action contract wants.
+    expect(headers['Next-Action']).toBe('1824716dcdb994f7b4b884ce14283133893cd982')
+    expect(headers['Content-Type']).toBe('text/plain;charset=UTF-8')
+    expect(headers['Accept']).toBe('text/x-component')
+    // The realistic-Chrome defaults still ride along under the action headers.
+    expect(headers['User-Agent']).toBe(DEFAULT_HEADERS['User-Agent'])
+    expect(headers['Accept-Language']).toBe('id-ID,id;q=0.9,en-US;q=0.8,en;q=0.7')
+  })
+
+  it('forwards the cookie jar the preceding GET warmed (the incap cookie handoff)', async () => {
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => {
+      if (fetchMock.mock.calls.length === 1) {
+        return new Response('<html></html>', {
+          status: 200,
+          headers: { 'set-cookie': 'visid_incap_1=abc; Path=/; Domain=.lottemart.co.id' },
+        })
+      }
+      return htmlResponse('0:["$@1"]', { 'content-type': 'text/x-component' })
+    })
+    const fetcher = createFetcher(plainStore, { fetch: fetchMock, sleep: async () => {} })
+    await Effect.runPromise(
+      fetcher.fetchHtml('https://order.lottemart.co.id/promo-detail/harga-spesial')
+    )
+    await Effect.runPromise(
+      fetcher.fetchAction!('https://order.lottemart.co.id/promo-detail/harga-spesial', {
+        actionId: 'a'.repeat(40),
+        body,
+      })
+    )
+    const postHeaders = (fetchMock.mock.calls[1]![1] as RequestInit).headers as Record<
+      string,
+      string
+    >
+    expect(postHeaders.Cookie).toBe('visid_incap_1=abc')
+  })
+
+  it('rides the store proxy like every other plain-tier request', async () => {
+    process.env.LOTTE_PROXY_URL = 'http://residential-proxy.example:8080'
+    try {
+      const lotteGrosir: StoreConfig = {
+        ...plainStore,
+        slug: 'lotte-grosir',
+        proxyEnv: 'LOTTE_PROXY_URL',
+      }
+      const fetchMock = vi.fn(async (_url: string, _init?: RequestInit & { proxy?: string }) =>
+        htmlResponse('0:["$@1"]', { 'content-type': 'text/x-component' })
+      )
+      const fetcher = createFetcher(lotteGrosir, { fetch: fetchMock, sleep: async () => {} })
+      await Effect.runPromise(
+        fetcher.fetchAction!('https://order.lottemart.co.id/promo-detail/harga-spesial', {
+          actionId: 'a'.repeat(40),
+          body,
+        })
+      )
+      const init = fetchMock.mock.calls[0]![1] as RequestInit & { proxy?: string }
+      expect(init.proxy).toBe('http://residential-proxy.example:8080')
+    } finally {
+      delete process.env.LOTTE_PROXY_URL
+    }
+  })
+
+  it('retries transient 500s on the POST and succeeds', async () => {
+    let calls = 0
+    const fetchMock = vi.fn(async () => {
+      calls++
+      return calls < 2 ? new Response('nope', { status: 500 }) : htmlResponse('0:["$@1"]')
+    })
+    const sleep = vi.fn(async () => {})
+    const fetcher = createFetcher(plainStore, { fetch: fetchMock, sleep, retries: 3, backoffMs: 1 })
+    const text = await Effect.runPromise(
+      fetcher.fetchAction!('https://order.lottemart.co.id/promo-detail/harga-spesial', {
+        actionId: 'a'.repeat(40),
+        body,
+      })
+    )
+    expect(text).toContain('$@1')
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(sleep).toHaveBeenCalledTimes(1)
+  })
+
+  it('fails fast on a fatal 404 — a rotated action id burns no ladder', async () => {
+    const fetchMock = vi.fn(async () => new Response('gone', { status: 404 }))
+    const sleep = vi.fn(async () => {})
+    const fetcher = createFetcher(plainStore, { fetch: fetchMock, sleep, retries: 3, backoffMs: 1 })
+    await expect(
+      Effect.runPromise(
+        fetcher.fetchAction!('https://order.lottemart.co.id/promo-detail/harga-spesial', {
+          actionId: 'a'.repeat(40),
+          body,
+        })
+      )
+    ).rejects.toThrow('HTTP 404')
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(sleep).not.toHaveBeenCalled()
+  })
+
+  it('raises a typed AntiBotChallenge when a 200 body is a challenge — access, never structure', async () => {
+    const fetchMock = vi.fn(async () => htmlResponse(challengeHtml()))
+    const fetcher = createFetcher(plainStore, { fetch: fetchMock, sleep: async () => {} })
+    const exit = await Effect.runPromiseExit(
+      fetcher.fetchAction!('https://order.lottemart.co.id/promo-detail/harga-spesial', {
+        actionId: 'a'.repeat(40),
+        body,
+      })
+    )
+    const error = exitError(exit) as AntiBotChallenge
+    expect(error._tag).toBe('AntiBotChallenge')
+    expect(error.message).toContain('not a site structure change')
+    // Fatal by construction: a challenge verdict never burns the retry ladder.
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('the browser tier OMITS the capability — the escape hatch is deliberately unbuilt', async () => {
+    const fetchMock = vi.fn(async () => htmlResponse('<html></html>'))
+    const lotteBrowser = fakeBrowserLauncher('<html><body>listing</body></html>')
+    const fetcher = createStoreFetcher(browserStore, {
+      fetch: fetchMock,
+      launcher: lotteBrowser.launcher,
+      sleep: async () => {},
+    })
+    expect(fetcher.fetchAction).toBeUndefined()
+    await fetcher.close()
+  })
+})
