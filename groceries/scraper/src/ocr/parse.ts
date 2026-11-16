@@ -148,6 +148,13 @@ export type ValidatedProduct = OcrItem & { imageSource: string }
  * string it quotes is a grounding defect, not a parse slip. The monitoring
  * block, the run report's histogram and the OCR lab all read this ONE list, so
  * a new reason cannot be counted in one place and forgotten in another.
+ *
+ * `bblm_tier_pricing` (issue #25, §11.3) is the first PLUGIN-level entry: it
+ * never flows through validateProduct — a Beli-Banyak-Lebih-Murah record has a
+ * name and a number, so validation would pass it — it arrives via
+ * FetchContext.recordReject from the plugin instead (status.json-only
+ * vocabulary; the run report's rejectedItems is a capped free-text array and
+ * the warning channel carries the human sentence).
  */
 export const REJECT_REASONS = [
   'name_too_short',
@@ -155,6 +162,7 @@ export const REJECT_REASONS = [
   'price_invalid',
   'banner_like',
   'price_text_mismatch',
+  'bblm_tier_pricing',
 ] as const
 
 export type RejectReason = (typeof REJECT_REASONS)[number] | 'other'
@@ -169,6 +177,7 @@ export function emptyRejectHistogram(): RejectHistogram {
     price_invalid: 0,
     banner_like: 0,
     price_text_mismatch: 0,
+    bblm_tier_pricing: 0,
     other: 0,
   }
 }

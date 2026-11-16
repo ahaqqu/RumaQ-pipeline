@@ -54,6 +54,13 @@ import {
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
+// Issue #25: this file pins the pre-#25 mart browser flow, which now runs
+// under LOTTE_SOURCE=site (the revert lever — the mart entry verbatim). The
+// default order mode (grosir in, mart dormant) has its own tests below and
+// in config.test.ts. Per-worker env: vitest isolates per file, so this
+// cannot leak into other suites.
+process.env.LOTTE_SOURCE = "site"
+
 /** Same fake JPEG shape as test/fetch/state.test.ts, padded past the size gate. */
 function fakeJpegBytes(size = 64 + 60 * 1024): Uint8Array<ArrayBuffer> {
   const bytes = new Uint8Array(size)
@@ -2130,6 +2137,62 @@ describe('runPipeline --stores scoping (docs/plan/scrape-now.md §2)', () => {
     expect(failure!.message).toContain('unknown-store')
   })
 
+  // Issue #25 dormancy, at the pipeline level: in the default order mode the
+  // mart slug is absent from config.stores, so a scope naming it runs only
+  // the stores that exist — the dormant slug has no status entry, no
+  // monitoring row, zero fetch attempts. The file-level LOTTE_SOURCE=site
+  // above does not apply here: the env is cleared/restored around the run.
+  it('a dormant mart slug in the scope runs nothing for it and leaves no trace (issue #25)', async () => {
+    const stateDir = await tempStateDir('rumaq-pipeline')
+    const katalogHtml = await readFile(
+      path.join(__dirname, 'fixtures/superindo/katalog-super-hemat.html'),
+      'utf8'
+    )
+    const koranHtml = await readFile(
+      path.join(__dirname, 'fixtures/superindo/promo-koran.html'),
+      'utf8'
+    )
+    delete process.env.LOTTE_SOURCE
+    try {
+      const status = await Effect.runPromise(
+        runPipeline(
+          scopedOptions(stateDir, ['lotte-mart', 'superindo'], {
+            dryRun: true,
+            fetch: makeFetchMock(katalogHtml, koranHtml, fakeJpegBytes()),
+            ocrClient: fakeChatClient(() => JSON.stringify(ocrItems)),
+          })
+        )
+      )
+      expect(Object.keys(status.stores)).toEqual(['superindo'])
+      expect(status.stores['lotte-mart']).toBeUndefined()
+      expect(status.stores['lotte-grosir']).toBeUndefined()
+      expect(status.monitoring?.stores['lotte-mart']).toBeUndefined()
+    } finally {
+      process.env.LOTTE_SOURCE = 'site'
+    }
+  })
+
+  it('a scope of ONLY dormant slugs fails fast and typed (issue #25)', async () => {
+    const stateDir = await tempStateDir('rumaq-pipeline')
+    delete process.env.LOTTE_SOURCE
+    try {
+      const exit = await Effect.runPromiseExit(
+        runPipeline(
+          scopedOptions(stateDir, ['lotte-mart'], {
+            dryRun: true,
+            fetch: makeFetchMock('<html></html>', '<html></html>', fakeJpegBytes()),
+            ocrClient: fakeChatClient(() => '[]'),
+          })
+        )
+      )
+      const failure = exitError(exit)
+      expect(failure).not.toBeNull()
+      expect(failure!.exitCode).toBe(1)
+    } finally {
+      process.env.LOTTE_SOURCE = 'site'
+    }
+  })
+
   it('announces the build commit in the run-start banner (issue #8)', async () => {
     // The deploy bakes the source commit into the artifact (bun --define on
     // RUMAQ_BUILD_COMMIT); every run's first log line carries it, so a stale
@@ -2771,6 +2834,7 @@ describe('status ai + monitoring block (issue #373 review items 1, 3 and 4)', ()
         price_invalid: 0,
         banner_like: 4,
         price_text_mismatch: 0,
+        bblm_tier_pricing: 0,
         other: 0,
       })
       // Both accepted rows are the same product → one normalized duplicate group.

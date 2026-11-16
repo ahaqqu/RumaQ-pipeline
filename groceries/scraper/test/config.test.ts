@@ -13,6 +13,15 @@ import {
 } from '../src/config.js'
 import { createPlugin } from '../src/stores/index.js'
 
+/** Env helpers for the LOTTE_SOURCE switch tests (issue #25). */
+function setLotteSource(value: string): void {
+  process.env.LOTTE_SOURCE = value
+}
+
+function clearLotteSource(): void {
+  delete process.env.LOTTE_SOURCE
+}
+
 describe('loadConfig', () => {
   it('carries the consolidation thresholds the gates read', () => {
     const config = loadConfig()
@@ -219,18 +228,29 @@ describe('loadConfig', () => {
     }
   })
 
-  it('pins superindo to the plain strategy and lotte to the browser tier', () => {
-    const config = loadConfig()
-    expect(storeBySlug(config, 'superindo')!.strategy).toBe('plain')
-    expect(storeBySlug(config, 'lotte-mart')!.strategy).toBe('browser')
+  it('pins superindo to the plain strategy and lotte to the browser tier (site mode)', () => {
+    // The mart entry only exists under LOTTE_SOURCE=site (issue #25 dormancy).
+    setLotteSource('site')
+    try {
+      const config = loadConfig()
+      expect(storeBySlug(config, 'superindo')!.strategy).toBe('plain')
+      expect(storeBySlug(config, 'lotte-mart')!.strategy).toBe('browser')
+    } finally {
+      clearLotteSource()
+    }
   })
 
-  it('keeps haqita lotte.py en-US Accept-Language override verbatim', () => {
-    const config = loadConfig()
-    expect(storeBySlug(config, 'lotte-mart')!.headerOverrides).toEqual({
-      'Accept-Language': 'en-US,en;q=0.5',
-    })
-    expect(storeBySlug(config, 'superindo')!.headerOverrides).toBeUndefined()
+  it('keeps haqita lotte.py en-US Accept-Language override verbatim (site mode)', () => {
+    setLotteSource('site')
+    try {
+      const config = loadConfig()
+      expect(storeBySlug(config, 'lotte-mart')!.headerOverrides).toEqual({
+        'Accept-Language': 'en-US,en;q=0.5',
+      })
+      expect(storeBySlug(config, 'superindo')!.headerOverrides).toBeUndefined()
+    } finally {
+      clearLotteSource()
+    }
   })
 
   it('caps pages per store as a Gemini quota guard', () => {
@@ -241,7 +261,9 @@ describe('loadConfig', () => {
   })
 
   it('reads the Tier-3 proxy from the store env var, empty counting as unset', () => {
+    setLotteSource('site')
     const lotte = storeBySlug(loadConfig(), 'lotte-mart')!
+    clearLotteSource()
     const previous = process.env.LOTTE_PROXY_URL
     try {
       delete process.env.LOTTE_PROXY_URL
@@ -258,6 +280,133 @@ describe('loadConfig', () => {
     } finally {
       if (previous !== undefined) process.env.LOTTE_PROXY_URL = previous
       else delete process.env.LOTTE_PROXY_URL
+    }
+  })
+})
+
+// Issue #25: the Lotte source switch. 'order' (the default) runs the grosir
+// catalog store while lotte-mart goes DORMANT — absent from config.stores, so
+// the whole run pipeline derives zero work/status/report entries for it (the
+// store loop, the status map and the monitoring block all key off
+// config.stores). 'site' is the revert lever: the mart entry verbatim
+// (pre-#25 behavior) and grosir gone. modelEnv strictness: anything that is
+// not exactly 'site' after trimming falls to 'order'.
+describe('LOTTE_SOURCE switch (issue #25 dormancy)', () => {
+  /** The site-mode mart entry, pinned verbatim (the one delta: family). */
+  function assertMartVerbatim(): void {
+    const mart = storeBySlug(loadConfig(), 'lotte-mart')!
+    expect(mart).toEqual({
+      slug: 'lotte-mart',
+      name: 'Lotte Mart',
+      kind: 'brochure',
+      strategy: 'browser',
+      region: 'jakarta',
+      website: 'https://www.lottemart.co.id/',
+      maxPages: 40,
+      proxyEnv: 'LOTTE_PROXY_URL',
+      headerOverrides: { 'Accept-Language': 'en-US,en;q=0.5' },
+      family: 'lotte',
+    })
+  }
+
+  it('the default (unset) runs lotte-grosir; lotte-mart is absent — dormancy by absence', () => {
+    const previous = process.env.LOTTE_SOURCE
+    try {
+      delete process.env.LOTTE_SOURCE
+      const slugs = loadConfig().stores.map((store) => store.slug)
+      expect(slugs).toContain('lotte-grosir')
+      expect(slugs).not.toContain('lotte-mart')
+    } finally {
+      if (previous !== undefined) process.env.LOTTE_SOURCE = previous
+      else delete process.env.LOTTE_SOURCE
+    }
+  })
+
+  it("LOTTE_SOURCE=site restores the mart verbatim and drops grosir", () => {
+    const previous = process.env.LOTTE_SOURCE
+    try {
+      setLotteSource('site')
+      const slugs = loadConfig().stores.map((store) => store.slug)
+      expect(slugs).toContain('lotte-mart')
+      expect(slugs).not.toContain('lotte-grosir')
+      assertMartVerbatim()
+      // The dormant grosir entry never leaks a half-config into site mode.
+      expect(storeBySlug(loadConfig(), 'lotte-grosir')).toBeUndefined()
+    } finally {
+      if (previous !== undefined) process.env.LOTTE_SOURCE = previous
+      else delete process.env.LOTTE_SOURCE
+    }
+  })
+
+  it('reads whitespace-trimmed values; anything not exactly "site" is order', () => {
+    const previous = process.env.LOTTE_SOURCE
+    try {
+      for (const value of ['order', ' order ', '', '   ', 'SITE', 'site-trailing', 'garbage']) {
+        setLotteSource(value)
+        const slugs = loadConfig().stores.map((store) => store.slug)
+        expect(slugs).toContain('lotte-grosir')
+        expect(slugs).not.toContain('lotte-mart')
+      }
+      // ' site ' trims to 'site' — the ONE alternative value.
+      setLotteSource(' site ')
+      expect(storeBySlug(loadConfig(), 'lotte-mart')).toBeDefined()
+    } finally {
+      if (previous !== undefined) process.env.LOTTE_SOURCE = previous
+      else delete process.env.LOTTE_SOURCE
+    }
+  })
+
+  it('the grosir entry carries the outlet-scoped shape and the shared proxy env', () => {
+    const previous = process.env.LOTTE_SOURCE
+    try {
+      delete process.env.LOTTE_SOURCE
+      const grosir = storeBySlug(loadConfig(), 'lotte-grosir')!
+      expect(grosir).toEqual({
+        slug: 'lotte-grosir',
+        name: 'Lotte Grosir Alam Sutera',
+        kind: 'catalog',
+        strategy: 'plain',
+        region: 'jakarta',
+        website: 'https://order.lottemart.co.id/',
+        maxPages: 40,
+        proxyEnv: 'LOTTE_PROXY_URL',
+        family: 'lotte',
+      })
+    } finally {
+      if (previous !== undefined) process.env.LOTTE_SOURCE = previous
+      else delete process.env.LOTTE_SOURCE
+    }
+  })
+
+  it('family is declared ONLY on the Lotte registrations (null on the wire elsewhere)', () => {
+    const previous = process.env.LOTTE_SOURCE
+    try {
+      setLotteSource('site')
+      const siteConfig = loadConfig()
+      expect(storeBySlug(siteConfig, 'lotte-mart')!.family).toBe('lotte')
+      expect(storeBySlug(siteConfig, 'superindo')!.family).toBeUndefined()
+      setLotteSource('order')
+      const orderConfig = loadConfig()
+      expect(storeBySlug(orderConfig, 'lotte-grosir')!.family).toBe('lotte')
+      for (const store of orderConfig.stores) {
+        if (store.slug !== 'lotte-grosir') expect(store.family).toBeUndefined()
+      }
+    } finally {
+      if (previous !== undefined) process.env.LOTTE_SOURCE = previous
+      else delete process.env.LOTTE_SOURCE
+    }
+  })
+
+  it('both modes keep every store registrable (the #322 parity guard, site mode too)', () => {
+    const previous = process.env.LOTTE_SOURCE
+    try {
+      setLotteSource('site')
+      for (const store of loadConfig().stores) {
+        expect(() => createPlugin(store)).not.toThrow()
+      }
+    } finally {
+      if (previous !== undefined) process.env.LOTTE_SOURCE = previous
+      else delete process.env.LOTTE_SOURCE
     }
   })
 })

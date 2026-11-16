@@ -25,6 +25,15 @@ export interface StoreConfig {
   strategy: FetchStrategy
   region: string
   website?: string
+  /**
+   * The retail brand family this store belongs to (issue #25, owner X4): a
+   * browsing key for a future grouping UI, carried on the wire as `family`
+   * (contract ingestStoreSchema — nullish, 1–64 chars). Zero gates touch it:
+   * matching stays evidence-based, family never boosts or filters. Unset on
+   * every store outside a family → null on the wire (explicit-null payload
+   * convention).
+   */
+  family?: string
   /** Hard cap on pages fetched per run — vision quota guard (§9). */
   maxPages: number
   /** Optional per-store proxy (Tier 3), read from this env var when set. */
@@ -235,8 +244,80 @@ export const EMBEDDING_AUTO_MATCH = 0.8
  */
 export const EMBEDDING_AMBIGUOUS_LOW = 0.55
 
+/**
+ * The Lotte source switch (issue #25, owner X4/X5): 'order' (the default)
+ * scrapes the ordering site's wholesale catalog under `lotte-grosir` while
+ * `lotte-mart` goes dormant — ABSENT from the run's store list (zero fetch
+ * attempts, no status.json line, no run-report entry: absence is the by-design
+ * representation of dormancy); 'site' is the revert lever, restoring the
+ * mart entry verbatim (below) and dropping grosir. modelEnv strictness: trim,
+ * and anything that is not exactly 'site' falls to 'order' — unset, empty,
+ * whitespace, garbage and 'SITE' all mean the default. No lowercasing.
+ */
+export type LotteSource = 'order' | 'site'
+
+export function lotteSourceFromEnv(): LotteSource {
+  return process.env.LOTTE_SOURCE?.trim() === 'site' ? 'site' : 'order'
+}
+
+/**
+ * The dormant mart entry, VERBATIM (browser/brochure/en-US override/
+ * LOTTE_PROXY_URL) so `LOTTE_SOURCE=site` is the exact pre-#25 behavior —
+ * with ONE intentional delta binding per owner X4: `family: 'lotte'` (both
+ * Lotte registrations carry it; the contract shipped the field in Wave 10).
+ * `lotte.ts` and its registration are untouched; site mode is a revert
+ * lever, not a maintained feature.
+ */
+const LOTTE_MART: StoreConfig = {
+  // Lotte sits behind Imperva Incapsula → Tier-2 browser strategy.
+  // Plugin lands in PR3; registered now for the reachability gate.
+  // haqita's lotte.py overrode Accept-Language to en-US for every
+  // plain-tier request (listing + images) — kept verbatim, though the
+  // 2026-10-28 probe (see ARCHITECTURE.md) showed even the exact haqita
+  // client+headers receives the Incapsula challenge from a Jakarta
+  // residential IP today: the override is fidelity, not a bypass.
+  slug: 'lotte-mart',
+  name: 'Lotte Mart',
+  kind: 'brochure',
+  strategy: 'browser',
+  region: 'jakarta',
+  website: 'https://www.lottemart.co.id/',
+  maxPages: 40,
+  proxyEnv: 'LOTTE_PROXY_URL',
+  headerOverrides: { 'Accept-Language': 'en-US,en;q=0.5' },
+  family: 'lotte',
+}
+
+/**
+ * The ordering-site catalog store (issue #25): order.lottemart.co.id's
+ * harga-spesial wholesale list, fetched with the Next.js server-action POST
+ * capability (fetchAction) over the plain tier — page GET (cookie warm) →
+ * chunk GET (action-id/key resolution, pinned fallbacks) → one encrypted
+ * POST per 20-item page, 40 pages ≈ 790 items. Imperva fronts the host
+ * (Incapsula verdict row, issue #25) but gated nothing at probe time from a
+ * residential IP; the box egress is untested, so LOTTE_PROXY_URL is the
+ * sanctioned Tier-3 egress — SHARED with lotte-mart (same WAF account, one
+ * credential pool; host-agnostic storeProxyUrl). `family: 'lotte'` groups
+ * it with the dormant mart under one brand (X4). The outlet rides the
+ * action payload (`str_cd '06007'` Alam Sutera — outlet-scoped labeling,
+ * X1); there is no outlet field in the model. maxPages 40 exactly covers
+ * today's 790 items; growth truncates the tail with a typed warning.
+ */
+const LOTTE_GROSIR: StoreConfig = {
+  slug: 'lotte-grosir',
+  name: 'Lotte Grosir Alam Sutera',
+  kind: 'catalog',
+  strategy: 'plain',
+  region: 'jakarta',
+  website: 'https://order.lottemart.co.id/',
+  maxPages: 40,
+  proxyEnv: 'LOTTE_PROXY_URL',
+  family: 'lotte',
+}
+
 export function loadConfig(): ScraperConfig {
   const embeddingModel = env('EMBEDDING_MODEL', DEFAULT_EMBEDDING_MODEL)
+  const lotteSource = lotteSourceFromEnv()
   return {
     ocr: {
       // ONE id per vision surface (see DEFAULT_VISION_MODEL). `OCR_MODEL` /
@@ -292,24 +373,14 @@ export function loadConfig(): ScraperConfig {
         maxPages: 40,
         proxyEnv: 'SUPERINDO_PROXY_URL',
       },
-      {
-        // Lotte sits behind Imperva Incapsula → Tier-2 browser strategy.
-        // Plugin lands in PR3; registered now for the reachability gate.
-        // haqita's lotte.py overrode Accept-Language to en-US for every
-        // plain-tier request (listing + images) — kept verbatim, though the
-        // 2026-10-28 probe (see ARCHITECTURE.md) showed even the exact haqita
-        // client+headers receives the Incapsula challenge from a Jakarta
-        // residential IP today: the override is fidelity, not a bypass.
-        slug: 'lotte-mart',
-        name: 'Lotte Mart',
-        kind: 'brochure',
-        strategy: 'browser',
-        region: 'jakarta',
-        website: 'https://www.lottemart.co.id/',
-        maxPages: 40,
-        proxyEnv: 'LOTTE_PROXY_URL',
-        headerOverrides: { 'Accept-Language': 'en-US,en;q=0.5' },
-      },
+      // Issue #25: exactly one Lotte entry per mode. 'order' (the default)
+      // runs the grosir catalog store; 'site' restores the dormant mart
+      // verbatim (LOTTE_MART above). Scoping interaction: `--stores
+      // lotte-mart` while dormant filters to empty → scopedPlugins returns
+      // [] → the pipeline's typed "no matching stores" failure before any
+      // IO — a scope request for a dormant slug fails fast and typed; it
+      // never silently scrapes nothing.
+      ...(lotteSource === 'order' ? [LOTTE_GROSIR] : [LOTTE_MART]),
       {
         // Astro (astronauts.id) — the first catalog store: category pages
         // server-render the inventory JSON, so Tier-1 plain fetch needs no

@@ -352,6 +352,11 @@ export function buildPayload(input: {
         name: store.name,
         region: store.region,
         website: store.website ?? null,
+        // Issue #25 (owner X4): the brand family rides the wire for stores
+        // that declare one (lotte-grosir/lotte-mart: 'lotte'); every other
+        // store emits explicit null per the payload convention. A browsing
+        // key for a future grouping UI — zero gates consume it.
+        family: store.family ?? null,
       })),
     items,
   }
