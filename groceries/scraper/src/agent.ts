@@ -598,7 +598,8 @@ export async function runCommand(
   // trusts `.end` and the run trusts `.drained`, so a leftover pair — a reused
   // command id, a restored state dir — would either truncate this run's tail
   // (the tailer stops at its first EOF) or let the run skip its own report.
-  // The lock serialises runs, so nothing here can belong to a live one.
+  // The command id is unique per claim, so any marker here belongs to a
+  // finished or abandoned run.
   await clearRunHandshake(runLogPathsFor(logPath))
 
   // flock wraps the CHILD, not the agent: the lock is held exactly as long

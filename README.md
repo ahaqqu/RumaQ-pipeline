@@ -7,7 +7,7 @@ techniques and egress details stay out of the public tree.
 
 ## How it works
 
-The pipeline collects current grocery prices from nine stores and publishes
+The pipeline collects current grocery prices from ten stores and publishes
 them to RumaQ as one normalized snapshot. It runs nightly and can be triggered
 on demand for selected stores; a dry-run produces the snapshot without sending
 it.
