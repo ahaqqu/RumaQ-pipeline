@@ -2207,8 +2207,14 @@ interface StorePhaseShared {
   categoryByProduct: Map<ValidatedProduct, { category: string; taxoVersion: string }>
   /** Verifier calls already spent this run (the per-run budget's usage). */
   verifierCallsUsed: number
-  /** When the first phase started — the verifier wall-clock budget's origin. */
-  firstPhaseStartedAtMs: number | null
+  /**
+   * Verifier wall-clock already spent this run (MatchStats.verifierMs, the
+   * sweep's own elapsed time). The per-run #418 wall-clock budget is spent
+   * VERIFIER time — never the run's age: the minutes between phases belong
+   * to scraping, and charging them to the verifier would zero the allowance
+   * of every late store on a normal night.
+   */
+  verifierMsUsed: number
 }
 
 interface StorePhaseInput {
@@ -2326,12 +2332,12 @@ function runStorePhase(input: StorePhaseInput): Effect.Effect<void, PipelineFail
           { maxBytes: config.consolidation.embeddingCacheMaxBytes, log }
         ).pipe(Effect.mapError(toPipelineFailure))
       }
-      // Issue #418 budgets are PER RUN: each phase inherits what is left of
-      // the call budget, and the wall-clock budget counts from the first
-      // phase's start. A spent budget degrades this store's ambiguous pairs
-      // to flagged-for-review — never a guessed match, never a stall.
-      shared.firstPhaseStartedAtMs ??= now().getTime()
-      const elapsedMs = now().getTime() - shared.firstPhaseStartedAtMs
+      // Issue #418 budgets are PER RUN, threaded as what is LEFT: each phase
+      // inherits the call budget minus what earlier phases spent, and the
+      // wall-clock budget minus the verifier's OWN spent ms (MatchStats.
+      // verifierMs) — not the run's age, which mostly belongs to scraping. A
+      // spent budget degrades this store's ambiguous pairs to flagged-for-
+      // review — never a guessed match, never a stall.
       const matched = yield* runMatch(
         matchInput,
         shared.catalog,
@@ -2345,7 +2351,7 @@ function runStorePhase(input: StorePhaseInput): Effect.Effect<void, PipelineFail
             0,
             config.consolidation.verifierMaxCalls - shared.verifierCallsUsed
           ),
-          verifierMaxMs: Math.max(0, config.consolidation.verifierMaxMs - elapsedMs),
+          verifierMaxMs: Math.max(0, config.consolidation.verifierMaxMs - shared.verifierMsUsed),
           verifierBreakerThreshold: config.consolidation.verifierBreakerThreshold,
           storeNames: input.storeNames,
           indexLookup: input.indexLookup,
@@ -2370,6 +2376,7 @@ function runStorePhase(input: StorePhaseInput): Effect.Effect<void, PipelineFail
         )
       )
       shared.verifierCallsUsed += matched.stats.verifierCalls
+      shared.verifierMsUsed += matched.stats.verifierMs ?? 0
       input.addMatchStats(matched.stats)
       status.reviewItems = [...(status.reviewItems ?? []), ...matched.reviewItems]
       log(
@@ -2755,7 +2762,7 @@ export function runPipeline(
     outcomeByProduct: new Map(),
     categoryByProduct: new Map(),
     verifierCallsUsed: 0,
-    firstPhaseStartedAtMs: null,
+    verifierMsUsed: 0,
   }
   /**
    * The run-level match accumulator (issue #409's one `match` block): every
@@ -2772,6 +2779,7 @@ export function runPipeline(
     provisionalMatches: 0,
     verifierPairs: 0,
     verifierCalls: 0,
+    verifierMs: 0,
     verifierSaturationErrors: 0,
     verifierQuotaExhausted: false,
     verifierBudgetExhausted: false,
@@ -3193,6 +3201,7 @@ export function runPipeline(
                 matchAcc.provisionalMatches += stats.provisionalMatches
                 matchAcc.verifierPairs += stats.verifierPairs
                 matchAcc.verifierCalls += stats.verifierCalls
+                matchAcc.verifierMs = (matchAcc.verifierMs ?? 0) + (stats.verifierMs ?? 0)
                 matchAcc.verifierSaturationErrors += stats.verifierSaturationErrors
                 matchAcc.verifierQuotaExhausted ||= stats.verifierQuotaExhausted
                 matchAcc.verifierBudgetExhausted ||= stats.verifierBudgetExhausted
@@ -3613,11 +3622,17 @@ export function runPipeline(
         status.failure = { code: failure.code, message: failure.message }
         // Issue #106: `stage` answers "where did it fail", so it names the
         // stage that owns the failure — not the last one the run reached.
-        // A store failure is recorded in the scrape loop; match/publish then
-        // ran over the already-staged data, which the `match`/`publish`
-        // blocks and `timing` still show. status.json and the run report stay
-        // identical because both read this one field.
-        status.stage = failureStage(status.failure, status.stage)
+        // A scrape-loop store failure re-attributes to `scrape` (match/publish
+        // then ran over the already-staged data, which the `match`/`publish`
+        // blocks and `timing` still show) — but since issue #159 a store's
+        // failure can BE its publish phase, so the red stores' typed codes
+        // decide (failures.ts). status.json and the run report stay identical
+        // because both read this one field.
+        status.stage = failureStage(
+          status.failure,
+          status.stage,
+          runsThatRedTheNight(runs).map(({ entry }) => entry.failure?.code)
+        )
         log(
           `[pipeline] run failed at stage ${status.stage} (exit ${failure.exitCode}): ${failure.message}`
         )

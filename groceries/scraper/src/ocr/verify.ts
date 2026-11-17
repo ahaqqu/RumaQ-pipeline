@@ -170,6 +170,13 @@ export interface VerifierMetrics {
   readonly calls: number
   /** 503 UNAVAILABLE responses seen across all attempts — the storm metric. */
   readonly saturationErrors: number
+  /**
+   * Wall-clock this sweep actually spent, measured from its own start to the
+   * outcome (issue #418: the number the run-level budget is spent against —
+   * since issue #159 the matcher folds it into MatchStats.verifierMs and the
+   * next phase's allowance is what is LEFT of it).
+   */
+  readonly elapsedMs: number
   /** The per-run call budget stopped the sweep early. */
   readonly callBudgetExhausted: boolean
   /** The per-run wall-clock budget stopped the sweep early. */
@@ -183,6 +190,7 @@ export function emptyVerifierMetrics(): VerifierMetrics {
   return {
     calls: 0,
     saturationErrors: 0,
+    elapsedMs: 0,
     callBudgetExhausted: false,
     timeBudgetExhausted: false,
     breakerTripped: false,
@@ -412,6 +420,10 @@ export function verifyPairs(
     metrics: {
       calls: budget.calls,
       saturationErrors: budget.saturationErrors,
+      // The sweep's OWN wall time — the spend the run-level budget accumulates
+      // across phases (never the run's age: the time between phases belongs to
+      // scraping, not to the verifier).
+      elapsedMs: now() - startedAt,
       callBudgetExhausted: budget.callBudgetExhausted,
       timeBudgetExhausted: budget.timeBudgetExhausted,
       breakerTripped,

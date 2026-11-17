@@ -79,6 +79,7 @@ const IDENTITY = (ms: number) => ms
 const metrics = (calls: number, extra: Partial<VerifierMetrics> = {}): VerifierMetrics => ({
   calls,
   saturationErrors: 0,
+  elapsedMs: 0,
   callBudgetExhausted: false,
   timeBudgetExhausted: false,
   breakerTripped: false,
@@ -92,6 +93,10 @@ const OPTS = (c: ChatClient) => ({
   sleep: async () => {},
   jitter: IDENTITY,
   log: () => {},
+  // A frozen clock: the metrics deep-equals below pin elapsedMs, so the sweep
+  // must not read the real wall clock (tests that need advancing time inject
+  // their own `now`).
+  now: () => 0,
 })
 
 describe('buildVerifyPrompt', () => {
@@ -309,7 +314,9 @@ describe('verifyPairs — budget (issue #418)', () => {
       })
     )
     expect(outcome.answers).toEqual(['YES', null])
-    expect(outcome.metrics).toEqual(metrics(1, { timeBudgetExhausted: true }))
+    // The sweep's own elapsed ms: 600 (start read) → 2400 (outcome read) —
+    // the number the pipeline's per-phase budget accumulation now carries.
+    expect(outcome.metrics).toEqual(metrics(1, { elapsedMs: 2400, timeBudgetExhausted: true }))
     expect(c.calls).toBe(1)
   })
 

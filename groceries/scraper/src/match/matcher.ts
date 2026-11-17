@@ -163,6 +163,13 @@ export interface MatchStats {
   verifierPairs: number
   /** Issue #418: generateContent calls the verifier actually made. */
   verifierCalls: number
+  /**
+   * Issue #418: wall-clock the verifier sweep actually spent (its own
+   * elapsedMs, not the stage's span). status.json only — the run report has
+   * no field for it; since issue #159 the pipeline accumulates it across
+   * phases and threads each phase's allowance as what is LEFT.
+   */
+  verifierMs?: number
   /** Issue #418: 503 UNAVAILABLE responses seen across all verifier attempts. */
   verifierSaturationErrors: number
   // There is deliberately no embedding-degradation flag: matching has no
@@ -734,6 +741,7 @@ export function runMatch(
       )
       counters.verifierQuotaExhausted = verdict.quotaExhausted
       counters.verifierCalls = verdict.metrics.calls
+      counters.verifierMs = verdict.metrics.elapsedMs
       counters.verifierSaturationErrors = verdict.metrics.saturationErrors
       counters.verifierBudgetExhausted =
         verdict.metrics.callBudgetExhausted || verdict.metrics.timeBudgetExhausted

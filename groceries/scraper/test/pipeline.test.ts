@@ -3231,6 +3231,12 @@ describe('AI usage accounting in status.json (owner decision 2026-11-08)', () =>
     })
     expect(statusFile.publish).toMatchObject({ mode: 'published' })
     expect(statusFile.publish.accepted).toBe(statusFile.stores['superindo'].publishOutcome.accepted)
+    // The failing store's failure IS its publish phase (issue #159: the phase
+    // runs at the completion boundary, not in the scrape loop), so the stage
+    // says publish — the #106 scrape re-attribution is for failures recorded
+    // while fetching.
+    expect(statusFile.stage).toBe('publish')
+    expect(reported[0]!.stage).toBe('publish')
     expect(reported[0]!.status).toBe('failed')
     expect(reported[0]!.failures).toEqual(
       expect.arrayContaining([
@@ -3323,6 +3329,98 @@ describe('AI usage accounting in status.json (owner decision 2026-11-08)', () =>
     // The match aggregate folds both phases' sweeps (astro's three items are
     // all new: solo; superindo's Gula Pasir founds its entry: solo too).
     expect(status.match).toMatchObject({ solo: 4, exact: 0 })
+  })
+
+  it('threads the verifier wall-clock budget as the verifier’s own spent ms, never the run age (issue #418, #159)', async () => {
+    const stateDir = await tempStateDir('rumaq-pipeline')
+    const reportCapture = makeReportCapture()
+    const { reported } = reportCapture
+    // A two-store night whose FIRST store's phase publish burns 35 min of
+    // fake wall clock strictly between the two phases' match stages (the
+    // ingest POST is the one hook between them that no fetch budget owns);
+    // the verifier itself spends none of it (its answers are instantaneous).
+    // The run-level #418 wall-clock budget (30 m default) must therefore
+    // still be intact for the second phase: threading it as the run's AGE
+    // would compute 30 m − 35 m → 0 and silently flag the late store's pairs
+    // instead of verifying them — the exact "flagged-for-review trending up"
+    // regression #418's acceptance criteria forbid. The allowance is what is
+    // LEFT of what the verifier itself spent across phases.
+    let clockMs = Date.parse('2026-10-24T23:00:05Z')
+    const BETWEEN_PHASES_MS = 35 * 60 * 1000
+    let pricesPosts = 0
+    const publishFetch = async (url: string, init?: RequestInit): Promise<Response> => {
+      if (url.endsWith('/api/internal/ingest/prices')) {
+        pricesPosts += 1
+        // Superindo's phase POST: advance the clock before astro's phase runs.
+        if (pricesPosts === 1) clockMs += BETWEEN_PHASES_MS
+      }
+      return reportCapture.publishFetch(url, init)
+    }
+    // Superindo's OCR item founds the run's first catalog entry ("Beras Setra
+    // Ramos" — enough shared tokens with astro's item to pass the Jaccard
+    // gate); astro's "Beras Setra Ramos Astro Goods" (same 5kg size, same
+    // price) sits at cosine 0.7 from its [1, 0] vector — inside the
+    // [0.55, 0.8) verifier band — so astro's pair rides the AI verifier at
+    // the second phase.
+    const superindoItems = [
+      {
+        name: 'Beras Setra Ramos',
+        brand: null,
+        unit: '5kg',
+        price: 70840,
+        promo: null,
+        period: null,
+      },
+    ]
+    const ocrClient = fakeChatClient(() => JSON.stringify(superindoItems))
+    const embedClient = fakeEmbeddingClient((request) =>
+      request.input.map((name) =>
+        name === 'Beras Setra Ramos Astro Goods' ? [0.7, 0.714142842854285] : [1, 0]
+      )
+    )
+    let verifierCalls = 0
+    const verifyClient = fakeChatClient(() => {
+      verifierCalls += 1
+      return 'YES'
+    })
+    const katalogHtml = await readFile(
+      path.join(__dirname, 'fixtures/superindo/katalog-super-hemat.html'),
+      'utf8'
+    )
+    const koranHtml = await readFile(
+      path.join(__dirname, 'fixtures/superindo/promo-koran.html'),
+      'utf8'
+    )
+    const astroHtml = await readFile(path.join(__dirname, 'fixtures/astro/category.html'), 'utf8')
+    const status = await Effect.runPromise(
+      runPipeline(
+        scopedOptions(stateDir, ['superindo', 'astro'], {
+          dryRun: false,
+          fetch: async (url, init) => {
+            if (url.includes('beras-lokal-5858')) return new Response(astroHtml, { status: 200 })
+            if (url.includes('astronauts.id')) {
+              return new Response('<html><body></body></html>', { status: 200 })
+            }
+            return makeFetchMock(katalogHtml, koranHtml, fakeJpegBytes())(url, init)
+          },
+          ocrClient,
+          embedClient,
+          verifyClient,
+          publishFetch,
+          ingestUrl: 'https://api.example.com/api/internal/ingest/prices',
+          ingestSecret: 's3cret',
+          now: () => new Date(clockMs),
+        })
+      )
+    )
+    expect(status.stage).toBe('done')
+    // The second store's held pair was verified, not degraded: the sweep's
+    // own spent ms (≈0 here) is what the budget carries across phases.
+    expect(status.match!.verifierPairs).toBeGreaterThan(0)
+    expect(status.match!.verifierCalls).toBe(status.match!.verifierPairs)
+    expect(status.match!.verifierBudgetExhausted).toBe(false)
+    expect(verifierCalls).toBe(status.match!.verifierPairs)
+    expect(reported[0]!.match!.verifierCalls).toBe(reported[0]!.match!.verifierPairs)
   })
 })
 
