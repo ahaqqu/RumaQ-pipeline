@@ -165,6 +165,7 @@ bun install
 ./scripts/test.sh bench                    # offline model-benchmark tests (vision,
                                            # embedding, decision)
 ./scripts/test.sh tmp-dirs                 # the temp-dir guard's own tests
+./scripts/test.sh ci-scope                 # the CI gate scope classifier's tests
 ./scripts/style.sh                         # vp check --fix
 ./scripts/style.sh --check                 # CI-style check
 ./scripts/deploy.sh groceries vps --dry-run # build + verify the artifact only
@@ -220,11 +221,14 @@ rumaq` swap, same self-check + shared doctor gates. Host configuration (units,
 timer, sudoers, root-only env) lives in [ahaqqu/vps](https://github.com/ahaqqu/vps)
 `rumaq/` — see `docs/DEPLOY.md`.
 
-CI: `.github/workflows/ci.yml` gates PRs (style, tests, artifact invariants,
-audit, contract-sync check). It runs for opened, synchronized or
-ready-for-review PRs that touch anything but docs — a docs-only PR, or a push
-to a draft PR, runs the same gate locally through `./scripts/github/ci.sh`
-instead of billing a runner. `.github/workflows/deploy-vps.yml` deploys on
+CI: `.github/workflows/ci.yml` gates PRs, sized to the change by
+`scripts/github/ci-scope.sh` (verdicts CI-tested by
+`./scripts/test.sh ci-scope`): a docs/markdown-only PR runs the style gate only
+(`./scripts/style.sh --check` — a docs-only merge can still break `vp check`),
+and everything else runs the full gate (style, tests, artifact invariants,
+audit, contract-sync check). A push to a draft PR runs nothing on the runner;
+the same gate runs locally through `./scripts/github/ci.sh` instead of billing
+one. `.github/workflows/deploy-vps.yml` deploys on
 pushes to `main` that touch the pipeline's world (the same path filter as
 `scripts/github/needs-deploy.sh`, gated on `vars.VPS_HOST`);
 `.github/workflows/contract-drift.yml` files an issue when RumaQ's contract
