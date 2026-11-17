@@ -6,7 +6,7 @@ deliberately avoids file paths, function names, configuration keys and other
 implementation detail. That detail lives in the code and its module comments;
 a separate technical document would duplicate it and drift.
 
-At a glance: a nightly or on-demand collector reads nine grocery sources, turns
+At a glance: a nightly or on-demand collector reads ten grocery sources, turns
 brochures or structured catalogues into validated product rows, matches them to
 one canonical catalogue, and publishes a single normalized snapshot to RumaQ.
 This repository owns collection; RumaQ owns the product and contract; the host
@@ -307,7 +307,10 @@ page whose scrolling is slow loses the warm-up, never every crop.
 - Matching is layered: the canonical index resolves first on a size-inclusive
   key — normalized name plus the unit-normalized size tuple (RumaQ contract
   §6.4: 2 L == 2000 ml, ranges compare against `quantityMin`/`quantityMax`,
-  and `packCount` is part of the identity). A size-stripped name resolves only
+  and `packCount` is part of the identity). That tuple is one size identity
+  across the index key, the published payload and the local gates' evidence
+  (#144, #150): a multipack's gate evidence is its `(perPack, packCount)`
+  tuple, never the flattened total. A size-stripped name resolves only
   when it is unique across the index and the item's size does not contradict
   the candidate at the gates' unit tolerance (range bounds are exact on the
   exact-size tier and tolerance-widened on the stripped tier); anything still
@@ -466,7 +469,8 @@ page whose scrolling is slow loses the warm-up, never every crop.
   publish (above); and a decisions-provider outage falls back to sealed rules.
   `OCR_MODEL` / `OCR_VERIFIER_MODEL` / `EMBEDDING_MODEL` are the deliberate
   overrides, and the post-deploy self-check validates the vision ids against
-  the OpenRouter chat catalogue. Provider spend is metered per stage
+  the OpenRouter chat catalogue and `EMBEDDING_MODEL` against the embeddings
+  catalogue. Provider spend is metered per stage
   (`ai.usage` in status.json) so a night's cost is visible without opening the
   provider dashboard. LLM output is always bounded by deterministic validation
   and review paths.
@@ -493,7 +497,9 @@ page whose scrolling is slow loses the warm-up, never every crop.
 - An embedding-quota abort publishes nothing and leaves the previous
   catalogue and embedding cache untouched: those checkpoints sit after a
   successful match sweep, and the run report/status.json record the failure
-  (`stage: match`, exit code 2, reason `embedding_quota`). The staged items
+  (`stage: match`, reason `embedding_quota`; the report carries
+  `exitCode: 2` — a scoped run exits 2, while the nightly unit keeps its soft
+  exit 0). The staged items
   replay on the next nightly or manual run from a clean matching state;
   re-ingest is the intended repair path, never a manual merge of rows produced
   without embeddings.

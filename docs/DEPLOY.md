@@ -659,9 +659,10 @@ than a silent zero:** the freshness gate and the monitor see a red/degraded
 night, the already-validated rows land, and the stores that were skipped are
 explicit rather than absent. The cost is that a deadline night can publish
 less than a complete run; ingest is idempotent, so the next run's
-replay/refresh repairs coverage. The run deliberately exits 1 (not 0) even
+replay/refresh repairs coverage. The run report records `exitCode: 1` even
 though some rows published, so the deadline can never be mistaken for a
-healthy night.
+healthy night; a scoped run exits 1, while the nightly unit keeps its soft
+exit 0.
 
 **Where it is visible.** `status.json` always carries a `deadlines` block
 (`storeFetchTimeoutMs`, `runDeadlineMs`, `hitAt`, `skippedStores`,
