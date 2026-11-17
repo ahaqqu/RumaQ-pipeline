@@ -46,12 +46,15 @@ optionally `RUMAQ_VPS_USER` (default `rumaq-deploy`). No secret flows through
 the script; the box's env file is root-only and read by systemd, never by the
 deploy.
 
-CI: `.github/workflows/deploy-vps.yml` runs the same script on main pushes
-that touch `groceries/`, `contract/`, the root manifests or `scripts/` — a
-push path filter that mirrors `scripts/github/needs-deploy.sh`, which stays as
-the second-line check for a push that mixes pipeline and non-pipeline files.
-A merge outside those paths (docs, README, AGENTS.md, other workflows) never
-starts a runner at all. It activates when the owner sets repo variable
+CI: `.github/workflows/deploy-vps.yml` runs the same script on main pushes,
+gated entirely by `scripts/github/needs-deploy.sh` (#173): there is no push
+path filter — GitHub matches push paths post-rename, so the old filter could
+leave a rename out of the deploy globs (`git mv groceries/x.ts docs/moved.ts`)
+unstarted and silently skip a needed deploy. Every main push now starts the
+job; a merge the box cannot care about (docs, README, AGENTS.md, other
+workflows) skips every deploy step on the "false" verdict, while a push
+mixing pipeline and non-pipeline files deploys on the pipeline half. It
+activates when the owner sets repo variable
 `VPS_HOST` and secret `VPS_DEPLOY_SSH_KEY` (and optionally
 `VPS_USER=rumaq-deploy`); until then the job skips.
 
