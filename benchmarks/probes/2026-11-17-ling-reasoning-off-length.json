@@ -1,0 +1,38 @@
+{
+  "probe": "ling-3.0-flash-vl-reasoning-off-length",
+  "probedAt": "2026-11-17T11:37:00Z",
+  "purpose": "The run inclusionai-ling-3-0-flash-vl-reasoning-off.json failed page p07 with 'OpenRouter OCR returned empty response' after 175 s. This probe re-sends that page's exact request once and keeps the response field the stage discards: finish_reason. It is a 200 OK carrying finish_reason='length', empty content and 32,768 completion tokens (the endpoint's output cap) — a truncated reply billed in full and reported as an empty one.",
+  "page": {
+    "id": "p07",
+    "store": "superindo",
+    "period": "20261106",
+    "filename": "6ae990362e08fHEMAT_E_45_(7)_DKI_acb49498.jpg",
+    "sha256": "8867fba56f529accf8f967c217cdb0af94769252b1b9258ea1f51f0c95c00885",
+    "path": "benchmarks/samples/vision/superindo/20261106/6ae990362e08fHEMAT_E_45_(7)_DKI_acb49498.jpg"
+  },
+  "request": {
+    "endpoint": "POST /chat/completions",
+    "model": "inclusionai/ling-3.0-flash-vl",
+    "prompt": "getPrompt('superindo') — the production OCR prompt, unmodified",
+    "generation": {
+      "temperature": 0,
+      "seed": 42
+    },
+    "reasoning": {
+      "max_tokens": 0
+    },
+    "image": "the committed page bytes, base64 data URL, image/jpeg"
+  },
+  "response": {
+    "httpStatus": 200,
+    "finishReason": "length",
+    "contentChars": 0,
+    "usage": {
+      "promptTokens": 1636,
+      "completionTokens": 32768,
+      "cost": 0.0059964
+    },
+    "latencyMs": 148808
+  },
+  "whatTheStageDoes": "createOcr (groceries/scraper/src/ocr/vision.ts) meters the usage, then returns OcrError('OpenRouter OCR returned empty response') because the text is empty. Nothing reads finishReason (parsed at src/util/openrouter.ts:297), so the report cannot distinguish a truncated reply from a model that answered nothing. The page fails closed either way; the diagnostic and the retry decision cannot tell them apart."
+}

@@ -3,7 +3,7 @@
 Derived offline from the committed run files in `benchmarks/runs/**` — never hand-edited. `report` makes no model call. Agreement between models is a consistency signal, not truth: there are no human labels here.
 
 - Samples: **v1** — 10 vision pages, 82 embedding items (26 hard), 2,032 canonical entries.
-- Runs: **12 vision**, **5 embedding** (samples v1).
+- Runs: **15 vision**, **5 embedding** (samples v1).
 
 ## Vision
 
@@ -18,28 +18,34 @@ Derived offline from the committed run files in `benchmarks/runs/**` — never h
 | `google/gemini-3.8-flash` | vision/google-gemini-3-8-flash-reasoning-low.json | low | 10/10 | 140 | 23 | 12 | 0 | $0.007710 | $0.550693 | 11080 ms |
 | `google/gemini-3.8-flash` | vision/google-gemini-3-8-flash-reasoning-medium.json | medium | 10/10 | 140 | 8 | 8 | 0 | $0.020611 | $1.472229 | 27760 ms |
 | `google/gemini-3.8-flash` | vision/google-gemini-3-8-flash.json | default | 10/10 | 140 | 8 | 8 | 0 | $0.020345 | $1.453211 | 27244 ms |
+| `inclusionai/ling-3.0-flash-vl` | vision/inclusionai-ling-3-0-flash-vl-reasoning-off.json | off | 9/10 | 119 | 25 | 8 | 0 | $0.002603 | $0.196896 | 32963 ms |
+| `inclusionai/ling-3.0-flash-vl` | vision/inclusionai-ling-3-0-flash-vl.json | default | 10/10 | 142 | 40 | 12 | 0 | $0.001809 | $0.127388 | 37850 ms |
 | `openai/gpt-5-nano` | vision/openai-gpt-5-nano.json | default | 10/10 | 39 | 2 | 2 | 0 | $0.001505 | $0.386003 | 15982 ms |
 | `qwen/qwen3.7-flash` | vision/qwen-qwen3-7-flash.json | default | 10/10 | 135 | 13 | 8 | 0 | $0.001237 | $0.091620 | 58533 ms |
+| `stepfun/step-5-preview` | vision/stepfun-step-5-preview.json | default | 5/10 | 34 | 10 | 2 | 0 | $0.024113 | $3.546085 | 108739 ms |
 | `z-ai/glm-5.3-flash` | vision/z-ai-glm-5-3-flash.json | default | 9/10 | 89 | 70 | 8 | 0 | $0.002582 | $0.261074 | 19911 ms |
 
 `Reasoning` is the budget the run sent: `default` = the request carried no `reasoning` field (the provider default), `off` = `{ max_tokens: 0 }`, `low`/`medium`/`high` = `{ effort }`. The same model at two budgets is two run files and two rows. A budget the provider refuses never appears here: it is a probe, not a run (`benchmarks/README.md`).
 
 Rejects by reason:
 
-| Model | Reasoning | name_too_short | price_missing | price_invalid | banner_like | price_text_mismatch | other |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| `bytedance-seed/seed-1.6-flash` | default | 0 | 10 | 0 | 9 | 3 | 0 |
-| `google/gemini-2.5-flash-lite` | default | 0 | 19 | 21 | 8 | 43 | 0 |
-| `google/gemini-2.5-flash` | default | 0 | 31 | 0 | 9 | 23 | 0 |
-| `google/gemini-3.1-flash-lite` | default | 0 | 2 | 0 | 2 | 0 | 0 |
-| `google/gemini-3.5-flash-lite` | default | 0 | 17 | 0 | 12 | 0 | 0 |
-| `google/gemini-3.6-flash` | default | 0 | 9 | 0 | 12 | 0 | 0 |
-| `google/gemini-3.8-flash` | low | 0 | 11 | 0 | 12 | 0 | 0 |
-| `google/gemini-3.8-flash` | medium | 0 | 0 | 0 | 8 | 0 | 0 |
-| `google/gemini-3.8-flash` | default | 0 | 0 | 0 | 8 | 0 | 0 |
-| `openai/gpt-5-nano` | default | 0 | 0 | 0 | 2 | 0 | 0 |
-| `qwen/qwen3.7-flash` | default | 0 | 0 | 0 | 8 | 5 | 0 |
-| `z-ai/glm-5.3-flash` | default | 23 | 21 | 0 | 8 | 18 | 0 |
+| Model | Reasoning | name_too_short | price_missing | price_invalid | banner_like | price_text_mismatch | bblm_tier_pricing | other |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `bytedance-seed/seed-1.6-flash` | default | 0 | 10 | 0 | 9 | 3 | 0 | 0 |
+| `google/gemini-2.5-flash-lite` | default | 0 | 19 | 21 | 8 | 43 | 0 | 0 |
+| `google/gemini-2.5-flash` | default | 0 | 31 | 0 | 9 | 23 | 0 | 0 |
+| `google/gemini-3.1-flash-lite` | default | 0 | 2 | 0 | 2 | 0 | 0 | 0 |
+| `google/gemini-3.5-flash-lite` | default | 0 | 17 | 0 | 12 | 0 | 0 | 0 |
+| `google/gemini-3.6-flash` | default | 0 | 9 | 0 | 12 | 0 | 0 | 0 |
+| `google/gemini-3.8-flash` | low | 0 | 11 | 0 | 12 | 0 | 0 | 0 |
+| `google/gemini-3.8-flash` | medium | 0 | 0 | 0 | 8 | 0 | 0 | 0 |
+| `google/gemini-3.8-flash` | default | 0 | 0 | 0 | 8 | 0 | 0 | 0 |
+| `inclusionai/ling-3.0-flash-vl` | off | 0 | 17 | 0 | 8 | 0 | 0 | 0 |
+| `inclusionai/ling-3.0-flash-vl` | default | 0 | 28 | 0 | 12 | 0 | 0 | 0 |
+| `openai/gpt-5-nano` | default | 0 | 0 | 0 | 2 | 0 | 0 | 0 |
+| `qwen/qwen3.7-flash` | default | 0 | 0 | 0 | 8 | 5 | 0 | 0 |
+| `stepfun/step-5-preview` | default | 0 | 8 | 0 | 2 | 0 | 0 | 0 |
+| `z-ai/glm-5.3-flash` | default | 23 | 21 | 0 | 8 | 18 | 0 | 0 |
 
 ## Embedding
 
@@ -87,8 +93,11 @@ Rows are paired on the same page after normalising the name (NFKD, lower-case, e
 | `google/gemini-3.6-flash` | default | 10 | 138/140 (98.6%) | 99.3% (137/138) | 2 |
 | `google/gemini-3.8-flash` | low | 10 | 110/140 (78.6%) | 99.1% (109/110) | 30 |
 | `google/gemini-3.8-flash` | medium | 10 | 140/140 (100.0%) | 100.0% (140/140) | 0 |
+| `inclusionai/ling-3.0-flash-vl` | off | 9 | 105/117 (89.7%) | 99.0% (104/105) | 14 |
+| `inclusionai/ling-3.0-flash-vl` | default | 10 | 127/140 (90.7%) | 99.2% (126/127) | 15 |
 | `openai/gpt-5-nano` | default | 10 | 27/140 (19.3%) | 100.0% (27/27) | 12 |
 | `qwen/qwen3.7-flash` | default | 10 | 117/140 (83.6%) | 99.1% (116/117) | 18 |
+| `stepfun/step-5-preview` | default | 5 | 28/34 (82.4%) | 100.0% (28/28) | 6 |
 | `z-ai/glm-5.3-flash` | default | 9 | 76/117 (65.0%) | 97.4% (74/76) | 13 |
 
 ### Embedding
@@ -102,7 +111,7 @@ Baseline: `google/gemini-embedding-001`.
 | `openai/text-embedding-3-small` | 82 | 76.8% |
 | `qwen/qwen3-embedding-8b` | 82 | 75.6% |
 
-> 1 call(s) carried no `usage.cost`; cost totals exclude them — never estimated.
+> 6 call(s) carried no `usage.cost`; cost totals exclude them — never estimated.
 
 ## Caveats
 

@@ -1,7 +1,7 @@
 # Model benchmark — vision + embedding + decision + verifier shadow (append-only)
 
 **Status: framework + frozen v1 vision/embedding samples + the 10 committed page
-images + 12 vision and 5 embedding runs, plus decision samples **v3** (taxonomy
+images + 15 vision and 5 embedding runs, plus decision samples **v3** (taxonomy
 v0.4) that are **unmeasured by owner decision**: the last measurement is v2 (3
 arms, 500-name draw + 60 hand-labelled gold items, 3 × 541 = **1,623 calls,
 $0.0919**), kept as frozen history under `decisions/superseded/v2/` with the v1
@@ -102,6 +102,10 @@ benchmarks/
   runs/vision/<model-slug>.json   one committed file per model run
   runs/vision/<model-slug>-reasoning-<setting>.json  one per reasoning budget
   runs/embedding/<model-slug>.json
+  probes/<date>-<topic>.json      a deliberate live VISION-route probe: the exact
+                               request shape, every raw transcript, per-page
+                               cost/latency and the scoring rule (e.g. the
+                               mistral-ocr engine, docs/OCR-ROUTE-BENCH.md)
   decisions/samples/version.json  decision manifest (v3): version, seed, draw rule,
                                taxonomy version/hash, file hashes, model-id
                                probe evidence, seal notes (why/what is measured)
@@ -154,6 +158,20 @@ with `--reasoning off` writes
 times in the report without any run overwriting another, and the run file
 records the budget it sent (`reasoning`, absent for the default) so the report
 never has to guess from the file name.
+
+## Engine probes (evidence, not runs)
+
+A route that is not the production OCR path — a dedicated OCR engine that
+returns a transcript instead of rows, a provider feature that has to be seen
+once before it is believed — cannot be a vision run: the runner sends one image
+to one chat model and scores the rows that come back. Such a route is probed
+instead, and the evidence is committed under `probes/<date>-<topic>.json`: the
+exact request shape, every raw response (transcripts included), per-page cost
+and latency, the scoring rule, and the frozen sample it scored against. A probe
+is a one-off observation, never a row in `report.md` and never a claim that a
+route was benchmarked end to end. The first one is
+`probes/2026-11-17-mistral-ocr-engine.json`, read in
+[docs/OCR-ROUTE-BENCH.md](../docs/OCR-ROUTE-BENCH.md).
 
 ## Decision samples (v3, unmeasured)
 

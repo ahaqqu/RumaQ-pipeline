@@ -1,0 +1,917 @@
+{
+  "finishedAt": "2026-11-17T11:27:04.049Z",
+  "generation": {
+    "seed": 42,
+    "temperature": 0
+  },
+  "model": "inclusionai/ling-3.0-flash-vl",
+  "modelSlug": "inclusionai-ling-3-0-flash-vl",
+  "pages": [
+    {
+      "error": null,
+      "filename": "JAWA-10_e54cbfd8.jpg",
+      "id": "p01",
+      "invalidJson": false,
+      "latencyMs": 175418,
+      "ok": true,
+      "parsedRows": 23,
+      "period": "20261106",
+      "rawReply": "[{\"name\":\"BABY DIAPERS All variants\",\"brand\":null,\"unit\":null,\"price\":null,\"priceText\":null,\"memberPrice\":null,\"promo\":[\"diskon 50%\"],\"period\":\"6-9 November 2026\"},{\"name\":\"BABY SOAP All variants\",\"brand\":null,\"unit\":null,\"price\":null,\"priceText\":null,\"memberPrice\":null,\"promo\":[\"diskon 50%\"],\"period\":\"6-9 November 2026\"},{\"name\":\"KIDS TOOTHPASTE & TOOTHBRUSH All variants\",\"brand\":null,\"unit\":null,\"price\":null,\"priceText\":null,\"memberPrice\":null,\"promo\":[\"diskon 50%\"],\"period\":\"6-9 November 2026\"},{\"name\":\"BABY MILK All variants\",\"brand\":null,\"unit\":null,\"price\":null,\"priceText\":null,\"memberPrice\":null,\"promo\":[\"diskon 25%\"],\"period\":\"6-9 November 2026\"},{\"name\":\"ETAWALIN 200gr\",\"brand\":\"ETAWALIN\",\"unit\":\"200gr\",\"price\":null,\"priceText\":null,\"memberPrice\":null,\"promo\":[\"diskon 20%\"],\"period\":\"6-9 November 2026\"},{\"name\":\"ALMOND BREEZE Almond milk 946ml\",\"brand\":\"ALMOND BREEZE\",\"unit\":\"946ml\",\"price\":null,\"priceText\":null,\"memberPrice\":null,\"promo\":[\"diskon 20%\"],\"period\":\"6-9 November 2026\"},{\"name\":\"POI POI 25gr\",\"brand\":\"POI POI\",\"unit\":\"25gr\",\"price\":null,\"priceText\":null,\"memberPrice\":null,\"promo\":[\"diskon 30%\"],\"period\":\"6-9 November 2026\"},{\"name\":\"GASOL Tepung organik 200gr\",\"brand\":\"GASOL\",\"unit\":\"200gr\",\"price\":null,\"priceText\":null,\"memberPrice\":null,\"promo\":[\"diskon 40%\"],\"period\":\"6-9 November 2026\"},{\"name\":\"SOKLIN Lantai pouch citrus garden/eucalyptus mint 700ml\",\"brand\":\"SOKLIN\",\"unit\":\"700ml\",\"price\":9900,\"priceText\":\"Rp 9.900\",\"memberPrice\":null,\"promo\":null,\"originalPrice\":10990,\"period\":\"6-9 November 2026\"},{\"name\":\"ROYALE Pouch 600ml\",\"brand\":\"ROYALE\",\"unit\":\"600ml\",\"price\":13900,\"priceText\":\"Rp 13.900\",\"memberPrice\":null,\"promo\":null,\"originalPrice\":16790,\"period\":\"6-9 November 2026\"},{\"name\":\"HARPIC Power plus 450ml\",\"brand\":\"HARPIC\",\"unit\":\"450ml\",\"price\":null,\"priceText\":null,\"memberPrice\":null,\"promo\":[\"diskon 20%\"],\"period\":\"6-9 November 2026\"},{\"name\":\"VANISH Pink/white pouch 425ml\",\"brand\":\"VANISH\",\"unit\":\"425ml\",\"price\":null,\"priceText\":null,\"memberPrice\":null,\"promo\":[\"diskon 20%\"],\"period\":\"6-9 November 2026\"},{\"name\":\"SAYANG Detergent powder 770gr/1.6kg\",\"brand\":\"SAYANG\",\"unit\":\"770gr/1.6kg\",\"price\":null,\"priceText\":null,\"memberPrice\":null,\"promo\":[\"diskon 30%\"],\"period\":\"6-9 November 2026\"},{\"name\":\"SOSOFT Detergent liquid pouch 1.5L\",\"brand\":\"SOSOFT\",\"unit\":\"1.5L\",\"price\":24900,\"priceText\":\"Rp 24.900\",\"memberPrice\":null,\"promo\":null,\"originalPrice\":37990,\"period\":\"6-9 November 2026\"},{\"name\":\"EKONOMI Dishwash pouch siwak lime/sereh jeruk nipis 600ml\",\"brand\":\"EKONOMI\",\"unit\":\"600ml\",\"price\":7500,\"priceText\":\"Rp 7.500\",\"memberPrice\":null,\"promo\":null,\"originalPrice\":8690,\"period\":\"6-9 November 2026\"},{\"name\":\"DAHLIA Matic refill\",\"brand\":\"DAHLIA\",\"unit\":null,\"price\":35000,\"priceText\":\"Rp 35.000\",\"memberPrice\":null,\"promo\":null,\"originalPrice\":41990,\"period\":\"6-9 November 2026\"},{\"name\":\"AUTAN Botol/spray 50ml/100ml\",\"brand\":\"AUTAN\",\"unit\":\"50ml/100ml\",\"price\":9900,\"priceText\":\"Rp 9.900\",\"memberPrice\":null,\"promo\":null,\"originalPrice\":14990,\"period\":\"6-9 November 2026\"},{\"name\":\"HYPERMART Facial tissue 4in1 250's\",\"brand\":\"HYPERMART\",\"unit\":\"250's\",\"price\":34900,\"priceText\":\"Rp 34.900\",\"memberPrice\":null,\"promo\":null,\"originalPrice\":40990,\"period\":\"6-9 November 2026\"},{\"name\":\"HYPERMART Fresh block\",\"brand\":\"HYPERMART\",\"unit\":null,\"price\":15900,\"priceText\":\"Rp 15.900\",\"memberPrice\":null,\"promo\":null,\"originalPrice\":27990,\"period\":\"6-9 November 2026\"},{\"name\":\"VAPE Aerosol double jet milk tea/night blossom 600ml\",\"brand\":\"VAPE\",\"unit\":\"600ml\",\"price\":31900,\"priceText\":\"Rp 31.900\",\"memberPrice\":null,\"promo\":null,\"originalPrice\":36990,\"period\":\"6-9 November 2026\"},{\"name\":\"HIT Electric set/refill\",\"brand\":\"HIT\",\"unit\":null,\"price\":null,\"priceText\":null,\"memberPrice\":null,\"promo\":[\"diskon 25%\"],\"period\":\"6-9 November 2026\"},{\"name\":\"DAHLIA Toilet ball aromatic green/fresh fruity 5's\",\"brand\":\"DAHLIA\",\"unit\":\"5's\",\"price\":21000,\"priceText\":\"Rp 21.000\",\"memberPrice\":null,\"promo\":null,\"originalPrice\":25990,\"period\":\"6-9 November 2026\"},{\"name\":\"FRESLY Airercare matic set/refill\",\"brand\":\"FRESLY\",\"unit\":null,\"price\":null,\"priceText\":null,\"memberPrice\":null,\"promo\":[\"diskon 30%\"],\"period\":\"6-9 November 2026\"}]",
+      "rejects": {
+        "banner_like": 4,
+        "bblm_tier_pricing": 0,
+        "name_too_short": 0,
+        "other": 0,
+        "price_invalid": 0,
+        "price_missing": 9,
+        "price_text_mismatch": 0
+      },
+      "sha256": "9f366a5d17a2f9e4be7fe5696aea316343521b53d165db8d971e487de6f99500",
+      "store": "hypermart",
+      "usage": {
+        "completionTokens": 13704,
+        "cost": 0.00275406,
+        "promptTokens": 4789
+      },
+      "validItems": [
+        {
+          "name": "SOKLIN Lantai pouch citrus garden/eucalyptus mint 700ml",
+          "price": 9900
+        },
+        {
+          "name": "ROYALE Pouch 600ml",
+          "price": 13900
+        },
+        {
+          "name": "SOSOFT Detergent liquid pouch 1.5L",
+          "price": 24900
+        },
+        {
+          "name": "EKONOMI Dishwash pouch siwak lime/sereh jeruk nipis 600ml",
+          "price": 7500
+        },
+        {
+          "name": "DAHLIA Matic refill",
+          "price": 35000
+        },
+        {
+          "name": "AUTAN Botol/spray 50ml/100ml",
+          "price": 9900
+        },
+        {
+          "name": "HYPERMART Facial tissue 4in1 250's",
+          "price": 34900
+        },
+        {
+          "name": "HYPERMART Fresh block",
+          "price": 15900
+        },
+        {
+          "name": "VAPE Aerosol double jet milk tea/night blossom 600ml",
+          "price": 31900
+        },
+        {
+          "name": "DAHLIA Toilet ball aromatic green/fresh fruity 5's",
+          "price": 21000
+        }
+      ],
+      "validRows": 10
+    },
+    {
+      "error": null,
+      "filename": "JAWA-6_43ba6aaa.jpg",
+      "id": "p02",
+      "invalidJson": false,
+      "latencyMs": 106234,
+      "ok": true,
+      "parsedRows": 24,
+      "period": "20261106",
+      "rawReply": "[{\"name\":\"Gurame frozen Ekor\",\"brand\":null,\"unit\":\"Ekor\",\"price\":21950,\"priceText\":\"Rp21.950\",\"originalPrice\":43900,\"memberPrice\":null,\"promo\":[\"CRAZY PRICE!!!\",\"diskon 50%\"],\"period\":\"6-9 November 2026\"},{\"name\":\"Mangga harum manis super\",\"brand\":null,\"unit\":\"100gr\",\"price\":1890,\"priceText\":\"Rp1.890\",\"originalPrice\":3490,\"memberPrice\":null,\"promo\":[\"Jatim-Jateng: 1.790/100gr\"],\"period\":\"6-9 November 2026\"},{\"name\":\"Mangga indramayu\",\"brand\":null,\"unit\":\"100gr\",\"price\":1990,\"priceText\":\"Rp1.990\",\"originalPrice\":2990,\"memberPrice\":null,\"promo\":null,\"period\":\"6-9 November 2026\"},{\"name\":\"Delima RRC\",\"brand\":null,\"unit\":\"100gr\",\"price\":2990,\"priceText\":\"Rp2.990\",\"originalPrice\":6990,\"memberPrice\":null,\"promo\":null,\"period\":\"6-9 November 2026\"},{\"name\":\"Century pear\",\"brand\":null,\"unit\":\"100gr\",\"price\":2690,\"priceText\":\"Rp2.690\",\"originalPrice\":3990,\"memberPrice\":null,\"promo\":null,\"period\":\"6-9 November 2026\"},{\"name\":\"Lemon import\",\"brand\":null,\"unit\":\"100gr\",\"price\":3990,\"priceText\":\"Rp3.990\",\"originalPrice\":6990,\"memberPrice\":null,\"promo\":null,\"period\":\"6-9 November 2026\"},{\"name\":\"Jeruk baby aforer\",\"brand\":null,\"unit\":\"100gr\",\"price\":6490,\"priceText\":\"Rp6.490\",\"originalPrice\":8290,\"memberPrice\":null,\"promo\":null,\"period\":\"6-9 November 2026\"},{\"name\":\"Apel Fuji RRC\",\"brand\":null,\"unit\":\"100gr\",\"price\":3990,\"priceText\":\"Rp3.990\",\"originalPrice\":5590,\"memberPrice\":null,\"promo\":null,\"period\":\"6-9 November 2026\"},{\"name\":\"Kiwi gold zespri\",\"brand\":\"Zespri\",\"unit\":\"Pcs\",\"price\":14500,\"priceText\":\"Rp14.500\",\"originalPrice\":19900,\"memberPrice\":null,\"promo\":null,\"period\":\"6-9 November 2026\"},{\"name\":\"Anggur hijau\",\"brand\":\"Good Farmer\",\"unit\":\"Pack\",\"price\":29900,\"priceText\":\"Rp29.900\",\"originalPrice\":59900,\"memberPrice\":null,\"promo\":[\"beli 1\",\"beli 2 harga satuan Rp 27.900 /pc\"],\"period\":\"6-9 November 2026\"},{\"name\":\"Buah naga merah\",\"brand\":null,\"unit\":\"100gr\",\"price\":1990,\"priceText\":\"Rp1.990\",\"originalPrice\":2990,\"memberPrice\":null,\"promo\":null,\"period\":\"6-9 November 2026\"},{\"name\":\"Blueberry import\",\"brand\":null,\"unit\":\"Pack\",\"price\":39900,\"priceText\":\"Rp39.900\",\"originalPrice\":49900,\"memberPrice\":null,\"promo\":null,\"period\":\"6-9 November 2026\"},{\"name\":\"Alpukat\",\"brand\":null,\"unit\":\"100gr\",\"price\":2990,\"priceText\":\"Rp2.990\",\"originalPrice\":3990,\"memberPrice\":null,\"promo\":null,\"period\":\"6-9 November 2026\"},{\"name\":\"Kentang granola\",\"brand\":null,\"unit\":\"100gr\",\"price\":2390,\"priceText\":\"Rp2.390\",\"originalPrice\":3390,\"memberPrice\":null,\"promo\":null,\"period\":\"6-9 November 2026\"},{\"name\":\"Bawang merah\",\"brand\":null,\"unit\":\"100gr\",\"price\":3490,\"priceText\":\"Rp3.490\",\"originalPrice\":6990,\"memberPrice\":null,\"promo\":null,\"period\":\"6-9 November 2026\"},{\"name\":\"Beet root\",\"brand\":null,\"unit\":\"Pack\",\"price\":29900,\"priceText\":\"Rp29.900\",\"originalPrice\":39500,\"memberPrice\":null,\"promo\":null,\"period\":\"6-9 November 2026\"},{\"name\":\"Ayam broiler uk 0,8-0,9kg\",\"brand\":null,\"unit\":\"ekor\",\"price\":34900,\"priceText\":\"Rp34.900\",\"originalPrice\":44900,\"memberPrice\":32900,\"promo\":[\"OVO\"],\"period\":\"6-9 November 2026\"},{\"name\":\"Aneka bakso seafood\",\"brand\":null,\"unit\":\"100gr\",\"price\":7290,\"priceText\":\"Rp7.290\",\"originalPrice\":8390,\"memberPrice\":null,\"promo\":null,\"period\":\"6-9 November 2026\"},{\"name\":\"Lumpia ikan\",\"brand\":null,\"unit\":\"100gr\",\"price\":7690,\"priceText\":\"Rp7.690\",\"originalPrice\":8880,\"memberPrice\":null,\"promo\":null,\"period\":\"6-9 November 2026\"},{\"name\":\"White & brown shimeji, snow white, king oyster mushroom\",\"brand\":null,\"unit\":\"Pack\",\"price\":12500,\"priceText\":\"Rp12.500\",\"originalPrice\":17500,\"memberPrice\":null,\"promo\":[\"mulai\"],\"period\":\"6-9 November 2026\"},{\"name\":\"Beef komagire brisket sukiyaki, yakiniku\",\"brand\":null,\"unit\":\"300gr\",\"price\":69900,\"priceText\":\"Rp69.900\",\"originalPrice\":137900,\"memberPrice\":null,\"promo\":null,\"period\":\"6-9 November 2026\"},{\"name\":\"Rendang special\",\"brand\":null,\"unit\":\"100gr\",\"price\":14990,\"priceText\":\"Rp14.990\",\"originalPrice\":16950,\"memberPrice\":null,\"promo\":null,\"period\":\"6-9 November 2026\"},{\"name\":\"Ikan salmon fillet\",\"brand\":null,\"unit\":\"100gr\",\"price\":39990,\"priceText\":\"Rp39.990\",\"originalPrice\":49990,\"memberPrice\":null,\"promo\":null,\"period\":\"6-9 November 2026\"},{\"name\":\"Beef saikoro\",\"brand\":null,\"unit\":\"100gr\",\"price\":13990,\"priceText\":\"Rp13.990\",\"originalPrice\":17990,\"memberPrice\":null,\"promo\":null,\"period\":\"6-9 November 2026\"}]",
+      "rejects": {
+        "banner_like": 0,
+        "bblm_tier_pricing": 0,
+        "name_too_short": 0,
+        "other": 0,
+        "price_invalid": 0,
+        "price_missing": 0,
+        "price_text_mismatch": 0
+      },
+      "sha256": "eca77e5e58c5d64b163ce0a189226b1c30d9a4852e067e0c8ce32c108ad553bb",
+      "store": "hypermart",
+      "usage": {
+        "completionTokens": 8545,
+        "cost": 0.00182544,
+        "promptTokens": 4789
+      },
+      "validItems": [
+        {
+          "name": "Gurame frozen Ekor",
+          "price": 21950
+        },
+        {
+          "name": "Mangga harum manis super",
+          "price": 1890
+        },
+        {
+          "name": "Mangga indramayu",
+          "price": 1990
+        },
+        {
+          "name": "Delima RRC",
+          "price": 2990
+        },
+        {
+          "name": "Century pear",
+          "price": 2690
+        },
+        {
+          "name": "Lemon import",
+          "price": 3990
+        },
+        {
+          "name": "Jeruk baby aforer",
+          "price": 6490
+        },
+        {
+          "name": "Apel Fuji RRC",
+          "price": 3990
+        },
+        {
+          "name": "Kiwi gold zespri",
+          "price": 14500
+        },
+        {
+          "name": "Anggur hijau",
+          "price": 29900
+        },
+        {
+          "name": "Buah naga merah",
+          "price": 1990
+        },
+        {
+          "name": "Blueberry import",
+          "price": 39900
+        },
+        {
+          "name": "Alpukat",
+          "price": 2990
+        },
+        {
+          "name": "Kentang granola",
+          "price": 2390
+        },
+        {
+          "name": "Bawang merah",
+          "price": 3490
+        },
+        {
+          "name": "Beet root",
+          "price": 29900
+        },
+        {
+          "name": "Ayam broiler uk 0,8-0,9kg",
+          "price": 34900
+        },
+        {
+          "name": "Aneka bakso seafood",
+          "price": 7290
+        },
+        {
+          "name": "Lumpia ikan",
+          "price": 7690
+        },
+        {
+          "name": "White & brown shimeji, snow white, king oyster mushroom",
+          "price": 12500
+        },
+        {
+          "name": "Beef komagire brisket sukiyaki, yakiniku",
+          "price": 69900
+        },
+        {
+          "name": "Rendang special",
+          "price": 14990
+        },
+        {
+          "name": "Ikan salmon fillet",
+          "price": 39990
+        },
+        {
+          "name": "Beef saikoro",
+          "price": 13990
+        }
+      ],
+      "validRows": 24
+    },
+    {
+      "error": null,
+      "filename": "JAWA-9_d1b3e86b.jpg",
+      "id": "p03",
+      "invalidJson": false,
+      "latencyMs": 125843,
+      "ok": true,
+      "parsedRows": 39,
+      "period": "20261106",
+      "rawReply": "[{\"name\":\"Minyak telon plus 125 ml\",\"brand\":\"KONICARE\",\"unit\":\"125 ml\",\"price\":5000,\"priceText\":\"Rp 5.000\",\"memberPrice\":null,\"originalPrice\":null,\"promo\":[\"Gratis kayu putih 30 ml banded\"],\"period\":\"6 - 19 November 2026\"},{\"name\":\"Kids 3+, 1+ 725 gr Vanilla, Madu\",\"brand\":\"HEALTHYWAY\",\"unit\":\"725 gr\",\"price\":9900,\"priceText\":\"Rp 9.900\",\"memberPrice\":null,\"originalPrice\":null,\"promo\":[\"diskon 25%\"],\"period\":\"6 - 19 November 2026\"},{\"name\":\"Cream 19 gr\",\"brand\":\"KINDER\",\"unit\":\"19 gr\",\"price\":5000,\"priceText\":\"Rp 5.000\",\"memberPrice\":null,\"originalPrice\":6690,\"promo\":null,\"period\":\"6 - 19 November 2026\"},{\"name\":\"Malkist abon, cracker 126 gr\",\"brand\":\"ROMA\",\"unit\":\"126 gr\",\"price\":5000,\"priceText\":\"Rp 5.000\",\"memberPrice\":null,\"originalPrice\":9890,\"promo\":null,\"period\":\"6 - 19 November 2026\"},{\"name\":\"Larutan can 320 ml all variants\",\"brand\":\"CAP KAKI TIGA\",\"unit\":\"320 ml\",\"price\":6000,\"priceText\":\"Rp 6.000\",\"memberPrice\":null,\"originalPrice\":7990,\"promo\":null,\"period\":\"6 - 19 November 2026\"},{\"name\":\"Sambal 135 ml\",\"brand\":\"DUA BELIBIS\",\"unit\":\"135 ml\",\"price\":8500,\"priceText\":\"Rp 8.500\",\"memberPrice\":null,\"originalPrice\":11990,\"promo\":null,\"period\":\"6 - 19 November 2026\"},{\"name\":\"Bio dw jeruk nipis pch 650 ml\",\"brand\":\"MAX\",\"unit\":\"650 ml\",\"price\":8790,\"priceText\":\"Rp 8.790\",\"memberPrice\":null,\"originalPrice\":10990,\"promo\":null,\"period\":\"6 - 19 November 2026\"},{\"name\":\"Mask 25g selected item\",\"brand\":\"SOME BY MI\",\"unit\":\"25g\",\"price\":9900,\"priceText\":\"Rp 9.900\",\"memberPrice\":null,\"originalPrice\":14990,\"promo\":null,\"period\":\"6 - 19 November 2026\"},{\"name\":\"Malkist pouch 8 x 21 gr\",\"brand\":\"ROMA\",\"unit\":\"8 x 21 gr\",\"price\":9900,\"priceText\":\"Rp 9.900\",\"memberPrice\":null,\"originalPrice\":15990,\"promo\":null,\"period\":\"6 - 19 November 2026\"},{\"name\":\"Fresh 99 Hw pch 375 ml all variants\",\"brand\":\"BAGUS\",\"unit\":\"375 ml\",\"price\":10500,\"priceText\":\"Rp 10.500\",\"memberPrice\":null,\"originalPrice\":16590,\"promo\":null,\"period\":\"6 - 19 November 2026\"},{\"name\":\"Karbol pch 720 gr cemara, lemon, sereh & jeruk\",\"brand\":\"WIPOL\",\"unit\":\"720 gr\",\"price\":11900,\"priceText\":\"Rp 11.900\",\"memberPrice\":null,\"originalPrice\":14900,\"promo\":null,\"period\":\"6 - 19 November 2026\"},{\"name\":\"80's/200's/400's\",\"brand\":\"COTTON CLINIC\",\"unit\":\"80's/200's/400's\",\"price\":12500,\"priceText\":\"Rp 12.500\",\"memberPrice\":null,\"originalPrice\":15990,\"promo\":null,\"period\":\"6 - 19 November 2026\"},{\"name\":\"baby ganti popok purple, pink, blue 50s\",\"brand\":\"MITU\",\"unit\":\"50s\",\"price\":12490,\"priceText\":\"Rp 12.490\",\"memberPrice\":null,\"originalPrice\":15990,\"promo\":null,\"period\":\"6 - 19 November 2026\"},{\"name\":\"Serap air refill 450 ml\",\"brand\":\"BAGUS\",\"unit\":\"450 ml\",\"price\":12900,\"priceText\":\"Rp 12.900\",\"memberPrice\":null,\"originalPrice\":16990,\"promo\":null,\"period\":\"6 - 19 November 2026\"},{\"name\":\"Liquid detergent pouch 675gr all variants\",\"brand\":\"SOKLIN\",\"unit\":\"675gr\",\"price\":12900,\"priceText\":\"Rp 12.900\",\"memberPrice\":null,\"originalPrice\":16890,\"promo\":null,\"period\":\"6 - 19 November 2026\"},{\"name\":\"Mi goreng isi 5bks @90gr\",\"brand\":\"SEDAAP\",\"unit\":\"5bks @90gr\",\"price\":13300,\"priceText\":\"Rp 13.300\",\"memberPrice\":null,\"originalPrice\":15590,\"promo\":[\"Baru!! Isi 5 Bungkus!!\"],\"period\":\"6 - 19 November 2026\"},{\"name\":\"Toothpaste fresh n brite 140 gr\",\"brand\":\"DARLIE\",\"unit\":\"140 gr\",\"price\":13900,\"priceText\":\"Rp 13.900\",\"memberPrice\":null,\"originalPrice\":19990,\"promo\":null,\"period\":\"6 - 19 November 2026\"},{\"name\":\"JRG syrup 15 ml x 5 sch\",\"brand\":\"ANTANGIN\",\"unit\":\"15 ml x 5 sch\",\"price\":15900,\"priceText\":\"Rp 15.900\",\"memberPrice\":null,\"originalPrice\":27990,\"promo\":null,\"period\":\"6 - 19 November 2026\"},{\"name\":\"Hot chicken ramen 140 gr\",\"brand\":\"SAMYANG\",\"unit\":\"140 gr\",\"price\":15500,\"priceText\":\"Rp 15.500\",\"memberPrice\":null,\"originalPrice\":18690,\"promo\":null,\"period\":\"6 - 19 November 2026\"},{\"name\":\"Parfum protect pch 550 ml blue, pink\",\"brand\":\"MOLTO\",\"unit\":\"550 ml\",\"price\":16490,\"priceText\":\"Rp 16.490\",\"memberPrice\":null,\"originalPrice\":19990,\"promo\":null,\"period\":\"6 - 19 November 2026\"},{\"name\":\"Orion orice seaweed 111 gr, potato cheese 100 gr, o'rice sweet 151 gr\",\"brand\":\"DELFI\",\"unit\":\"111 gr, potato cheese 100 gr, o'rice sweet 151 gr\",\"price\":17000,\"priceText\":\"Rp 17.000\",\"memberPrice\":null,\"originalPrice\":29990,\"promo\":null,\"period\":\"6 - 19 November 2026\"},{\"name\":\"Kecap manis pet 275 ml\",\"brand\":\"ABC\",\"unit\":\"275 ml\",\"price\":17900,\"priceText\":\"Rp 17.900\",\"memberPrice\":null,\"originalPrice\":19990,\"promo\":null,\"period\":\"6 - 19 November 2026\"},{\"name\":\"Sweat pet 2000ml\",\"brand\":\"POCARI\",\"unit\":\"2000ml\",\"price\":19500,\"priceText\":\"Rp 19.500\",\"memberPrice\":null,\"originalPrice\":24990,\"promo\":null,\"period\":\"6 - 19 November 2026\"},{\"name\":\"Cappuccino 10 s x 25 g\",\"brand\":\"GOOD DAY\",\"unit\":\"10 s x 25 g\",\"price\":19900,\"priceText\":\"Rp 19.900\",\"memberPrice\":null,\"originalPrice\":22390,\"promo\":null,\"period\":\"6 - 19 November 2026\"},{\"name\":\"Tb power clean reg/big 3's, 9 degree sensitive 3's\",\"brand\":\"SYSTEMA\",\"unit\":\"Tb power clean reg/big 3's, 9 degree sensitive 3's\",\"price\":23500,\"priceText\":\"Rp 23.500\",\"memberPrice\":null,\"originalPrice\":32990,\"promo\":null,\"period\":\"6 - 19 November 2026\"},{\"name\":\"Toilet ball 5pcs w3347 40 gr\",\"brand\":\"BAGUS\",\"unit\":\"5pcs w3347 40 gr\",\"price\":28900,\"priceText\":\"Rp 28.900\",\"memberPrice\":null,\"originalPrice\":41990,\"promo\":null,\"period\":\"6 - 19 November 2026\"},{\"name\":\"Shampoo, conditioner 290 ml selected item\",\"brand\":\"PANTENE\",\"unit\":\"290 ml\",\"price\":29900,\"priceText\":\"Rp 29.900\",\"memberPrice\":null,\"originalPrice\":62990,\"promo\":null,\"period\":\"6 - 19 November 2026\"},{\"name\":\"Aer double jet 600 ml (Orange/sweet powder/Floral bubble/candy flower)\",\"brand\":\"VAPE\",\"unit\":\"600 ml\",\"price\":31900,\"priceText\":\"Rp 31.900\",\"memberPrice\":null,\"originalPrice\":36990,\"promo\":null,\"period\":\"6 - 19 November 2026\"},{\"name\":\"Mouth wash coolmint, zero antiseptic 500 ml\",\"brand\":\"LISTERINE\",\"unit\":\"500 ml\",\"price\":31000,\"priceText\":\"Rp 31.000\",\"memberPrice\":null,\"originalPrice\":41490,\"promo\":null,\"period\":\"6 - 19 November 2026\"},{\"name\":\"Cooking towel 3roll 630ply\",\"brand\":\"PASEO\",\"unit\":\"3roll 630ply\",\"price\":36900,\"priceText\":\"Rp 36.900\",\"memberPrice\":null,\"originalPrice\":39990,\"promo\":null,\"period\":\"6 - 19 November 2026\"},{\"name\":\"Choco chips bag 950 gr\",\"brand\":\"SIMBA\",\"unit\":\"950 gr\",\"price\":39900,\"priceText\":\"Rp 39.900\",\"memberPrice\":null,\"originalPrice\":53990,\"promo\":null,\"period\":\"6 - 19 November 2026\"},{\"name\":\"Gluta-hy dewy, flawless vct serum 200ml\",\"brand\":\"VASELINE\",\"unit\":\"200ml\",\"price\":44900,\"priceText\":\"Rp 44.900\",\"memberPrice\":null,\"originalPrice\":63790,\"promo\":null,\"period\":\"6 - 19 November 2026\"},{\"name\":\"Body foam pump 550 ml selected item\",\"brand\":\"BIORE\",\"unit\":\"550 ml\",\"price\":49900,\"priceText\":\"Rp 49.900\",\"memberPrice\":null,\"originalPrice\":60990,\"promo\":null,\"period\":\"6 - 19 November 2026\"},{\"name\":\"Pants standar m 32, 128, xl 26, xxl 24\",\"brand\":\"MAMY POKO\",\"unit\":\"m 32, 128, xl 26, xxl 24\",\"price\":54900,\"priceText\":\"Rp 54.900\",\"memberPrice\":null,\"originalPrice\":66290,\"promo\":null,\"period\":\"6 - 19 November 2026\"},{\"name\":\"Shp ant ddrf silky, glossyblack, silksmooth 650ml\",\"brand\":\"SUNSLIK\",\"unit\":\"650ml\",\"price\":64900,\"priceText\":\"Rp 64.900\",\"memberPrice\":null,\"originalPrice\":96990,\"promo\":null,\"period\":\"6 - 19 November 2026\"},{\"name\":\"Uht nutribrain tp 115 ml ktn choco, straw, plain\",\"brand\":\"FRISIAN FLAG\",\"unit\":\"115 ml ktn choco, straw, plain\",\"price\":98500,\"priceText\":\"Rp 98.500\",\"memberPrice\":null,\"originalPrice\":118440,\"promo\":null,\"period\":\"6 - 19 November 2026\"},{\"name\":\"Spread 680 gr\",\"brand\":\"NUTELLA\",\"unit\":\"680 gr\",\"price\":115900,\"priceText\":\"Rp 115.900\",\"memberPrice\":null,\"originalPrice\":157990,\"promo\":null,\"period\":\"6 - 19 November 2026\"},{\"name\":\"Water 400 ml\",\"brand\":\"PRISTINE\",\"unit\":\"400 ml\",\"price\":9900,\"priceText\":\"Rp 9.900\",\"memberPrice\":null,\"originalPrice\":14070,\"promo\":[\"beli 3\"],\"period\":\"6 - 19 November 2026\"},{\"name\":\"Sp 4ply 480 ply\",\"brand\":\"TEMPO\",\"unit\":\"4ply 480 ply\",\"price\":19900,\"priceText\":\"Rp 19.900\",\"memberPrice\":null,\"originalPrice\":45980,\"promo\":[\"beli 2\"],\"period\":\"6 - 19 November 2026\"}]",
+      "rejects": {
+        "banner_like": 6,
+        "bblm_tier_pricing": 0,
+        "name_too_short": 0,
+        "other": 0,
+        "price_invalid": 0,
+        "price_missing": 0,
+        "price_text_mismatch": 0
+      },
+      "sha256": "1678d36473c73b4a660373b6bc6dd9df206ad0280cd1b3265e06eba049490917",
+      "store": "hypermart",
+      "usage": {
+        "completionTokens": 12521,
+        "cost": 0.00254112,
+        "promptTokens": 4789
+      },
+      "validItems": [
+        {
+          "name": "Minyak telon plus 125 ml",
+          "price": 5000
+        },
+        {
+          "name": "Kids 3+, 1+ 725 gr Vanilla, Madu",
+          "price": 9900
+        },
+        {
+          "name": "Cream 19 gr",
+          "price": 5000
+        },
+        {
+          "name": "Malkist abon, cracker 126 gr",
+          "price": 5000
+        },
+        {
+          "name": "Sambal 135 ml",
+          "price": 8500
+        },
+        {
+          "name": "Bio dw jeruk nipis pch 650 ml",
+          "price": 8790
+        },
+        {
+          "name": "Malkist pouch 8 x 21 gr",
+          "price": 9900
+        },
+        {
+          "name": "Karbol pch 720 gr cemara, lemon, sereh & jeruk",
+          "price": 11900
+        },
+        {
+          "name": "80's/200's/400's",
+          "price": 12500
+        },
+        {
+          "name": "baby ganti popok purple, pink, blue 50s",
+          "price": 12490
+        },
+        {
+          "name": "Serap air refill 450 ml",
+          "price": 12900
+        },
+        {
+          "name": "Mi goreng isi 5bks @90gr",
+          "price": 13300
+        },
+        {
+          "name": "Toothpaste fresh n brite 140 gr",
+          "price": 13900
+        },
+        {
+          "name": "JRG syrup 15 ml x 5 sch",
+          "price": 15900
+        },
+        {
+          "name": "Hot chicken ramen 140 gr",
+          "price": 15500
+        },
+        {
+          "name": "Parfum protect pch 550 ml blue, pink",
+          "price": 16490
+        },
+        {
+          "name": "Orion orice seaweed 111 gr, potato cheese 100 gr, o'rice sweet 151 gr",
+          "price": 17000
+        },
+        {
+          "name": "Kecap manis pet 275 ml",
+          "price": 17900
+        },
+        {
+          "name": "Sweat pet 2000ml",
+          "price": 19500
+        },
+        {
+          "name": "Cappuccino 10 s x 25 g",
+          "price": 19900
+        },
+        {
+          "name": "Tb power clean reg/big 3's, 9 degree sensitive 3's",
+          "price": 23500
+        },
+        {
+          "name": "Toilet ball 5pcs w3347 40 gr",
+          "price": 28900
+        },
+        {
+          "name": "Aer double jet 600 ml (Orange/sweet powder/Floral bubble/candy flower)",
+          "price": 31900
+        },
+        {
+          "name": "Mouth wash coolmint, zero antiseptic 500 ml",
+          "price": 31000
+        },
+        {
+          "name": "Cooking towel 3roll 630ply",
+          "price": 36900
+        },
+        {
+          "name": "Choco chips bag 950 gr",
+          "price": 39900
+        },
+        {
+          "name": "Gluta-hy dewy, flawless vct serum 200ml",
+          "price": 44900
+        },
+        {
+          "name": "Pants standar m 32, 128, xl 26, xxl 24",
+          "price": 54900
+        },
+        {
+          "name": "Shp ant ddrf silky, glossyblack, silksmooth 650ml",
+          "price": 64900
+        },
+        {
+          "name": "Uht nutribrain tp 115 ml ktn choco, straw, plain",
+          "price": 98500
+        },
+        {
+          "name": "Spread 680 gr",
+          "price": 115900
+        },
+        {
+          "name": "Water 400 ml",
+          "price": 9900
+        },
+        {
+          "name": "Sp 4ply 480 ply",
+          "price": 19900
+        }
+      ],
+      "validRows": 33
+    },
+    {
+      "error": null,
+      "filename": "HMI-5Nov-page-02_2ecce203.png",
+      "id": "p04",
+      "invalidJson": false,
+      "latencyMs": 37850,
+      "ok": true,
+      "parsedRows": 13,
+      "period": "20261106",
+      "rawReply": "[{\"name\":\"OISHI Rin-Bee Snack Stick Keju/Kracker Snack Udang Pedas/Poppy Pop Snack Jagung Bakar 130g/Tater Thins Potato Snack Truffle/Seaweed 100g pck\",\"brand\":\"OISHI\",\"unit\":\"Pck\",\"price\":11500,\"priceText\":\"Rp 11.500\",\"memberPrice\":null,\"promo\":[\"HARGA SPESIAL\"],\"period\":\"5 - 11 NOVEMBER 2026\"},{\"name\":\"LARISST Choco Egg 20g pcs\",\"brand\":\"LARISST\",\"unit\":\"Pcs\",\"price\":10500,\"priceText\":\"Rp 10.500\",\"memberPrice\":null,\"promo\":[\"HARGA SPESIAL\"],\"period\":\"5 - 11 NOVEMBER 2026\"},{\"name\":\"HAPPYTOS Snack Tortilla Chips Merah/Hot Chili 140g pck\",\"brand\":\"HAPPYTOS\",\"unit\":\"Pck\",\"price\":9500,\"priceText\":\"Rp 9.500\",\"memberPrice\":null,\"promo\":[\"HARGA SPESIAL\"],\"period\":\"5 - 11 NOVEMBER 2026\"},{\"name\":\"KAPAL API Instant Black Coffee Super 10X22g pck\",\"brand\":\"KAPAL API\",\"unit\":\"Pck\",\"price\":10900,\"priceText\":\"Rp 10.900\",\"memberPrice\":null,\"promo\":[\"HARGA SPESIAL\"],\"period\":\"5 - 11 NOVEMBER 2026\"},{\"name\":\"ANTANGIN Jrg Obat Masuk Angin Sirup/Ginger Mint / Habbatussauda 5X15ml box\",\"brand\":\"ANTANGIN\",\"unit\":\"Box\",\"price\":16900,\"priceText\":\"Rp 16.900\",\"memberPrice\":null,\"promo\":[\"HEMAT 25%\"],\"period\":\"5 - 11 NOVEMBER 2026\"},{\"name\":\"MITU Baby Wipes 2x40/50's pck semua varian\",\"brand\":\"MITU\",\"unit\":\"Pck\",\"price\":13900,\"priceText\":\"Rp 13.900\",\"memberPrice\":null,\"promo\":[\"HARGA SPESIAL\"],\"period\":\"5 - 11 NOVEMBER 2026\"},{\"name\":\"REXONA MEN Deodorant Roll On Men Ice Cool/Invisible Dry/Sport Defence/Ultra Recharge/V8 45ml btl\",\"brand\":\"REXONA MEN\",\"unit\":\"Btl\",\"price\":18900,\"priceText\":\"Rp 18.900\",\"memberPrice\":null,\"promo\":[\"HARGA SPESIAL\"],\"period\":\"5 - 11 NOVEMBER 2026\"},{\"name\":\"ELLIPS Hair Vitamin 6x1ml pck semua varian\",\"brand\":\"ELLIPS\",\"unit\":\"Pck\",\"price\":11900,\"priceText\":\"Rp 11.900\",\"memberPrice\":null,\"promo\":[\"HEMAT 25%\"],\"period\":\"5 - 11 NOVEMBER 2026\"},{\"name\":\"PEPSODENT Pasta Gigi Fresh Cool Mint 190g tub\",\"brand\":\"PEPSODENT\",\"unit\":\"Tub\",\"price\":15500,\"priceText\":\"Rp 15.500\",\"memberPrice\":null,\"promo\":[\"HEMAT 20%\"],\"period\":\"5 - 11 NOVEMBER 2026\"},{\"name\":\"KOJIESAN Skin Lightening Soap/Dream White Anti-Aging Soap/Lightening Soap With Hydromoist 65g bar\",\"brand\":\"KOJIESAN\",\"unit\":\"Bar\",\"price\":18500,\"priceText\":\"Rp 18.500\",\"memberPrice\":null,\"promo\":[\"HARGA SPESIAL\"],\"period\":\"5 - 11 NOVEMBER 2026\"},{\"name\":\"CLEAR/CLEAR MEN Shampoo 160ml semua varian\",\"brand\":\"CLEAR/CLEAR MEN\",\"unit\":\"Btl\",\"price\":22900,\"priceText\":\"Rp 22.900\",\"memberPrice\":null,\"promo\":[\"HEMAT HINGGA 40%\"],\"period\":\"5 - 11 NOVEMBER 2026\"},{\"name\":\"SUNLIGHT Pencuci Piring 650/600g pch semua varian\",\"brand\":\"SUNLIGHT\",\"unit\":\"Pch\",\"price\":9900,\"priceText\":\"Rp 9.900\",\"memberPrice\":null,\"promo\":[\"HARGA SPESIAL\"],\"period\":\"5 - 11 NOVEMBER 2026\"},{\"name\":\"GENTLE GEN Deterjen Cair 700g btl semua varian\",\"brand\":\"GENTLE GEN\",\"unit\":\"Btl\",\"price\":13900,\"priceText\":\"Rp 13.900\",\"memberPrice\":null,\"promo\":[\"HEMAT 30%\"],\"period\":\"5 - 11 NOVEMBER 2026\"}]",
+      "rejects": {
+        "banner_like": 0,
+        "bblm_tier_pricing": 0,
+        "name_too_short": 0,
+        "other": 0,
+        "price_invalid": 0,
+        "price_missing": 0,
+        "price_text_mismatch": 0
+      },
+      "sha256": "2495827a1194f42d6642dfcff623c129d2e58c98794f4e5cfae8df02314c6570",
+      "store": "indomaret",
+      "usage": {
+        "completionTokens": 3876,
+        "cost": 0.00098622,
+        "promptTokens": 4809
+      },
+      "validItems": [
+        {
+          "name": "OISHI Rin-Bee Snack Stick Keju/Kracker Snack Udang Pedas/Poppy Pop Snack Jagung Bakar 130g/Tater Thins Potato Snack Truffle/Seaweed 100g pck",
+          "price": 11500
+        },
+        {
+          "name": "LARISST Choco Egg 20g pcs",
+          "price": 10500
+        },
+        {
+          "name": "HAPPYTOS Snack Tortilla Chips Merah/Hot Chili 140g pck",
+          "price": 9500
+        },
+        {
+          "name": "KAPAL API Instant Black Coffee Super 10X22g pck",
+          "price": 10900
+        },
+        {
+          "name": "ANTANGIN Jrg Obat Masuk Angin Sirup/Ginger Mint / Habbatussauda 5X15ml box",
+          "price": 16900
+        },
+        {
+          "name": "MITU Baby Wipes 2x40/50's pck semua varian",
+          "price": 13900
+        },
+        {
+          "name": "REXONA MEN Deodorant Roll On Men Ice Cool/Invisible Dry/Sport Defence/Ultra Recharge/V8 45ml btl",
+          "price": 18900
+        },
+        {
+          "name": "ELLIPS Hair Vitamin 6x1ml pck semua varian",
+          "price": 11900
+        },
+        {
+          "name": "PEPSODENT Pasta Gigi Fresh Cool Mint 190g tub",
+          "price": 15500
+        },
+        {
+          "name": "KOJIESAN Skin Lightening Soap/Dream White Anti-Aging Soap/Lightening Soap With Hydromoist 65g bar",
+          "price": 18500
+        },
+        {
+          "name": "CLEAR/CLEAR MEN Shampoo 160ml semua varian",
+          "price": 22900
+        },
+        {
+          "name": "SUNLIGHT Pencuci Piring 650/600g pch semua varian",
+          "price": 9900
+        },
+        {
+          "name": "GENTLE GEN Deterjen Cair 700g btl semua varian",
+          "price": 13900
+        }
+      ],
+      "validRows": 13
+    },
+    {
+      "error": null,
+      "filename": "PalingMurah-5Nov-page-02_04ead9b0.png",
+      "id": "p05",
+      "invalidJson": false,
+      "latencyMs": 36489,
+      "ok": true,
+      "parsedRows": 8,
+      "period": "20261106",
+      "rawReply": "[{\"name\":\"SEDAAP Mie Goreng Isi 5x90g pck\",\"brand\":\"SEDAAP\",\"unit\":\"5x90g pck\",\"price\":13400,\"priceText\":\"Rp 13.400\",\"memberPrice\":null,\"promo\":[\"HARGA SPESIAL\"],\"period\":\"5 - 11 NOVEMBER 2026\"},{\"name\":\"SEDAAP Soto Isi 5x75g/Ayam Bawang 5x71g pck\",\"brand\":\"SEDAAP\",\"unit\":\"5x75g/5x71g pck\",\"price\":13000,\"priceText\":\"Rp 13.000\",\"memberPrice\":null,\"promo\":[\"HARGA SPESIAL\"],\"period\":\"5 - 11 NOVEMBER 2026\"},{\"name\":\"MAMASUKA Rumput Laut Panggang (Nori) 2x4.5g pck semua varian\",\"brand\":\"MAMASUKA\",\"unit\":\"2x4.5g pck\",\"price\":11500,\"priceText\":\"Rp 11.500\",\"memberPrice\":null,\"promo\":[\"HEMAT 25%\"],\"period\":\"5 - 11 NOVEMBER 2026\"},{\"name\":\"FIESTA Sausage/Bakso Ready To Go Lava Series 55/60g semua varian\",\"brand\":\"FIESTA\",\"unit\":\"55/60g\",\"price\":15000,\"priceText\":\"Rp 15.000\",\"memberPrice\":null,\"promo\":[\"HEMAT 20%\",\"2 Lebih Hemat\"],\"period\":\"5 - 11 NOVEMBER 2026\"},{\"name\":\"FIESTA Sausage/Bakso/Siomay Ready To Go 54/60/65g semua varian\",\"brand\":\"FIESTA\",\"unit\":\"54/60/65g\",\"price\":15000,\"priceText\":\"Rp 15.000\",\"memberPrice\":null,\"promo\":[\"HARGA SPESIAL\",\"2 Lebih Hemat\"],\"period\":\"5 - 11 NOVEMBER 2026\"},{\"name\":\"NICE Facial Tissue Non Perfumed 250's pck\",\"brand\":\"NICE\",\"unit\":\"250's pck\",\"price\":12500,\"priceText\":\"Rp 12.500\",\"memberPrice\":null,\"promo\":[\"HEMAT HINGGA 30%\",\"2 Lebih Hemat\",\"Beli 2\"],\"period\":\"5 - 11 NOVEMBER 2026\"},{\"name\":\"CIPTADENT Pasta Gigi Maxi Plus Jumbo Fresh Mint/Cool Mint 225g tub\",\"brand\":\"CIPTADENT\",\"unit\":\"225g tub\",\"price\":10900,\"priceText\":\"Rp 10.900\",\"memberPrice\":null,\"promo\":[\"HEMAT 25%\"],\"period\":\"5 - 11 NOVEMBER 2026\"},{\"name\":\"BAYGON Insektisida Spray 600/600+75ml klg semua varian\",\"brand\":\"BAYGON\",\"unit\":\"600/600+75ml klg\",\"price\":33900,\"priceText\":\"Rp 33.900\",\"memberPrice\":null,\"promo\":[\"HEMAT 25%\"],\"period\":\"5 - 11 NOVEMBER 2026\"}]",
+      "rejects": {
+        "banner_like": 0,
+        "bblm_tier_pricing": 0,
+        "name_too_short": 0,
+        "other": 0,
+        "price_invalid": 0,
+        "price_missing": 0,
+        "price_text_mismatch": 0
+      },
+      "sha256": "e3e335592fa3a447057f2b60114d68742aecf568fa17edb13e79b937ece48cae",
+      "store": "indomaret",
+      "usage": {
+        "completionTokens": 3878,
+        "cost": 0.00098658,
+        "promptTokens": 4809
+      },
+      "validItems": [
+        {
+          "name": "SEDAAP Mie Goreng Isi 5x90g pck",
+          "price": 13400
+        },
+        {
+          "name": "SEDAAP Soto Isi 5x75g/Ayam Bawang 5x71g pck",
+          "price": 13000
+        },
+        {
+          "name": "MAMASUKA Rumput Laut Panggang (Nori) 2x4.5g pck semua varian",
+          "price": 11500
+        },
+        {
+          "name": "FIESTA Sausage/Bakso Ready To Go Lava Series 55/60g semua varian",
+          "price": 15000
+        },
+        {
+          "name": "FIESTA Sausage/Bakso/Siomay Ready To Go 54/60/65g semua varian",
+          "price": 15000
+        },
+        {
+          "name": "NICE Facial Tissue Non Perfumed 250's pck",
+          "price": 12500
+        },
+        {
+          "name": "CIPTADENT Pasta Gigi Maxi Plus Jumbo Fresh Mint/Cool Mint 225g tub",
+          "price": 10900
+        },
+        {
+          "name": "BAYGON Insektisida Spray 600/600+75ml klg semua varian",
+          "price": 33900
+        }
+      ],
+      "validRows": 8
+    },
+    {
+      "error": null,
+      "filename": "6ae9903629364HEMAT_E_45_(1)_DKI_da427fab.jpg",
+      "id": "p06",
+      "invalidJson": false,
+      "latencyMs": 169412,
+      "ok": true,
+      "parsedRows": 18,
+      "period": "20261106",
+      "rawReply": "[\n  {\"name\":\"IKAN GURAME\",\"brand\":null,\"unit\":\"100 gr\",\"price\":6790,\"priceText\":\"Rp 6.790\",\"memberPrice\":null,\"promo\":[\"GRATIS\",\"DISKON 15%\",\"BONUS STIKER\"],\"period\":\"5 - 8 November 2026\"},\n  {\"name\":\"DAGING GILING SPESIAL\",\"brand\":null,\"unit\":\"100 gr\",\"price\":15990,\"priceText\":\"Rp 15.990\",\"memberPrice\":null,\"promo\":[\"HARGA SPESIAL\"],\"period\":\"5 - 8 November 2026\"},\n  {\"name\":\"SUNLIGHT CAIRAN PENCUCI PIRING JERUK NIPIS PCH 1500GR\",\"brand\":\"Sunlight\",\"unit\":\"1.5 kg\",\"price\":18900,\"priceText\":\"Rp 18.900\",\"memberPrice\":null,\"promo\":[\"DISKON 15%\",\"UKURAN BESAR 1,5KG\"],\"period\":null},\n  {\"name\":\"GOOD TIME COOKIES CHOCCOPIPS PCK 72GR\",\"brand\":\"Good Time\",\"unit\":\"72 gr\",\"price\":6800,\"priceText\":\"Rp 6.800\",\"memberPrice\":null,\"promo\":[\"DISKON 25%\"],\"period\":null},\n  {\"name\":\"NATURALLY FRESH NANAS KELUD PCS\",\"brand\":\"Naturally Fresh\",\"unit\":\"pcs\",\"price\":15000,\"priceText\":\"Rp 15.000\",\"memberPrice\":null,\"promo\":[\"Pilihan SEGAR MINGGU ini!\"],\"period\":null},\n  {\"name\":\"SALAK PONDOH\",\"brand\":null,\"unit\":\"100 gr\",\"price\":1490,\"priceText\":\"Rp 1.490\",\"memberPrice\":null,\"promo\":[\"DISKON 30%\"],\"period\":\"5 - 8 November 2026\"},\n  {\"name\":\"KENTANG\",\"brand\":null,\"unit\":\"100 gr\",\"price\":2390,\"priceText\":\"Rp 2.390\",\"memberPrice\":null,\"promo\":[\"DISKON 25%\"],\"period\":\"5 - 8 November 2026\"},\n  {\"name\":\"MILO 3 IN 1 MINUMAN SERBUK COKLAT PCK 18X36GR\",\"brand\":\"Milo\",\"unit\":\"18 x 36 gr\",\"price\":57900,\"priceText\":\"Rp 57.900\",\"memberPrice\":null,\"promo\":[\"DISKON 15%\"],\"period\":null},\n  {\"name\":\"INDOMILK KENTAL MANIS PLAIN SWISS CHOCO PCH 535GR\",\"brand\":\"Indomilk\",\"unit\":\"535 gr\",\"price\":14900,\"priceText\":\"Rp 14.900\",\"memberPrice\":null,\"promo\":[\"DISKON 15%\",\"KEMASAN EKONOMIS\"],\"period\":null},\n  {\"name\":\"CIMORY YOGURT SQUEEZE PCH 120GR\",\"brand\":\"Cimory\",\"unit\":\"120 gr\",\"price\":14900,\"priceText\":\"Rp 14.900\",\"memberPrice\":null,\"promo\":[\"2 Lebih HEMAT\",\"SEMUA RASA\"],\"period\":null},\n  {\"name\":\"LAYS POTATO CHIPS PCK 105GR\",\"brand\":\"Lays\",\"unit\":\"105 gr\",\"price\":12900,\"priceText\":\"Rp 12.900\",\"memberPrice\":null,\"promo\":[\"DISKON 35%\",\"SEMUA RASA\"],\"period\":null},\n  {\"name\":\"SKIPPY JAM CREAMY PEANUT BUTTER PEANUT BUTTER SUPER CHUNK BTL 340GR\",\"brand\":\"Skippy\",\"unit\":\"340 gr\",\"price\":34900,\"priceText\":\"Rp 34.900\",\"memberPrice\":null,\"promo\":[\"DISKON 35%\"],\"period\":null},\n  {\"name\":\"LEE KUM KEE PURE SESAME OIL BTL 15ML\",\"brand\":\"Lee Kum Kee\",\"unit\":\"15 ml\",\"price\":36900,\"priceText\":\"Rp 36.900\",\"memberPrice\":null,\"promo\":[\"DISKON 20%\"],\"period\":null},\n  {\"name\":\"RINSO DETERGEN BUBUK ANTI NODA PCK 1295GR\",\"brand\":\"Rinso\",\"unit\":\"1.295 kg\",\"price\":26900,\"priceText\":\"Rp 26.900\",\"memberPrice\":null,\"promo\":[\"DISKON 20%\",\"SEMUA JENIS\",\"UKURAN BESAR 1,295KG\"],\"period\":null},\n  {\"name\":\"MERRIES BABY DIAPERS PANTS SKIN PROTECTION BAG M50'S, L44'S, XX34'S\",\"brand\":\"Merries\",\"unit\":\"bag\",\"price\":84900,\"priceText\":\"Rp 84.900\",\"memberPrice\":null,\"promo\":[\"DISKON 40%\"],\"period\":null},\n  {\"name\":\"CLOSEUP PASTA GIGI TUG 100GR, 100GR, 160GR\",\"brand\":\"Closeup\",\"unit\":\"100 gr\",\"price\":13790,\"priceText\":\"Rp 13.790\",\"memberPrice\":null,\"promo\":[\"DISKON 15%\",\"SEMUA RASA\"],\"period\":null},\n  {\"name\":\"50 KJN SOFTENER LIQUID PCH 1.45KG\",\"brand\":\"Klin\",\"unit\":\"1.45 kg\",\"price\":26900,\"priceText\":\"Rp 26.900\",\"memberPrice\":null,\"promo\":[\"DISKON 15%\",\"SEMUA WARNA\",\"UKURAN BESAR 1,45L\"],\"period\":null},\n  {\"name\":\"365 FACIAL TISSUE BAG 1000GR\",\"brand\":\"365\",\"unit\":\"bag\",\"price\":29900,\"priceText\":\"Rp 29.900\",\"memberPrice\":null,\"promo\":[\"DISKON 30%\",\"KHUSUS MEMBER\",\"SEMUA STIKER\"],\"period\":null}\n]",
+      "rejects": {
+        "banner_like": 0,
+        "bblm_tier_pricing": 0,
+        "name_too_short": 0,
+        "other": 0,
+        "price_invalid": 0,
+        "price_missing": 0,
+        "price_text_mismatch": 0
+      },
+      "sha256": "9020a12f764eef0b51fd0d36ff9e990f4cf68031ba61b13d76f9ff866508a105",
+      "store": "superindo",
+      "usage": {
+        "completionTokens": 19765,
+        "cost": 0.00365736,
+        "promptTokens": 1661
+      },
+      "validItems": [
+        {
+          "name": "IKAN GURAME",
+          "price": 6790
+        },
+        {
+          "name": "DAGING GILING SPESIAL",
+          "price": 15990
+        },
+        {
+          "name": "SUNLIGHT CAIRAN PENCUCI PIRING JERUK NIPIS PCH 1500GR",
+          "price": 18900
+        },
+        {
+          "name": "GOOD TIME COOKIES CHOCCOPIPS PCK 72GR",
+          "price": 6800
+        },
+        {
+          "name": "NATURALLY FRESH NANAS KELUD PCS",
+          "price": 15000
+        },
+        {
+          "name": "SALAK PONDOH",
+          "price": 1490
+        },
+        {
+          "name": "KENTANG",
+          "price": 2390
+        },
+        {
+          "name": "MILO 3 IN 1 MINUMAN SERBUK COKLAT PCK 18X36GR",
+          "price": 57900
+        },
+        {
+          "name": "INDOMILK KENTAL MANIS PLAIN SWISS CHOCO PCH 535GR",
+          "price": 14900
+        },
+        {
+          "name": "CIMORY YOGURT SQUEEZE PCH 120GR",
+          "price": 14900
+        },
+        {
+          "name": "LAYS POTATO CHIPS PCK 105GR",
+          "price": 12900
+        },
+        {
+          "name": "SKIPPY JAM CREAMY PEANUT BUTTER PEANUT BUTTER SUPER CHUNK BTL 340GR",
+          "price": 34900
+        },
+        {
+          "name": "LEE KUM KEE PURE SESAME OIL BTL 15ML",
+          "price": 36900
+        },
+        {
+          "name": "RINSO DETERGEN BUBUK ANTI NODA PCK 1295GR",
+          "price": 26900
+        },
+        {
+          "name": "MERRIES BABY DIAPERS PANTS SKIN PROTECTION BAG M50'S, L44'S, XX34'S",
+          "price": 84900
+        },
+        {
+          "name": "CLOSEUP PASTA GIGI TUG 100GR, 100GR, 160GR",
+          "price": 13790
+        },
+        {
+          "name": "50 KJN SOFTENER LIQUID PCH 1.45KG",
+          "price": 26900
+        },
+        {
+          "name": "365 FACIAL TISSUE BAG 1000GR",
+          "price": 29900
+        }
+      ],
+      "validRows": 18
+    },
+    {
+      "error": null,
+      "filename": "6ae990362e08fHEMAT_E_45_(7)_DKI_acb49498.jpg",
+      "id": "p07",
+      "invalidJson": false,
+      "latencyMs": 63026,
+      "ok": true,
+      "parsedRows": 23,
+      "period": "20261106",
+      "rawReply": "[{\"name\":\"HIT ANTI BAKTERI ELEKTRIK REFILL BTL. 33ML, HIT XPRESS ANTI BAKTERI ELEKTRIK REFILL APPL. FRESH BTL. 33ML\",\"brand\":\"HIT\",\"unit\":null,\"price\":14990,\"priceText\":\"Rp 14.990\",\"memberPrice\":null,\"originalPrice\":16590,\"promo\":[\"HARGA SPESIAL\"],\"period\":null},{\"name\":\"VAPE ANTI HYAMUL SPRAY FUNAKILA ORANGE KG 400ML\",\"brand\":\"VAPE\",\"unit\":\"KG 400ML\",\"price\":33490,\"priceText\":\"Rp 33.490\",\"memberPrice\":null,\"originalPrice\":37090,\"promo\":[\"HARGA SPESIAL\"],\"period\":null},{\"name\":\"BAGUS PENGHLANG BAU LEMARI ES BOX 400GR, BAGUS PENGHLANG BAU LEMARI BOX 500R\",\"brand\":\"Bagus\",\"unit\":\"BOX 400GR\",\"price\":10200,\"priceText\":\"Rp 10.200\",\"memberPrice\":null,\"originalPrice\":11990,\"promo\":[\"DISKON 15%\"],\"period\":null},{\"name\":\"YURI TAF CREAM CLEANSER LEMON & LIME BTL. 500ML\",\"brand\":\"TAF\",\"unit\":\"BTL. 500ML\",\"price\":19900,\"priceText\":\"Rp 19.900\",\"memberPrice\":null,\"originalPrice\":23890,\"promo\":[\"DISKON 15%\"],\"period\":null},{\"name\":\"HARPIC POWER PLUS CITRUS ROSE BTL. 450ML\",\"brand\":\"HARPIC\",\"unit\":\"BTL. 450ML\",\"price\":25990,\"priceText\":\"Rp 25.990\",\"memberPrice\":null,\"originalPrice\":30890,\"promo\":[\"DISKON 15%\"],\"period\":null},{\"name\":\"SWALLOW TOILET COLOUR BALS S-109 (5 PCS)\",\"brand\":\"SWALLOW\",\"unit\":\"(5 PCS)\",\"price\":26990,\"priceText\":\"Rp 26.990\",\"memberPrice\":null,\"originalPrice\":31790,\"promo\":[\"DISKON 15%\"],\"period\":null},{\"name\":\"SWALLOW S-112 PUTRAM KAMAR DECOLORIZER BALLS S-105, KAMPER JUMBO BALL S-106 (5 PCS)\",\"brand\":\"SWALLOW\",\"unit\":\"(5 PCS)\",\"price\":21490,\"priceText\":\"Rp 21.490\",\"memberPrice\":null,\"originalPrice\":25090,\"promo\":[\"DISKON 15%\"],\"period\":null},{\"name\":\"365 KARBOL WANGI PINE, LEMON PCH 750ML\",\"brand\":\"365\",\"unit\":\"PCH 750ML\",\"price\":12900,\"priceText\":\"Rp 12.900\",\"memberPrice\":null,\"originalPrice\":14900,\"promo\":[\"HARGA SPESIAL\"],\"period\":null},{\"name\":\"365 PEMBERSIH KACA PCH 425ML\",\"brand\":\"365\",\"unit\":\"PCH 425ML\",\"price\":3650,\"priceText\":\"Rp 3.650\",\"memberPrice\":null,\"originalPrice\":4290,\"promo\":[\"HARGA SPESIAL\"],\"period\":null},{\"name\":\"365 HAND WASH WHITE AMBER, PINK BLOOM PCH 375ML\",\"brand\":\"365\",\"unit\":\"PCH 375ML\",\"price\":15890,\"priceText\":\"Rp 15.890\",\"memberPrice\":null,\"originalPrice\":21980,\"promo\":[\"2 Lebih HEMAT\"],\"period\":null},{\"name\":\"365 SERBET KOTAK BESAR PES 40X80CM, CEMPA, MITTEN PSG, SERBET GANTUNG PSG, SERBET MAKAN PSG SOZONIA, LAP PEMBILAS 15 PCK\",\"brand\":\"365\",\"unit\":null,\"price\":11900,\"priceText\":\"Rp 11.900\",\"memberPrice\":null,\"originalPrice\":14990,\"promo\":[\"DISKON 20%\"],\"period\":null},{\"name\":\"PASEO FACIAL TISSUE 100'S ULTRA SOFT PCK\",\"brand\":\"PASEO\",\"unit\":null,\"price\":15490,\"priceText\":\"Rp 15.490\",\"memberPrice\":null,\"originalPrice\":17590,\"promo\":[\"HARGA SPESIAL\"],\"period\":null},{\"name\":\"TRENDY FACIAL TISSUE NON PERFUME PCK 800GR\",\"brand\":null,\"unit\":\"PCK 800GR\",\"price\":25190,\"priceText\":\"Rp 25.190\",\"memberPrice\":null,\"originalPrice\":27990,\"promo\":[\"HARGA SPESIAL\"],\"period\":null},{\"name\":\"365 BATHROOM TISSUE PCK 2X200S\",\"brand\":\"365\",\"unit\":\"PCK 2X200S\",\"price\":6900,\"priceText\":\"Rp 6.900\",\"memberPrice\":null,\"originalPrice\":8990,\"promo\":[\"DISKON 20%\"],\"period\":null},{\"name\":\"365 PREMIUM LYCELL TOWEL 60X100 CM, 365 PREMIUM UOSYGER TOWEL PCK 70X105 CM\",\"brand\":\"365\",\"unit\":null,\"price\":109900,\"priceText\":\"Rp 109.900\",\"memberPrice\":null,\"originalPrice\":149990,\"promo\":[\"DISKON 20%\"],\"period\":null},{\"name\":\"CHARM PEMBALAT SAFE NIGHT DAUN SIRIH PCK 75'42CM, 24'S 233CM\",\"brand\":\"CHARM\",\"unit\":null,\"price\":17490,\"priceText\":\"Rp 17.490\",\"memberPrice\":null,\"originalPrice\":20690,\"promo\":[\"DISKON 15%\"],\"period\":null},{\"name\":\"PANTY-O UNDERWEAR DISPOSABLE (WL, LL, XL) PCS\",\"brand\":\"PANTY-O\",\"unit\":null,\"price\":32500,\"priceText\":\"Rp 32.500\",\"memberPrice\":null,\"originalPrice\":38890,\"promo\":[\"DISKON 15%\"],\"period\":null},{\"name\":\"365 CHARMOS, CHARMOS UNTUK MOTOR PCS 313 D20M\",\"brand\":\"365\",\"unit\":null,\"price\":9900,\"priceText\":\"Rp 9.900\",\"memberPrice\":null,\"originalPrice\":12490,\"promo\":[\"DISKON 20%\"],\"period\":null},{\"name\":\"KIT BLACK MAGIC REFILL TIRE GEL PCH 180ML, BLACK MAGIC TIRE GEL BTL 270ML\",\"brand\":\"BLACK MAGIC\",\"unit\":\"PCH 180ML\",\"price\":13500,\"priceText\":\"Rp 13.500\",\"memberPrice\":null,\"originalPrice\":18490,\"promo\":[\"DISKON 25%\"],\"period\":null},{\"name\":\"CHARM PEMBALAT 24'S DAUN SIRIH MAXI 23CM PCK\",\"brand\":\"CHARM\",\"unit\":\"PCK\",\"price\":21190,\"priceText\":\"Rp 21.190\",\"memberPrice\":null,\"originalPrice\":null,\"promo\":[\"GRATIS! 1 Pcs Walls Ice Cream Coerto Ice Classic Black & White Pck\"],\"period\":null},{\"name\":\"ABC BATTERY ALKALINE AA 8 PCS\",\"brand\":\"ABC\",\"unit\":\"8 PCS\",\"price\":48900,\"priceText\":\"Rp 48.900\",\"memberPrice\":null,\"originalPrice\":null,\"promo\":[\"GRATIS! 1 Pcs Blu-E Band Maxi Car Ice Pck 20x25C\"],\"period\":null},{\"name\":\"MATCHBOX BASIC CARS ASSORTED, HOT WHEELS COLOUR SHIFTERS PCK\",\"brand\":\"MATCHBOX\",\"unit\":\"PCK\",\"price\":35500,\"priceText\":\"Rp 35.500\",\"memberPrice\":null,\"originalPrice\":43190,\"promo\":[\"DISKON 15%\"],\"period\":null},{\"name\":\"365 KANTONG SAMPAH 2X25'S WANGGI PCK 40X80CKT, 365 KANTONG SAMPAH 2X20'S WANGGI PCK 40X50CM\",\"brand\":\"365\",\"unit\":\"PCK 40X80CKT\",\"price\":14790,\"priceText\":\"Rp 14.790\",\"memberPrice\":null,\"originalPrice\":18490,\"promo\":[\"DISKON 20%\"],\"period\":null}]",
+      "rejects": {
+        "banner_like": 0,
+        "bblm_tier_pricing": 0,
+        "name_too_short": 0,
+        "other": 0,
+        "price_invalid": 0,
+        "price_missing": 0,
+        "price_text_mismatch": 0
+      },
+      "sha256": "8867fba56f529accf8f967c217cdb0af94769252b1b9258ea1f51f0c95c00885",
+      "store": "superindo",
+      "usage": {
+        "completionTokens": 13200,
+        "cost": 0.00247416,
+        "promptTokens": 1636
+      },
+      "validItems": [
+        {
+          "name": "HIT ANTI BAKTERI ELEKTRIK REFILL BTL. 33ML, HIT XPRESS ANTI BAKTERI ELEKTRIK REFILL APPL. FRESH BTL. 33ML",
+          "price": 14990
+        },
+        {
+          "name": "VAPE ANTI HYAMUL SPRAY FUNAKILA ORANGE KG 400ML",
+          "price": 33490
+        },
+        {
+          "name": "BAGUS PENGHLANG BAU LEMARI ES BOX 400GR, BAGUS PENGHLANG BAU LEMARI BOX 500R",
+          "price": 10200
+        },
+        {
+          "name": "YURI TAF CREAM CLEANSER LEMON & LIME BTL. 500ML",
+          "price": 19900
+        },
+        {
+          "name": "HARPIC POWER PLUS CITRUS ROSE BTL. 450ML",
+          "price": 25990
+        },
+        {
+          "name": "SWALLOW TOILET COLOUR BALS S-109 (5 PCS)",
+          "price": 26990
+        },
+        {
+          "name": "SWALLOW S-112 PUTRAM KAMAR DECOLORIZER BALLS S-105, KAMPER JUMBO BALL S-106 (5 PCS)",
+          "price": 21490
+        },
+        {
+          "name": "365 KARBOL WANGI PINE, LEMON PCH 750ML",
+          "price": 12900
+        },
+        {
+          "name": "365 PEMBERSIH KACA PCH 425ML",
+          "price": 3650
+        },
+        {
+          "name": "365 HAND WASH WHITE AMBER, PINK BLOOM PCH 375ML",
+          "price": 15890
+        },
+        {
+          "name": "365 SERBET KOTAK BESAR PES 40X80CM, CEMPA, MITTEN PSG, SERBET GANTUNG PSG, SERBET MAKAN PSG SOZONIA, LAP PEMBILAS 15 PCK",
+          "price": 11900
+        },
+        {
+          "name": "PASEO FACIAL TISSUE 100'S ULTRA SOFT PCK",
+          "price": 15490
+        },
+        {
+          "name": "TRENDY FACIAL TISSUE NON PERFUME PCK 800GR",
+          "price": 25190
+        },
+        {
+          "name": "365 BATHROOM TISSUE PCK 2X200S",
+          "price": 6900
+        },
+        {
+          "name": "365 PREMIUM LYCELL TOWEL 60X100 CM, 365 PREMIUM UOSYGER TOWEL PCK 70X105 CM",
+          "price": 109900
+        },
+        {
+          "name": "CHARM PEMBALAT SAFE NIGHT DAUN SIRIH PCK 75'42CM, 24'S 233CM",
+          "price": 17490
+        },
+        {
+          "name": "PANTY-O UNDERWEAR DISPOSABLE (WL, LL, XL) PCS",
+          "price": 32500
+        },
+        {
+          "name": "365 CHARMOS, CHARMOS UNTUK MOTOR PCS 313 D20M",
+          "price": 9900
+        },
+        {
+          "name": "KIT BLACK MAGIC REFILL TIRE GEL PCH 180ML, BLACK MAGIC TIRE GEL BTL 270ML",
+          "price": 13500
+        },
+        {
+          "name": "CHARM PEMBALAT 24'S DAUN SIRIH MAXI 23CM PCK",
+          "price": 21190
+        },
+        {
+          "name": "ABC BATTERY ALKALINE AA 8 PCS",
+          "price": 48900
+        },
+        {
+          "name": "MATCHBOX BASIC CARS ASSORTED, HOT WHEELS COLOUR SHIFTERS PCK",
+          "price": 35500
+        },
+        {
+          "name": "365 KANTONG SAMPAH 2X25'S WANGGI PCK 40X80CKT, 365 KANTONG SAMPAH 2X20'S WANGGI PCK 40X50CM",
+          "price": 14790
+        }
+      ],
+      "validRows": 23
+    },
+    {
+      "error": null,
+      "filename": "Harher_IGs-01_cefd87e8.jpg",
+      "id": "p08",
+      "invalidJson": false,
+      "latencyMs": 25978,
+      "ok": true,
+      "parsedRows": 11,
+      "period": "20261107",
+      "rawReply": "[\n  {\"name\": \"Sweety Dry X-Pert\", \"brand\": \"Sweety\", \"unit\": \"5x\", \"price\": null, \"priceText\": null, \"memberPrice\": null, \"promo\": [\"5x Lebih Cepat\"], \"period\": \"06 - 08 November 2026\"},\n  {\"name\": \"Sania\", \"brand\": \"Sania\", \"unit\": null, \"price\": null, \"priceText\": null, \"memberPrice\": null, \"promo\": null, \"period\": \"06 - 08 November 2026\"},\n  {\"name\": \"Mabe Chicken Spicy Wings\", \"brand\": \"Mabe\", \"unit\": null, \"price\": null, \"priceText\": null, \"memberPrice\": null, \"promo\": null, \"period\": \"06 - 08 November 2026\"},\n  {\"name\": \"Sleek baby\", \"brand\": \"Sleek\", \"unit\": null, \"price\": null, \"priceText\": null, \"memberPrice\": null, \"promo\": null, \"period\": \"06 - 08 November 2026\"},\n  {\"name\": \"Wingscare Ekonomi\", \"brand\": \"Wingscare\", \"unit\": \"5x\", \"price\": null, \"priceText\": null, \"memberPrice\": null, \"promo\": [\"BARU!\", \"5x Lebih Cepat Bersihkan Lemak\"], \"period\": \"06 - 08 November 2026\"},\n  {\"name\": \"Tan Vanilla Delight\", \"brand\": \"Tan\", \"unit\": null, \"price\": null, \"priceText\": null, \"memberPrice\": null, \"promo\": null, \"period\": \"06 - 08 November 2026\"},\n  {\"name\": \"Chicken wings\", \"brand\": null, \"unit\": null, \"price\": null, \"priceText\": null, \"memberPrice\": null, \"promo\": null, \"period\": \"06 - 08 November 2026\"},\n  {\"name\": \"Shine Muscat grapes\", \"brand\": null, \"unit\": null, \"price\": null, \"priceText\": null, \"memberPrice\": null, \"promo\": null, \"period\": \"06 - 08 November 2026\"},\n  {\"name\": \"Zespri Sungold\", \"brand\": \"Zespri\", \"unit\": null, \"price\": null, \"priceText\": null, \"memberPrice\": null, \"promo\": null, \"period\": \"06 - 08 November 2026\"},\n  {\"name\": \"Greek Style Yogurt\", \"brand\": null, \"unit\": null, \"price\": null, \"priceText\": null, \"memberPrice\": null, \"promo\": null, \"period\": \"06 - 08 November 2026\"},\n  {\"name\": \"Jumbo Size\", \"brand\": null, \"unit\": null, \"price\": null, \"priceText\": null, \"memberPrice\": null, \"promo\": null, \"period\": \"06 - 08 November 2026\"}\n]",
+      "rejects": {
+        "banner_like": 0,
+        "bblm_tier_pricing": 0,
+        "name_too_short": 0,
+        "other": 0,
+        "price_invalid": 0,
+        "price_missing": 11,
+        "price_text_mismatch": 0
+      },
+      "sha256": "7863527e1f486dd558186836debc5a46071991f6ec13a9de2a71affbc3b41891",
+      "store": "yogya",
+      "usage": {
+        "completionTokens": 3964,
+        "cost": 0.00099888,
+        "promptTokens": 4756
+      },
+      "validItems": [],
+      "validRows": 0
+    },
+    {
+      "error": null,
+      "filename": "Harher_IGs-10_fff7ecac.jpg",
+      "id": "p09",
+      "invalidJson": false,
+      "latencyMs": 19878,
+      "ok": true,
+      "parsedRows": 9,
+      "period": "20261107",
+      "rawReply": "[{\"name\":\"ROYALE Sweet Floral, Sunny Day, Lavender Vanilla, Matcha Blossom Ref 600ml\",\"brand\":\"Royale\",\"unit\":\"600ml\",\"price\":12900,\"priceText\":\"Rp 12.900\",\"memberPrice\":11900,\"promo\":[\"Maksimal 6 pcs\"],\"period\":\"06 - 08 November 2026\"},{\"name\":\"SUPER PELL PI Green Pch 1600gr\",\"brand\":\"Super Pell\",\"unit\":\"1600gr\",\"price\":19900,\"priceText\":\"Rp 19.900\",\"memberPrice\":18900,\"promo\":[\"Maksimal 6 pcs\"],\"period\":\"06 - 08 November 2026\"},{\"name\":\"STELLA Aerosol 350ml All Variant\",\"brand\":\"Stella\",\"unit\":\"350ml\",\"price\":28900,\"priceText\":\"Rp 28.900\",\"memberPrice\":27900,\"promo\":[\"Maksimal 3 pcs\"],\"period\":\"06 - 08 November 2026\"},{\"name\":\"VAPE Aerosol Orange, Candy Flower 600ml\",\"brand\":\"Vape\",\"unit\":\"600ml\",\"price\":33900,\"priceText\":\"Rp 33.900\",\"memberPrice\":32900,\"promo\":[\"Maksimal 3 pcs\"],\"period\":\"06 - 08 November 2026\"},{\"name\":\"HIT Aerosol 600ml All Variant\",\"brand\":\"Hit\",\"unit\":\"600ml\",\"price\":35500,\"priceText\":\"Rp 35.500\",\"memberPrice\":34500,\"promo\":[\"Maksimal 3 pcs\"],\"period\":\"06 - 08 November 2026\"},{\"name\":\"TERRY PALMER Hdk Polos Solitaire 70x135\",\"brand\":\"Terry Palmer\",\"unit\":\"70x135\",\"price\":69900,\"priceText\":\"Rp 69.900\",\"memberPrice\":69500,\"promo\":null,\"period\":\"06 - 08 November 2026\"},{\"name\":\"PERO Yuri Stockpot 24cm Creamy, Green Mint, Rosegold\",\"brand\":\"Pero\",\"unit\":\"24cm\",\"price\":229000,\"priceText\":\"Rp 229.000\",\"memberPrice\":214900,\"promo\":null,\"period\":\"06 - 08 November 2026\"},{\"name\":\"CS Celeste Knife Set 2pcs\",\"brand\":\"CS\",\"unit\":\"2pcs\",\"price\":129900,\"priceText\":\"Rp 129.900\",\"memberPrice\":119000,\"promo\":null,\"period\":\"06 - 08 November 2026\"},{\"name\":\"PHILIPS Blender Hr2042\",\"brand\":\"Philips\",\"unit\":null,\"price\":519900,\"priceText\":\"Rp 519.900\",\"memberPrice\":499900,\"promo\":null,\"period\":\"06 - 08 November 2026\"}]",
+      "rejects": {
+        "banner_like": 2,
+        "bblm_tier_pricing": 0,
+        "name_too_short": 0,
+        "other": 0,
+        "price_invalid": 0,
+        "price_missing": 0,
+        "price_text_mismatch": 0
+      },
+      "sha256": "0163340e99c8d514a0050f390772fcda441f9090cb0888c4dc7b06a4e9c3aaa5",
+      "store": "yogya",
+      "usage": {
+        "completionTokens": 4180,
+        "cost": 0.00103776,
+        "promptTokens": 4756
+      },
+      "validItems": [
+        {
+          "name": "ROYALE Sweet Floral, Sunny Day, Lavender Vanilla, Matcha Blossom Ref 600ml",
+          "price": 12900
+        },
+        {
+          "name": "SUPER PELL PI Green Pch 1600gr",
+          "price": 19900
+        },
+        {
+          "name": "VAPE Aerosol Orange, Candy Flower 600ml",
+          "price": 33900
+        },
+        {
+          "name": "TERRY PALMER Hdk Polos Solitaire 70x135",
+          "price": 69900
+        },
+        {
+          "name": "PERO Yuri Stockpot 24cm Creamy, Green Mint, Rosegold",
+          "price": 229000
+        },
+        {
+          "name": "CS Celeste Knife Set 2pcs",
+          "price": 129900
+        },
+        {
+          "name": "PHILIPS Blender Hr2042",
+          "price": 519900
+        }
+      ],
+      "validRows": 7
+    },
+    {
+      "error": null,
+      "filename": "SET-PDF_Template-AI-EDISI-23_2026-NASIONAL-27_f22ecc09.jpg",
+      "id": "p10",
+      "invalidJson": false,
+      "latencyMs": 22114,
+      "ok": true,
+      "parsedRows": 14,
+      "period": "20261107",
+      "rawReply": "[{\"name\":\"UDANG Kupas Masak Frozen\",\"brand\":null,\"unit\":\"100g\",\"price\":14250,\"priceText\":\"Rp 14.250\",\"memberPrice\":null,\"promo\":null,\"period\":\"6 - 19 NOVEMBER 2026\"},{\"name\":\"IKAN Tongkol\",\"brand\":null,\"unit\":\"100g\",\"price\":5350,\"priceText\":\"Rp 5.350\",\"memberPrice\":null,\"promo\":null,\"period\":\"6 - 19 NOVEMBER 2026\"},{\"name\":\"IKAN Teri Nasi\",\"brand\":null,\"unit\":\"100g\",\"price\":8600,\"priceText\":\"Rp 8.600\",\"memberPrice\":null,\"promo\":null,\"period\":\"6 - 19 NOVEMBER 2026\"},{\"name\":\"IKAN Bandeng\",\"brand\":null,\"unit\":\"100g\",\"price\":5350,\"priceText\":\"Rp 5.350\",\"memberPrice\":null,\"promo\":null,\"period\":\"6 - 19 NOVEMBER 2026\"},{\"name\":\"UNAGI Kabayaki 150g\",\"brand\":null,\"unit\":\"150g\",\"price\":11950,\"priceText\":\"Rp 11.950\",\"memberPrice\":null,\"promo\":null,\"period\":\"6 - 19 NOVEMBER 2026\"},{\"name\":\"SEAFOOD Cumi Sero\",\"brand\":null,\"unit\":\"100g\",\"price\":12000,\"priceText\":\"Rp 12.000\",\"memberPrice\":null,\"promo\":null,\"period\":\"6 - 19 NOVEMBER 2026\"},{\"name\":\"Butternut Pumpkin\",\"brand\":null,\"unit\":null,\"price\":null,\"priceText\":null,\"memberPrice\":null,\"promo\":[\"15%\"],\"period\":\"6 - 19 NOVEMBER 2026\"},{\"name\":\"Labu Parang\",\"brand\":null,\"unit\":null,\"price\":null,\"priceText\":null,\"memberPrice\":null,\"promo\":[\"15%\"],\"period\":\"6 - 19 NOVEMBER 2026\"},{\"name\":\"Sweet Corn & Jagung Manis Kulit\",\"brand\":null,\"unit\":null,\"price\":null,\"priceText\":null,\"memberPrice\":null,\"promo\":[\"15%\"],\"period\":\"6 - 19 NOVEMBER 2026\"},{\"name\":\"Ubi Jepang Murasaki\",\"brand\":null,\"unit\":null,\"price\":null,\"priceText\":null,\"memberPrice\":null,\"promo\":[\"15%\"],\"period\":\"6 - 19 NOVEMBER 2026\"},{\"name\":\"Ubi Cilembu\",\"brand\":null,\"unit\":null,\"price\":null,\"priceText\":null,\"memberPrice\":null,\"promo\":[\"15%\"],\"period\":\"6 - 19 NOVEMBER 2026\"},{\"name\":\"Ubi Jepang\",\"brand\":null,\"unit\":null,\"price\":null,\"priceText\":null,\"memberPrice\":null,\"promo\":[\"15%\"],\"period\":\"6 - 19 NOVEMBER 2026\"},{\"name\":\"Tomat Tw Curah\",\"brand\":null,\"unit\":null,\"price\":null,\"priceText\":null,\"memberPrice\":null,\"promo\":[\"15%\"],\"period\":\"6 - 19 NOVEMBER 2026\"},{\"name\":\"Big Cellery\",\"brand\":null,\"unit\":null,\"price\":null,\"priceText\":null,\"memberPrice\":null,\"promo\":[\"15%\"],\"period\":\"6 - 19 NOVEMBER 2026\"}]",
+      "rejects": {
+        "banner_like": 0,
+        "bblm_tier_pricing": 0,
+        "name_too_short": 0,
+        "other": 0,
+        "price_invalid": 0,
+        "price_missing": 8,
+        "price_text_mismatch": 0
+      },
+      "sha256": "1da0492da587761007c79568fc5b1e7b71b9f6310d22053375985f98177c18e8",
+      "store": "yogya",
+      "usage": {
+        "completionTokens": 3800,
+        "cost": 0.00082758,
+        "promptTokens": 2393
+      },
+      "validItems": [
+        {
+          "name": "UDANG Kupas Masak Frozen",
+          "price": 14250
+        },
+        {
+          "name": "IKAN Tongkol",
+          "price": 5350
+        },
+        {
+          "name": "IKAN Teri Nasi",
+          "price": 8600
+        },
+        {
+          "name": "IKAN Bandeng",
+          "price": 5350
+        },
+        {
+          "name": "UNAGI Kabayaki 150g",
+          "price": 11950
+        },
+        {
+          "name": "SEAFOOD Cumi Sero",
+          "price": 12000
+        }
+      ],
+      "validRows": 6
+    }
+  ],
+  "pagesDir": "benchmarks/samples/vision",
+  "prompt": {
+    "hash": "sha256:8f6aaeb92e772099",
+    "id": "ocr-brochure-v2"
+  },
+  "samples": {
+    "manifestHash": "371ce4e755892dcee29ea49d399d7dced4141b72950ac5fe09a1b18aec666b41",
+    "version": 1
+  },
+  "schema": 2,
+  "startedAt": "2026-11-17T11:14:01.722Z",
+  "task": "vision",
+  "totals": {
+    "bannerRows": 12,
+    "invalidJson": 0,
+    "latencyMs": {
+      "max": 175418,
+      "p50": 37850
+    },
+    "pages": 10,
+    "pagesOk": 10,
+    "parsedRows": 182,
+    "rejects": {
+      "banner_like": 12,
+      "bblm_tier_pricing": 0,
+      "name_too_short": 0,
+      "other": 0,
+      "price_invalid": 0,
+      "price_missing": 28,
+      "price_text_mismatch": 0
+    },
+    "usage": {
+      "completionTokens": 87433,
+      "cost": 0.01808916,
+      "costMissing": 0,
+      "promptTokens": 39187
+    },
+    "validRows": 142
+  }
+}
