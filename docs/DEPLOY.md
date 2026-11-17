@@ -384,10 +384,12 @@ the vendored schema + fixtures are in `contract/`).
   publish; a single 429 that succeeds on retry is an ordinary transient and
   the run continues — only a persistent throttle counts as exhaustion. On
   exhaustion the run:
-  - publishes nothing (no ingest POST, no staged-item retirement);
-  - leaves `catalog.json` and `embeddings.json` at the previous run's state —
-    their checkpoints sit after a successful sweep — so the next run retries
-    matching from a clean state on the replay of the staged outbox;
+  - publishes nothing further (the abort fires at a store's publish phase —
+    issue #159 — so stores whose phases already succeeded stand published and
+    retired; no later ingest POST runs and no staged-item retirement beyond
+    those), and leaves `catalog.json` and `embeddings.json` at the last
+    per-phase checkpoint — so the next run retries matching from that state
+    on the replay of the staged outboxes;
   - writes `status.json` with `stage: "match"` and
     `failure.code: "embedding_quota"`, and posts a failed run report
     (`status: "failed"`, `exitCode: 2`, `stage: "match"`, error prefixed
@@ -564,16 +566,28 @@ waited 30 min and failed; the next nightly (`flock -n`) exited immediately —
 no store scraped, no failure recorded, nothing alerted. Two wall-clock budgets
 plus a lock owner now make that shape impossible.
 
-| env var                  | default            | meaning                                                                                   |
-| ------------------------ | ------------------ | ----------------------------------------------------------------------------------------- |
-| `STORE_FETCH_TIMEOUT_MS` | `900000` (15 min)  | one store's **fetch work**, abort + `fetch timed out` + continue; warn at 80 %            |
-| `RUN_DEADLINE_MS`        | `5400000` (90 min) | the run's fetching budget (and OCR's global bound); `deadline` skips, still match/publish |
+| env var                  | default            | meaning                                                                                              |
+| ------------------------ | ------------------ | ---------------------------------------------------------------------------------------------------- |
+| `STORE_FETCH_TIMEOUT_MS` | `900000` (15 min)  | one store's **fetch work**, abort + `fetch timed out` + continue; warn at 80 %                       |
+| `RUN_DEADLINE_MS`        | `5400000` (90 min) | the run's fetching budget (and OCR's global bound); `deadline` skips; completed stores still publish |
 
 Both are positive integers; unset, garbage and `<= 0` fall back to the shipped
 default. There is deliberately no env path to an unlimited budget — an
 unbounded run is the incident. The values are resolved in
 `groceries/scraper/src/deadlines.ts` so the pipeline, the CLI and the agent
 cannot drift.
+
+**Publish phases inside the fetch window (issue #159).** Since the per-store
+incremental publish, each completed store's match/classify/ingest phase runs
+at its completion boundary — inside the loop the run deadline bounds. A phase
+costs roughly one ingest chunk (a ≤400-item POST measured ~14.4 s in the
+2026-11-17 investigation, one chunk for a typical store), so a full night
+spends ~2–4 min of its 90-min window on ingest; if the deadline lands first,
+the remaining stores are recorded as `deadline` skips and their staged items
+replay on the next run (at-least-once), while every store that already
+completed has already published. The lock lease is refreshed (monotonic)
+before every phase, so the stale-lock breaker never reaps a run that is
+publishing.
 
 **What the per-store budget covers — the fetch leg only (#64, #104).** A
 store that exceeds `STORE_FETCH_TIMEOUT_MS` in its **fetch leg** is

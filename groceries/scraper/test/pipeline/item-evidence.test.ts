@@ -10,7 +10,7 @@
 //   - a replayed outbox line reuses its stored per-item URLs with NO second
 //     upload, and a legacy line without them replays exactly as before.
 
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -44,6 +44,7 @@ import {
   canonicalIndexFixture,
   noSleep,
   receiptForPayload,
+  serveIndomaret,
   silentIndomaretRender,
   stubEmbedClient,
   stubDecisionClient,
@@ -647,17 +648,21 @@ describe('item-card evidence (issue #29)', () => {
   })
 
   it('replays a legacy outbox line without per-item evidence exactly as before', async () => {
-    // A line written before issue #29: no itemBrochureUrls key at all.
+    // A line written before issue #29: no itemBrochureUrls key at all. Since
+    // issue #159 it replays through the store's OWN publish phase — so the
+    // scenario runs a store whose scrape stays green on nothing fresh (the
+    // indomaret chain's PDF page is under the novelty gate); a store whose
+    // scrape FAILS keeps its replay pending for the next run, by design.
     const stateDir = await tempStateDir('rumaq-pipeline')
-    const storeDir = path.join(stateDir, 'alfamart')
+    const storeDir = path.join(stateDir, 'indomaret')
     const stamp = '2026-10-31T23:00:05.000Z'
     await mkdir(storeDir, { recursive: true })
     await writeFile(
       path.join(storeDir, `run-${stamp.replace(/[:.]/g, '-')}.jsonl`),
       JSON.stringify({
-        storeSlug: 'alfamart',
-        brochureUrl: 'https://alfagift.id/promo/Legacy-Campaign',
-        sourceUrl: 'https://alfagift.id/promo/Legacy-Campaign',
+        storeSlug: 'indomaret',
+        brochureUrl: 'https://www.indomaret.co.id/promosi/Legacy-Campaign',
+        sourceUrl: 'https://www.indomaret.co.id/promosi/Legacy-Campaign',
         page: null,
         ocrModel: null,
         products: [
@@ -671,7 +676,7 @@ describe('item-card evidence (issue #29)', () => {
             promo: null,
             period: null,
             ocrRawPrice: '12000',
-            imageSource: 'https://alfagift.id/promo/Legacy-Campaign',
+            imageSource: 'https://www.indomaret.co.id/promosi/Legacy-Campaign',
           },
         ],
         scrapedAt: stamp,
@@ -679,20 +684,20 @@ describe('item-card evidence (issue #29)', () => {
       'utf8'
     )
 
-    // The scrape itself finds nothing (an empty listing is the store's churn
-    // sentinel), so only the replayed line can reach the payload.
     const { publishFetch, posted } = makeCapture()
-    const browser = fakeBrowserLauncher('<html><body></body></html>')
     const exit = await Effect.runPromiseExit(
       runPipeline({
-        launcher: browser.launcher,
         embedClient: stubEmbedClient,
         verifyClient: stubVerifyClient,
         decisionClient: stubDecisionClient,
         stateDir,
-        stores: ['alfamart'],
+        stores: ['indomaret'],
         dryRun: false,
-        fetch: async () => new Response('<html><body></body></html>', { status: 200 }),
+        fetch: async (url) =>
+          serveIndomaret(
+            url,
+            async () => new Response('<html><body></body></html>', { status: 200 })
+          )!,
         renderPdf: silentIndomaretRender,
         ocrClient: noOcr,
         publishFetch,
@@ -703,11 +708,13 @@ describe('item-card evidence (issue #29)', () => {
         log: () => {},
       })
     )
-    expect(exit._tag).toBe('Failure')
+    expect(exit._tag).toBe('Success')
     const replayed = posted[0]!.items.find((item) => item.rawName === 'Legacy Product')!
-    expect(replayed.brochureUrl).toBe('https://alfagift.id/promo/Legacy-Campaign')
-    expect(replayed.sourceUrl).toBe('https://alfagift.id/promo/Legacy-Campaign')
+    expect(replayed.brochureUrl).toBe('https://www.indomaret.co.id/promosi/Legacy-Campaign')
+    expect(replayed.sourceUrl).toBe('https://www.indomaret.co.id/promosi/Legacy-Campaign')
     expect(replayed.observedDate).toBe('2026-10-31')
+    // The phase consumed the store's only outbox file.
+    expect((await readdir(storeDir)).filter((name) => name.startsWith('run-'))).toEqual([])
   })
 })
 

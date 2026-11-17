@@ -1,13 +1,16 @@
 // Publish outbox — the run-<scrapedAt>.jsonl files are an at-least-once
 // outbox, not just an audit trail. A crash between OCR and publish must not
-// strand already-paid-for items: the next run loads every pending outbox
-// file, includes their items in the payload, and retires the files only
-// after a successful real publish (dry-runs never consume the outbox).
+// strand already-paid-for items: each run loads every pending outbox file,
+// includes their items in the publish, and retires the files only after a
+// successful real publish (dry-runs never consume the outbox). Since issue
+// #159 the publish is PER STORE — each store's phase replays its own pending
+// files and retires them when its own payload is fully published — so a
+// publish failure strands only that store.
 // A store whose run dies mid-way (its vision model spent its retry ladder —
 // VisionModelError) keeps its already-OCR'd items pending: they
-// deliberately do NOT ride the failing run's payload, they replay on the
+// deliberately do NOT ride that run's publish, they replay on the
 // next run, while the healthy stores' items still publish that same night
-// (pipeline.ts retires only the stores whose run did not fail).
+// (pipeline.ts's phase gate skips exactly the stores whose run failed).
 // Replaying is safe because the ingest endpoint upserts idempotently
 // (ON CONFLICT product_id, source_id, observed_date — PR1).
 

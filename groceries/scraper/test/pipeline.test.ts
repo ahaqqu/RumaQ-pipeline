@@ -1564,9 +1564,25 @@ describe('runPipeline', () => {
       expect(status.stage).toBe('done')
       expect(status.stores['lotte-mart']!.needsProxy).toBe(true)
       expect(reported[0]!.status).toBe('success')
-      // …the pre-run batch rode this publish…
-      expect(posted).toHaveLength(1)
-      expect(posted[0]!.items.map((item) => item.storeSlug)).toContain('lotte-mart')
+      // …the pre-run batch rode the store's OWN publish phase (issue #159):
+      // one POST per store, each declaring only the stores its items use.
+      // Lotte's phase replays the seeded line; superindo's publishes its own
+      // fresh items.
+      expect(posted).toHaveLength(2)
+      const lottePayloads = posted.filter((payload) =>
+        payload.items.some((item) => item.storeSlug === 'lotte-mart')
+      )
+      expect(lottePayloads).toHaveLength(1)
+      expect(lottePayloads[0]!.items.map((item) => item.storeSlug)).toEqual(['lotte-mart'])
+      expect(
+        posted
+          .filter((payload) => payload !== lottePayloads[0])
+          .every((payload) => payload.items.every((item) => item.storeSlug === 'superindo'))
+      ).toBe(true)
+      expect(status.stores['lotte-mart']!.publishOutcome).toMatchObject({
+        mode: 'published',
+        accepted: 1,
+      })
       // …and the outbox retired like a healthy store's.
       expect((await readdir(lotteDir)).filter((name) => name.startsWith('run-'))).toEqual([])
     } finally {
@@ -3107,6 +3123,206 @@ describe('AI usage accounting in status.json (owner decision 2026-11-08)', () =>
     expect(written.ai.usage['ocr']!.calls).toBe(1)
     expect(written.ai.usage['ocr']!.tokensIn).toBe(700)
     expect(written.ai.usage['ocr']!.cost).toBe(0.0002)
+  })
+
+  // Issue #159 red-proof: one store's ingest POST failing must not block the
+  // other store's publish, must not retire the failing store's outbox, and
+  // must land as a typed per-store outcome instead of a global abort.
+  it("a store's publish failure strands only that store — the other store publishes and retires", async () => {
+    const stateDir = await tempStateDir('rumaq-pipeline')
+    const katalogHtml = await readFile(
+      path.join(__dirname, 'fixtures/superindo/katalog-super-hemat.html'),
+      'utf8'
+    )
+    const koranHtml = await readFile(
+      path.join(__dirname, 'fixtures/superindo/promo-koran.html'),
+      'utf8'
+    )
+    const jpeg = fakeJpegBytes()
+    const fetchMock = makeFetchMock(katalogHtml, koranHtml, jpeg)
+    // superindo scrapes fresh items; indomaret has a seeded pending line from
+    // a previous run, so its phase has something to POST — and the ingest
+    // refuses exactly that POST (anything not purely superindo's).
+    const indomaretDir = path.join(stateDir, 'indomaret')
+    await mkdir(indomaretDir, { recursive: true })
+    await writeFile(
+      path.join(indomaretDir, 'run-2026-10-23T23-00-05-000Z.jsonl'),
+      JSON.stringify({
+        storeSlug: 'indomaret',
+        brochureUrl: 'https://www.indomaret.co.id/promosi/Legacy-Campaign',
+        sourceUrl: 'https://www.indomaret.co.id/promosi/Legacy-Campaign',
+        page: null,
+        ocrModel: null,
+        products: [
+          {
+            name: 'Legacy Product',
+            brand: null,
+            unit: null,
+            price: 12000,
+            memberPrice: null,
+            originalPrice: null,
+            promo: null,
+            period: null,
+            ocrRawPrice: '12000',
+            imageSource: 'https://www.indomaret.co.id/promosi/Legacy-Campaign',
+          },
+        ],
+        scrapedAt: '2026-10-23T23:00:05.000Z',
+      }) + '\n',
+      'utf8'
+    )
+    const posted: IngestPayloadV2[] = []
+    const reported: RunReport[] = []
+    const failingIndomaret = async (url: string, init?: RequestInit) => {
+      if (url.includes('/api/internal/brochures/')) {
+        return new Response(JSON.stringify({ ok: true }), { status: 200 })
+      }
+      if (url.endsWith('/api/internal/ingest/runs')) {
+        reported.push(parse(runReportSchema, JSON.parse(init!.body as string)))
+        return new Response(JSON.stringify({ ok: true }), { status: 200 })
+      }
+      const payload = JSON.parse(init!.body as string) as IngestPayloadV2
+      if (payload.items.every((item) => item.storeSlug === 'superindo')) {
+        posted.push(payload)
+        return new Response(JSON.stringify(receiptForPayload(payload)), { status: 200 })
+      }
+      return new Response('boom', { status: 500 })
+    }
+
+    const failure = await Effect.runPromiseExit(
+      runPipeline(
+        scopedOptions(stateDir, ['superindo', 'indomaret'], {
+          dryRun: false,
+          fetch: fetchMock,
+          ocrClient: fakeChatClient(() => JSON.stringify(ocrItems)),
+          publishFetch: failingIndomaret,
+          ingestUrl: 'https://api.example.com/api/internal/ingest/prices',
+          ingestSecret: 's3cret',
+        })
+      )
+    )
+    expect(failure._tag).toBe('Failure')
+    const error = exitError(failure) as Error & { exitCode?: number }
+    expect(error.exitCode).toBe(1)
+    expect(error.message).toContain('indomaret')
+    expect(error.message).toContain('publish failed')
+
+    // superindo's phase went out (config order puts it first) and its outbox
+    // retired; the failing store's POST never succeeded and its outbox stays.
+    expect(posted).toHaveLength(1)
+    expect(posted[0]!.items.length).toBeGreaterThan(0)
+    expect(posted[0]!.items.every((item) => item.storeSlug === 'superindo')).toBe(true)
+    expect(
+      (await readdir(path.join(stateDir, 'superindo'))).filter((name) => name.startsWith('run-'))
+    ).toEqual([])
+    expect((await readdir(indomaretDir)).filter((name) => name.startsWith('run-'))).toHaveLength(1)
+
+    // The typed per-store outcome, in status.json AND the report; the
+    // run-level publish block carries only what actually landed.
+    const statusFile = JSON.parse(await readFile(path.join(stateDir, 'status.json'), 'utf8'))
+    expect(statusFile.stores['superindo'].publishOutcome).toMatchObject({
+      mode: 'published',
+      chunks: 1,
+    })
+    expect(statusFile.stores['indomaret'].publishOutcome).toMatchObject({ mode: 'failed' })
+    expect(statusFile.stores['indomaret'].failure).toMatchObject({
+      store: 'indomaret',
+      code: 'publish_failed',
+    })
+    expect(statusFile.publish).toMatchObject({ mode: 'published' })
+    expect(statusFile.publish.accepted).toBe(statusFile.stores['superindo'].publishOutcome.accepted)
+    expect(reported[0]!.status).toBe('failed')
+    expect(reported[0]!.failures).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ store: 'indomaret', code: 'publish_failed' }),
+      ])
+    )
+    expect(reported[0]!.publish!.accepted).toBe(statusFile.publish.accepted)
+  })
+
+  it('publishes each store at its own completion boundary — one POST per store, one frozen index fetch', async () => {
+    const stateDir = await tempStateDir('rumaq-pipeline')
+    const katalogHtml = await readFile(
+      path.join(__dirname, 'fixtures/superindo/katalog-super-hemat.html'),
+      'utf8'
+    )
+    const koranHtml = await readFile(
+      path.join(__dirname, 'fixtures/superindo/promo-koran.html'),
+      'utf8'
+    )
+    const astroHtml = await readFile(path.join(__dirname, 'fixtures/astro/category.html'), 'utf8')
+    const jpeg = fakeJpegBytes()
+    let astroFetched = false
+    const fetchMock = async (url: string, init?: RequestInit): Promise<Response> => {
+      if (url.includes('beras-lokal-5858')) {
+        astroFetched = true
+        return new Response(astroHtml, { status: 200 })
+      }
+      if (url.includes('astronauts.id')) {
+        return new Response('<html><body></body></html>', { status: 200 })
+      }
+      return makeFetchMock(katalogHtml, koranHtml, jpeg)(url, init)
+    }
+    const posted: IngestPayloadV2[] = []
+    const perStorePublish = async (url: string, init?: RequestInit) => {
+      if (url.includes('/api/internal/brochures/') || url.endsWith('/api/internal/ingest/runs')) {
+        return new Response(JSON.stringify({ ok: true }), { status: 200 })
+      }
+      const payload = JSON.parse(init!.body as string) as IngestPayloadV2
+      posted.push(payload)
+      return new Response(JSON.stringify(receiptForPayload(payload)), { status: 200 })
+    }
+
+    const status = await Effect.runPromise(
+      runPipeline(
+        scopedOptions(stateDir, ['superindo', 'astro'], {
+          dryRun: false,
+          fetch: fetchMock,
+          ocrClient: fakeChatClient(() => JSON.stringify(ocrItems)),
+          publishFetch: perStorePublish,
+          ingestUrl: 'https://api.example.com/api/internal/ingest/prices',
+          ingestSecret: 's3cret',
+        })
+      )
+    )
+    expect(status.stage).toBe('done')
+    expect(astroFetched).toBe(true)
+
+    // ONE frozen index snapshot for the whole run — fetched at run start and
+    // recorded on status.json — then one POST per store, in completion order,
+    // each declaring only its own store.
+    expect(status.canonicalIndex).toMatchObject({ source: 'fetch' })
+    expect(posted).toHaveLength(2)
+    expect(posted[0]!.items.length).toBeGreaterThan(0)
+    expect(posted[0]!.items.every((item) => item.storeSlug === 'superindo')).toBe(true)
+    expect(posted[0]!.stores.map((store) => store.slug)).toEqual(['superindo'])
+    expect(posted[1]!.items).toHaveLength(3)
+    expect(posted[1]!.items.every((item) => item.storeSlug === 'astro')).toBe(true)
+    expect(posted[1]!.stores.map((store) => store.slug)).toEqual(['astro'])
+
+    // The run-level publish block is the merge of the per-store receipts;
+    // both stores record their own outcome and both outboxes retired.
+    const expectedAccepted = posted.reduce((total, payload) => total + payload.items.length, 0)
+    expect(status.publish).toMatchObject({ mode: 'published', accepted: expectedAccepted })
+    expect(status.publish!.products?.length).toBeGreaterThan(0)
+    expect(status.stores['superindo']!.publishOutcome).toMatchObject({
+      mode: 'published',
+      chunks: 1,
+    })
+    expect(status.stores['astro']!.publishOutcome).toMatchObject({
+      mode: 'published',
+      accepted: 3,
+      chunks: 1,
+    })
+    expect(
+      (await readdir(path.join(stateDir, 'superindo'))).filter((name) => name.startsWith('run-'))
+    ).toEqual([])
+    expect(
+      (await readdir(path.join(stateDir, 'astro'))).filter((name) => name.startsWith('run-'))
+    ).toEqual([])
+    // The match aggregate folds both phases' sweeps (astro's three items are
+    // all new: solo; superindo's Gula Pasir founds its entry: solo too).
+    expect(status.match).toMatchObject({ solo: 4, exact: 0 })
   })
 })
 

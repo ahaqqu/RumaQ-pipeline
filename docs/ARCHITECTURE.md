@@ -116,8 +116,9 @@ matching. Host configuration is operator-managed in
 
 1. **Trigger.** The nightly timer starts a full run; an on-demand request can
    target selected stores. Only one run executes at a time.
-2. **Replay.** Items staged by a previous failed run are loaded into this run
-   before any new work is published.
+2. **Replay.** Items staged by a previous failed run are loaded when that
+   store's publish phase runs, so paid-for work always reaches RumaQ (the
+   ingest upsert makes the replay idempotent).
 3. **Discover and fetch.** Each store plugin finds its current brochures,
    catalogue pages or posts. Assets are downloaded, filtered for size and
    deduplicated by content.
@@ -129,21 +130,29 @@ matching. Host configuration is operator-managed in
    sources that render cards in a page. Catalogue crops are uploaded and
    released while their page is still the only one resident (see below), so
    staging carries only the object URLs.
-6. **Index.** Before matching, the canonical product index is fetched from
-   RumaQ, validated, and cached. A missing or stale snapshot fails the run; it
-   never falls back to the local catalogue.
-7. **Match.** All items — fresh and replayed — are resolved against the
-   canonical index first, by normalized name and size (canonical and
-   provisional products only; §6.4), then against the local catalogue for
-   names the index does not own or leaves ambiguous. If the embedding quota is
-   exhausted (or a 429 persists past the bounded retry), matching aborts here:
-   nothing is published, the catalogue/embedding cache is left untouched, and
-   the staged items stay for the next run. A category pass follows every
-   successful match: every item is classified (OpenRouter decisions,
-   sealed-rules fallback) and its category proposal rides the payload.
-8. **Publish.** One normalized snapshot is validated, split into bounded
-   chunks that each declare only the stores they use, and sent to RumaQ. After
-   every chunk succeeds, staged items are retired and old page images pruned.
+6. **Index.** Before any store runs, the canonical product index is fetched
+   from RumaQ, validated, and cached; every store's publish phase matches
+   against this one frozen run-start snapshot. A missing or stale snapshot
+   fails the run; it never falls back to the local catalogue.
+7. **Match (per store).** As each store's scrape completes, its items — fresh
+   and replayed — are resolved against the frozen index first, by normalized
+   name and size (canonical and provisional products only; §6.4), then against
+   the local catalogue for names the index does not own or leaves ambiguous
+   (the catalogue and embedding cache are shared run-level state, checkpointed
+   per phase). If the embedding quota is exhausted (or a 429 persists past the
+   bounded retry), the run aborts before publishing anything further:
+   already-published stores stand, the catalogue/embedding cache is left as
+   the last checkpoint left it, and the staged items stay for the next run. A
+   category pass follows every successful match: every item is classified
+   (OpenRouter decisions, sealed-rules fallback) and its category proposal
+   rides the payload.
+8. **Publish (per store).** Each completed store's snapshot is validated,
+   split into bounded chunks that each declare only the stores they use, and
+   sent to RumaQ at that store's completion boundary — data lands minutes
+   after its scrape, not after the whole run (issue #159). After every chunk
+   succeeds, that store's staged items are retired; a store whose publish
+   fails keeps them pending for the next run's replay and never blocks the
+   other stores. Old page images are pruned once the loop is over.
 9. **Report.** The run's outcome, per-store counters and timing are recorded
    for operators and the admin monitor.
 
@@ -497,9 +506,10 @@ page whose scrolling is slow loses the warm-up, never every crop.
   second (`embedding_cache_too_large`, exit 1) rather than OOM-killing a run
   after a full scrape. The steady-state relationship is working set (45.8 MiB
   today) ≪ MemoryHigh 1.5 GiB < MemoryMax 2 GiB.
-- An embedding-quota abort publishes nothing and leaves the previous
-  catalogue and embedding cache untouched: those checkpoints sit after a
-  successful match sweep, and the run report/status.json record the failure
+- An embedding-quota abort publishes nothing further and leaves the
+  catalogue and embedding cache at their last per-phase checkpoint: those
+  checkpoints sit after each store's successful match phase, and the run
+  report/status.json record the failure
   (`stage: match`, reason `embedding_quota`; the report carries
   `exitCode: 2` — a scoped run exits 2, while the nightly unit keeps its soft
   exit 0). The staged items

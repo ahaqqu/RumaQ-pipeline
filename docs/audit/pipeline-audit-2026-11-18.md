@@ -27,18 +27,18 @@ report is context, and the findings here are the accuracy/speed/cost/process del
 
 ## Coverage — every store with rows
 
-| Store | Path | Latest-day rows | Independent sample | Verifiable sample |
-| --- | --- | ---: | ---: | ---: |
-| superindo | brochure OCR | 27 (11-17) | 64 (3 pages) | 64 |
-| hypermart | brochure OCR | 32 (11-13) | 60 (3 pages) | 60 |
-| indomaret | brochure OCR | 1 (11-17; 323 on 11-12) | 62 (3 pages) | 62 |
-| yogya | brochure OCR | 54 (11-13) | 26 (3 pages) | 26 |
-| alfamart | catalogue | 957 (11-17) | 10 | 10 |
-| astro | catalogue | 99 (11-17) | 10 | 10 |
-| lotte-grosir | catalogue | 600 (11-17) | 10 | 2 (8 pages unverifiable) |
-| tip-top | catalogue | 3 (11-17) | 10 | 7 (3 unverifiable) |
-| hari-hari | hybrid / no data | 0 | 0 | 0 — zero observations, `pagesFound: 0` |
-| lotte-mart | dormant | 0 | 0 | 0 — absent from `SCRAPE_STORE_SLUGS` by design |
+| Store        | Path             |         Latest-day rows | Independent sample |                              Verifiable sample |
+| ------------ | ---------------- | ----------------------: | -----------------: | ---------------------------------------------: |
+| superindo    | brochure OCR     |              27 (11-17) |       64 (3 pages) |                                             64 |
+| hypermart    | brochure OCR     |              32 (11-13) |       60 (3 pages) |                                             60 |
+| indomaret    | brochure OCR     | 1 (11-17; 323 on 11-12) |       62 (3 pages) |                                             62 |
+| yogya        | brochure OCR     |              54 (11-13) |       26 (3 pages) |                                             26 |
+| alfamart     | catalogue        |             957 (11-17) |                 10 |                                             10 |
+| astro        | catalogue        |              99 (11-17) |                 10 |                                             10 |
+| lotte-grosir | catalogue        |             600 (11-17) |                 10 |                       2 (8 pages unverifiable) |
+| tip-top      | catalogue        |               3 (11-17) |                 10 |                             7 (3 unverifiable) |
+| hari-hari    | hybrid / no data |                       0 |                  0 |         0 — zero observations, `pagesFound: 0` |
+| lotte-mart   | dormant          |                       0 |                  0 | 0 — absent from `SCRAPE_STORE_SLUGS` by design |
 
 Total independent sample: 212 brochure rows + 40 catalogue rows; 241 verifiable. The per-row
 evidence is PR #166. A zero-row store is reported as a coverage gap, not as a pass (QA-08).
@@ -48,20 +48,20 @@ evidence is PR #166. A zero-row store is reported as a coverage gap, not as a pa
 Full-nightly runs unless marked; `items` is accepted items on success, staged items on failure.
 Cost is the provider-reported AI total (OCR + verifier + embedding + decision).
 
-| Run (UTC) | Wall | Outcome | Items | AI cost | Note |
-| --- | ---: | --- | ---: | ---: | --- |
-| 2026-11-17 13:00 | 33.2 min | **exit 1** | 3,346 staged | $0.2709 | publish chunk 9/9 Worker 500 |
-| 2026-11-16 13:00 | 17.7 min | **exit 1** | 1,255 staged | $0.0903 | embedding 403: key monthly $5 cap |
-| 2026-11-15 18:30 | 0.2 min | success | 0 | $0.0000 | empty scoped run |
-| 2026-11-15 13:00 | 17.5 min | success | 1,237 | $0.0177 | warm/no-OCR night |
-| 2026-11-14 13:00 | 14.7 min | success | 1,118 | $0.0120 | warm/no-OCR night |
-| 2026-11-13 13:00 | 30.9 min | success | 1,214 | $0.5199 | 20 OCR calls |
-| 2026-11-12 13:00 | 70.6 min | success | 1,757 | $1.5472 | 58 OCR calls (full re-OCR) |
-| 2026-11-11 13:00 | 22.5 min | success | 1,289 | $0.1157 | 2 OCR calls |
-| 2026-11-11 01:50 | 10.1 min | **exit 1** | 0 | — | alfamart fetch timeout (on-demand) |
-| 2026-11-10 13:00 | 18.4 min | success | 1,202 | $0.0471 | |
-| 2026-11-09 13:00 | 20.5 min | **exit 1** | 1,697 | $0.0094 | lotte-mart blocked; partial publish |
-| 2026-11-09 07:08 | 43.5 min | **exit 1** | 7,915 | — | yogya store timeout; partial publish |
+| Run (UTC)        |     Wall | Outcome    |        Items | AI cost | Note                                 |
+| ---------------- | -------: | ---------- | -----------: | ------: | ------------------------------------ |
+| 2026-11-17 13:00 | 33.2 min | **exit 1** | 3,346 staged | $0.2709 | publish chunk 9/9 Worker 500         |
+| 2026-11-16 13:00 | 17.7 min | **exit 1** | 1,255 staged | $0.0903 | embedding 403: key monthly $5 cap    |
+| 2026-11-15 18:30 |  0.2 min | success    |            0 | $0.0000 | empty scoped run                     |
+| 2026-11-15 13:00 | 17.5 min | success    |        1,237 | $0.0177 | warm/no-OCR night                    |
+| 2026-11-14 13:00 | 14.7 min | success    |        1,118 | $0.0120 | warm/no-OCR night                    |
+| 2026-11-13 13:00 | 30.9 min | success    |        1,214 | $0.5199 | 20 OCR calls                         |
+| 2026-11-12 13:00 | 70.6 min | success    |        1,757 | $1.5472 | 58 OCR calls (full re-OCR)           |
+| 2026-11-11 13:00 | 22.5 min | success    |        1,289 | $0.1157 | 2 OCR calls                          |
+| 2026-11-11 01:50 | 10.1 min | **exit 1** |            0 |       — | alfamart fetch timeout (on-demand)   |
+| 2026-11-10 13:00 | 18.4 min | success    |        1,202 | $0.0471 |                                      |
+| 2026-11-09 13:00 | 20.5 min | **exit 1** |        1,697 | $0.0094 | lotte-mart blocked; partial publish  |
+| 2026-11-09 07:08 | 43.5 min | **exit 1** |        7,915 |       — | yogya store timeout; partial publish |
 
 Two facts stand out before any deep finding: the nightly's wall time varies by **5×** (14.7–70.6 min)
 and its AI cost by **129×** ($0.0120–$1.5472) with the same nominal job. Both are driven by how many
@@ -82,7 +82,7 @@ for AI work: one at match (quota), one at the last publish chunk.
 - **Cheap?** At $0.01–$1.55/run it is cheap in absolute terms, and $0.011–$0.88 per 1,000
   successful items is defensible for fresh OCR. But the cost is volatile, OCR-dominated (48% of the
   last run; 92% of the 2026-11-12 run), has no budget preflight (the $5 monthly key cap was hit
-  *after* OCR spend), and a last-chunk publish failure wastes the entire run while the next run
+  _after_ OCR spend), and a last-chunk publish failure wastes the entire run while the next run
   replays all items through match/classification again.
 - **Process?** The fail-closed, per-store isolation, status-on-every-exit and contract validation are
   good. The missing piece is a **ground-truth accuracy loop**: the shadow audit measures model
@@ -93,21 +93,21 @@ for AI work: one at match (quota), one at the last publish chunk.
 
 Root cause, recommendation and verification are in each finding section; this table is the index.
 
-| ID | Finding | Area | Severity | Evidence | Expected impact | Effort | Risk |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| A1 | Wrong/missing validity periods | accuracy | High (data) | 34/212 rows; QA-02/03, PR #166 | 28 live promos look expired; 6 undated | M | Low — pure parser + table tests |
-| A2 | Wrong canonical identity | accuracy | High (data) | 26/212 brochure + 6/29 catalogue; QA-06/10 | Wrong brand/variant/size shown; 74% provisional payload | M–L | Medium — gates may reduce matches |
-| A3 | Silent recall loss on dense pages | accuracy | Medium (data) | 13/225 visible tiles; QA-05 | 5.8% of priced tiles absent, invisible | M | Medium — second pass costs OCR |
-| A4 | `originalPrice` extracted but not persisted | accuracy/contract | Medium (data) | contract/src/index.ts:84,187; backend/src/lib/ingest-v2.ts:434-456; QA-07 | Discount/original price unverifiable | S–M | Low — additive backend field or removal |
-| P1 | Sequential verifier sweep | speed | High (speed) | 633 s match; 136 calls; `src/ocr/verify.ts:425` | ~9.5 min for 0.3% of items | M | Medium — provider 429/503 |
-| P2 | Serial fetch, end-of-run publish | speed | Medium (speed) | 11-17 status: fetch 712 s; alfamart 368 s + upload 146 s | 36% of run; one slow store delays all | M–L | Medium — egress/browser contention |
-| P3 | Last-chunk publish failure wastes the run | speed/cost | High (money) | 2026-11-17 chunk 9/9 500; #158 | Full run cost/time lost; replay rework | S–M (#159 resume) | Low — idempotent ingest exists |
-| C1 | Cost is volatile and OCR-dominated | cost | Medium (money) | $0.012–$1.5472/run; OCR 48–92% | Cost planning/regression risk | M | Low — measure model/prompt trade |
-| C2 | No quota/budget preflight | cost/reliability | High (money) | 2026-11-16 key cap 403 at match; $0.0903 spent | Mid-run failure after OCR spend | S–M | Low — read-only key check/ledger |
-| C3 | No per-store/per-page cost attribution | observability | Medium (ops) | run-level `ai.usage`; store timing only | Cannot target optimization | S | Low — existing `onUsage` hook |
-| X1 | No ground-truth accuracy loop | process | High (data) | shadow audit 2 samples/0 diffs; #166 findings missed | Regressions invisible | M | Low — reuse #166 method |
-| X2 | Taxonomy review load untriaged | process | Medium (ops) | 443 disagreements + 189 low-confidence/run | 632 flags/run; no closure signal | S–M | Low — sample/tune |
-| X3 | No run trend/SLO; status overwritten | process | Medium (ops) | status.json one run; per-store timing only | Slow/cost regressions unnoticed | S | Low — persist + alert |
+| ID  | Finding                                     | Area              | Severity       | Evidence                                                                  | Expected impact                                         | Effort            | Risk                                    |
+| --- | ------------------------------------------- | ----------------- | -------------- | ------------------------------------------------------------------------- | ------------------------------------------------------- | ----------------- | --------------------------------------- |
+| A1  | Wrong/missing validity periods              | accuracy          | High (data)    | 34/212 rows; QA-02/03, PR #166                                            | 28 live promos look expired; 6 undated                  | M                 | Low — pure parser + table tests         |
+| A2  | Wrong canonical identity                    | accuracy          | High (data)    | 26/212 brochure + 6/29 catalogue; QA-06/10                                | Wrong brand/variant/size shown; 74% provisional payload | M–L               | Medium — gates may reduce matches       |
+| A3  | Silent recall loss on dense pages           | accuracy          | Medium (data)  | 13/225 visible tiles; QA-05                                               | 5.8% of priced tiles absent, invisible                  | M                 | Medium — second pass costs OCR          |
+| A4  | `originalPrice` extracted but not persisted | accuracy/contract | Medium (data)  | contract/src/index.ts:84,187; backend/src/lib/ingest-v2.ts:434-456; QA-07 | Discount/original price unverifiable                    | S–M               | Low — additive backend field or removal |
+| P1  | Sequential verifier sweep                   | speed             | High (speed)   | 633 s match; 136 calls; `src/ocr/verify.ts:425`                           | ~9.5 min for 0.3% of items                              | M                 | Medium — provider 429/503               |
+| P2  | Serial fetch, end-of-run publish            | speed             | Medium (speed) | 11-17 status: fetch 712 s; alfamart 368 s + upload 146 s                  | 36% of run; one slow store delays all                   | M–L               | Medium — egress/browser contention      |
+| P3  | Last-chunk publish failure wastes the run   | speed/cost        | High (money)   | 2026-11-17 chunk 9/9 500; #158                                            | Full run cost/time lost; replay rework                  | S–M (#159 resume) | Low — idempotent ingest exists          |
+| C1  | Cost is volatile and OCR-dominated          | cost              | Medium (money) | $0.012–$1.5472/run; OCR 48–92%                                            | Cost planning/regression risk                           | M                 | Low — measure model/prompt trade        |
+| C2  | No quota/budget preflight                   | cost/reliability  | High (money)   | 2026-11-16 key cap 403 at match; $0.0903 spent                            | Mid-run failure after OCR spend                         | S–M               | Low — read-only key check/ledger        |
+| C3  | No per-store/per-page cost attribution      | observability     | Medium (ops)   | run-level `ai.usage`; store timing only                                   | Cannot target optimization                              | S                 | Low — existing `onUsage` hook           |
+| X1  | No ground-truth accuracy loop               | process           | High (data)    | shadow audit 2 samples/0 diffs; #166 findings missed                      | Regressions invisible                                   | M                 | Low — reuse #166 method                 |
+| X2  | Taxonomy review load untriaged              | process           | Medium (ops)   | 443 disagreements + 189 low-confidence/run                                | 632 flags/run; no closure signal                        | S–M               | Low — sample/tune                       |
+| X3  | No run trend/SLO; status overwritten        | process           | Medium (ops)   | status.json one run; per-store timing only                                | Slow/cost regressions unnoticed                         | S                 | Low — persist + alert                   |
 
 ## Accuracy findings
 
