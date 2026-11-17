@@ -2093,6 +2093,47 @@ it('runs the astro catalog store end to end — no OCR, outbox like the brochure
   expect(lines[0]!.scrapedAt).toBe('2026-10-24T23:00:05.000Z')
 })
 
+describe('OCR prompt override (issue #161 seam)', () => {
+  it('threads PipelineOptions.ocrPrompt into the real createOcr call', async () => {
+    const stateDir = await tempStateDir('rumaq-pipeline')
+    const katalogHtml = await readFile(
+      path.join(__dirname, 'fixtures/superindo/katalog-super-hemat.html'),
+      'utf8'
+    )
+    const koranHtml = await readFile(
+      path.join(__dirname, 'fixtures/superindo/promo-koran.html'),
+      'utf8'
+    )
+    const texts: string[] = []
+    const ocrClient = fakeChatClient((request) => {
+      texts.push(request.text)
+      return JSON.stringify(ocrItems)
+    })
+
+    const status = await Effect.runPromise(
+      runPipeline(
+        scopedOptions(stateDir, ['superindo'], {
+          dryRun: true,
+          fetch: makeFetchMock(katalogHtml, koranHtml, fakeJpegBytes()),
+          ocrClient,
+          // The candidate prompt the lab passes; the store intro and the
+          // template are deliberately absent, so a leaked default is visible.
+          ocrPrompt: (slug) => `LAB-CANDIDATE-MARKER for ${slug}`,
+        })
+      )
+    )
+
+    expect(status.stage).toBe('done')
+    expect(texts.length).toBeGreaterThanOrEqual(1)
+    for (const text of texts) expect(text).toBe('LAB-CANDIDATE-MARKER for superindo')
+    // The seam changes no status semantics: status.ai keeps recording the
+    // shipped prompt identity (the same builder as before), which is why the
+    // lab records its own candidate identity in run.json.
+    expect(status.ai.ocr.promptId).toBe(OCR_PROMPT_ID)
+    expect(status.ai.ocr.promptHash).toBe(OCR_PROMPT_HASH)
+  })
+})
+
 describe('runPipeline --stores scoping (docs/plan/scrape-now.md §2)', () => {
   it('runs only the requested stores — the status map covers nothing else', async () => {
     const stateDir = await tempStateDir('rumaq-pipeline')

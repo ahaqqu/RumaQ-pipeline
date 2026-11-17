@@ -473,3 +473,46 @@ describe('createOcr — deterministic generation config (issue #373 review item 
     expect(OCR_PROMPT_HASH).toBe('sha256:8f6aaeb92e772099')
   })
 })
+
+// Issue #161: the pipeline lab's candidate-prompt seam. Production never sets
+// `prompt`, so the default path stays byte-identical (the hash pin above);
+// when set, it replaces the per-store text verbatim on every attempt.
+describe('createOcr — prompt override seam (issue #161)', () => {
+  it('sends getPrompt(storeSlug) byte-for-byte when no override is given', async () => {
+    const fake = fakeChatClient(() => '[]')
+    const ocr = createOcr({ model: 'm', storeSlug: 'superindo', client: fake })
+    await Effect.runPromise(ocr.ocrImage(new Uint8Array(4)))
+    expect(fake.calls[0]!.text).toBe(getPrompt('superindo'))
+  })
+
+  it('sends the candidate prompt verbatim, with no store intro and no template', async () => {
+    const fake = fakeChatClient(() => '[]')
+    const ocr = createOcr({
+      model: 'm',
+      storeSlug: 'superindo',
+      client: fake,
+      prompt: 'LAB-CANDIDATE-MARKER',
+    })
+    await Effect.runPromise(ocr.ocrImage(new Uint8Array(4)))
+    expect(fake.calls[0]!.text).toBe('LAB-CANDIDATE-MARKER')
+    expect(fake.calls[0]!.text).not.toContain('Superindo supermarket brochure image')
+  })
+
+  it('keeps the override on retries — one candidate text for every attempt', async () => {
+    let attempt = 0
+    const fake = fakeChatClient(() => {
+      attempt += 1
+      if (attempt === 1) throw new Error('503 backend error')
+      return '[]'
+    })
+    const ocr = createOcr({
+      model: 'm',
+      storeSlug: 'superindo',
+      client: fake,
+      prompt: 'RETRY-MARKER',
+      sleep: async () => {},
+    })
+    await Effect.runPromise(ocr.ocrImage(new Uint8Array(4)))
+    expect(fake.calls.map(({ text }) => text)).toEqual(['RETRY-MARKER', 'RETRY-MARKER'])
+  })
+})

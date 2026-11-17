@@ -21,3 +21,6 @@ playwright-report/
 
 # OCR prompt lab run output (scripts/ocr-lab.sh)
 .ocr-lab/
+
+# Pipeline lab run output (scripts/pipeline-lab.sh, issue #161)
+.pipeline-lab/
