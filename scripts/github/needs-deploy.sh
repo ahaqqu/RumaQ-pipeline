@@ -38,7 +38,14 @@ case "$TARGET" in
       'bun.lock'
       'scripts/'
     )
-    changed=$(git diff --name-only "$BASE" "$HEAD" -- "${VPS_DEPLOY_PATHSPECS[@]}")
+    # --no-renames keeps the changed set exact (ci-scope.sh parity, #171).
+    # Default rename detection collapses a rename to one line holding only
+    # the NEW path. The pathspecs here already keep the verdict rename-safe —
+    # a rename out of the deploy paths surfaces as the old path's deletion
+    # and a rename within them still prints a line — but with the flag every
+    # rename is an explicit delete+add pair, so the verdict never depends on
+    # git's rename pairing (and stays honest if it ever starts reading names).
+    changed=$(git diff --name-only --no-renames "$BASE" "$HEAD" -- "${VPS_DEPLOY_PATHSPECS[@]}")
     ;;
   *)
     echo "Unknown target: $TARGET (supported: vps)" >&2

@@ -73,6 +73,15 @@ echo "=== CI: ci-scope classifier tests ==="
 # turns red instead of reading as a skip).
 bash "$ROOT_DIR/scripts/test/ci-scope.sh"
 
+echo "=== CI: needs-deploy gate tests ==="
+# Issue #171: the gate that decides the VPS deploy is CI-tested — every
+# deploy path flips the verdict true, renames out of/into/within the deploy
+# paths cannot silence a needed deploy, docs-only and empty diffs stay false,
+# the fail-safe zero base and the error contract hold, and the diff carries
+# --no-renames (observed through a git argv shim — dropping the flag fails
+# the suite).
+bash "$ROOT_DIR/scripts/test/needs-deploy.sh"
+
 echo "=== CI: repair-catalog script tests ==="
 # Offline fixtures for the guarded 1 kg catalog-anchor repair (#116): the dry
 # run, the two-field apply with backup/temp+rename/reload verification, the
