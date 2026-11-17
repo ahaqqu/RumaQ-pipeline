@@ -71,13 +71,39 @@ export function protectedStateDirs(repoRoot: string): string[] {
   return [path.join(repoRoot, 'groceries', 'scraper', 'state'), '/var/lib/rumaq-scraper']
 }
 
-/** Resolve symlinks when the path exists, else resolve lexically. */
+/**
+ * The path a write to `target` would actually reach, even when `target` itself
+ * does not exist yet: resolve the symlinks of the DEEPEST EXISTING ANCESTOR and
+ * append the remaining segments lexically.
+ *
+ * Resolving only the whole path when it exists is the symlinked-`--out` bypass
+ * (issue #161, review finding A1): `link-to-production/state` does not exist,
+ * so `realpath` threw and the guard compared a lexical path that is not inside
+ * production. The nearest existing ancestor is `link-to-production`, whose
+ * real path IS production, so `<production>/state` is what the guard sees.
+ *
+ * A segment is walked over only when it is missing (`ENOENT`/`ENOTDIR`); any
+ * other failure (permissions, a symlink loop) is rethrown rather than silently
+ * degrading to a lexical path — that degradation is exactly what reopened the
+ * hole. The walk stops at the filesystem root (its parent is itself), so a path
+ * whose every ancestor is missing still terminates.
+ */
 async function canonicalForCompare(target: string): Promise<string> {
   const absolute = path.resolve(target)
-  try {
-    return await realpath(absolute)
-  } catch {
-    return absolute
+  const suffix: string[] = []
+  let current = absolute
+  for (;;) {
+    try {
+      const resolved = await realpath(current)
+      return suffix.length === 0 ? resolved : path.join(resolved, ...suffix.reverse())
+    } catch (cause) {
+      const code = (cause as NodeJS.ErrnoException)?.code
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') throw cause
+      const parent = path.dirname(current)
+      if (parent === current) return absolute
+      suffix.push(path.basename(current))
+      current = parent
+    }
   }
 }
 
@@ -155,6 +181,28 @@ export async function assertOutDirFresh(outDir: string): Promise<void> {
         'pass a new --out (or the default timestamped one)'
     )
   }
+}
+
+/** The lab's two paths: the run directory and its `<out>/state`. */
+export interface LabPaths {
+  outDir: string
+  stateDir: string
+}
+
+/**
+ * The ONE place the lab's path fences are composed (issue #161, review finding
+ * B1): resolve `outDir`, derive `<out>/state`, and run every guard. `main.ts`
+ * (plan mode included) and `run.ts` both call this, so a future fence cannot be
+ * added to one entry path and missed by the other.
+ *
+ * Read-only: the caller creates `outDir` after this returns.
+ */
+export async function prepareLabPaths(outDir: string, repoRoot: string): Promise<LabPaths> {
+  const resolved = path.resolve(outDir)
+  const stateDir = path.join(resolved, 'state')
+  await assertOutDirFresh(resolved)
+  await assertSafeLabState(stateDir, repoRoot)
+  return { outDir: resolved, stateDir }
 }
 
 async function sha256File(file: string): Promise<string> {

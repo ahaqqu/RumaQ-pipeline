@@ -22,7 +22,6 @@ import { DEFAULT_EMBEDDING_MODEL, DEFAULT_VISION_MODEL, loadConfig } from '../..
 import {
   DEFAULT_MAX_CALLS,
   DEFAULT_OUT_ROOT,
-  labStateDir,
   LabUsageError,
   parseLabArgs,
   usage,
@@ -31,7 +30,7 @@ import {
 } from './args.js'
 import { LAB_VERSION, renderSummary, type LabRunJson } from './report.js'
 import { runLab, type LabPromptOverride } from './run.js'
-import { assertOutDirFresh, assertSafeLabState, LabSafetyError, previewSeed } from './seed.js'
+import { LabSafetyError, prepareLabPaths, previewSeed } from './seed.js'
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../..')
 
@@ -75,16 +74,17 @@ async function plannedStores(stores: string[] | undefined): Promise<string[]> {
 }
 
 async function cmdRun(args: LabRunArgs): Promise<number> {
-  const outDir = path.resolve(args.out ?? path.join(DEFAULT_OUT_ROOT, `run-${timestampSlug()}`))
-  const stateDir = labStateDir(outDir)
+  // Fences are checked in plan mode too: the same bad --out that a live run
+  // refuses should fail the dry run, before any model spend. One composition
+  // shared with runLab (finding B1), so plan and live paths cannot drift.
+  const { outDir, stateDir } = await prepareLabPaths(
+    args.out ?? path.join(DEFAULT_OUT_ROOT, `run-${timestampSlug()}`),
+    REPO_ROOT
+  )
   const prompt = await readPromptOverride(args.promptFile)
   const models = args.models
   const maxCalls = args.maxCalls ?? DEFAULT_MAX_CALLS
 
-  // Fences are checked in plan mode too: the same bad --out that a live run
-  // refuses should fail the dry run, before any model spend.
-  await assertOutDirFresh(outDir)
-  await assertSafeLabState(stateDir, REPO_ROOT)
   const seedPreview =
     args.seedFrom === undefined ? null : await previewSeed(args.seedFrom, stateDir)
 

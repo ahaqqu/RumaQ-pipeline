@@ -282,6 +282,43 @@ describe('runLab — end to end with fake clients (issue #161)', () => {
     expect(summary).toContain('candidate.md')
   })
 
+  it('neutralizes RUMAQ_OCR_AUDIT: no shipped-prompt shadow call, env restored (finding A2)', async () => {
+    const fixture = await makeFixture('audit-off')
+    const texts: string[] = []
+    const ocr = fakeChatClient((request) => {
+      texts.push(request.text)
+      return JSON.stringify(ocrItems)
+    })
+    const template = 'LAB-CANDIDATE-MARKER {{store}} — return []'
+    const previous = process.env.RUMAQ_OCR_AUDIT
+    process.env.RUMAQ_OCR_AUDIT = 'all'
+    try {
+      const result = await runLab(
+        labOptions(fixture, ocr, {
+          promptOverride: {
+            text: template,
+            file: 'candidate.md',
+            sha256: `sha256:${'b'.repeat(64)}`,
+          },
+        })
+      )
+
+      expect(result.exitCode).toBe(0)
+      // Every OCR call carries the candidate. With the production gate left
+      // active, the shadow OCR adds a shipped-prompt call per fresh page (the
+      // A2 regression: extra spend and a candidate-vs-shipped diff).
+      expect(texts.length).toBeGreaterThan(0)
+      for (const text of texts) expect(text).toBe('LAB-CANDIDATE-MARKER superindo — return []')
+      // The gate is restored for the caller's process, not left at off.
+      expect(process.env.RUMAQ_OCR_AUDIT).toBe('all')
+      const log = await readFile(path.join(fixture.outDir, 'run.log'), 'utf8')
+      expect(log).toContain("RUMAQ_OCR_AUDIT='all' forced off")
+    } finally {
+      if (previous === undefined) delete process.env.RUMAQ_OCR_AUDIT
+      else process.env.RUMAQ_OCR_AUDIT = previous
+    }
+  })
+
   it('fails the run through the pipeline’s normal path when the call cap is spent', async () => {
     const fixture = await makeFixture('capped')
     const ocr = fakeChatClient(() => JSON.stringify(ocrItems))

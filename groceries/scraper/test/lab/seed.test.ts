@@ -15,6 +15,7 @@ import {
   assertSafeLabState,
   LabSafetyError,
   liveRunLockPid,
+  prepareLabPaths,
   previewSeed,
   seedState,
   SEED_ALLOWLIST,
@@ -188,6 +189,28 @@ describe('assertSafeLabState — production overlap', () => {
     await symlink(production, link)
     await expect(assertSafeLabState(link, fakeRepo)).rejects.toThrow('overlaps')
   })
+
+  it('refuses a symlinked out dir whose <out>/state does not exist yet (finding A1)', async () => {
+    const root = await tempStateDir('rumaq-pipeline-lab')
+    const fakeRepo = path.join(root, 'repo')
+    const production = path.join(fakeRepo, 'groceries', 'scraper', 'state')
+    await mkdir(production, { recursive: true })
+    const link = path.join(root, 'out-link')
+    await symlink(production, link)
+    const stateDir = path.join(link, 'state')
+    // The reviewer's reproduction: the lexical path does not exist, so the old
+    // guard compared `/…/out-link/state` (not under production) and passed,
+    // while mkdir would have written `<production>/state`.
+    expect(existsSync(stateDir)).toBe(false)
+    await expect(assertSafeLabState(stateDir, fakeRepo)).rejects.toThrow(LabSafetyError)
+    await expect(assertSafeLabState(stateDir, fakeRepo)).rejects.toThrow('overlaps')
+    // The same holds for deeper missing segments under the symlinked out dir.
+    await expect(assertSafeLabState(path.join(link, 'nested', 'state'), fakeRepo)).rejects.toThrow(
+      'overlaps'
+    )
+    // The check is read-only: nothing under production was created.
+    expect(await readdir(production)).toEqual([])
+  })
 })
 
 describe('assertSafeLabState — live run lock', () => {
@@ -235,5 +258,38 @@ describe('assertOutDirFresh', () => {
     const file = path.join(root, 'a-file')
     await writeFile(file, 'x', 'utf8')
     await expect(assertOutDirFresh(file)).rejects.toThrow('is not a directory')
+  })
+})
+
+describe('prepareLabPaths — one fence composition (finding B1)', () => {
+  it('resolves --out, derives <out>/state and writes nothing', async () => {
+    const root = await tempStateDir('rumaq-pipeline-lab')
+    const repoRoot = path.join(root, 'repo')
+
+    const prepared = await prepareLabPaths(path.join(root, 'lab-out'), repoRoot)
+
+    expect(prepared).toEqual({
+      outDir: path.join(root, 'lab-out'),
+      stateDir: path.join(root, 'lab-out', 'state'),
+    })
+    expect(existsSync(prepared.outDir)).toBe(false)
+  })
+
+  it('runs every fence: a reused out, or a symlinked out reaching production, is refused', async () => {
+    const root = await tempStateDir('rumaq-pipeline-lab')
+    const repoRoot = path.join(root, 'repo')
+    const production = path.join(repoRoot, 'groceries', 'scraper', 'state')
+    await mkdir(production, { recursive: true })
+
+    // The A1 case through the shared entry point: `<link>/state` is missing,
+    // but the nearest existing ancestor resolves into production.
+    const link = path.join(root, 'out-link')
+    await symlink(production, link)
+    await expect(prepareLabPaths(link, repoRoot)).rejects.toThrow('overlaps')
+
+    const used = path.join(root, 'used')
+    await mkdir(used)
+    await writeFile(path.join(used, 'stale.json'), '{}', 'utf8')
+    await expect(prepareLabPaths(used, repoRoot)).rejects.toThrow('is not empty')
   })
 })

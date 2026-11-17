@@ -192,8 +192,9 @@ The lab is built so a mistake costs a run, not production data:
 3. **Fresh, isolated state.** The state dir is always `<out>/state`; `--out`
    must be new or empty. The run refuses to start if the state dir equals,
    contains or lives inside `groceries/scraper/state` or
-   `/var/lib/rumaq-scraper` (symlinks are resolved first), or if a
-   `run.lock.json` sidecar names a live pid.
+   `/var/lib/rumaq-scraper` (symlinks are resolved first — including through the
+   deepest existing ancestor of a `<out>/state` that does not exist yet), or if
+   a `run.lock.json` sidecar names a live pid.
 4. **The seed allowlist is four files.** `--seed-from` copies only
    `catalog.json`, `canonical-index.json`, `embeddings.json` and
    `category-cache.json`, as real copies (`copyFile`, never hardlinks or
@@ -208,7 +209,10 @@ The lab is built so a mistake costs a run, not production data:
    a `DecisionError`), so the run fails through the pipeline's normal path
    (a store failure, an embedding abort, a rules fallback) instead of the lab
    inventing a new failure. `run.json.config.cap` records the limit, the spend
-   and the per-stage split.
+   and the per-stage split. `RUMAQ_OCR_AUDIT` is forced off for the run (and
+   restored afterwards): the shadow audit would spend that same budget on the
+   shipped prompt and record a candidate-vs-shipped diff that is not a
+   model-variance measurement.
 6. **The credential is read, never printed.** A live run requires
    `OPEN_ROUTER_KEY` in the exported environment; the wrapper runs
    `bun --no-env-file`, so Bun never loads `.env`. The key is passed to the

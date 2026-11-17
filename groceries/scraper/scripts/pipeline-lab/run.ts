@@ -51,7 +51,7 @@ import {
   type LabRunJson,
   type LabSeedSnapshot,
 } from './report.js'
-import { assertOutDirFresh, assertSafeLabState, seedState } from './seed.js'
+import { assertSafeLabState, prepareLabPaths, seedState } from './seed.js'
 
 /**
  * The lab's ingest endpoint: a reserved `.invalid` host (RFC 2606), so even a
@@ -206,6 +206,29 @@ async function withModelEnv<T>(models: LabModelOverrides, body: () => Promise<T>
   }
 }
 
+/**
+ * Force `RUMAQ_OCR_AUDIT=off` for the duration of `body` (issue #161, review
+ * finding A2). `runPipeline` builds its shadow OCR when that gate is active,
+ * and the shadow deliberately sends the shipped prompt (it is a
+ * production-vs-production measurement, not a candidate test). A lab run with
+ * a candidate prompt would therefore spend `--max-calls` and OCR cost on a
+ * shipped-prompt call and record a candidate-vs-shipped diff that is not a
+ * model-variance measurement. The lab always runs one prompt at a time, so the
+ * gate is neutralized unconditionally; the previous value is restored in a
+ * `finally`, even when the pipeline fails or throws. Production is untouched:
+ * this wrapper lives in the lab, not in `runPipeline`.
+ */
+async function withOcrAuditOff<T>(body: () => Promise<T>): Promise<T> {
+  const previous = process.env.RUMAQ_OCR_AUDIT
+  process.env.RUMAQ_OCR_AUDIT = 'off'
+  try {
+    return await body()
+  } finally {
+    if (previous === undefined) delete process.env.RUMAQ_OCR_AUDIT
+    else process.env.RUMAQ_OCR_AUDIT = previous
+  }
+}
+
 /** Discover the one dry-run payload this fresh state dir must hold. */
 async function collectPayload(
   stateDir: string,
@@ -256,18 +279,19 @@ async function collectPayload(
  * run is a lab result (with a run.json), not a crash.
  */
 export async function runLab(options: LabRunOptions): Promise<LabRunResult> {
-  const outDir = path.resolve(options.outDir)
-  const stateDir = path.join(outDir, 'state')
   const now = options.now ?? (() => new Date())
   const maxCalls = options.maxCalls ?? DEFAULT_MAX_CALLS
   const budget = new CallBudget(maxCalls)
   const guard = createPublishGuard()
 
   // Fences first: refuse production overlap and a non-fresh out dir before
-  // anything is written.
-  await assertOutDirFresh(outDir)
-  await assertSafeLabState(stateDir, options.repoRoot)
+  // anything is written. One composition, shared with main.ts (finding B1).
+  const { outDir, stateDir } = await prepareLabPaths(options.outDir, options.repoRoot)
   await mkdir(outDir, { recursive: true })
+  // Defense in depth (finding A1): the fence canonicalized a state dir that
+  // did not exist yet, and `mkdir` is the first write. Check again now that
+  // `out` exists, so a path swapped between the two is refused before state.
+  await assertSafeLabState(stateDir, options.repoRoot)
 
   const runLogFile = path.join(outDir, 'run.log')
   writeFileSync(runLogFile, '', 'utf8')
@@ -317,181 +341,198 @@ export async function runLab(options: LabRunOptions): Promise<LabRunResult> {
     if (models[key] !== undefined) log(`[lab] model override: ${envName}=${models[key]}`)
   }
   log(`[lab] label: ${options.label ?? '—'}`)
+  // Finding A2: a production-exported RUMAQ_OCR_AUDIT is neutralized for the
+  // run (the shadow sends the shipped prompt, which no lab run measures). Say
+  // so out loud when it was not already off, so run.log explains the missing
+  // audit block instead of hiding it.
+  const auditEnv = process.env.RUMAQ_OCR_AUDIT?.trim()
+  if (auditEnv !== undefined && auditEnv !== '' && auditEnv.toLowerCase() !== 'off') {
+    log(
+      `[lab] RUMAQ_OCR_AUDIT='${auditEnv}' forced off for this run — the shadow audit ` +
+        'sends the shipped prompt and is not a candidate-prompt measurement'
+    )
+  }
 
   const runStart = now().toISOString()
   let status: PipelineStatus | null = null
   let exitCode: 0 | 1 | 2 = 0
   let labFailure: LabFailureSnapshot | null = null
 
-  return await withModelEnv(models, async () => {
-    // Read the effective config while the overrides are applied: the
-    // embedding model has no status.ai field, so this is its one source.
-    const config = loadConfig()
-    const clients = options.clients ?? {}
-    const sharedChat =
-      clients.ocr ??
-      clients.verify ??
-      createOpenRouterClient({
-        apiKey: options.apiKey,
-        sleep: options.sleep,
-        log,
-        // The stage ladders own retries (exactly one wire attempt per
-        // ladder attempt), so the budget sees every retry.
-        retries: 0,
-      })
-    const ocrClient = wrapChatClient(clients.ocr ?? sharedChat, budget, 'ocr')
-    const verifyClient = wrapChatClient(clients.verify ?? sharedChat, budget, 'verifier')
-    const embedClient = wrapEmbeddingClient(
-      clients.embed ??
-        createOpenRouterClient({ apiKey: options.apiKey, sleep: options.sleep, log, retries: 0 }),
-      budget
-    )
-    const decisionClient = wrapDecisionClient(
-      clients.decision ??
-        // One attempt per decision so the cap counts every wire call
-        // (production retries inside this client, invisibly to a wrapper).
-        createDecisionClient({
+  return await withModelEnv(models, () =>
+    withOcrAuditOff(async () => {
+      // Read the effective config while the overrides are applied: the
+      // embedding model has no status.ai field, so this is its one source.
+      const config = loadConfig()
+      const clients = options.clients ?? {}
+      const sharedChat =
+        clients.ocr ??
+        clients.verify ??
+        createOpenRouterClient({
           apiKey: options.apiKey,
           sleep: options.sleep,
           log,
+          // The stage ladders own retries (exactly one wire attempt per
+          // ladder attempt), so the budget sees every retry.
           retries: 0,
-        }),
-      budget
-    )
+        })
+      const ocrClient = wrapChatClient(clients.ocr ?? sharedChat, budget, 'ocr')
+      const verifyClient = wrapChatClient(clients.verify ?? sharedChat, budget, 'verifier')
+      const embedClient = wrapEmbeddingClient(
+        clients.embed ??
+          createOpenRouterClient({ apiKey: options.apiKey, sleep: options.sleep, log, retries: 0 }),
+        budget
+      )
+      const decisionClient = wrapDecisionClient(
+        clients.decision ??
+          // One attempt per decision so the cap counts every wire call
+          // (production retries inside this client, invisibly to a wrapper).
+          createDecisionClient({
+            apiKey: options.apiKey,
+            sleep: options.sleep,
+            log,
+            retries: 0,
+          }),
+        budget
+      )
 
-    const ocrPrompt =
-      promptOverride === null
-        ? undefined
-        : (slug: string) => applyStorePlaceholder(promptOverride.text, slug)
+      const ocrPrompt =
+        promptOverride === null
+          ? undefined
+          : (slug: string) => applyStorePlaceholder(promptOverride.text, slug)
 
-    const exit = await Effect.runPromiseExit(
-      runPipeline({
-        stateDir,
-        // The lab's whole point: publishing is forced off, unconditionally.
-        dryRun: true,
-        stores: options.stores,
-        ingestUrl: LAB_INGEST_URL,
-        ingestSecret: LAB_INGEST_SECRET,
-        publishFetch: guard.fetch,
-        openRouterApiKey: options.apiKey,
-        ocrPrompt,
-        ocrClient,
-        verifyClient,
-        embedClient,
-        decisionClient,
-        ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
-        ...(options.launcher === undefined ? {} : { launcher: options.launcher }),
-        ...(options.renderPdf === undefined ? {} : { renderPdf: options.renderPdf }),
-        ...(options.sleep === undefined ? {} : { sleep: options.sleep }),
-        now,
-        log,
-      })
-    )
+      const exit = await Effect.runPromiseExit(
+        runPipeline({
+          stateDir,
+          // The lab's whole point: publishing is forced off, unconditionally.
+          dryRun: true,
+          stores: options.stores,
+          ingestUrl: LAB_INGEST_URL,
+          ingestSecret: LAB_INGEST_SECRET,
+          publishFetch: guard.fetch,
+          openRouterApiKey: options.apiKey,
+          ocrPrompt,
+          ocrClient,
+          verifyClient,
+          embedClient,
+          decisionClient,
+          ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
+          ...(options.launcher === undefined ? {} : { launcher: options.launcher }),
+          ...(options.renderPdf === undefined ? {} : { renderPdf: options.renderPdf }),
+          ...(options.sleep === undefined ? {} : { sleep: options.sleep }),
+          now,
+          log,
+        })
+      )
 
-    if (Exit.isSuccess(exit)) {
-      status = exit.value
-      exitCode = 0
-    } else {
-      const cause = Cause.squash(exit.cause)
-      const message = cause instanceof Error ? cause.message : String(cause)
-      exitCode = cause instanceof PipelineFailure && cause.exitCode === 2 ? 2 : 1
-      log(`[lab] pipeline failed (exit ${exitCode}): ${message}`)
-      status = await readStatus(stateDir)
-      if (status === null) {
-        throw new Error(
-          `pipeline-lab: the run failed before status.json existed — no artifacts were ` +
-            `written (${message}); see ${runLogFile}`
-        )
+      if (Exit.isSuccess(exit)) {
+        status = exit.value
+        exitCode = 0
+      } else {
+        const cause = Cause.squash(exit.cause)
+        const message = cause instanceof Error ? cause.message : String(cause)
+        exitCode = cause instanceof PipelineFailure && cause.exitCode === 2 ? 2 : 1
+        log(`[lab] pipeline failed (exit ${exitCode}): ${message}`)
+        status = await readStatus(stateDir)
+        if (status === null) {
+          throw new Error(
+            `pipeline-lab: the run failed before status.json existed — no artifacts were ` +
+              `written (${message}); see ${runLogFile}`
+          )
+        }
       }
-    }
 
-    // The effective models, from the SAME config/status the run used.
-    const prompt = promptSnapshot(promptOverride)
-    const configSnapshot = {
-      models: {
-        ocr: status.ai.ocr.model,
-        verifier: status.ai.verifier.model,
-        embedding: config.consolidation.embeddingModel,
-        decision: status.ai.classifier.model,
-      },
-      prompt,
-      cap: budget.snapshot(),
-    }
+      // The effective models, from the SAME config/status the run used.
+      const prompt = promptSnapshot(promptOverride)
+      const configSnapshot = {
+        models: {
+          ocr: status.ai.ocr.model,
+          verifier: status.ai.verifier.model,
+          embedding: config.consolidation.embeddingModel,
+          decision: status.ai.classifier.model,
+        },
+        prompt,
+        cap: budget.snapshot(),
+      }
 
-    // Isolation proof: the guard must have seen only the synthetic index
-    // GET, and a run that reached publish must have done so dry.
-    let isolationMessage: string | null = null
-    try {
-      guard.assertClean()
-    } catch (cause) {
-      isolationMessage = cause instanceof Error ? cause.message : String(cause)
-    }
-    if (status.publish !== undefined && status.publish.mode !== 'dry-run') {
-      isolationMessage =
-        `pipeline-lab isolation: the run recorded publish mode "${status.publish.mode}" ` +
-        'instead of dry-run'
-    }
-    if (isolationMessage !== null) {
-      log(`[lab] ${isolationMessage}`)
-      labFailure = { code: 'isolation', message: isolationMessage }
-      if (exitCode === 0) exitCode = 1
-    }
-    if (exitCode === 0 && status.publish?.mode !== 'dry-run') {
-      const message =
-        'pipeline-lab artifact check: the run reported success without a dry-run ' +
-        `publish block (publish=${JSON.stringify(status.publish ?? null)})`
-      log(`[lab] ${message}`)
-      labFailure = { code: 'artifact', message }
-      exitCode = 1
-    }
+      // Isolation proof: the guard must have seen only the synthetic index
+      // GET, and a run that reached publish must have done so dry.
+      let isolationMessage: string | null = null
+      try {
+        guard.assertClean()
+      } catch (cause) {
+        isolationMessage = cause instanceof Error ? cause.message : String(cause)
+      }
+      if (status.publish !== undefined && status.publish.mode !== 'dry-run') {
+        isolationMessage =
+          `pipeline-lab isolation: the run recorded publish mode "${status.publish.mode}" ` +
+          'instead of dry-run'
+      }
+      if (isolationMessage !== null) {
+        log(`[lab] ${isolationMessage}`)
+        labFailure = { code: 'isolation', message: isolationMessage }
+        if (exitCode === 0) exitCode = 1
+      }
+      if (exitCode === 0 && status.publish?.mode !== 'dry-run') {
+        const message =
+          'pipeline-lab artifact check: the run reported success without a dry-run ' +
+          `publish block (publish=${JSON.stringify(status.publish ?? null)})`
+        log(`[lab] ${message}`)
+        labFailure = { code: 'artifact', message }
+        exitCode = 1
+      }
 
-    const collected = await collectPayload(stateDir, outDir)
-    if (collected.problem !== null) {
-      log(`[lab] ${collected.problem}`)
-      labFailure = { code: 'artifact', message: collected.problem }
-      if (exitCode === 0) exitCode = 1
-    } else if (collected.snapshot === null && exitCode === 0) {
-      const message =
-        'pipeline-lab artifact check: the run reported success but wrote no dry-run payload'
-      log(`[lab] ${message}`)
-      labFailure = { code: 'artifact', message }
-      exitCode = 1
-    }
+      const collected = await collectPayload(stateDir, outDir)
+      if (collected.problem !== null) {
+        log(`[lab] ${collected.problem}`)
+        labFailure = { code: 'artifact', message: collected.problem }
+        if (exitCode === 0) exitCode = 1
+      } else if (collected.snapshot === null && exitCode === 0) {
+        const message =
+          'pipeline-lab artifact check: the run reported success but wrote no dry-run payload'
+        log(`[lab] ${message}`)
+        labFailure = { code: 'artifact', message }
+        exitCode = 1
+      }
 
-    const finishedAt = now().toISOString()
-    const runJson = buildRunJson({
-      label: options.label ?? null,
-      startedAt: runStart,
-      finishedAt,
-      wallMs: Math.max(0, Date.parse(finishedAt) - Date.parse(runStart)),
-      commit: resolveCommit(options.repoRoot, options.commitOverride),
-      exitCode,
-      labFailure,
-      config: configSnapshot,
-      seed: seedSnapshot,
-      isolation: {
-        stateDir,
-        dryRun: true,
-        publishMode: status.publish?.mode ?? null,
-        fetchCalls: guard.calls,
-        mutatingCalls: guard.mutatingCalls,
-      },
-      status,
-      payload: collected.snapshot,
+      const finishedAt = now().toISOString()
+      const runJson = buildRunJson({
+        label: options.label ?? null,
+        startedAt: runStart,
+        finishedAt,
+        wallMs: Math.max(0, Date.parse(finishedAt) - Date.parse(runStart)),
+        commit: resolveCommit(options.repoRoot, options.commitOverride),
+        exitCode,
+        labFailure,
+        config: configSnapshot,
+        seed: seedSnapshot,
+        isolation: {
+          stateDir,
+          dryRun: true,
+          publishMode: status.publish?.mode ?? null,
+          fetchCalls: guard.calls,
+          mutatingCalls: guard.mutatingCalls,
+        },
+        status,
+        payload: collected.snapshot,
+      })
+      await writeFile(
+        path.join(outDir, 'run.json'),
+        `${JSON.stringify(runJson, null, 2)}\n`,
+        'utf8'
+      )
+      const summary = renderSummary(runJson)
+      await writeFile(path.join(outDir, 'summary.md'), `${summary}\n`, 'utf8')
+      log(
+        `[lab] artifacts: ${path.join(outDir, 'run.json')}, ` +
+          `${path.join(outDir, 'payload.json')}${collected.snapshot ? '' : ' (none)'}, ` +
+          `${path.join(outDir, 'summary.md')}`
+      )
+      log(
+        `[lab] done: exit=${exitCode} items=${runJson.derived.items} ` +
+          `cost=$${runJson.derived.cost.totalUsd.toFixed(6)} ` +
+          `mutatingCalls=${guard.mutatingCalls} publishMode=${runJson.isolation.publishMode ?? '—'}`
+      )
+      return { outDir, stateDir, runJson, exitCode, summary }
     })
-    await writeFile(path.join(outDir, 'run.json'), `${JSON.stringify(runJson, null, 2)}\n`, 'utf8')
-    const summary = renderSummary(runJson)
-    await writeFile(path.join(outDir, 'summary.md'), `${summary}\n`, 'utf8')
-    log(
-      `[lab] artifacts: ${path.join(outDir, 'run.json')}, ` +
-        `${path.join(outDir, 'payload.json')}${collected.snapshot ? '' : ' (none)'}, ` +
-        `${path.join(outDir, 'summary.md')}`
-    )
-    log(
-      `[lab] done: exit=${exitCode} items=${runJson.derived.items} ` +
-        `cost=$${runJson.derived.cost.totalUsd.toFixed(6)} ` +
-        `mutatingCalls=${guard.mutatingCalls} publishMode=${runJson.isolation.publishMode ?? '—'}`
-    )
-    return { outDir, stateDir, runJson, exitCode, summary }
-  })
+  )
 }
