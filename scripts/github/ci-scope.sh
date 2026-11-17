@@ -48,11 +48,18 @@ if [[ $BASE =~ ^0+$ ]]; then
 fi
 
 # Three-dot: the diff from the merge base of <base> and <head> to <head> —
-# the PR's own changes, excluding anything main gained meanwhile. git quotes
-# unusual file names (newlines, control chars) into one C-escaped token, so
-# the line loop below cannot split them; a quoted name fails the docs globs
-# and lands on the full gate — the safe direction.
-changed="$(git diff --name-only "${BASE}...${HEAD}")" ||
+# the PR's own changes, excluding anything main gained meanwhile. Two flags
+# keep the name list honest:
+#   --no-renames — default rename detection collapses a rename to one line
+#   holding only the NEW path, so `git mv code.ts docs/moved.ts` would drop
+#   code.ts from the diff and classify a code deletion as docs-only. With the
+#   flag every rename is an explicit delete+add pair and both paths are
+#   classified.
+#   -c core.quotePath=false — non-ASCII names (café.md) are matched
+#   literally, parity with the old paths-ignore. Names with newlines, quotes
+#   or other control characters are still C-quoted into one token, which
+#   fails the docs globs and lands on the full gate — the safe direction.
+changed="$(git -c core.quotePath=false diff --name-only --no-renames "${BASE}...${HEAD}")" ||
   die "git diff ${BASE}...${HEAD} failed — the changed set cannot be classified"
 
 total=0

@@ -10,13 +10,17 @@
 # dir, commits a base and a head, and drives the real classifier. Coverage:
 #
 #   docs-only   one nested docs file, a mix of docs/** and *.md across root
-#               and subdirectories, and (the degenerate but harmless empty
-#               diff) base == head: the verdict is `docs-only <why>` with a
-#               non-empty reason;
+#               and subdirectories, a non-markdown file under docs/ (parity
+#               with the old docs/**), a rename within docs/, a non-ASCII
+#               *.md name (matched literally, not C-quoted), and (the
+#               degenerate but harmless empty diff) base == head: the verdict
+#               is `docs-only <why>` with a non-empty reason;
 #   full        a code file, a mixed docs+code change (named offender is the
 #               code file, not the docs one), a workflow edit (the gate
-#               protects its own definition), a scripts/ edit, and a change
-#               under a directory whose name merely contains "docs": all
+#               protects its own definition), a scripts/ edit, a change
+#               under a directory whose name merely contains "docs", and
+#               renames whose old path carries code (code → docs/, docs/ →
+#               groceries/ — the old path must surface from the diff): all
 #               `full <why>`;
 #   fail-safe   a zero base SHA (unknown base in some event payloads) is
 #               full, mirroring needs-deploy.sh's deploy-to-be-safe;
@@ -57,7 +61,7 @@ git -C "$WORK/repo" add -A
 git -C "$WORK/repo" commit -q -m base
 BASE="$(git -C "$WORK/repo" rev-parse HEAD)"
 
-# The classifier diffs the caller's working tree, like in CI where the
+# The classifier runs `git diff` in the caller's cwd, like in CI where the
 # workflow runs it from the checkout root.
 cd "$WORK/repo"
 
@@ -115,6 +119,26 @@ git commit -q -m md-anywhere
 expect_verdict "*.md matches anywhere (parity with the old **.md ignore), not just under docs/" \
   docs-only "$BASE" "$(git rev-parse HEAD)"
 
+git checkout -q -B c-docs-non-md "$BASE"
+printf 'not markdown\n' >docs/notes.txt
+git add -A
+git commit -q -m docs-non-md
+expect_verdict "a non-markdown file under docs/ is docs-only (parity with the old docs/**)" \
+  docs-only "$BASE" "$(git rev-parse HEAD)"
+
+git checkout -q -B c-utf8-md "$BASE"
+printf '# utf8\n' >docs/café.md
+git add -A
+git commit -q -m utf8-md
+expect_verdict "a non-ASCII *.md name is matched literally, not C-quoted into full" \
+  docs-only "$BASE" "$(git rev-parse HEAD)"
+
+git checkout -q -B c-rename-docs "$BASE"
+git mv docs/keep.md docs/renamed.md
+git commit -q -m rename-docs
+expect_verdict "a rename within docs/ is docs-only" \
+  docs-only "$BASE" "$(git rev-parse HEAD)"
+
 git checkout -q -B c-empty "$BASE"
 expect_verdict "an empty diff (base == head) classifies docs-only — style is harmless on nothing" \
   docs-only "$BASE" "$BASE"
@@ -144,6 +168,18 @@ capture "$BASE" "$(git rev-parse HEAD)"
 [[ "$OUT" == *"groceries/extra.ts"* ]] ||
   fail "the full verdict must name the code path, not the docs one, got: '$OUT'"
 pass "a mixed docs+code change is full, naming the code path"
+
+git checkout -q -B c-rename-code-into-docs "$BASE"
+git mv groceries/main.ts docs/moved-from-code.ts
+git commit -q -m rename-code-into-docs
+expect_verdict "a rename whose old path is code is full (the deletion must surface from the diff)" \
+  full "$BASE" "$(git rev-parse HEAD)"
+
+git checkout -q -B c-rename-md-to-code "$BASE"
+git mv docs/keep.md groceries/renamed.ts
+git commit -q -m rename-md-to-code
+expect_verdict "a rename out of docs into code is full" \
+  full "$BASE" "$(git rev-parse HEAD)"
 
 for case_name in c-workflow c-scripts c-lookalike; do
   git checkout -q -B "$case_name" "$BASE"
