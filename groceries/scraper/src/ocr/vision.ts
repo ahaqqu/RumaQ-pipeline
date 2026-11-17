@@ -161,6 +161,14 @@ export interface OcrOptions {
   /** The single pin, an OpenRouter model id. */
   model: string
   storeSlug: string
+  /**
+   * Prompt-text override — the pipeline lab's candidate seam (issue #161).
+   * Unset is production's only configuration and sends `getPrompt(storeSlug)`
+   * byte-for-byte (vision.test.ts pins the hash). The lab passes a candidate
+   * prompt so an end-to-end run exercises the real createOcr transport with
+   * alternative text; nothing in config/env can set this.
+   */
+  prompt?: string
   /** Extra attempts after the first (quota-aware policy). */
   retries?: number
   client?: VisionClient
@@ -185,7 +193,9 @@ export interface Ocr {
 }
 
 export function createOcr(options: OcrOptions): Ocr {
-  const prompt = getPrompt(options.storeSlug)
+  // Issue #161: the lab's candidate-prompt seam. Production never sets
+  // `options.prompt`, so the default here is exactly the shipped table.
+  const prompt = options.prompt ?? getPrompt(options.storeSlug)
 
   // The client is built lazily on the first ocrImage call: a run with zero
   // new images makes no OCR calls and must work without OPEN_ROUTER_KEY. The
@@ -216,8 +226,8 @@ export function createOcr(options: OcrOptions): Ocr {
           activeClient
             .chat({
               model,
-              // The prompt text is byte-identical to the pre-migration call
-              // (test/ocr/vision.test.ts pins the hash).
+              // Production sends the shipped prompt byte-for-byte; only the
+              // lab's explicit `prompt` override (issue #161) can differ.
               text: prompt,
               image: { mimeType, base64 },
               // Issue #373 review item 1: the ONE place the generation

@@ -581,6 +581,14 @@ export interface PipelineOptions {
   /** OpenRouter key override; defaults to OPEN_ROUTER_KEY. */
   openRouterApiKey?: string
   /**
+   * Per-store OCR prompt override — the pipeline lab's candidate seam (issue
+   * #161). Unset in production, where `createOcr` sends `getPrompt(slug)`
+   * byte-for-byte. The lab passes a candidate prompt so a full dry-run
+   * exercises the real transport end to end. Returns undefined for the
+   * shipped prompt; the shadow-OCR audit deliberately keeps the default.
+   */
+  ocrPrompt?: (storeSlug: string) => string | undefined
+  /**
    * Test observation hook for the per-stage usage accumulator. Production
    * leaves it unset: the run's default recorder folds every billable reply
    * into `status.ai.usage` (which status.json carries on success AND
@@ -770,6 +778,10 @@ function runBrochureFlow(input: BrochureFlowInput): Effect.Effect<ImageProducts[
     // fails the page/store/run visibly instead of degrading to another model.
     model: config.ocr.model,
     storeSlug: store.slug,
+    // Issue #161: the pipeline lab's candidate prompt rides the SAME
+    // createOcr the nightly uses — never a copied call site. Production
+    // leaves `ocrPrompt` unset, so the shipped prompt is sent byte-for-byte.
+    prompt: options.ocrPrompt?.(store.slug),
     // config.ocr.maxRetries counts retries (extra attempts), matching the
     // retry engine's naming — no total-vs-extra conversion needed.
     retries: config.ocr.maxRetries,

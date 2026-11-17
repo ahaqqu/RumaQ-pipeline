@@ -301,7 +301,10 @@ page whose scrolling is slow loses the warm-up, never every crop.
   block, together with the decision wire that classified the run (OpenRouter's
   endpoint and the effective model), so a run is reproducible on paper even
   when the wire is not bit-for-bit repeatable. Prompts themselves are frozen until the live lab
-  clears a change.
+  clears a change. That end-to-end evidence comes from `scripts/pipeline-lab.sh`
+  (issue #161): one real pipeline run in a throwaway, forced-dry-run state dir
+  with a guarded publish fetch, which imports `runPipeline` rather than copying
+  stage logic.
 - Catalogue sources skip OCR and feed the same validation path from structured
   data.
 - Matching is layered: the canonical index resolves first on a size-inclusive

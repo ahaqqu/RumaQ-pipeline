@@ -169,6 +169,7 @@ bun install
 ./scripts/style.sh --check                 # CI-style check
 ./scripts/deploy.sh groceries vps --dry-run # build + verify the artifact only
 ./scripts/deploy.sh groceries vps           # ship to the box (self-check + doctor gated)
+./scripts/pipeline-lab.sh run --dry-run     # plan a real dry-run lab run (no key, no writes)
 ```
 
 Both entrypoints run everything inside one run-scoped `TMPDIR`, sweep the
@@ -189,6 +190,26 @@ committed run file under `benchmarks/runs/`, and
 `./scripts/bench.sh report` derives the Markdown tables offline from those files.
 Adding a model is one run + one re-report; old runs are never rewritten. Frozen
 samples, invariants and the later run sequence live in `benchmarks/README.md`.
+
+## Pipeline lab
+
+`./scripts/pipeline-lab.sh run` executes the **real** pipeline once — discovery,
+fetch, OCR, matching, classification, payload build — against a throwaway state
+directory with publishing forced off, then writes `run.json`, `payload.json`,
+`run.log` and `summary.md` under `.pipeline-lab/run-<UTC timestamp>/`. It imports
+`runPipeline` and the production modules (nothing is copied), so a pipeline
+change shows up in the next lab run. Use it to measure items, rejects, match
+mix, per-stage time and provider-reported cost, and to try a candidate OCR
+prompt (`--prompt-file`) or model ids end to end.
+
+Safety: publishing is forced off and every publish-side fetch is guarded (the
+canonical-index GET gets a synthetic 503, anything else fails loudly); the state
+dir must be fresh and cannot overlap production state; `--seed-from` copies only
+the four global match caches; one shared `--max-calls` cap covers every AI stage.
+A live run needs `OPEN_ROUTER_KEY` exported (the wrapper never reads `.env`), and
+a seeded `canonical-index.json` — the pipeline requires one before matching.
+`--dry-run` needs no key and writes nothing. Full usage, artifacts and limits:
+[groceries/scraper/scripts/pipeline-lab/README.md](groceries/scraper/scripts/pipeline-lab/README.md).
 
 ## Deploy
 
