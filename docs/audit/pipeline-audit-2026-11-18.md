@@ -66,7 +66,7 @@ Cost is the provider-reported AI total (OCR + verifier + embedding + decision).
 Two facts stand out before any deep finding: the nightly's wall time varies by **5×** (14.7–70.6 min)
 and its AI cost by **129×** ($0.0120–$1.5472) with the same nominal job. Both are driven by how many
 pages are freshly OCR'd, not by item volume. The last two scheduled runs both failed after paying
-for the full AI work.
+for AI work: one at match (quota), one at the last publish chunk.
 
 ## Verdict
 
@@ -75,7 +75,7 @@ for the full AI work.
   catalogue rows) link to the wrong canonical identity, ~13/225 priced tiles have no row at all,
   and `originalPrice` is extracted but never persisted. "Mostly right price, materially wrong
   metadata/identity in a large minority" is the honest summary.
-- **Fast?** It is a 15–70 min nightly whose two dominant stages are fetch (712 s) and match (633 s)
+- **Fast?** It is a 14.7–70.6 min nightly whose two dominant stages are fetch (712 s) and match (633 s)
   on the last run; match is almost entirely a **sequential verifier sweep** (136 calls, 11
   AI-verified links). Publish starts only after every store, match and taxonomy finish, so
   time-to-first-data is the end of the run, not per store.
@@ -90,6 +90,8 @@ for the full AI work.
   silent page omissions in this sample.
 
 ## Findings at a glance
+
+Root cause, recommendation and verification are in each finding section; this table is the index.
 
 | ID | Finding | Area | Severity | Evidence | Expected impact | Effort | Risk |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -180,10 +182,10 @@ changing the schedule.
 ### P3 — A last-chunk publish failure costs the whole run (High, speed + cost)
 
 2026-11-17: 33.2 min and $0.2709 spent; publish posted 8 chunks and failed chunk 9/9 with a Worker
-500 after three attempts, then exited 1. The outbox retained all 3,346 items, so the next run
-replays every item through match and classification again; the first eight chunks were already
-accepted but there is no receipt/resume position. Impact: a failure at the last 4% of the payload
-turns a successful night into zero confirmed publish and multiplies the next night's AI work.
+500 after three attempts, then exited 1. The outbox retained all of the run's pages (3,346 items), so
+the next run replays every item through match and classification again; the first eight chunks were
+already accepted but there is no receipt/resume position. Impact: a failure at the last 4% of the
+payload turns a successful night into a failed run and multiplies the next night's AI work.
 Recommendation: incremental/per-store publish (`#159`), or persist the built payload + the last
 accepted chunk and resume publish without rebuilding/matching; keep the ingest idempotent and
 record the receipt. This is the single largest avoidable cost/time multiplier found.
@@ -255,7 +257,8 @@ journald, which is itself a symptom.
 - Canonical-index cache fallback, contract validation before the wire, idempotent ingest upsert,
   novelty/MD5 skipping, and outbox replay after a failed publish.
 - Price math: 207/212 sampled rows carry the correct printed amount; unit-price/unit-qty math is
-  consistent in the sample; member price < shelf price; GWP/bundle effective prices are correct.
+  consistent in the sample; member price < shelf price where both are captured; GWP/bundle effective
+  prices are correct.
 - The new lab (#161) imports the real `runPipeline`, forces dry-run, and records isolation, seed
   provenance, timing, cost and payload; it is the right surface for the prompt/cost experiments
   above (a live run still needs the owner's key).
@@ -278,8 +281,8 @@ journald, which is itself a symptom.
 
 ## Reproduction
 
-- Run history: `price_runs` ordered by `run_started_at`; the compact query used:
-  `SELECT run_started_at, finished_at, exit_code, status, stage, json_extract(match_stats,'$.exact'), … FROM price_runs ORDER BY run_started_at DESC LIMIT 12`.
+- Run history: `price_runs` ordered by `run_started_at`; the query used:
+  `SELECT run_started_at, finished_at, exit_code, status, stage, json_extract(match_stats,'$.exact') AS exact, json_extract(ai_usage,'$.ocr.cost') AS ocr_cost, json_extract(ai_usage,'$.verifier.cost') AS verifier_cost, json_extract(ai_usage,'$.decision.cost') AS decision_cost, json_extract(ai_usage,'$.embedding.cost') AS embedding_cost FROM price_runs ORDER BY run_started_at DESC LIMIT 12;`
 - Timing/cost: `/var/lib/rumaq-scraper/status.json` (`timing`, `ai.usage`) and
   `journalctl -u rumaq-scraper.service --since "10 days ago" | grep -F "[usage]"`.
 - Per-item accuracy: `docs/reports/ocr-qa-2026-11-18.md` + `rows.json`/`pages.json` in PR #166;
@@ -287,7 +290,7 @@ journald, which is itself a symptom.
 - Lab: `./scripts/pipeline-lab.sh run --dry-run` (no key) and the artifacts in #165; a live
   run is `./scripts/pipeline-lab.sh run --stores=… --seed-from=… --max-calls=…`.
 
-## Limitations
+## Unknowns and blocked checks
 
 - No live paid lab run in this session (no key); speed/cost numbers are production artifacts, not a
   controlled A/B.
