@@ -7,6 +7,7 @@
 #   ./scripts/test.sh contract-sync [args…]
 #   ./scripts/test.sh tmp-dirs [args…]
 #   ./scripts/test.sh repair-catalog [args…]
+#   ./scripts/test.sh needs-deploy [args…]
 #
 # Temp-dir hygiene (RumaQ-pipeline issue #70). Every invocation runs inside ONE
 # run-scoped TMPDIR, created here and removed on EXIT/INT/TERM, and before the
@@ -39,9 +40,9 @@ SUITE="${1:-unit}"
 shift || true
 
 case "$SUITE" in
-  unit | decision-bench | bench | deploy-artifact | contract-sync | tmp-dirs | repair-catalog | ci-scope) ;;
+  unit | decision-bench | bench | deploy-artifact | contract-sync | tmp-dirs | repair-catalog | ci-scope | needs-deploy) ;;
   *)
-    echo "Usage: $0 [unit [groceries-scraper]|decision-bench|bench|deploy-artifact|contract-sync|tmp-dirs|repair-catalog|ci-scope]"
+    echo "Usage: $0 [unit [groceries-scraper]|decision-bench|bench|deploy-artifact|contract-sync|tmp-dirs|repair-catalog|ci-scope|needs-deploy]"
     exit 1
     ;;
 esac
@@ -104,6 +105,16 @@ case "$SUITE" in
     # usage and a base SHA that is not in history exit non-zero with no
     # verdict on stdout, so a crashing classifier can never read as a skip.
     bash "$ROOT_DIR/scripts/test/ci-scope.sh" "$@"
+    ;;
+  needs-deploy)
+    # Offline tests for the VPS deploy-decision gate (#171): every deploy
+    # path flips the verdict true, renames out of/into/within the deploy
+    # paths cannot silence a needed deploy, docs-only and empty diffs stay
+    # false, the zero-base fail-safe stays true, the error contract (a
+    # crashing gate exits non-zero with no verdict) holds, and the diff
+    # carries --no-renames — the #171 red-proof observes the gate's actual
+    # git invocation through an argv-recording shim.
+    bash "$ROOT_DIR/scripts/test/needs-deploy.sh" "$@"
     ;;
 esac
 
