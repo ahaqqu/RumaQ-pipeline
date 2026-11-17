@@ -251,6 +251,21 @@ export function createOcr(options: OcrOptions): Ocr {
         // empty or unparseable page still counts against the night's spend
         // (same rule as the verifier — the call was paid for either way).
         options.onUsage?.(response.usage)
+        // A truncated reply is not an answer. `finish_reason=length` means the
+        // token budget ran out mid-reply; without this check it reaches the
+        // parser as broken JSON, and when the content is empty (a reasoning
+        // model that spent the whole budget thinking — see
+        // benchmarks/probes/2026-11-17-ling-reasoning-off-length.json) as
+        // "empty response". Either way the page fails closed, but the run must
+        // be able to tell a truncated paid call from a model that answered
+        // nothing, so the failure is named where it happens.
+        if (response.finishReason === 'length') {
+          return yield* new OcrError({
+            message:
+              'OpenRouter OCR reply truncated (finish_reason=length after ' +
+              `${response.usage.completionTokens} completion tokens)`,
+          })
+        }
         const text = response.text
         if (!text) return yield* new OcrError({ message: 'OpenRouter OCR returned empty response' })
         return yield* Effect.try({

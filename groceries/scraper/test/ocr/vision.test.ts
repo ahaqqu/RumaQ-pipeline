@@ -217,6 +217,45 @@ describe('createOcr', () => {
     )
   })
 
+  it('names a truncated reply as truncation, not as broken JSON', async () => {
+    // The provider stops mid-array at its token budget: the text is invalid
+    // JSON, and the old path reported it as a parse failure with no hint that
+    // the call was cut. The truncation must win the classification.
+    const usages: number[] = []
+    const client = fakeChatClient(() => ({
+      text: '[{"name": "SunCo Minyak Goreng Pouch 2 L", "pri',
+      finishReason: 'length',
+      usage: { promptTokens: 1600, completionTokens: 32768, cost: 0.006 },
+    }))
+    const ocr = createOcr({
+      model: 'm',
+      storeSlug: 'superindo',
+      client,
+      onUsage: (usage) => usages.push(usage.completionTokens),
+    })
+    const error = await Effect.runPromise(Effect.flip(ocr.ocrImage(new Uint8Array(4))))
+    expect(error._tag).toBe('OcrError')
+    expect(error.message).toBe(
+      'OpenRouter OCR reply truncated (finish_reason=length after 32768 completion tokens)'
+    )
+    // Metered before the classification: the truncated call was paid for.
+    expect(usages).toEqual([32768])
+  })
+
+  it('names a truncated empty reply as truncation, not as an empty response', async () => {
+    // The measured shape (benchmarks/probes/2026-11-17-ling-reasoning-off-length.json):
+    // a reasoning model spends its whole budget and returns no content.
+    const client = fakeChatClient(() => ({
+      text: '',
+      finishReason: 'length',
+      usage: { promptTokens: 1636, completionTokens: 32768, cost: 0.0059964 },
+    }))
+    const ocr = createOcr({ model: 'm', storeSlug: 'superindo', client })
+    await expect(Effect.runPromise(ocr.ocrImage(new Uint8Array(4)))).rejects.toThrow(
+      'reply truncated (finish_reason=length after 32768 completion tokens)'
+    )
+  })
+
   it('constructs without a key and only requires it on the first OCR call', async () => {
     const previous = process.env.OPEN_ROUTER_KEY
     delete process.env.OPEN_ROUTER_KEY

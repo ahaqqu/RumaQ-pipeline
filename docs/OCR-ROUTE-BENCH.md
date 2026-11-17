@@ -160,22 +160,31 @@ The post's step 1 raises `finish_reason=length` because reasoning tokens count
 against `max_tokens`: a `200 OK` can carry a truncated transcript, and a
 pipeline that does not check stores it.
 
-The pipeline **parses** the field (`groceries/scraper/src/util/openrouter.ts:297`
-carries `finishReason` on `ChatResult`) and **no stage consumes it**. The probe
-in §2 is that gap with a receipt attached: an `HTTP 200` with 32,768 completion tokens, empty
-content, `finish_reason: "length"`, $0.0060 billed, and the stage reports
-`OpenRouter OCR returned empty response`. The page still fails closed — no wrong
-rows are published — but the run cannot tell a truncated reply from a model that
-answered nothing, so the report cannot count truncations and the ladder cannot
-treat them as anything but a failed page. The pipeline also sends no
-`max_tokens`, so the ceiling is the provider's default rather than ours. The app
-adapters (`backend/src/lib/ai/adapters/openai.ts`) map `usage` only, so the same
-field is dropped on the receipt path.
+The pipeline **parsed** the field (`groceries/scraper/src/util/openrouter.ts:297`
+carries `finishReason` on `ChatResult`) and **no stage consumed it**. The probe
+in §2 is that gap with a receipt attached: an `HTTP 200` with 32,768 completion
+tokens, empty content, `finish_reason: "length"`, $0.0060 billed, and the stage
+reported `OpenRouter OCR returned empty response`. The page failed closed — no
+wrong rows are published — but the run could not tell a truncated reply from a
+model that answered nothing, so the ladder could not treat them as anything but
+a failed page.
 
-Fix (small, no behaviour change on the happy path): treat
-`finishReason === 'length'` as its own OCR error carrying `usage`, and record it
-as a distinct count in the run report. Proposed as its own change; not part of
-this benchmark.
+**Fixed since this benchmark:** `createOcr` now checks the field before parsing
+and raises its own `OcrError` naming the finish reason and the completion-token
+count (`groceries/scraper/src/ocr/vision.ts`); usage is still metered first, so a
+truncated call stays on the night's spend. The happy path is unchanged, and the
+page still fails closed — what changed is that the failure is named where it
+happens instead of surfacing as broken JSON or an "empty response".
+
+Still open, deliberately:
+
+- **An explicit `max_tokens`.** The pipeline sends none, so the ceiling is the
+  provider's default rather than ours. Sending one changes every production wire
+  body for a failure mode the new check already names; decide it separately.
+- **The app's receipt path.** The adapters
+  (`backend/src/lib/ai/adapters/openai.ts`) still map `usage` only, so the field
+  is dropped there. That path already fails closed at `parseJsonResponse` and has
+  a human review screen, so it is a smaller gap than the nightly OCR stage was.
 
 ## 5. Cross-check two models from different labs — the economically interesting one
 
