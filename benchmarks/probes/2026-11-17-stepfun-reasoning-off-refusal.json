@@ -1,0 +1,31 @@
+{
+  "probe": "stepfun-reasoning-off-refusal",
+  "probedAt": "2026-11-17T11:50:00Z",
+  "purpose": "The post recommends turning reasoning off for transcription. This arm could not be measured: the endpoint refuses the field, so `bench.sh run --reasoning off` failed every page and wrote no run file (the bench writes nothing when every page fails). Recorded here because the bench run left no artifact.",
+  "request": {
+    "endpoint": "POST /chat/completions",
+    "model": "stepfun/step-5-preview",
+    "generation": {
+      "temperature": 0,
+      "seed": 42
+    },
+    "reasoning": {
+      "max_tokens": 0
+    },
+    "image": "the committed p01 page bytes, base64 data URL, image/jpeg"
+  },
+  "response": {
+    "httpStatus": 400,
+    "body": {
+      "error": {
+        "message": "Reasoning is mandatory for this endpoint and cannot be disabled.",
+        "code": 400,
+        "metadata": {
+          "provider_name": null
+        }
+      }
+    },
+    "billed": false
+  },
+  "sameRefusal": "google/gemini-3.8-flash returned the identical 400 in the probe recorded in benchmarks/README.md (the `off` budget is a probe there too, for the same reason)."
+}
