@@ -4,24 +4,33 @@ name: CI
 # workflow_dispatch). Pushes to main are deployed by deploy-vps.yml.
 #
 # This repo is private, so a job is billed in minutes rounded up to the next
-# whole minute: 61 seconds costs two, 59 seconds costs one. The triggers below
-# therefore refuse to allocate a runner for a change that cannot move the
-# result:
+# whole minute: 61 seconds costs two, 59 seconds costs one. The job therefore
+# sizes itself to the change instead of running blind. scripts/github/
+# ci-scope.sh classifies the PR's changed files and prints a verdict that the
+# scope step consumes fail-closed: anything but the two verdict words — a
+# crash, an unknown base SHA, empty output — fails the job, so the classifier
+# can never error its way into a skip (#143):
 #
 #   - a docs/markdown-only PR cannot break the scraper, the deploy artifact or
-#     the vendored contract, so it runs nothing. There is no branch protection
-#     on this repo (it needs a paid plan), so a filtered run cannot leave a PR
-#     waiting on a required check that never reports. Revisit this the day
-#     required checks are switched on;
+#     the vendored contract, but it CAN break `vp check`: #134 merged
+#     docs-only with no gate at all (the old trigger's
+#     `paths-ignore: [docs/**, **.md]`) and left main red on style. It now
+#     runs the style gate only — bun install + scripts/style.sh --check — and
+#     skips the poppler install and every suite in scripts/github/ci.sh;
+#   - anything else runs the full gate (scripts/github/ci.sh): code,
+#     workflows, scripts, contract, lockfiles, and every case the classifier
+#     cannot prove docs-only. A workflow_dispatch run (no PR context) always
+#     gets the full gate;
 #   - a draft PR is work in progress: the same gate runs locally through
 #     ./scripts/github/ci.sh, and this job starts on ready_for_review.
+#
+# There is no branch protection on this repo (it needs a paid plan), so the
+# docs-only narrowing cannot leave a PR waiting on a required check that
+# never reports. Revisit this the day required checks are switched on.
 on:
   pull_request:
     branches: [main]
     types: [opened, reopened, synchronize, ready_for_review]
-    paths-ignore:
-      - 'docs/**'
-      - '**.md'
   workflow_dispatch:
 
 concurrency:
@@ -39,12 +48,37 @@ jobs:
       github.event.pull_request.draft == false
     steps:
       - uses: actions/checkout@v7
+        # Full history: the scope step diffs the PR against its recorded base
+        # SHA, which a depth-1 checkout of the merge ref cannot reach.
+        with:
+          fetch-depth: 0
 
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.0
 
+      # Both scopes need node_modules: `bunx vp check` resolves the workspace-
+      # pinned vite-plus, and the full gate runs the suites. One install for
+      # either path.
       - run: bun install --frozen-lockfile
+
+      - id: scope
+        name: Classify the change (docs-only vs full gate)
+        if: github.event_name == 'pull_request'
+        run: |
+          set -euo pipefail
+          # A non-zero ci-scope.sh exit fails this step here (the assignment
+          # is under `set -e`); an exit 0 without the verdict words fails the
+          # regex check. Both directions are red — never a skip.
+          verdict="$(bash ./scripts/github/ci-scope.sh \
+            "${{ github.event.pull_request.base.sha }}" "$(git rev-parse HEAD)")"
+          if [[ "$verdict" =~ ^(docs-only|full)\ .+ ]]; then
+            echo "scope=${verdict%% *}" >> "$GITHUB_OUTPUT"
+            echo "CI gate scope: $verdict"
+          else
+            echo "::error::ci-scope.sh printed no verdict ('docs-only <why>' or 'full <why>') — got: '$verdict'"
+            exit 1
+          fi
 
       # The ubuntu-latest image (Ubuntu 26.04 at the time of writing) does not
       # ship poppler-utils; without this the scraper's live pdftoppm render
@@ -58,6 +92,7 @@ jobs:
       # package lists to configured sources, so a list fetched from a mirror
       # the image does not use is ignored, and the run pays for both.)
       - name: Install poppler-utils (scraper live pdftoppm tests)
+        if: steps.scope.outputs.scope != 'docs-only'
         run: |
           set -euo pipefail
           if command -v pdftoppm >/dev/null 2>&1; then
@@ -69,4 +104,10 @@ jobs:
           sudo apt-get install -y --no-install-recommends poppler-utils
           pdftoppm -v | head -n1
 
-      - run: bash ./scripts/github/ci.sh
+      - name: Docs-only style gate
+        if: steps.scope.outputs.scope == 'docs-only'
+        run: bash ./scripts/style.sh --check
+
+      - name: Full CI gate
+        if: steps.scope.outputs.scope != 'docs-only'
+        run: bash ./scripts/github/ci.sh

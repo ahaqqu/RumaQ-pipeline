@@ -39,9 +39,9 @@ SUITE="${1:-unit}"
 shift || true
 
 case "$SUITE" in
-  unit | decision-bench | bench | deploy-artifact | contract-sync | tmp-dirs | repair-catalog) ;;
+  unit | decision-bench | bench | deploy-artifact | contract-sync | tmp-dirs | repair-catalog | ci-scope) ;;
   *)
-    echo "Usage: $0 [unit [groceries-scraper]|decision-bench|bench|deploy-artifact|contract-sync|tmp-dirs|repair-catalog]"
+    echo "Usage: $0 [unit [groceries-scraper]|decision-bench|bench|deploy-artifact|contract-sync|tmp-dirs|repair-catalog|ci-scope]"
     exit 1
     ;;
 esac
@@ -97,6 +97,13 @@ case "$SUITE" in
     # verification, the no-op, every guard refusal, and the --remote assembly
     # against a stubbed ssh. No network, no box.
     bash "$ROOT_DIR/scripts/test/repair-catalog.sh" "$@"
+    ;;
+  ci-scope)
+    # Offline fixture tests for the CI scope classifier (#143): docs-only and
+    # full verdicts, the fail-safe zero base, and the error contract — bad
+    # usage and a base SHA that is not in history exit non-zero with no
+    # verdict on stdout, so a crashing classifier can never read as a skip.
+    bash "$ROOT_DIR/scripts/test/ci-scope.sh" "$@"
     ;;
 esac
 

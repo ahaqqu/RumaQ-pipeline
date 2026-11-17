@@ -66,6 +66,13 @@ echo "=== CI: temp-dir guard tests ==="
 # a SIGKILLed run leaves behind, and both entrypoints end to end.
 bash "$ROOT_DIR/scripts/test/tmp-dirs.sh"
 
+echo "=== CI: ci-scope classifier tests ==="
+# Issue #143: the policy that sizes the gate itself is CI-tested — docs-only
+# and full verdicts, the fail-safe zero base, and the error contract (a
+# crashing ci-scope.sh exits non-zero with no verdict, which the workflow
+# turns red instead of reading as a skip).
+bash "$ROOT_DIR/scripts/test/ci-scope.sh"
+
 echo "=== CI: repair-catalog script tests ==="
 # Offline fixtures for the guarded 1 kg catalog-anchor repair (#116): the dry
 # run, the two-field apply with backup/temp+rename/reload verification, the
