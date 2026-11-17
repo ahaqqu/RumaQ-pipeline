@@ -4,7 +4,8 @@
 # The gate decides whether a push to main ships the groceries scraper to the
 # VPS; a wrong verdict either burns a deploy or — worse — silently skips one
 # that the box needed. That policy is CI-tested here (issue #171 hardens its
-# diff).
+# diff), and since #173 it is the deploy's only reachable gate: the workflow
+# no longer pre-filters pushes with a paths list.
 #
 # Fixture-driven, no network: every case builds on a real git repo in a temp
 # dir, commits a base and a head, and drives the real gate. Coverage:
@@ -15,9 +16,12 @@
 #            a new file under groceries/, renames out of the deploy paths
 #            into docs/ (the #171 scenario — the deletion must surface from
 #            the diff), a rename into them, a rename within them, and a
-#            docs+rename mix (the workflow's mixed-push second-line role);
-#   false    a docs-only PR, a rename within docs/, and the degenerate empty
-#            diff (base == head);
+#            docs+rename mix (the mixed-push check — the only gate since #173
+#            dropped the workflow's push filter);
+#   false    a docs-only PR, a rename within docs/, a push that only edits a
+#            GitHub workflow file (every main push reaches the verdict now —
+#            #173 — so box-irrelevant files must stay false), and the
+#            degenerate empty diff (base == head);
 #   fail-safe  a zero base SHA (unknown previous head of main) is true —
 #            deploy to be safe;
 #   errors   no args, a base without a head, an unknown target, and a base
@@ -58,7 +62,8 @@ git init -q -b main "$WORK/repo"
 git -C "$WORK/repo" config user.email needs-deploy-test@invalid
 git -C "$WORK/repo" config user.name needs-deploy-test
 git -C "$WORK/repo" config commit.gpgsign false
-mkdir -p "$WORK/repo/groceries" "$WORK/repo/contract" "$WORK/repo/scripts" "$WORK/repo/docs"
+mkdir -p "$WORK/repo/groceries" "$WORK/repo/contract" "$WORK/repo/scripts" "$WORK/repo/docs" \
+  "$WORK/repo/.github/workflows"
 printf 'export const scrape = () => []\n' >"$WORK/repo/groceries/main.ts"
 printf 'export const contract = true\n' >"$WORK/repo/contract/index.ts"
 printf '{ "name": "rumaq-pipeline" }\n' >"$WORK/repo/package.json"
@@ -66,6 +71,7 @@ printf 'lockfile\n' >"$WORK/repo/bun.lock"
 printf '#!/usr/bin/env bash\n' >"$WORK/repo/scripts/tool.sh"
 printf '# docs\n' >"$WORK/repo/docs/keep.md"
 printf '# readme\n' >"$WORK/repo/README.md"
+printf 'name: CI\n' >"$WORK/repo/.github/workflows/ci.yml"
 git -C "$WORK/repo" add -A
 git -C "$WORK/repo" commit -q -m base
 BASE="$(git -C "$WORK/repo" rev-parse HEAD)"
@@ -182,7 +188,7 @@ printf '# docs v2\n' >docs/keep.md
 git mv groceries/main.ts docs/moved-from-code.ts
 git add -A
 git commit -q -m mixed-docs-rename
-expect_true "a docs edit mixed with a rename out of groceries/ is true (the mixed-push second-line check)" \
+expect_true "a docs edit mixed with a rename out of groceries/ is true (the mixed-push check — the pipeline half deploys, the only gate since #173)" \
   "$BASE" "$(git rev-parse HEAD)"
 
 # --- false: the box cannot care -------------------------------------------------
@@ -198,6 +204,17 @@ git checkout -q -B c-rename-within-docs "$BASE"
 git mv docs/keep.md docs/renamed.md
 git commit -q -m rename-within-docs
 expect_false "a rename within docs/ is false" "$BASE" "$(git rev-parse HEAD)"
+
+# #173: the workflow no longer pre-filters pushes, so every main push —
+# including one that only edits a GitHub workflow file (ci.yml here; editing
+# deploy-vps.yml itself is the same class) — reaches this verdict and relies
+# on "false" to skip the deploy steps. The pathspecs must never sweep .github/.
+git checkout -q -B c-other-workflow "$BASE"
+printf 'name: CI v2\n' >.github/workflows/ci.yml
+git add -A
+git commit -q -m other-workflow
+expect_false "a push that only edits a GitHub workflow file is false (#173: every main push reaches the verdict)" \
+  "$BASE" "$(git rev-parse HEAD)"
 
 expect_false "an empty diff (base == head) is false" "$BASE" "$BASE"
 

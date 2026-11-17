@@ -228,9 +228,10 @@ CI: `.github/workflows/ci.yml` gates PRs, sized to the change by
 and everything else runs the full gate (style, tests, artifact invariants,
 audit, contract-sync check). A push to a draft PR runs nothing on the runner;
 the same gate runs locally through `./scripts/github/ci.sh` instead of billing
-one. `.github/workflows/deploy-vps.yml` deploys on
-pushes to `main` that touch the pipeline's world (the same path filter as
-`scripts/github/needs-deploy.sh`, gated on `vars.VPS_HOST`);
+one. `.github/workflows/deploy-vps.yml` starts on every push to `main` and
+deploys on the "true" verdict of `scripts/github/needs-deploy.sh` — the one
+deploy-decision gate since #173 dropped the push path filter (gated on
+`vars.VPS_HOST`);
 `.github/workflows/contract-drift.yml` files an issue when RumaQ's contract
 moves ahead of the vendored copy.
 

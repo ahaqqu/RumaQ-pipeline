@@ -1,25 +1,29 @@
 name: Deploy VPS
 
-# Ship the groceries scraper to the box on main pushes that touch the
-# pipeline's world, or on demand. The deploy itself is self-verifying
-# (artifact verifier, rumaq-scraper-selfcheck.service, shared doctor gate).
+# Ship the groceries scraper to the box on main pushes, or on demand; which
+# pushes actually deploy is needs-deploy.sh's call. The deploy itself is
+# self-verifying (artifact verifier, rumaq-scraper-selfcheck.service, shared
+# doctor gate).
 #
-# The push filter mirrors scripts/github/needs-deploy.sh: a merge that cannot
-# change what the box runs never starts a runner. This repo is private and a
-# job bills a whole minute even when it only concludes "nothing to do", which
-# is exactly what every docs/README/AGENTS merge used to cost. needs-deploy.sh
-# stays as the second-line check for a push that mixes pipeline and
-# non-pipeline files.
+# The trigger carries NO paths filter (#173): GitHub matches push paths
+# post-rename, so a push that renamed a watched path out of the deploy globs
+# (git mv groceries/x.ts docs/moved.ts) never started this workflow at all —
+# needs-deploy.sh never ran and a needed deploy was silently skipped. Every
+# main push now starts this job, and scripts/github/needs-deploy.sh — the one
+# deploy-decision source, CI-tested by scripts/test/needs-deploy.sh with the
+# rename shapes pinned — gates every deploy step on its verdict:
+#
+#   - a docs/README/AGENTS-only merge bills the short job and skips every
+#     deploy step on "false" (the minute is the price of never silently
+#     skipping a needed deploy);
+#   - a push mixing pipeline and non-pipeline files still deploys on the
+#     pipeline half — the filter's old mixed-push second-line role, now the
+#     only gate;
+#   - workflow_dispatch still deploys unconditionally (an unknown base deploys
+#     to be safe).
 on:
   push:
     branches: [main]
-    paths:
-      - 'groceries/**'
-      - 'contract/**'
-      - 'package.json'
-      - 'bun.lock'
-      - 'scripts/**'
-      - '.github/workflows/deploy-vps.yml'
   workflow_dispatch:
 
 concurrency:
