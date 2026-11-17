@@ -1,9 +1,12 @@
-// Pipeline orchestration: scrape → novelty filter → OCR → publish
-// (docs/plan/haqita-integration.md §6 src/main.ts). Stage status is written
-// to status.json on every exit so a failed run can be inspected without
-// digging through logs; novelty state makes re-runs cheap. All failure
-// modes collapse into one typed `PipelineFailure` carrying the process exit
-// code (0 ok / 1 failure / 2 quota).
+// Pipeline orchestration: per store — scrape → novelty filter → OCR →
+// match → classify → publish (issue #159). Each store's publish phase runs at
+// its own completion boundary, so a store's data lands while the remaining
+// stores still fetch and one store's publish failure strands only that store
+// (the owner directive: incremental bulk updates, not one end-of-run bulk).
+// Stage status is written to status.json on every exit so a failed run can be
+// inspected without digging through logs; novelty state makes re-runs cheap.
+// All failure modes collapse into one typed `PipelineFailure` carrying the
+// process exit code (0 ok / 1 failure / 2 quota).
 
 import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
@@ -24,11 +27,16 @@ import {
   saveEmbeddingCache,
   type CatalogIo,
 } from './match/catalog-store.js'
-import { formatBytes, EmbeddingCacheTooLarge } from './match/embedding-cache.js'
+import {
+  formatBytes,
+  EmbeddingCacheTooLarge,
+  type EmbeddingCache,
+} from './match/embedding-cache.js'
 import type { EmbeddingClient, EmbeddingError } from './match/embedding.js'
-import { buildIndexLookup } from './match/index-match.js'
+import { buildIndexLookup, type IndexLookup } from './match/index-match.js'
 import {
   runMatch,
+  type Catalog,
   type MatchInputItem,
   type MatchOutcome,
   type MatchStats,
@@ -67,7 +75,7 @@ import {
 } from './ocr/audit.js'
 import { classifyItems, storeTaxonomy, type ClassifyItem } from './categorize/classify.js'
 import { createDecisionClient, type DecisionClient } from './categorize/decision.js'
-import { loadCategoryCache } from './categorize/cache.js'
+import { loadCategoryCache, type CategoryCache } from './categorize/cache.js'
 import { TAXO_VERSION } from './categorize/taxonomy.js'
 import {
   bumpReject,
@@ -117,6 +125,7 @@ import {
 import {
   REJECTED_ITEM_LIMITS,
   RUN_FAILURES_LIMIT,
+  type IngestReceipt,
   type IngestReceiptProduct,
   type RejectedItem,
   type RunAudit,
@@ -125,9 +134,13 @@ import {
   type RunTaxonomy,
 } from '@rumaq/contract'
 import {
+  mergeIngestReceipts,
   publishPayload,
+  PublishConfigError,
+  PublishRejected,
   type FetchLike as PublishFetch,
   type PublishFailure,
+  type PublishOptions,
 } from './publish/client.js'
 import { scopedPlugins } from './stores/index.js'
 import { compareStatusIds } from './stores/harihari.js'
@@ -290,10 +303,13 @@ export interface PipelineStatus {
    * and, on the failure path, re-attributed to the stage that OWNS the
    * failure (`failureStage`): a run red because a store's fetch timed out
    * reports `scrape` even though match/publish ran over the staged data
-   * afterwards. The same value rides status.json and the run report, so the
-   * monitor's "where did it fail" and the box's file cannot disagree; what
-   * the run still did is recorded by the `match`/`publish` blocks and the
-   * `timing` spans.
+   * afterwards. Since issue #159 the match/publish stages are per-store
+   * phases interleaved with the store loop — each store's phase advances the
+   * stage as it runs, so the value names the last stage ANY store reached;
+   * a scrape-loop failure is still re-attributed to `scrape`. The same value
+   * rides status.json and the run report, so the monitor's "where did it
+   * fail" and the box's file cannot disagree; what the run still did is
+   * recorded by the `match`/`publish` blocks and the `timing` spans.
    */
   stage: PipelineStage
   /**
@@ -492,6 +508,27 @@ export interface PipelineStatus {
         pages: CampaignPageRead[]
       }
       /**
+       * Issue #159: this store's own publish outcome, decided at its
+       * completion boundary — the per-store half of the run-level `publish`
+       * block (whose receipt is the merge of every store's). `published`
+       * carries the store receipt's accepted count and its chunk count;
+       * `failed` carries the ingest error, and the store's outbox then stays
+       * pending for the next run's replay (other stores are never blocked by
+       * it). Unset when the store had nothing to POST (a zero-item phase —
+       * retire-only) or never reached a phase at all (a scrape failure, a
+       * deadline/fetch-timeout cut-off): those outcomes are visible through
+       * `error`/`failure`. status.json only — reportRun strips it (the strict
+       * report schema has no field; the typed per-store `failure` is the
+       * report's surface, and a per-store accepted count would need a
+       * RumaQ-first contract change).
+       */
+      publishOutcome?: {
+        mode: 'published' | 'failed'
+        accepted?: number
+        chunks?: number
+        error?: string
+      }
+      /**
        * The vision model id this store actually OCR'd with (one element —
        * the fallback chain is retired). Absent when the store made no
        * successful OCR call. Rides status.json AND the run report (the
@@ -549,8 +586,10 @@ export interface PipelineStatus {
        * "Sleeping Nms" quota waits and "Retrying in Nms" ladder/publish
        * waits); totalMs the wall clock around the store's whole run —
        * frozen even when the store FAILED (the partial block is what
-       * survived). Match and publish are global sweeps, so they carry no
-       * per-store share — their time is status.timing.matchMs/publishMs.
+       * survived). Match/taxonomy/publish are run-level stage spans (the
+       * per-store phases fold into them — the contract's per-store timing
+       * schema has no fields for them), so they carry no per-store share:
+       * their time is status.timing.matchMs/taxonomyMs/publishMs.
        * Rides status.json AND the run report (additive, like modelsUsed).
        */
       timing?: StoreTiming
@@ -1970,18 +2009,26 @@ function processHybridStore(
  * this `error` string are its equivalent, and RumaQ's monitor renders them.
  */
 function matchFailure(
-  error: EmbeddingError | QuotaExhausted | EmbeddingCacheTooLarge
+  error: EmbeddingError | QuotaExhausted | EmbeddingCacheTooLarge,
+  publishedAccepted: number
 ): PipelineFailure {
   // Issue #63: the working-set guard is its own reason — the night failed
   // because the cache cannot fit, not because the provider was unavailable.
   if (error instanceof EmbeddingCacheTooLarge) return embeddingCacheFailure(error)
   const quota = error instanceof QuotaExhausted
   const code: PipelineFailureCode = quota ? 'embedding_quota' : 'embedding_unavailable'
+  // Issue #159: the abort now fires at a store's phase, so earlier stores may
+  // already have published. The sentence says which: "nothing was published"
+  // only when no receipt exists yet, otherwise the accepted-so-far count.
+  const published =
+    publishedAccepted === 0
+      ? 'nothing was published'
+      : `stores publishing before this one already accepted ${publishedAccepted} item(s)`
   return new PipelineFailure({
     code,
     exitCode: quota ? 2 : 1,
     message:
-      `${code}: ${error.message} — run aborted before publish; nothing was published. ` +
+      `${code}: ${error.message} — run aborted before publish; ${published}. ` +
       'Staged items stay in the outbox and the next scheduled/manual run re-ingests them.',
   })
 }
@@ -2134,6 +2181,396 @@ function waitForStoreFetchBudget(input: {
   )
 }
 
+/**
+ * Issue #159: the run-level state the per-store publish phases share. The
+ * canonical index (and its lookup) are fetched ONCE at run start and frozen —
+ * every phase matches against the SAME snapshot — while the local catalog and
+ * the embedding cache load lazily on the first phase that needs them and
+ * checkpoint after every phase, so a run killed mid-way keeps the matching
+ * work of the stores it already published. Receipts accumulate per store and
+ * re-merge into the run-level `publish` block after each phase.
+ */
+interface StorePhaseShared {
+  /** Local catalog, loaded once (§6 match state), mutated by every phase. */
+  catalog: Catalog | null
+  /** Shared embedding cache, loaded once (§6.3), checkpointed per phase. */
+  cache: EmbeddingCache | null
+  /** Shared category cache (issue #373), loaded once, saved per phase. */
+  categoryCache: CategoryCache | null
+  /** One receipt per store phase that POSTed; merged into status.publish. */
+  receipts: IngestReceipt[]
+  /** Everything the phases staged (replay + fresh), for monitoring + dry. */
+  allImageProducts: ImageProducts[]
+  /** Identity-keyed match outcomes across phases (the dry payload reads it). */
+  outcomeByProduct: Map<ValidatedProduct, MatchOutcome>
+  /** Identity-keyed classifications across phases (the dry payload reads it). */
+  categoryByProduct: Map<ValidatedProduct, { category: string; taxoVersion: string }>
+  /** Verifier calls already spent this run (the per-run budget's usage). */
+  verifierCallsUsed: number
+  /**
+   * Verifier wall-clock already spent this run (MatchStats.verifierMs, the
+   * sweep's own elapsed time). The per-run #418 wall-clock budget is spent
+   * VERIFIER time — never the run's age: the minutes between phases belong
+   * to scraping, and charging them to the verifier would zero the allowance
+   * of every late store on a normal night.
+   */
+  verifierMsUsed: number
+}
+
+interface StorePhaseInput {
+  slug: string
+  entry: PipelineStatus['stores'][string]
+  options: PipelineOptions
+  config: ScraperConfig
+  scrapedAt: string
+  log: LogFn
+  status: PipelineStatus
+  runClock: StageClock
+  runSleep: (ms: number) => Promise<void>
+  now: () => Date
+  indexLookup: IndexLookup
+  storeNames: Record<string, string>
+  catalogFile: string
+  embeddingsFile: string
+  catCacheFile: string
+  decision: DecisionClient
+  shared: StorePhaseShared
+  publishOptions: PublishOptions
+  /** The run's per-stage AI usage recorder (owner decision 2026-11-08). */
+  recordUsage: AiUsageRecorder
+  /** Fold one phase's match stats into the run-level accumulator. */
+  addMatchStats: (stats: MatchStats) => void
+  /** Re-merge the receipts and refresh the run-level publish block. */
+  rebuildPublishStatus: () => Effect.Effect<void, PipelineFailure>
+}
+
+/**
+ * One store's publish phase (issue #159): everything between "this store's
+ * scrape ended" and "its data is in RumaQ", run at the store-completion
+ * boundary instead of one end-of-run sweep — match → classify → payload →
+ * ingest POST → outbox retire, over THAT store's staged batches.
+ *
+ * The batches come from `loadOutbox` at phase time, which reads every
+ * `run-*.jsonl`: the previous runs' pending lines (the replay) AND the lines
+ * this run appended during the scrape. For a completed store that set is
+ * exactly the batches its scrape returned (each one is appended before it is
+ * pushed), so the phase works from one consistent set of parsed objects and
+ * the in-memory copies are not re-pushed.
+ *
+ * Failure matrix (the owner's blast-radius rule: a store must never block
+ * another store's publish):
+ * - match/embedding failure (quota, unavailable, cache over budget): a
+ *   RUN-level abort, still before any publish by THIS store — matching is a
+ *   hard dependency and an approximated row is unrepairable (owner directive
+ *   2026-11-07). Stores that already published stand; later stores keep
+ *   their staged items for the next run.
+ * - ingest POST failure: a PER-STORE typed outcome (`publish_failed`) unless
+ *   it is provably run-wide — a missing ingest config or a rejected
+ *   credential fails every store identically, so those two abort the run at
+ *   the first occurrence. A per-store failure never retires the store's
+ *   outbox; the healthy stores keep publishing.
+ * - a payload the producer-side contract check refuses: per-store (the bug
+ *   is in THIS store's items; the other stores' payloads are independent).
+ * - the catalog/embedding-cache checkpoint failing after a successful match:
+ *   a run-level abort (as the end-of-run sweep's save always was) — the
+ *   next run would otherwise re-derive this phase's catalog work invisibly.
+ *
+ * A phase whose publish succeeded retires the store's outbox (the per-store
+ * retire that already existed); a dry run never reaches this function's
+ * publish step — the rehearsal writes one end-of-run payload instead.
+ */
+function runStorePhase(input: StorePhaseInput): Effect.Effect<void, PipelineFailure | CatalogIo> {
+  const { slug, entry, options, config, scrapedAt, log, status, runClock, runSleep, now, shared } =
+    input
+
+  return Effect.gen(function* () {
+    // The store's staged batches: previous runs' pending outboxes (the
+    // replay) plus the lines this run appended during the scrape. A load
+    // failure keeps the store's items pending and is a per-store outcome —
+    // the other stores' phases must not depend on this store's disk.
+    const batches = yield* loadOutbox(options.stateDir, slug, log).pipe(
+      Effect.catch((error) =>
+        Effect.sync(() => {
+          const message = `outbox load failed: ${String(error)} — the store's staged items stay pending`
+          log(`[phase] ${slug}: ${message}`)
+          entry.error = message
+          entry.failure = storeFailure(slug, 'other', message)
+          return null as ImageProducts[] | null
+        })
+      )
+    )
+    if (batches === null) return
+    shared.allImageProducts.push(...batches)
+    log(
+      `[phase] ${slug}: publish phase over ${batches.length} staged batch(es) ` +
+        '(pending replay + this run)'
+    )
+
+    // --- Match (§6): the frozen run-start index snapshot, the shared cache.
+    status.stage = 'match'
+    const matchInput: MatchInputItem[] = []
+    for (const batch of batches) {
+      for (const [index, product] of batch.products.entries()) {
+        matchInput.push({
+          storeSlug: batch.storeSlug,
+          product,
+          // Issue #380/#29: the item's own crop when it has one, the batch's
+          // page URL otherwise — the same fallback rule the end-of-run sweep
+          // applied to the same fields.
+          itemBrochureUrl: batch.itemBrochureUrls?.[index] ?? batch.brochureUrl ?? null,
+          itemSourceUrl: batch.sourceUrl ?? null,
+        })
+      }
+    }
+    if (matchInput.length > 0) {
+      runClock.start('match')
+      if (shared.catalog === null) shared.catalog = yield* loadCatalog(input.catalogFile)
+      if (shared.cache === null) {
+        shared.cache = yield* loadEmbeddingCache(
+          input.embeddingsFile,
+          config.consolidation.embeddingCacheModel,
+          { maxBytes: config.consolidation.embeddingCacheMaxBytes, log }
+        ).pipe(Effect.mapError(toPipelineFailure))
+      }
+      // Issue #418 budgets are PER RUN, threaded as what is LEFT: each phase
+      // inherits the call budget minus what earlier phases spent, and the
+      // wall-clock budget minus the verifier's OWN spent ms (MatchStats.
+      // verifierMs) — not the run's age, which mostly belongs to scraping. A
+      // spent budget degrades this store's ambiguous pairs to flagged-for-
+      // review — never a guessed match, never a stall.
+      const matched = yield* runMatch(
+        matchInput,
+        shared.catalog,
+        shared.cache,
+        {
+          cfg: config.consolidation,
+          embeddingModel: config.consolidation.embeddingModel,
+          verifierModel: config.ocr.verifierModel,
+          verifierRetries: config.consolidation.verifierRetries,
+          verifierMaxCalls: Math.max(
+            0,
+            config.consolidation.verifierMaxCalls - shared.verifierCallsUsed
+          ),
+          verifierMaxMs: Math.max(0, config.consolidation.verifierMaxMs - shared.verifierMsUsed),
+          verifierBreakerThreshold: config.consolidation.verifierBreakerThreshold,
+          storeNames: input.storeNames,
+          indexLookup: input.indexLookup,
+          apiKey: options.openRouterApiKey,
+          embedClient: options.embedClient,
+          verifyClient: options.verifyClient,
+          onUsage: input.recordUsage,
+          sleep: runSleep,
+          now: () => now().getTime(),
+          log,
+        },
+        scrapedAt
+      ).pipe(
+        // Hard dependency: embedding unavailability/quota aborts the RUN
+        // here — before this store's payload and before the checkpoint. The
+        // typed failure carries the code the report and status.json open with.
+        Effect.mapError((error) =>
+          matchFailure(
+            error,
+            shared.receipts.reduce((total, receipt) => total + receipt.accepted, 0)
+          )
+        )
+      )
+      shared.verifierCallsUsed += matched.stats.verifierCalls
+      shared.verifierMsUsed += matched.stats.verifierMs ?? 0
+      input.addMatchStats(matched.stats)
+      status.reviewItems = [...(status.reviewItems ?? []), ...matched.reviewItems]
+      log(
+        `[match] ${slug}: ${matched.stats.exact} exact, ${matched.stats.embedding} embedding, ` +
+          `${matched.stats.ai} ai-verified, ${matched.stats.solo} new — ` +
+          `${matched.stats.indexMatches} index (${matched.stats.aliasMatches} alias), ` +
+          `${matched.stats.provisionalMatches} provisional, ` +
+          `${matched.stats.reviewItems} flagged for review`
+      )
+      // The match sweep finished WITH embeddings, so the checkpoints ride the
+      // phase — per store instead of once at run end, so a killed run keeps
+      // the matching work of the stores it already published. An embedding
+      // abort above never reaches them; a checkpoint failure aborts the run
+      // (the end-of-run save's semantics, moved per phase).
+      yield* saveCatalog(shared.catalog, input.catalogFile)
+      yield* saveEmbeddingCache(shared.cache, input.embeddingsFile).pipe(
+        Effect.mapError(toPipelineFailure)
+      )
+      // §6.2 provisional visibility: this store's count for status.json AND
+      // the report's additive `provisionalMatches` field (issue #463).
+      const provisionalCount = matched.outcomes.reduce(
+        (count, outcome) => count + (outcome.provisional === true ? 1 : 0),
+        0
+      )
+      if (provisionalCount > 0) entry.provisionalMatches = provisionalCount
+      for (const [index, item] of matchInput.entries()) {
+        shared.outcomeByProduct.set(item.product, matched.outcomes[index]!)
+      }
+      runClock.stop('match')
+    }
+
+    // --- Classify (issue #373): the shared name-hash cache, this store's
+    // metrics. Failures degrade to rules/null — never block publishing.
+    const classifyInput: ClassifyItem[] = []
+    for (const batch of batches) {
+      for (const [index, product] of batch.products.entries()) {
+        const outcome = shared.outcomeByProduct.get(product)
+        classifyInput.push({
+          product,
+          storeSlug: batch.storeSlug,
+          itemBrochureUrl: batch.itemBrochureUrls?.[index] ?? batch.brochureUrl ?? null,
+          itemSourceUrl: batch.sourceUrl ?? null,
+          // Issue #142 RC3: the sighting's observation date — the run's
+          // scrapedAt day, the same value the payload's observedDate carries.
+          observedAt: scrapedAt.slice(0, 10),
+          productKey:
+            outcome?.productKey ?? makeProductKey(product.name, product.brand, product.unit),
+        })
+      }
+    }
+    if (classifyInput.length > 0) {
+      runClock.start('taxonomy')
+      if (shared.categoryCache === null) {
+        // A cache IO failure degrades to a fresh in-run cache — a lost cache
+        // costs decision calls, never the run.
+        shared.categoryCache = yield* loadCategoryCache(input.catCacheFile, TAXO_VERSION).pipe(
+          Effect.catch(() => Effect.succeed({ taxoVersion: TAXO_VERSION, entries: {} }))
+        )
+      }
+      const taxonomy = yield* classifyItems(classifyInput, {
+        decision: input.decision,
+        cache: shared.categoryCache,
+        cacheFile: input.catCacheFile,
+        log,
+        // Issue #537: the classifier's spend lands in the same per-stage
+        // accumulator as every other AI stage.
+        onUsage: (usage) => input.recordUsage('decision', usage),
+      })
+      entry.taxonomy = storeTaxonomy(classifyInput, taxonomy.byName)
+      // Flags ride the existing review queue (reason 'taxonomy') — the
+      // report's 200-pair cap bounds them with the matcher's pairs. A flag
+      // whose product is provisional in the canonical index is marked too:
+      // provisional is a property of the product, not of which stage
+      // surfaced it.
+      for (const flag of taxonomy.flags) {
+        if (
+          input.indexLookup.statusByProductKey.get(flag.record.itemProductKey) === 'provisional'
+        ) {
+          flag.record.provisional = true
+        }
+      }
+      status.reviewItems = [...(status.reviewItems ?? []), ...taxonomy.flags.map((f) => f.record)]
+      log(
+        `[taxonomy] ${slug}: ${taxonomy.stats.classified} classified, ` +
+          `${taxonomy.stats.cacheHits} cache hits, ${taxonomy.stats.fallbackRules} rules fallback — ` +
+          `${taxonomy.stats.lowConfidence} low-confidence, ${taxonomy.stats.disagreements} disagreement(s) → review`
+      )
+      for (const item of classifyInput) {
+        const c = taxonomy.byName.get(item.product.name)
+        if (c?.category) {
+          shared.categoryByProduct.set(item.product, {
+            category: c.category,
+            taxoVersion: TAXO_VERSION,
+          })
+        }
+      }
+      runClock.stop('taxonomy')
+    }
+
+    // --- Publish (§4–§5): this store's payload, its own chunks, its own
+    // retire. Dry runs skip the whole step: the rehearsal writes ONE
+    // end-of-run payload (the operator's artifact) and never consumes the
+    // outbox.
+    if (options.dryRun) return
+    status.stage = 'publish'
+    runClock.start('publish')
+    const payload = buildPayload({
+      stores: config.stores,
+      images: batches,
+      scrapedAt,
+      outcomes: shared.outcomeByProduct,
+      categories: shared.categoryByProduct,
+    })
+    // Producer-side contract check (belt-and-braces for buildPayload's own
+    // clamps). Per store: a schema violation is a pipeline bug in THIS
+    // store's items — it fails the store, never the whole run (issue #159);
+    // the end-of-run dry rehearsal keeps the loud whole-run abort.
+    let publishError: string | null = null
+    try {
+      assertPayloadValid(payload)
+    } catch (cause) {
+      publishError = String(cause)
+    }
+    if (publishError === null && payload.items.length > 0) {
+      const attempt = yield* publishPayload(payload, input.publishOptions).pipe(Effect.result)
+      if (attempt._tag === 'Failure') {
+        const failure = attempt.failure
+        if (failure instanceof PublishConfigError || failure instanceof PublishRejected) {
+          // A missing config or a rejected credential fails EVERY store
+          // identically: abort at the first occurrence, before more stores
+          // scrape into an ingest that cannot accept them.
+          return yield* new PipelineFailure({
+            code: 'publish_failed',
+            exitCode: 1,
+            message:
+              `${failure.message} — run aborted before further publishing: the ingest ` +
+              'configuration/credential fails every store identically. Staged items stay ' +
+              'in the outboxes and the next scheduled/manual run re-ingests them.',
+          })
+        }
+        // Transient/per-store ingest trouble: typed per-store outcome, the
+        // outbox stays pending, the run continues with the other stores.
+        publishError = failure.message
+        entry.publishOutcome = { mode: 'failed', error: failure.message }
+        log(
+          `[publish] ${slug}: publish failed — the store's outbox stays pending for the ` +
+            `next run's replay; the other stores are not blocked: ${failure.message}`
+        )
+      } else {
+        const result = attempt.success
+        shared.receipts.push(result.response!)
+        yield* input.rebuildPublishStatus()
+        entry.publishOutcome = {
+          mode: 'published',
+          accepted: result.response?.accepted ?? 0,
+          chunks: result.chunks ?? 0,
+        }
+        log(
+          `[publish] ${slug}: accepted ${result.response?.accepted ?? 0} item(s) in ` +
+            `${result.chunks ?? 0} chunk(s)`
+        )
+      }
+    } else if (publishError === null) {
+      // Zero items: nothing to POST (the run-level receipt still posts one
+      // empty payload after the loop when NOTHING published anywhere), but
+      // the outbox lines carried no publishable product — retire keeps the
+      // store's staging clean exactly like the old end-of-run retire did.
+      log(`[publish] ${slug}: nothing to publish — retire only`)
+    } else {
+      entry.publishOutcome = { mode: 'failed', error: publishError }
+      log(
+        `[publish] ${slug}: payload failed the producer-side contract check — the store's ` +
+          `outbox stays pending; the other stores are not blocked: ${publishError}`
+      )
+    }
+    if (publishError !== null) {
+      entry.error = `publish failed: ${publishError}`
+      entry.failure = storeFailure(slug, 'publish_failed', entry.error)
+    } else {
+      // The outbox is consumed only by a real successful phase; a dry run
+      // never reaches here. A retire failure never fails an
+      // already-published store (worst case: a harmless replay).
+      yield* retireOutbox(options.stateDir, slug, log).pipe(
+        Effect.catch((error) =>
+          Effect.sync(() => {
+            log(`[outbox] retire failed for ${slug}: ${String(error)}`)
+          })
+        )
+      )
+    }
+    runClock.stop('publish')
+  })
+}
+
 export function runPipeline(
   options: PipelineOptions
 ): Effect.Effect<PipelineStatus, PipelineFailure> {
@@ -2253,19 +2690,19 @@ export function runPipeline(
   const markDeadlineHit = (at: string): void => {
     if (deadlineStatus.hitAt === undefined) deadlineStatus.hitAt = at
   }
-  // The post-fetch phase (match/taxonomy/publish/report) legitimately runs
-  // past the fetching budget. Extend the lock lease once when fetching ends —
-  // however it ends: every store done, a store's fetch timed out, or the run
-  // deadline stopping the loop — so the agent's stale-lock sweep does not kill
-  // a run that is publishing; a wedged publish is still reaped after the
-  // headroom.
-  // It is monotonic (see extendRunLockLease), so an early finish never
-  // shortens the start+deadline lease. No-op outside the lock (tests, direct
+  // The publish phases (match/taxonomy/publish) legitimately run past the
+  // fetching budget — since issue #159 they interleave with the store loop,
+  // so a phase can be in flight at or after the run deadline. Extend the
+  // lock lease (monotonic — see extendRunLockLease) before EVERY phase and
+  // after the loop when no phase ever ran (every store failed or was
+  // deadline-skipped): the agent's stale-lock sweep must not kill a run that
+  // is publishing, and a wedged publish is still reaped after the headroom.
+  // The lease never drops below start+deadline (the max), so an early
+  // extension cannot shorten it. No-op outside the lock (tests, direct
   // runs): the sidecar either does not exist or names another pid.
-  let leaseExtended = false
-  const extendLeaseForPostFetch = Effect.suspend(() => {
-    if (leaseExtended) return Effect.void
-    leaseExtended = true
+  let leaseExtendedForPhase = false
+  const extendLeaseForPhase = Effect.suspend(() => {
+    leaseExtendedForPhase = true
     return Effect.promise(() =>
       extendRunLockLease(
         path.join(options.stateDir, 'run.lock'),
@@ -2310,8 +2747,92 @@ export function runPipeline(
    * total without a second walk over the items.
    */
   const allImageProducts: ImageProducts[] = []
+  /**
+   * Issue #159: the per-store publish phases' shared run-level state (see
+   * StorePhaseShared). Declared beside allImageProducts because the
+   * monitoring block and the dry-run rehearsal read them on every exit — a
+   * failure mid-run must not lose what the already-published stores staged.
+   */
+  const shared: StorePhaseShared = {
+    catalog: null,
+    cache: null,
+    categoryCache: null,
+    receipts: [],
+    allImageProducts,
+    outcomeByProduct: new Map(),
+    categoryByProduct: new Map(),
+    verifierCallsUsed: 0,
+    verifierMsUsed: 0,
+  }
+  /**
+   * The run-level match accumulator (issue #409's one `match` block): every
+   * phase folds its stats in, so status.json still carries ONE aggregate —
+   * sums for the counters, OR for the verifier-degradation flags.
+   */
+  const matchAcc = {
+    exact: 0,
+    embedding: 0,
+    ai: 0,
+    solo: 0,
+    indexMatches: 0,
+    aliasMatches: 0,
+    provisionalMatches: 0,
+    verifierPairs: 0,
+    verifierCalls: 0,
+    verifierMs: 0,
+    verifierSaturationErrors: 0,
+    verifierQuotaExhausted: false,
+    verifierBudgetExhausted: false,
+    verifierBreakerTripped: false,
+    reviewItems: 0,
+  }
+  /**
+   * One PublishOptions for every phase, the dry-run rehearsal and the
+   * empty-run receipt — the ingest endpoint, secret, retry ladder and sleep
+   * wrapper are run-level constants (the phase POSTs' backoffs ride runSleep
+   * so they land in run-level sleepMs, issue #409).
+   */
+  const publishOptions: PublishOptions = {
+    stateDir: options.stateDir,
+    dryRun: options.dryRun,
+    fetch: options.publishFetch,
+    ingestUrl: options.ingestUrl,
+    ingestSecret: options.ingestSecret,
+    sleep: runSleep,
+    log,
+  }
+  /**
+   * Re-merge the per-store receipts into the run-level `publish` block after
+   * each phase (issue #159). The merge is the same arithmetic the old
+   * per-chunk merge ran — counts sum, products union by key, the version is
+   * the latest seen — and it throws on a backend inconsistency (a version
+   * regression, two ids for one key), which stays a run-level publish
+   * failure: that is corruption, never a value to guess at.
+   */
+  const rebuildPublishStatus = (): Effect.Effect<void, PipelineFailure> =>
+    Effect.try({
+      try: () => mergeIngestReceipts(shared.receipts, scrapedAt),
+      catch: (cause) =>
+        new PipelineFailure({
+          code: 'publish_failed' as const,
+          exitCode: 1,
+          message: `merging per-store ingest receipts failed: ${String(cause)}`,
+        }),
+    }).pipe(
+      Effect.map((receipt) => {
+        status.publish = {
+          mode: 'published',
+          accepted: receipt.accepted,
+          skipped: receipt.skipped,
+          // Run result/state keeps the receipt's identity map and the
+          // backend's canonical-index version (§5).
+          products: receipt.products,
+          indexVersion: receipt.indexVersion,
+        }
+      })
+    )
   // Issue #63: the embedding cache path is needed by the run-start budget
-  // check AND by the match stage's load/save — one definition, so the file the
+  // check AND by the match phases' load/save — one definition, so the file the
   // guard inspects is exactly the file the matcher reads.
   const embeddingsFile = path.join(options.stateDir, 'embeddings.json')
 
@@ -2364,19 +2885,48 @@ export function runPipeline(
       } else if (cacheBudget.source === 'corrupt') {
         log('[embedding-cache] cache header unreadable — starting from an empty cache')
       }
-      // Outbox replay: items OCR'd by a previous run that never published
-      // (crash, exhausted retries) are re-included here so paid-for vision
-      // work always reaches D1. The ingest upsert makes replay idempotent.
-      // allImageProducts is hoisted above the program for the monitoring block.
-      for (const { plugin } of runs) {
-        const pending = yield* loadOutbox(options.stateDir, plugin.config.slug, log)
-        if (pending.length > 0) {
-          log(
-            `[outbox] replaying ${pending.length} pending image batch(es) for ${plugin.config.slug}`
-          )
-        }
-        allImageProducts.push(...pending)
+      // §6.3 (moved to run start by issue #159): fetch/validate/cache the
+      // canonical index BEFORE any store runs. Every store's publish phase
+      // matches against this ONE frozen snapshot — the run-start invariant
+      // the old end-of-run sweep already gave the whole run, now held from
+      // the first store's phase to the last. A missing or stale snapshot
+      // fails the run here — never a fallback to the local catalog; a fresh
+      // cache is the only allowed fallback when the endpoint is unavailable.
+      // (The fetch moved earlier with the phases: an index outage now fails
+      // the run before it pays for any scraping, instead of after. The stage
+      // advances with it — the index fetch is the match stage's first act,
+      // so its failure still reports `match`, not the scrape it now precedes.)
+      status.stage = 'match'
+      const canonical = yield* loadCanonicalIndex({
+        stateDir: options.stateDir,
+        ingestUrl: options.ingestUrl,
+        ingestSecret: options.ingestSecret,
+        fetch: options.publishFetch,
+        now,
+        sleep: runSleep,
+        log,
+      })
+      // §6.2: canonical/provisional products are matchable, and the lookup
+      // always consults the index's approved aliases (no gate, no env read).
+      const indexLookup = buildIndexLookup(canonical.index, { log })
+      status.canonicalIndex = {
+        indexVersion: canonical.indexVersion,
+        generatedAt: canonical.generatedAt,
+        fetchedAt: canonical.fetchedAt,
+        source: canonical.source,
+        // §6.4: coverage from the actual lookup build (status.json only).
+        matchable: indexLookup.stats.matchable,
+        exactSizeKeys: indexLookup.stats.exactSizeKeys,
+        rangeNames: indexLookup.stats.rangeNames,
+        uniqueNames: indexLookup.stats.uniqueNames,
+        // Derived once inside buildIndexLookup so this block and the
+        // `[index]` log line cannot drift apart.
+        ambiguousKeys: indexLookup.stats.ambiguousKeys,
       }
+      // Paths and prompt labels the per-store phases share.
+      const catalogFile = path.join(options.stateDir, 'catalog.json')
+      const catCacheFile = path.join(options.stateDir, 'category-cache.json')
+      const storeNames = Object.fromEntries(config.stores.map((store) => [store.slug, store.name]))
 
       for (const { plugin, entry } of runs) {
         const slug = plugin.config.slug
@@ -2598,16 +3148,75 @@ export function runPipeline(
           budgeted,
           Effect.sleep(remainingRunMs).pipe(Effect.as({ kind: 'deadline' as const }))
         )
-        // The store finished inside its fetch budget: stage its batches. A
-        // fetch leg that finished PAST the fetch budget is a fetch timeout even
-        // when the rest of the store raced to the finish line before the poll
-        // could notice — the flag decides, here, deterministically (issue #64).
-        // The run deadline is deliberately NOT part of this: it is a real-time
-        // bound, and a clock that steps past it must not discard a store that
-        // already completed (its own race, above, is authoritative).
+        // The store finished inside its fetch budget: run its publish phase.
+        // A fetch leg that finished PAST the fetch budget is a fetch timeout
+        // even when the rest of the store raced to the finish line before the
+        // poll could notice — the flag decides, here, deterministically
+        // (issue #64). The run deadline is deliberately NOT part of this: it
+        // is a real-time bound, and a clock that steps past it must not
+        // discard a store that already completed (its own race, above, is
+        // authoritative).
         const fetchOverran = storeBudget.fetchOverran
         if (raced.kind === 'done' && !fetchOverran) {
-          allImageProducts.push(...raced.batches)
+          // Issue #159: the store's publish phase runs HERE, at its
+          // completion boundary — its staged data lands while the remaining
+          // stores still fetch, and a later publish failure strands only
+          // this store. A store whose scrape failed (`storeFailed`) skips
+          // the phase entirely: its staged items — the lines it appended
+          // before failing included — stay pending for the next run's
+          // replay, the same deliberate rule the old end-of-run retire
+          // applied, now scoped per store. A blocked/needs-proxy skip rides
+          // the phase with its replay only (it fetched nothing), exactly
+          // like the old payload+retire handling of a store that fetched
+          // nothing this run.
+          if (!storeFailed(entry)) {
+            yield* extendLeaseForPhase
+            yield* runStorePhase({
+              slug,
+              entry,
+              options,
+              config,
+              scrapedAt,
+              log,
+              status,
+              runClock,
+              runSleep,
+              now,
+              indexLookup,
+              storeNames,
+              catalogFile,
+              embeddingsFile,
+              catCacheFile,
+              decision,
+              shared,
+              publishOptions,
+              recordUsage,
+              addMatchStats: (stats) => {
+                matchAcc.exact += stats.exact
+                matchAcc.embedding += stats.embedding
+                matchAcc.ai += stats.ai
+                matchAcc.solo += stats.solo
+                matchAcc.indexMatches += stats.indexMatches
+                matchAcc.aliasMatches += stats.aliasMatches
+                matchAcc.provisionalMatches += stats.provisionalMatches
+                matchAcc.verifierPairs += stats.verifierPairs
+                matchAcc.verifierCalls += stats.verifierCalls
+                matchAcc.verifierMs = (matchAcc.verifierMs ?? 0) + (stats.verifierMs ?? 0)
+                matchAcc.verifierSaturationErrors += stats.verifierSaturationErrors
+                matchAcc.verifierQuotaExhausted ||= stats.verifierQuotaExhausted
+                matchAcc.verifierBudgetExhausted ||= stats.verifierBudgetExhausted
+                matchAcc.verifierBreakerTripped ||= stats.verifierBreakerTripped
+                matchAcc.reviewItems += stats.reviewItems
+                status.match = { ...matchAcc }
+              },
+              rebuildPublishStatus,
+            })
+          } else {
+            log(
+              `[phase] ${slug}: skipped — the store's run failed; its staged items replay ` +
+                'on the next run'
+            )
+          }
           continue
         }
 
@@ -2654,353 +3263,69 @@ export function runPipeline(
         )
       }
 
-      // Issue #54 review A1: fetching is over — every store done, a store
-      // timed out, or the run deadline stopped the loop — so extend the lock
-      // lease before the match/publish phase. Doing it only in the deadline
-      // branches left a run that finished fetching just under the deadline
-      // with a lease that expired while it was still legitimately publishing,
-      // and the agent's sweep then SIGTERMed it.
-      yield* extendLeaseForPostFetch
+      // Issue #54 review A1, moved per phase by issue #159: the lock lease is
+      // extended before every publish phase (see extendLeaseForPhase). A run
+      // whose stores all failed or were skipped without a single phase still
+      // extends here, so the report POST below is never reaped mid-flight.
+      if (!leaseExtendedForPhase) yield* extendLeaseForPhase
 
-      // Match stage: every item (replayed outbox batches included — they were
-      // never published, so they were never matched) resolves against the
-      // persistent canonical catalog. Identity-keyed outcomes feed the
-      // payload; the catalog and embedding cache checkpoint after the sweep.
-      status.stage = 'match'
-      const catalogFile = path.join(options.stateDir, 'catalog.json')
-      const matchInput: MatchInputItem[] = []
-      for (const batch of allImageProducts) {
-        for (const [index, product] of batch.products.entries()) {
-          matchInput.push({
-            storeSlug: batch.storeSlug,
-            product,
-            // Issue #380: the LEFT side's evidence, frozen into every review
-            // pair the matcher emits for this item. It is exactly the URL the
-            // observation's brochure_url will store (the R2 object URL for a
-            // live brochure store, the source page for a dry run — issue #32);
-            // current-run and replayed batches both carry it in brochureUrl.
-            // Issue #29: a catalogue item's OWN cropped card is its evidence,
-            // so the per-item list wins when present; an item without a crop
-            // (or a legacy batch without the list) falls back to the batch
-            // URL — the listing page — exactly as before. The source page
-            // always rides sourceUrl.
-            itemBrochureUrl: batch.itemBrochureUrls?.[index] ?? batch.brochureUrl ?? null,
-            itemSourceUrl: batch.sourceUrl ?? null,
-          })
-        }
-      }
-      const outcomeByProduct = new Map<ValidatedProduct, MatchOutcome>()
-      // Issue #409: the match stage covers the canonical-index fetch and the
-      // one global matcher sweep (plus the catalog/cache checkpoints) —
-      // run-level matchMs, no per-store share. The verifier's backoff sleeps
-      // ride runSleep, so they land in run-level sleepMs.
-      runClock.start('match')
-      // §6.3: fetch/validate/cache the canonical index BEFORE matching. A
-      // missing or stale snapshot fails the run here — never a fallback to
-      // the local catalog. A fresh cache is the only allowed fallback when
-      // the endpoint is unavailable/invalid.
-      const canonical = yield* loadCanonicalIndex({
-        stateDir: options.stateDir,
-        ingestUrl: options.ingestUrl,
-        ingestSecret: options.ingestSecret,
-        fetch: options.publishFetch,
-        now,
-        sleep: runSleep,
-        log,
-      })
-      // §6.2: canonical/provisional products are matchable, and the lookup
-      // always consults the index's approved aliases (no gate, no env read).
-      const indexLookup = buildIndexLookup(canonical.index, { log })
-      status.canonicalIndex = {
-        indexVersion: canonical.indexVersion,
-        generatedAt: canonical.generatedAt,
-        fetchedAt: canonical.fetchedAt,
-        source: canonical.source,
-        // §6.4: coverage from the actual lookup build (status.json only).
-        matchable: indexLookup.stats.matchable,
-        exactSizeKeys: indexLookup.stats.exactSizeKeys,
-        rangeNames: indexLookup.stats.rangeNames,
-        uniqueNames: indexLookup.stats.uniqueNames,
-        // Derived once inside buildIndexLookup so this block and the
-        // `[index]` log line cannot drift apart.
-        ambiguousKeys: indexLookup.stats.ambiguousKeys,
-      }
-      if (matchInput.length > 0) {
-        const catalog = yield* loadCatalog(catalogFile)
-        // Issue #63: the loader streams the base64 payload straight into the
-        // Float32 matrix, enforces EMBEDDING_CACHE_MAX_MB before allocating,
-        // migrates a pre-#63 decimal-JSON file in place, and journals why a
-        // cache was discarded or migrated.
-        const cache = yield* loadEmbeddingCache(
-          embeddingsFile,
-          config.consolidation.embeddingCacheModel,
-          {
-            maxBytes: config.consolidation.embeddingCacheMaxBytes,
-            log,
-          }
-        ).pipe(Effect.mapError(toPipelineFailure))
-        const matched = yield* runMatch(
-          matchInput,
-          catalog,
-          cache,
-          {
-            cfg: config.consolidation,
-            embeddingModel: config.consolidation.embeddingModel,
-            verifierModel: config.ocr.verifierModel,
-            verifierRetries: config.consolidation.verifierRetries,
-            // Issue #418: the verifier's per-run budget + breaker — a
-            // degraded model degrades to flagged-for-review, never stalls.
-            verifierMaxCalls: config.consolidation.verifierMaxCalls,
-            verifierMaxMs: config.consolidation.verifierMaxMs,
-            verifierBreakerThreshold: config.consolidation.verifierBreakerThreshold,
-            storeNames: Object.fromEntries(config.stores.map((store) => [store.slug, store.name])),
-            indexLookup,
-            apiKey: options.openRouterApiKey,
-            embedClient: options.embedClient,
-            verifyClient: options.verifyClient,
-            onUsage: recordUsage,
-            sleep: runSleep,
-            now: () => now().getTime(),
-            log,
-          },
-          scrapedAt
-        ).pipe(
-          // Hard dependency: embedding unavailability/quota aborts the run
-          // HERE, before saveCatalog/saveEmbeddingCache and before any
-          // taxonomy/publish work. The typed failure carries the code the
-          // report and status.json open with.
-          Effect.mapError(matchFailure)
-        )
-        status.match = matched.stats
-        status.reviewItems = matched.reviewItems
-        // Issue #418: verifier degradation is visible data, never silent —
-        // the journal names the cause, the report/status carry the flags.
-        const verifierDegraded = [
-          matched.stats.verifierQuotaExhausted && 'quota exhausted',
-          matched.stats.verifierBudgetExhausted && 'budget exhausted',
-          matched.stats.verifierBreakerTripped && 'breaker tripped',
-        ]
-          .filter(Boolean)
-          .join(', ')
-        log(
-          `[match] ${matched.stats.exact} exact, ${matched.stats.embedding} embedding, ` +
-            `${matched.stats.ai} ai-verified, ${matched.stats.solo} new — ` +
-            `${matched.stats.indexMatches} index (${matched.stats.aliasMatches} alias), ` +
-            `${matched.stats.provisionalMatches} provisional, ` +
-            `${matched.stats.reviewItems} flagged for review` +
-            (verifierDegraded ? ` (verifier degraded: ${verifierDegraded})` : '')
-        )
-        // The match sweep finished WITH embeddings, so these checkpoints are
-        // the only place the catalog/cache can be written. An embedding abort
-        // above never reaches them — the previous run's state stays
-        // authoritative and the next run retries from it.
-        yield* saveCatalog(matched.catalog, catalogFile)
-        // Issue #63: the cache's own budget travels with it, so the save
-        // refuses a file the next run's startup check would reject.
-        yield* saveEmbeddingCache(matched.cache, embeddingsFile).pipe(
-          Effect.mapError(toPipelineFailure)
-        )
-        // §6.2 provisional visibility: count per store for status.json AND the
-        // report's additive `provisionalMatches` field (issue #463, next to the
-        // human warning).
-        const provisionalByStore = new Map<string, number>()
-        matchInput.forEach((input, i) => {
-          const outcome = matched.outcomes[i]!
-          outcomeByProduct.set(input.product, outcome)
-          if (outcome.provisional) {
-            provisionalByStore.set(
-              input.storeSlug,
-              (provisionalByStore.get(input.storeSlug) ?? 0) + 1
-            )
-          }
+      // Dry-run rehearsal (issue #159): the phases matched and classified per
+      // store; the rehearsal keeps ONE operator artifact — the end-of-run
+      // payload over everything the phases staged, at the path the dry-run
+      // checks have always read. Dry-runs never consume the outbox (the
+      // per-store retires in the phases are live-only).
+      if (options.dryRun) {
+        status.stage = 'publish'
+        runClock.start('publish')
+        const payload = buildPayload({
+          stores: config.stores,
+          images: allImageProducts,
+          scrapedAt,
+          outcomes: shared.outcomeByProduct,
+          categories: shared.categoryByProduct,
         })
-        for (const [slug, count] of provisionalByStore) {
-          const storeEntry = status.stores[slug]
-          if (storeEntry) storeEntry.provisionalMatches = count
-        }
-      }
-      runClock.stop('match')
-
-      // Taxonomy stage (issue #373): after matching, so outbox replays and
-      // fresh items classify together over the name-hash cache — each unique
-      // product name classifies once per taxonomy version. Unconditional: the
-      // classified names ride every item as category + taxoVersion (null when
-      // the name has no answer — the rules head never guesses a bucket), and
-      // the per-store metrics below ride the run report.
-      const categoryByProduct = new Map<
-        ValidatedProduct,
-        { category: string; taxoVersion: string }
-      >()
-      const classifyInput: ClassifyItem[] = []
-      for (const batch of allImageProducts) {
-        for (const [index, product] of batch.products.entries()) {
-          const outcome = outcomeByProduct.get(product)
-          classifyInput.push({
-            product,
-            storeSlug: batch.storeSlug,
-            // Issue #29: the item's own cropped card, same fallback rule as
-            // the match pair above (classification review rows use it).
-            itemBrochureUrl: batch.itemBrochureUrls?.[index] ?? batch.brochureUrl ?? null,
-            itemSourceUrl: batch.sourceUrl ?? null,
-            // Issue #142 RC3: the flag's entryObservedAt freezes this
-            // sighting's observation date — the run's scrapedAt day, the
-            // same value the payload's observedDate carries for catalog
-            // items (a replayed OCR batch's per-image date is not carried
-            // here; the corner is the same one CatalogEntry's parity note
-            // documents).
-            observedAt: scrapedAt.slice(0, 10),
-            productKey:
-              outcome?.productKey ?? makeProductKey(product.name, product.brand, product.unit),
-          })
-        }
-      }
-      // No items means nothing to classify — not a feature gate: the span and
-      // the cache write would both be empty work.
-      if (classifyInput.length > 0) {
-        // Issue #409: the taxonomy pass is a run-level stage like match (one
-        // classification sweep over all items). Decision rate-limit waits
-        // ride runSleep → sleepMs.
-        runClock.start('taxonomy')
-        const catCacheFile = path.join(options.stateDir, 'category-cache.json')
-        // A cache IO failure degrades to a fresh in-run cache — a lost cache
-        // costs decision calls, never the run.
-        const cache = yield* loadCategoryCache(catCacheFile, TAXO_VERSION).pipe(
-          Effect.catch(() => Effect.succeed({ taxoVersion: TAXO_VERSION, entries: {} }))
-        )
-        const taxonomy = yield* classifyItems(classifyInput, {
-          decision,
-          cache,
-          cacheFile: catCacheFile,
-          log,
-          // Issue #537: the classifier's spend lands in the same per-stage
-          // accumulator as every other AI stage — one call per distinct name,
-          // counted even when the answer was unusable (the call still billed).
-          onUsage: (usage) => recordUsage('decision', usage),
+        // Producer-side contract check: a schema violation is a pipeline bug
+        // and exits 1 before the rehearsal artifact is written (the live
+        // phases scope the same check to the offending store instead).
+        yield* Effect.try({
+          try: () => assertPayloadValid(payload),
+          catch: (cause) =>
+            new PipelineFailure({ code: 'publish_failed', message: String(cause), exitCode: 1 }),
         })
-        const itemsByStore = new Map<string, ClassifyItem[]>()
-        for (const item of classifyInput) {
-          const list = itemsByStore.get(item.storeSlug)
-          if (list) list.push(item)
-          else itemsByStore.set(item.storeSlug, [item])
+        const result = yield* publishPayload(payload, publishOptions)
+        status.publish = { mode: result.mode }
+        runClock.stop('publish')
+        log(`[publish] Dry-run — payload written to ${result.payloadFile}`)
+      } else if (shared.receipts.length === 0 && allImageProducts.length === 0) {
+        // Issue #159: the per-store phases POST only when a store has items,
+        // so the old end-of-run publish's empty-snapshot POST needs a home:
+        // when NOTHING published anywhere AND nothing at all was staged, one
+        // empty payload still goes out to keep the run's receipt identity
+        // alive (the backend has always accepted the nightly's empty
+        // snapshot). A run with staged items but no successful phase posts
+        // nothing — its items replay on the next run (at-least-once), and the
+        // night reds through the per-store failures below.
+        status.stage = 'publish'
+        runClock.start('publish')
+        const payload = buildPayload({ stores: config.stores, images: [], scrapedAt })
+        yield* Effect.try({
+          try: () => assertPayloadValid(payload),
+          catch: (cause) =>
+            new PipelineFailure({ code: 'publish_failed', message: String(cause), exitCode: 1 }),
+        })
+        const result = yield* publishPayload(payload, publishOptions)
+        status.publish = {
+          mode: result.mode,
+          accepted: result.response?.accepted,
+          skipped: result.response?.skipped,
+          products: result.response?.products,
+          indexVersion: result.response?.indexVersion,
         }
-        for (const { plugin, entry } of runs) {
-          entry.taxonomy = storeTaxonomy(
-            itemsByStore.get(plugin.config.slug) ?? [],
-            taxonomy.byName
-          )
-        }
-        // Flags ride the existing review queue (reason 'taxonomy') — the
-        // report's 200-pair cap bounds them with the matcher's pairs. A flag
-        // whose product is provisional in the canonical index is marked too:
-        // provisional is a property of the product, not of which stage
-        // surfaced it.
-        for (const flag of taxonomy.flags) {
-          if (indexLookup.statusByProductKey.get(flag.record.itemProductKey) === 'provisional') {
-            flag.record.provisional = true
-          }
-        }
-        status.reviewItems = [...(status.reviewItems ?? []), ...taxonomy.flags.map((f) => f.record)]
+        runClock.stop('publish')
         log(
-          `[taxonomy] ${taxonomy.stats.classified} classified, ` +
-            `${taxonomy.stats.cacheHits} cache hits, ${taxonomy.stats.fallbackRules} rules fallback — ` +
-            `${taxonomy.stats.lowConfidence} low-confidence, ${taxonomy.stats.disagreements} disagreement(s) → review`
+          `[publish] Nothing was staged this run — the empty snapshot posted ` +
+            `(${result.chunks ?? 0} chunk(s))`
         )
-        for (const item of classifyInput) {
-          const c = taxonomy.byName.get(item.product.name)
-          if (c?.category) {
-            categoryByProduct.set(item.product, {
-              category: c.category,
-              taxoVersion: TAXO_VERSION,
-            })
-          }
-        }
-        runClock.stop('taxonomy')
-      }
-
-      status.stage = 'publish'
-      // Issue #409: the publish stage = payload build + producer-side contract
-      // check + the ingest POST (its 429 backoffs ride runSleep → sleepMs).
-      // The R2 brochure uploads already counted per-store (uploadMs) inside
-      // the scrape loop; outbox retire and image prune are post-publish
-      // housekeeping outside the span.
-      runClock.start('publish')
-      const payload = buildPayload({
-        stores: config.stores,
-        images: allImageProducts,
-        scrapedAt,
-        outcomes: outcomeByProduct,
-        // Every run publishes its classification (issue #373): an item whose
-        // name has no answer carries category/taxoVersion null.
-        categories: categoryByProduct,
-      })
-      // Producer-side contract check: a schema violation is a pipeline bug and
-      // exits 1 before the payload leaves the VPS (belt-and-braces for the
-      // per-item date checks in buildPayload).
-      // Issue #537: a payload the shared v2 contract refuses is a
-      // publish-stage failure — nothing was published, and the report's
-      // run-level `failures` names it `publish_failed` rather than `other`.
-      yield* Effect.try({
-        try: () => assertPayloadValid(payload),
-        catch: (cause) =>
-          new PipelineFailure({ code: 'publish_failed', message: String(cause), exitCode: 1 }),
-      })
-      const result = yield* publishPayload(payload, {
-        stateDir: options.stateDir,
-        dryRun: options.dryRun,
-        fetch: options.publishFetch,
-        ingestUrl: options.ingestUrl,
-        ingestSecret: options.ingestSecret,
-        // The ingest POST's retry backoffs are part of the publish stage's
-        // wall time and of sleepMs (issue #409) — the raw options.sleep would
-        // bypass the run clock entirely (undefined in production, leaving the
-        // client's own setTimeout default uncounted).
-        sleep: runSleep,
-        log,
-      })
-      status.publish = {
-        mode: result.mode,
-        accepted: result.response?.accepted,
-        skipped: result.response?.skipped,
-        // Run result/state keeps the receipt's identity map and the backend's
-        // canonical-index version (§5). Undefined on a dry-run (no receipt).
-        products: result.response?.products,
-        indexVersion: result.response?.indexVersion,
-      }
-      runClock.stop('publish')
-      log(
-        result.mode === 'dry-run'
-          ? `[publish] Dry-run — payload written to ${result.payloadFile}`
-          : `[publish] Accepted ${result.response?.accepted ?? 0} items in ` +
-              `${result.chunks ?? 0} chunk(s); ${result.response?.products.length ?? 0} ` +
-              `product(s), index v${result.response?.indexVersion ?? '?'}`
-      )
-      // The outbox is consumed only by a real publish; a dry-run must leave
-      // pending items in place for the next live run. A retire failure never
-      // fails an already-published run (worst case: a harmless replay).
-      if (result.mode === 'published') {
-        for (const { plugin, entry } of runs) {
-          // A store that failed mid-run kept appending OCR'd images to its
-          // outbox after the payload was built — those items are not in this
-          // publish, and the novelty state already skips their images. Only a
-          // real failure keeps its file pending for the next run's replay; a
-          // needs-proxy skip retires like a healthy store (it fetched nothing
-          // this run, and its pre-run pending items are in this payload).
-          if (storeFailed(entry)) {
-            log(
-              `[outbox] keeping ${plugin.config.slug} pending — its run failed; items replay next run`
-            )
-            continue
-          }
-          yield* retireOutbox(options.stateDir, plugin.config.slug, log).pipe(
-            Effect.catchIf(
-              () => true,
-              (error) =>
-                Effect.sync(() => {
-                  log(`[outbox] retire failed for ${plugin.config.slug}: ${String(error)}`)
-                })
-            )
-          )
-        }
       }
       // Plan §6: image files are pruned 7 days after the run that published
       // them — the disk-scarce VPS must not accumulate dated image dirs. A
@@ -3141,6 +3466,12 @@ export function runPipeline(
           slug,
           {
             brochuresUploaded: _brochuresUploaded,
+            // Issue #159: status.json-only per-store publish outcome. The
+            // strict report schema has no field for it (the typed `failure`
+            // carries a publish failure; a per-store accepted count would
+            // need a RumaQ-first contract change), so it is dropped here
+            // while status.json and the monitoring block keep it.
+            publishOutcome: _publishOutcome,
             provisionalMatches,
             // Issue #373 review items 3 + 4: status.json-only counters. The
             // strict report schema must never see them (the same reason
@@ -3291,11 +3622,17 @@ export function runPipeline(
         status.failure = { code: failure.code, message: failure.message }
         // Issue #106: `stage` answers "where did it fail", so it names the
         // stage that owns the failure — not the last one the run reached.
-        // A store failure is recorded in the scrape loop; match/publish then
-        // ran over the already-staged data, which the `match`/`publish`
-        // blocks and `timing` still show. status.json and the run report stay
-        // identical because both read this one field.
-        status.stage = failureStage(status.failure, status.stage)
+        // A scrape-loop store failure re-attributes to `scrape` (match/publish
+        // then ran over the already-staged data, which the `match`/`publish`
+        // blocks and `timing` still show) — but since issue #159 a store's
+        // failure can BE its publish phase, so the red stores' typed codes
+        // decide (failures.ts). status.json and the run report stay identical
+        // because both read this one field.
+        status.stage = failureStage(
+          status.failure,
+          status.stage,
+          runsThatRedTheNight(runs).map(({ entry }) => entry.failure?.code)
+        )
         log(
           `[pipeline] run failed at stage ${status.stage} (exit ${failure.exitCode}): ${failure.message}`
         )

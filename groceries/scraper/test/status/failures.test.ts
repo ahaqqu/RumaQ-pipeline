@@ -97,6 +97,22 @@ describe('failureStage (issue #106)', () => {
     expect(failureStage({ code: 'store_failed' }, 'scrape')).toBe('scrape')
   })
 
+  it('attributes a publish-phase store failure to publish (issue #159)', () => {
+    // Since the per-store phases, a store's failure can BE its publish phase —
+    // recorded at the completion boundary, not in the scrape loop. When every
+    // red store carries the typed publish_failed, the stage follows.
+    expect(failureStage({ code: 'store_failed' }, 'publish', ['publish_failed'])).toBe('publish')
+    // Any other mix keeps the #106 answer: a scrape failure among the red
+    // stores means the fetching half really did fail.
+    expect(
+      failureStage({ code: 'store_failed' }, 'publish', ['publish_failed', 'fetch_timed_out'])
+    ).toBe('scrape')
+    expect(failureStage({ code: 'store_failed' }, 'publish', ['other'])).toBe('scrape')
+    // Undefined entries (a store without a typed failure) are not publish
+    // failures either.
+    expect(failureStage({ code: 'store_failed' }, 'publish', [undefined])).toBe('scrape')
+  })
+
   it('keeps the stage the run stopped in for every other failure', () => {
     expect(failureStage({ code: 'embedding_quota' }, 'match')).toBe('match')
     expect(failureStage({ code: 'embedding_unavailable' }, 'match')).toBe('match')

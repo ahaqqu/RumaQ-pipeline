@@ -113,12 +113,25 @@ export function runLevelFailure(
  * the reached stage is the failing stage. "How far the run got" is not lost:
  * status.json keeps the `match`/`publish` blocks and the per-stage `timing`
  * that recorded the work after the store loop.
+ *
+ * Since issue #159 one class of store failure is recorded OUTSIDE the scrape
+ * loop: the store's own publish phase, which runs at its completion boundary.
+ * When every store that reds the night carries a typed `publish_failed`, the
+ * stage is `publish` — the scrape re-attribution would blame a fetch that
+ * actually succeeded. Any other mix (a scrape failure among them, or the
+ * phase's own outbox-load `other`) keeps the #106 answer.
  */
 export function failureStage(
   failure: { code?: PipelineFailureCode } | undefined,
-  reachedStage: PipelineStage
+  reachedStage: PipelineStage,
+  failedStoreCodes?: readonly (RunFailureCode | undefined)[]
 ): PipelineStage {
-  return failure?.code === 'store_failed' ? 'scrape' : reachedStage
+  if (failure?.code !== 'store_failed') return reachedStage
+  return failedStoreCodes !== undefined &&
+    failedStoreCodes.length > 0 &&
+    failedStoreCodes.every((code) => code === 'publish_failed')
+    ? 'publish'
+    : 'scrape'
 }
 
 /**
