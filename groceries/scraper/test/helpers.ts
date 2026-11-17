@@ -57,10 +57,13 @@ export function f5BlockHtml(): string {
   return readFileSync(path.join(FIXTURES_DIR, 'challenge/f5-request-rejected.html'), 'utf8')
 }
 
-/** A fake reply: plain text, a partial result, or an error to fail with. */
+/**
+ * A fake reply: plain text, a partial result, or an error to fail with.
+ * `finishReason` defaults to `'stop'`; a truncation test sets `'length'`.
+ */
 export type FakeChatReply =
   | string
-  | { text: string; usage?: OpenRouterUsage }
+  | { text: string; usage?: OpenRouterUsage; finishReason?: ChatResult['finishReason'] }
   | Error
   | OpenRouterError
 
@@ -90,7 +93,7 @@ export function fakeChatClient(
             return {
               text: result.text,
               model: request.model,
-              finishReason: 'stop',
+              finishReason: result.finishReason === undefined ? 'stop' : result.finishReason,
               usage: result.usage ?? TEST_USAGE,
             }
           },

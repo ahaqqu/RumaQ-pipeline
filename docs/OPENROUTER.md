@@ -27,6 +27,12 @@ Requests are the documented OpenAI-compatible shapes:
 - chat: `{ model, messages: [{ role: "user", content: [ {type:"text",text}, {type:"image_url",image_url:{url:"data:<mime>;base64,…"}} ] }], temperature, seed, max_tokens, reasoning }`;
   the reply is `choices[0].message.content` (JSON parsed by the existing
   validator — no response schema, same prompt text, `OCR_PROMPT_HASH` unchanged).
+  A reply cut at the provider's token budget arrives as `finish_reason: "length"`
+  (reasoning tokens count against it), so `createOcr` fails that page with its
+  own `OcrError` naming the finish reason and the completion-token count —
+  metered first, because the call was billed — instead of reporting it as broken
+  JSON or an empty answer. The client carries `finishReason` on every
+  `ChatResult` for exactly this check.
   `reasoning` is optional and omitted entirely when unset: production sends no
   reasoning budget, so its bodies are byte-identical to the pre-field ones. It is
   OpenRouter's normalised control — `{ max_tokens: 0 }` disables thinking,
