@@ -5,11 +5,14 @@ import { describe, expect, it } from 'vite-plus/test'
 import { SCRAPE_STORE_SLUGS } from '@rumaq/contract'
 
 import {
+  apifyProxyUrl,
   EMBEDDING_AMBIGUOUS_LOW,
   EMBEDDING_AUTO_MATCH,
   loadConfig,
   storeBySlug,
+  storeProxyEnvName,
   storeProxyUrl,
+  type StoreConfig,
 } from '../src/config.js'
 import { createPlugin } from '../src/stores/index.js'
 
@@ -494,6 +497,118 @@ describe('run deadlines (issues #54, #104)', () => {
         if (key in previous) process.env[key] = previous[key]!
         else delete process.env[key]
       }
+    }
+  })
+})
+
+// Issue #130 (owner decision 2026-11-19): a store with an apifyKeyEnv rides
+// Apify Proxy residential for its Tier-3 egress — the legacy per-store URL
+// stays the fallback, direct egress the last resort. The composition is the
+// docs.apify.com/proxy connection string (verified against the current docs
+// at implementation time); the fake key below is a fixture, never a secret —
+// the assertions pin structure, and the env-name-only log discipline is
+// tested at the evidence layer (harihari.test.ts).
+describe('Apify proxy precedence (issue #130)', () => {
+  const FAKE_KEY = 'fake-apify-key-harihari'
+  const envBackup = {
+    apifyKey: process.env.HARIHARI_APIFY_KEY,
+    proxyUrl: process.env.HARIHARI_PROXY_URL,
+  }
+
+  function restoreEnv(): void {
+    if (envBackup.apifyKey === undefined) delete process.env.HARIHARI_APIFY_KEY
+    else process.env.HARIHARI_APIFY_KEY = envBackup.apifyKey
+    if (envBackup.proxyUrl === undefined) delete process.env.HARIHARI_PROXY_URL
+    else process.env.HARIHARI_PROXY_URL = envBackup.proxyUrl
+  }
+
+  function hariHari(): StoreConfig {
+    return storeBySlug(loadConfig(), 'hari-hari')!
+  }
+
+  it('composes the docs.apify.com/proxy connection string (groups-RESIDENTIAL + session)', () => {
+    const url = apifyProxyUrl({ key: FAKE_KEY, session: 'hari_hari_abc123' })
+    expect(url).toBe(
+      `http://groups-RESIDENTIAL,session-hari_hari_abc123:${encodeURIComponent(FAKE_KEY)}@proxy.apify.com:8000`
+    )
+    // The key is percent-encoded in the userinfo — a value carrying
+    // URL-reserved characters cannot break the parse (the WHATWG URL
+    // username/password fields round-trip it).
+    const reserved = new URL(apifyProxyUrl({ key: 'a@b:c/d%e', session: 's' }))
+    expect(reserved.username).toBe('groups-RESIDENTIAL,session-s')
+    expect(reserved.password).toBe(encodeURIComponent('a@b:c/d%e'))
+    // The session is optional (defaults only carry the group) and the group
+    // is overridable — the sibling store's key (#179) composes through the
+    // same helper.
+    expect(apifyProxyUrl({ key: FAKE_KEY })).toBe(
+      `http://groups-RESIDENTIAL:${encodeURIComponent(FAKE_KEY)}@proxy.apify.com:8000`
+    )
+    expect(apifyProxyUrl({ key: FAKE_KEY, group: 'GOOGLE_SERP', session: 'x' })).toContain(
+      'groups-GOOGLE_SERP,session-x'
+    )
+  })
+
+  it('composes the Apify URL when the key env is set, winning over the legacy URL', () => {
+    process.env.HARIHARI_APIFY_KEY = FAKE_KEY
+    process.env.HARIHARI_PROXY_URL = 'http://legacy.example:8080'
+    try {
+      const url = storeProxyUrl(hariHari())!
+      expect(url.startsWith('http://groups-RESIDENTIAL,session-')).toBe(true)
+      expect(url.endsWith('@proxy.apify.com:8000')).toBe(true)
+      expect(url).toContain(encodeURIComponent(FAKE_KEY))
+      expect(url).not.toContain('legacy.example')
+      // The env NAME projection names the source that actually won.
+      expect(storeProxyEnvName(hariHari())).toBe('HARIHARI_APIFY_KEY')
+    } finally {
+      restoreEnv()
+    }
+  })
+
+  it('keeps the session stable within the process and per slug', () => {
+    process.env.HARIHARI_APIFY_KEY = FAKE_KEY
+    delete process.env.HARIHARI_PROXY_URL
+    try {
+      const first = storeProxyUrl(hariHari())!
+      // One process is one run: every re-read composes the SAME session, so
+      // the profile fetch and the per-tweet calls share one residential IP.
+      expect(storeProxyUrl(hariHari())).toBe(first)
+      const session = /session-([^:@]+):/.exec(first)![1]!
+      // Apify session charset is [0-9a-zA-Z._~], ≤50 chars (docs.apify.com/proxy);
+      // the slug's hyphens fold to underscores.
+      expect(session).toMatch(/^[0-9a-zA-Z._~]+$/)
+      expect(session.length).toBeLessThanOrEqual(50)
+      expect(session).not.toContain('-')
+      // A sibling slug derives its own session through the same helper.
+      const sibling: StoreConfig = { ...hariHari(), slug: 'yogya', apifyKeyEnv: 'YOGYA_APIFY_KEY' }
+      expect(storeProxyUrl(sibling)).not.toBe(first)
+    } finally {
+      restoreEnv()
+    }
+  })
+
+  it('falls back to the legacy proxy URL when the key env is unset or blank', () => {
+    process.env.HARIHARI_PROXY_URL = 'http://legacy.example:8080'
+    delete process.env.HARIHARI_APIFY_KEY
+    try {
+      expect(storeProxyUrl(hariHari())).toBe('http://legacy.example:8080')
+      expect(storeProxyEnvName(hariHari())).toBe('HARIHARI_PROXY_URL')
+      // A blank/whitespace key counts as unset — the storeProxyUrl trim rule.
+      process.env.HARIHARI_APIFY_KEY = '   '
+      expect(storeProxyUrl(hariHari())).toBe('http://legacy.example:8080')
+      expect(storeProxyEnvName(hariHari())).toBe('HARIHARI_PROXY_URL')
+    } finally {
+      restoreEnv()
+    }
+  })
+
+  it('degrades to direct egress (undefined) when neither source is configured', () => {
+    delete process.env.HARIHARI_APIFY_KEY
+    delete process.env.HARIHARI_PROXY_URL
+    try {
+      expect(storeProxyUrl(hariHari())).toBeUndefined()
+      expect(storeProxyEnvName(hariHari())).toBeUndefined()
+    } finally {
+      restoreEnv()
     }
   })
 })

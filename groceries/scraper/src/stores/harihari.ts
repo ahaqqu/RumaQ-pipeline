@@ -43,7 +43,7 @@
 import { Effect } from 'effect'
 
 import { parseIdrValue } from '../ocr/parse.js'
-import { storeProxyUrl, type StoreConfig } from '../config.js'
+import { storeProxyEnvName, type StoreConfig } from '../config.js'
 import {
   incapsulaChallengeKind,
   type NavigationResponse,
@@ -371,14 +371,21 @@ function excerptOf(text: string): string {
 
 /**
  * The Tier-3 proxy's effect for the evidence block, by ENV VAR NAME only
- * (issue #133): `per-store (HARIHARI_PROXY_URL)` when set, `none
- * (HARIHARI_PROXY_URL unset)` when not — read through the same storeProxyUrl
- * the fetch ladder reads, so the label cannot disagree with the transport.
+ * (issue #133): `per-store (<name>)` naming the env var actually in effect —
+ * the Apify key when it wins the precedence (issue #130), the legacy URL
+ * otherwise — read through the same resolution the fetch ladder composes
+ * from, so the label cannot disagree with the transport. Unset names every
+ * candidate: `none (HARIHARI_APIFY_KEY or HARIHARI_PROXY_URL unset)`.
  */
 export function proxyEvidenceLabel(store: StoreConfig): string {
-  return storeProxyUrl(store) !== undefined
-    ? `per-store (${store.proxyEnv})`
-    : `none (${store.proxyEnv ?? 'per-store proxy'} unset)`
+  const name = storeProxyEnvName(store)
+  if (name !== undefined) return `per-store (${name})`
+  const candidates = [store.apifyKeyEnv, store.proxyEnv].filter(
+    (envName): envName is string => envName !== undefined
+  )
+  return candidates.length > 0
+    ? `none (${candidates.join(' or ')} unset)`
+    : 'none (per-store proxy unset)'
 }
 
 /** One blocked-day evidence block: the transport's view plus the body's markers. */

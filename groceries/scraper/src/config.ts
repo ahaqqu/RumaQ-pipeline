@@ -3,6 +3,8 @@
 // consumed by the matcher (match/); the strategy table drives the fetch
 // ladder.
 
+import { randomBytes } from 'node:crypto'
+
 import { positiveIntEnv, resolveDeadlines, type RunDeadlines } from './deadlines.js'
 import { allGates, type GateFlags } from './match/gates.js'
 import { embeddingCacheModel } from './match/embedding.js'
@@ -49,6 +51,14 @@ export interface StoreConfig {
   maxPages: number
   /** Optional per-store proxy (Tier 3), read from this env var when set. */
   proxyEnv?: string
+  /**
+   * Optional Apify Proxy key env var (issue #130): when set and non-empty, the
+   * store's Tier-3 egress composes an Apify residential URL from it
+   * (apifyProxyUrl) and takes PRECEDENCE over `proxyEnv` — the legacy URL
+   * stays the fallback, direct egress the last resort. The key exists only as
+   * the composed credential: it is never logged (env-name-only discipline).
+   */
+  apifyKeyEnv?: string
   /**
    * Per-store header overrides merged over DEFAULT_HEADERS on the plain
    * tier (haqita's per-store HEADERS dicts). Accept stays per-request
@@ -495,8 +505,13 @@ export function loadConfig(): ScraperConfig {
         // Platform caveat owner-accepted 2026-11-01: x.com robots.txt
         // disallows all automation; the content is the store's own public
         // posts at ~6 requests/day. Proxy is expected on the VPS (X
-        // hard-gates datacenter ranges) — unset HARIHARI_PROXY_URL is the
-        // by-design needs-proxy skip (lotte pattern). maxPages caps the
+        // hard-gates datacenter ranges); owner decision 2026-11-19 (issue
+        // #130): the X-facing egress rides Apify Proxy residential —
+        // HARIHARI_APIFY_KEY (composed by storeProxyUrl, one per-run session
+        // so the profile fetch and the embed calls share one residential IP)
+        // → HARIHARI_PROXY_URL (the legacy fallback) → direct, and with
+        // neither set the by-design needs-proxy skip applies (lotte
+        // pattern). maxPages caps the
         // embed fetches AND the OCR-queued media pages (enforced clamp).
         // Viability threshold (review A3): the guest window is ~5 tweets
         // and the cadence is nightly, so the design covers a posting rate
@@ -512,6 +527,7 @@ export function loadConfig(): ScraperConfig {
         website: 'https://x.com/hariharips',
         maxPages: 10,
         proxyEnv: 'HARIHARI_PROXY_URL',
+        apifyKeyEnv: 'HARIHARI_APIFY_KEY',
       },
       {
         // Yogya (yogyagroup.com, issue #375 wave-2) — brochure store over
@@ -557,12 +573,97 @@ export function storeBySlug(config: ScraperConfig, slug: string): StoreConfig | 
 }
 
 /**
- * The store's Tier-3 proxy URL, read from its configured env var (§2).
- * An empty or whitespace-only value counts as not configured — the
- * pipeline's by-design needs-proxy skip keys off this, so `LOTTE_PROXY_URL=`
- * must never be treated as a working proxy.
+ * The Apify Proxy connection endpoint (docs.apify.com/proxy): one host, one
+ * port, authentication entirely in the userinfo — the username carries
+ * comma-separated parameters, the password is the proxy key. The scheme is
+ * verified against the current docs at implementation time (issue #130) and
+ * not configurable per store.
+ */
+const APIFY_PROXY_HOST = 'proxy.apify.com'
+const APIFY_PROXY_PORT = 8000
+
+/**
+ * The Apify Proxy connection string (issue #130):
+ * `http://groups-<group>,session-<session>:<key>@proxy.apify.com:8000`.
+ * The session pins one residential IP for its lifetime, so the store's
+ * profile fetch and its per-tweet calls share one egress; the key is
+ * percent-encoded because userinfo credentials are decoded by every URL
+ * parser on both fetch tiers (Bun's fetch proxy, Playwright's
+ * chromiumProxyOptions) and a raw key could carry characters the URL grammar
+ * reserves. Exported for the sibling Apify-backed store (issue #179): the
+ * composition is generic, only the env wiring is per store.
+ */
+export function apifyProxyUrl(options: { key: string; group?: string; session?: string }): string {
+  const params = [`groups-${options.group ?? 'RESIDENTIAL'}`]
+  if (options.session) params.push(`session-${options.session}`)
+  // The username composes from checked parameters (group name, session id —
+  // both charset-safe below); only the key is external input.
+  return (
+    `http://${params.join(',')}:${encodeURIComponent(options.key)}` +
+    `@${APIFY_PROXY_HOST}:${APIFY_PROXY_PORT}`
+  )
+}
+
+/**
+ * One Apify session id per slug, memoized for the process (issue #130): one
+ * process is one nightly run, so every composition within the run — the
+ * pipeline's needs-proxy check, the plain fetcher, the browser launcher, the
+ * evidence label — sees the SAME session and rides ONE residential IP, while
+ * the next night starts fresh (no run inherits the last one's IP reputation).
+ * Slugs are host-grammar (`hari-hari`); Apify session ids admit
+ * [0-9a-zA-Z._~] only, 50 chars max — non-conforming characters fold to '_'.
+ */
+const apifySessions = new Map<string, string>()
+
+function apifySessionId(slug: string): string {
+  const existing = apifySessions.get(slug)
+  if (existing) return existing
+  const id = `${slug.replace(/[^0-9a-zA-Z._~]/g, '_')}_${randomBytes(8).toString('hex')}`
+  apifySessions.set(slug, id)
+  return id
+}
+
+/**
+ * The store's Tier-3 source, precedence written ONCE (issue #130): the Apify
+ * key env var (residential egress, composed) when set, the legacy per-store
+ * URL env var when set, direct egress otherwise. `storeProxyUrl` (the URL the
+ * fetch tiers ride) and `storeProxyEnvName` (the env NAME the evidence
+ * labels carry) are projections of this one resolution, so the transport and
+ * its logs cannot disagree about which credential is in effect.
+ */
+function resolveStoreProxy(store: StoreConfig): { url: string; envName: string } | undefined {
+  if (store.apifyKeyEnv) {
+    const key = process.env[store.apifyKeyEnv]?.trim()
+    if (key) {
+      return {
+        url: apifyProxyUrl({ key, session: apifySessionId(store.slug) }),
+        envName: store.apifyKeyEnv,
+      }
+    }
+  }
+  if (store.proxyEnv) {
+    const legacy = process.env[store.proxyEnv]?.trim()
+    if (legacy) return { url: legacy, envName: store.proxyEnv }
+  }
+  return undefined
+}
+
+/**
+ * The store's Tier-3 proxy URL (§2). An empty or whitespace-only value counts
+ * as not configured — the pipeline's by-design needs-proxy skip keys off
+ * this, so `LOTTE_PROXY_URL=` must never be treated as a working proxy. The
+ * Apify key env var takes precedence when the store declares one (issue
+ * #130); the key material lives only inside the composed credential.
  */
 export function storeProxyUrl(store: StoreConfig): string | undefined {
-  const url = store.proxyEnv ? process.env[store.proxyEnv]?.trim() : undefined
-  return url || undefined
+  return resolveStoreProxy(store)?.url
+}
+
+/**
+ * The env var NAME whose value is the store's effective Tier-3 proxy, by the
+ * same resolution `storeProxyUrl` composes from — undefined when no source is
+ * configured. Names only, never values (the #133 evidence discipline).
+ */
+export function storeProxyEnvName(store: StoreConfig): string | undefined {
+  return resolveStoreProxy(store)?.envName
 }

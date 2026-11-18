@@ -13,7 +13,13 @@ import path from 'node:path'
 
 import { Data, Effect } from 'effect'
 
-import { loadConfig, storeProxyUrl, type ScraperConfig, type StoreConfig } from './config.js'
+import {
+  loadConfig,
+  storeProxyEnvName,
+  storeProxyUrl,
+  type ScraperConfig,
+  type StoreConfig,
+} from './config.js'
 import {
   FETCH_NEAR_BUDGET_RATIO,
   POST_DEADLINE_HEADROOM_MS,
@@ -3072,7 +3078,16 @@ export function runPipeline(
                 // `failure` is what the report carries.
                 const code = scrapeFailureCode(error)
                 if (code === 'blocked') {
-                  const envVar = plugin.config.proxyEnv ?? 'a per-store proxy env var'
+                  // The env var(s) the operator configures, by NAME only: the
+                  // effective source when one is set (storeProxyEnvName reads
+                  // the same precedence the fetch tiers compose from — issue
+                  // #130), every candidate joined when none is.
+                  const envVar =
+                    storeProxyEnvName(plugin.config) ??
+                    ([plugin.config.apifyKeyEnv, plugin.config.proxyEnv]
+                      .filter((name) => name !== undefined)
+                      .join(' or ') ||
+                      'a per-store proxy env var')
                   if (!storeProxyUrl(plugin.config)) {
                     entry.needsProxy = true
                     entry.error =

@@ -233,6 +233,35 @@ function kindArticle(kind: ChallengeKind): string {
 }
 
 /**
+ * The proxy option Chromium gets (issue #130): Chromium's --proxy-server
+ * cannot carry credentials, and playwright-core strips userinfo from
+ * `proxy.server` before it builds the flag — a credentialed URL passed
+ * verbatim would silently lose its auth and 407 at the proxy. So a
+ * credentialed proxy URL splits here: the origin rides `server`, the
+ * userinfo becomes the username/password Playwright answers the proxy's
+ * auth challenges with. A URL without userinfo passes through untouched.
+ */
+export function chromiumProxyOptions(proxyUrl: string): {
+  server: string
+  username?: string
+  password?: string
+} {
+  try {
+    const url = new URL(proxyUrl)
+    if (!url.username) return { server: proxyUrl }
+    return {
+      server: `${url.protocol}//${url.host}`,
+      username: decodeURIComponent(url.username),
+      ...(url.password ? { password: decodeURIComponent(url.password) } : {}),
+    }
+  } catch {
+    // Not parseable as a URL — hand it over as-is and let the launch fail
+    // with Playwright's own diagnosis.
+    return { server: proxyUrl }
+  }
+}
+
+/**
  * The real launcher — playwright-core's chromium with a realistic context.
  * `playwright-core` is imported lazily: a Superindo-only run (or the test
  * suite) must not pay for it, and the VPS bundle keeps it external.
@@ -250,7 +279,7 @@ export function playwrightLauncher(
         headless: true,
         // /dev/shm is tiny on the VPS; Chromium crashes without this.
         args: ['--disable-dev-shm-usage'],
-        ...(options.proxyUrl ? { proxy: { server: options.proxyUrl } } : {}),
+        ...(options.proxyUrl ? { proxy: chromiumProxyOptions(options.proxyUrl) } : {}),
         ...(options.executablePath ? { executablePath: options.executablePath } : {}),
       })
       const context = await browser.newContext({

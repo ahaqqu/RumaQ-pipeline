@@ -356,9 +356,12 @@ describe('hari-hari hybrid E2E (issue #375)', () => {
     const browser = hariHariBrowser(loadFixture('login-wall.html'))
     // The proxy flag's label is asserted below, so pin the env: unset for
     // the run, restored after — the fake launcher makes the value otherwise
-    // moot.
+    // moot. Issue #130: the Apify key is the label's first candidate, so it
+    // is pinned unset alongside the legacy var.
     const proxyBackup = process.env.HARIHARI_PROXY_URL
+    const apifyBackup = process.env.HARIHARI_APIFY_KEY
     delete process.env.HARIHARI_PROXY_URL
+    delete process.env.HARIHARI_APIFY_KEY
     try {
       const status = await Effect.runPromise(runPipeline(baseOptions(stateDir, browser.launcher)))
       const entry = status.stores['hari-hari']!
@@ -370,7 +373,9 @@ describe('hari-hari hybrid E2E (issue #375)', () => {
       // name, never a URL).
       expect(entry.warnings![0]).toContain('status=200')
       expect(entry.warnings![0]).toContain('branch=login-wall')
-      expect(entry.warnings![0]).toContain('proxy=none (HARIHARI_PROXY_URL unset)')
+      expect(entry.warnings![0]).toContain(
+        'proxy=none (HARIHARI_APIFY_KEY or HARIHARI_PROXY_URL unset)'
+      )
       expect(entry.warnings![0]).toContain('body="Log in Sign in to X')
       // The day is spent and the watermark untouched.
       const xState = await readXState(stateDir)
@@ -381,6 +386,8 @@ describe('hari-hari hybrid E2E (issue #375)', () => {
     } finally {
       if (proxyBackup === undefined) delete process.env.HARIHARI_PROXY_URL
       else process.env.HARIHARI_PROXY_URL = proxyBackup
+      if (apifyBackup === undefined) delete process.env.HARIHARI_APIFY_KEY
+      else process.env.HARIHARI_APIFY_KEY = apifyBackup
     }
     void emptyLotte
   })
