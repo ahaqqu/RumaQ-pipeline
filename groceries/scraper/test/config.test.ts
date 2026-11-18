@@ -612,3 +612,106 @@ describe('Apify proxy precedence (issue #130)', () => {
     }
   })
 })
+
+// Issue #179 (owner decision 2026-11-19, under the #411 Apify umbrella): the
+// yogya store's Tier-3 egress rides the SAME #130 precedence ladder —
+// YOGYA_APIFY_KEY (Apify residential, composed by the shared apifyProxyUrl)
+// > YOGYA_PROXY_URL (the legacy Tier-3 fallback) > direct — with NO second
+// composition: the URL the fetch tiers ride must equal what the shared
+// composer produces for the resolved per-slug session. The fake key below is
+// a fixture, never a secret.
+describe('Apify proxy precedence for yogya (issue #179)', () => {
+  const FAKE_KEY = 'fake-apify-key-yogya'
+  const envBackup = {
+    apifyKey: process.env.YOGYA_APIFY_KEY,
+    proxyUrl: process.env.YOGYA_PROXY_URL,
+  }
+
+  function restoreEnv(): void {
+    if (envBackup.apifyKey === undefined) delete process.env.YOGYA_APIFY_KEY
+    else process.env.YOGYA_APIFY_KEY = envBackup.apifyKey
+    if (envBackup.proxyUrl === undefined) delete process.env.YOGYA_PROXY_URL
+    else process.env.YOGYA_PROXY_URL = envBackup.proxyUrl
+  }
+
+  function yogya(): StoreConfig {
+    return storeBySlug(loadConfig(), 'yogya')!
+  }
+
+  it('reuses the shared composer: the effective URL is apifyProxyUrl for the key + per-slug session', () => {
+    process.env.YOGYA_APIFY_KEY = FAKE_KEY
+    process.env.YOGYA_PROXY_URL = 'http://legacy.example:8080'
+    try {
+      const url = storeProxyUrl(yogya())!
+      // The composed credential carries the docs.apify.com/proxy shape with
+      // the yogya slug's session id (hyphens fold to underscores).
+      expect(url.startsWith('http://groups-RESIDENTIAL,session-yogya_')).toBe(true)
+      expect(url.endsWith('@proxy.apify.com:8000')).toBe(true)
+      expect(url).toContain(encodeURIComponent(FAKE_KEY))
+      // Composition REUSE, not a fork: the effective URL is exactly what the
+      // shared #130 helper builds for the session id it resolves — any drift
+      // between the store seam and the composer fails here.
+      const session = /session-([^:@]+):/.exec(url)![1]!
+      expect(url).toBe(apifyProxyUrl({ key: FAKE_KEY, session }))
+      // The Apify key wins the precedence over the legacy URL.
+      expect(url).not.toContain('legacy.example')
+      // The env NAME projection names the source that actually won.
+      expect(storeProxyEnvName(yogya())).toBe('YOGYA_APIFY_KEY')
+    } finally {
+      restoreEnv()
+    }
+  })
+
+  it('derives a session per slug, stable within the process (the hari-hari session is not shared)', () => {
+    process.env.YOGYA_APIFY_KEY = FAKE_KEY
+    process.env.HARIHARI_APIFY_KEY = 'fake-apify-key-harihari'
+    delete process.env.YOGYA_PROXY_URL
+    delete process.env.HARIHARI_PROXY_URL
+    try {
+      const first = storeProxyUrl(yogya())!
+      // One process is one run: every re-read composes the SAME session, so
+      // the hub and every campaign page share one residential IP.
+      expect(storeProxyUrl(yogya())).toBe(first)
+      // Both stores compose through the same helper, but each slug rides its
+      // own session (and therefore its own residential IP).
+      const hariHariUrl = storeProxyUrl(storeBySlug(loadConfig(), 'hari-hari')!)!
+      expect(/session-([^:@]+):/.exec(first)![1]).not.toBe(
+        /session-([^:@]+):/.exec(hariHariUrl)![1]
+      )
+      // Apify session charset is [0-9a-zA-Z._~], ≤50 chars (docs.apify.com/proxy).
+      const session = /session-([^:@]+):/.exec(first)![1]!
+      expect(session).toMatch(/^[0-9a-zA-Z._~]+$/)
+      expect(session.length).toBeLessThanOrEqual(50)
+    } finally {
+      restoreEnv()
+      delete process.env.HARIHARI_APIFY_KEY
+      delete process.env.HARIHARI_PROXY_URL
+    }
+  })
+
+  it('falls back to the legacy YOGYA_PROXY_URL when the key env is unset or blank', () => {
+    process.env.YOGYA_PROXY_URL = 'http://legacy.example:8080'
+    delete process.env.YOGYA_APIFY_KEY
+    try {
+      expect(storeProxyUrl(yogya())).toBe('http://legacy.example:8080')
+      expect(storeProxyEnvName(yogya())).toBe('YOGYA_PROXY_URL')
+      // A blank/whitespace key counts as unset — the storeProxyUrl trim rule.
+      process.env.YOGYA_APIFY_KEY = '   '
+      expect(storeProxyUrl(yogya())).toBe('http://legacy.example:8080')
+      expect(storeProxyEnvName(yogya())).toBe('YOGYA_PROXY_URL')
+    } finally {
+      restoreEnv()
+    }
+  })
+
+  it('degrades to direct egress (undefined) when neither source is configured', () => {
+    delete process.env.YOGYA_APIFY_KEY
+    delete process.env.YOGYA_PROXY_URL
+    try {
+      expect(storeProxyUrl(yogya())).toBeUndefined()
+      expect(storeProxyEnvName(yogya())).toBeUndefined()
+    } finally {
+      restoreEnv()
+    }
+  })
+})
