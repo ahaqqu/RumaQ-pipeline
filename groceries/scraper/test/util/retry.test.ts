@@ -11,6 +11,7 @@ import {
   isSaturationError,
   jitterWait,
   parseRetryDelay,
+  publishRetryDefaults,
   QuotaExhausted,
   retryWait,
   withQuotaPolicy,
@@ -329,6 +330,8 @@ describe('withQuotaPolicy', () => {
     expect(sleep).toHaveBeenCalledWith(60_000)
   })
 
+  // Audit T2 default-path pin: no `backoffMs` passed, so the base must stay
+  // byte-identical to the old hardcoded `2 ** n * 1000` (1000, 2000, …).
   it('retries transient errors with exponential backoff, then re-fails', async () => {
     const sleep = vi.fn(async () => {})
     let attempts = 0
@@ -342,6 +345,24 @@ describe('withQuotaPolicy', () => {
     expect(attempts).toBe(3)
     expect(sleep).toHaveBeenNthCalledWith(1, 1000)
     expect(sleep).toHaveBeenNthCalledWith(2, 2000)
+  })
+
+  // Audit T2: the documented RetryOptions.backoffMs knob now bites in
+  // withQuotaPolicy's transient ladder — waits scale with the base, the same
+  // `backoffMs * 2 ** attempt` schedule withRetries already had.
+  it('scales transient waits with backoffMs when the knob is passed', async () => {
+    const sleep = vi.fn(async () => {})
+    let attempts = 0
+    const effect = Effect.suspend(() => {
+      attempts++
+      return Effect.fail(new Transient({ message: 'Some other error' }))
+    })
+    await expect(
+      Effect.runPromise(withQuotaPolicy(effect, { retries: 2, sleep, backoffMs: 250 }))
+    ).rejects.toThrow('Some other error')
+    expect(attempts).toBe(3)
+    expect(sleep).toHaveBeenNthCalledWith(1, 250)
+    expect(sleep).toHaveBeenNthCalledWith(2, 500)
   })
 
   it('logs retry waits when a logger is provided', async () => {
@@ -387,6 +408,25 @@ describe('retryWait / jitterWait', () => {
     expect(jitterWait(1_000, 0.25, () => 1)).toBe(1_250)
     expect(jitterWait(1_000, 0.25, () => 0)).toBe(750)
     expect(jitterWait(0, 0.25, () => 1)).toBe(0)
+  })
+})
+
+// Audit T1: the publish family resolves ONE shared retry ladder
+// (3 extra attempts, 5s base) instead of retyping the defaults per module.
+describe('publishRetryDefaults', () => {
+  it('shares the 3×5s publish ladder by default', () => {
+    expect(publishRetryDefaults({})).toEqual({ retries: 3, backoffMs: 5000 })
+  })
+
+  it('lets a call-site override lower the ladder — runs.ts reports best-effort with one extra attempt', () => {
+    expect(publishRetryDefaults({}, { retries: 1 })).toEqual({ retries: 1, backoffMs: 5000 })
+  })
+
+  it('an explicit option beats both the override and the shared default', () => {
+    expect(publishRetryDefaults({ retries: 7, backoffMs: 100 }, { retries: 1 })).toEqual({
+      retries: 7,
+      backoffMs: 100,
+    })
   })
 })
 

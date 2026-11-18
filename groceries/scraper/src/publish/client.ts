@@ -53,7 +53,7 @@ import {
 import { Data, Effect } from 'effect'
 import { safeParse } from 'valibot'
 
-import { isPermanentClientStatus, withRetries } from '../util/retry.js'
+import { isPermanentClientStatus, publishRetryDefaults, withRetries } from '../util/retry.js'
 
 export type FetchLike = (url: string, init?: RequestInit) => Promise<Response>
 
@@ -357,8 +357,8 @@ function postChunk(
   options: PublishOptions
 ): Effect.Effect<IngestReceipt, PublishFailure> {
   const fetchFn = options.fetch ?? fetch
-  const retries = options.retries ?? 3
-  const backoffMs = options.backoffMs ?? 5000
+  // The shared publish ladder (audit T1): 3 extra attempts on a 5s base.
+  const { retries, backoffMs } = publishRetryDefaults(options)
   const timeoutMs = options.timeoutMs ?? DEFAULT_PUBLISH_TIMEOUT_MS
   const sleep = options.sleep ?? ((ms: number) => new Promise((resolve) => setTimeout(resolve, ms)))
   const log = options.log ?? (() => {})

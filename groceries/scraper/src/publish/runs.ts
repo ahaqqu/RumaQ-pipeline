@@ -7,7 +7,7 @@
 import type { IngestReceiptProduct, RunReport } from '@rumaq/contract'
 import { Data, Effect } from 'effect'
 
-import { withRetries } from '../util/retry.js'
+import { publishRetryDefaults, withRetries } from '../util/retry.js'
 
 export type FetchLike = (url: string, init?: RequestInit) => Promise<Response>
 
@@ -99,8 +99,11 @@ export function postRunReport(
       return Effect.void
     }
     const fetchFn = options.fetch ?? fetch
-    const retries = options.retries ?? 1
-    const backoffMs = options.backoffMs ?? 5000
+    // Deliberate deviation from the shared publish ladder (audit T1): ONE
+    // extra attempt, not three — reporting is strictly best-effort (a monitor
+    // outage must never stall a run), and the two-call behavior is pinned by
+    // test/publish/runs.test.ts. The 5s backoff base stays shared.
+    const { retries, backoffMs } = publishRetryDefaults(options, { retries: 1 })
     const timeoutMs = options.timeoutMs ?? DEFAULT_RUN_REPORT_TIMEOUT_MS
     const sleep =
       options.sleep ?? ((ms: number) => new Promise((resolve) => setTimeout(resolve, ms)))

@@ -16,7 +16,7 @@ import { Effect } from 'effect'
 // re-encode threshold derives from it, and the upload boundary below
 // enforces it so no PUT can 413 on size from this side of the Worker.
 import { BROCHURE_UPLOAD_MAX_BYTES } from '../util/pdf.js'
-import { isPermanentClientStatus, withRetries } from '../util/retry.js'
+import { isPermanentClientStatus, publishRetryDefaults, withRetries } from '../util/retry.js'
 import {
   PublishConfigError,
   PublishError,
@@ -128,8 +128,8 @@ export function uploadBrochure(
       return Effect.void
     }
     const fetchFn = options.fetch ?? fetch
-    const retries = options.retries ?? 3
-    const backoffMs = options.backoffMs ?? 5000
+    // The shared publish ladder (audit T1): 3 extra attempts on a 5s base.
+    const { retries, backoffMs } = publishRetryDefaults(options)
     const timeoutMs = options.timeoutMs ?? DEFAULT_BROCHURE_TIMEOUT_MS
 
     return resolveConfig(target, options).pipe(
