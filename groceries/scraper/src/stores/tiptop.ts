@@ -45,7 +45,7 @@ import { Effect } from 'effect'
 
 import { parseIdrValue } from '../ocr/parse.js'
 import type { StoreConfig } from '../config.js'
-import { ScrapeStructureError, type FetchError } from '../fetch/errors.js'
+import { MaxPagesExceeded, ScrapeStructureError, type FetchError } from '../fetch/errors.js'
 import type { CatalogItem, CatalogStorePlugin, FetchContext } from './types.js'
 
 export const KATALOG_URL = 'https://www.tiptop.co.id/promo-products/katalog'
@@ -175,7 +175,20 @@ export function createTipTopPlugin(config: StoreConfig): CatalogStorePlugin {
       return Effect.gen(function* () {
         // maxPages caps fetched promo pages (the vision quota guard never
         // applies here — no OCR — but the cap stays the store's page budget).
-        const visited = PROMO_PAGES.slice(0, config.maxPages)
+        // Issue #176 (owner decision): a list larger than the budget fails
+        // typed instead of silently scraping a prefix. PROMO_PAGES is fixed
+        // at two, so only a cap configured below the list can trip this —
+        // which is exactly when it should trip.
+        if (PROMO_PAGES.length > config.maxPages) {
+          return yield* new MaxPagesExceeded({
+            url: PROMO_PAGES[0]!,
+            message:
+              `tip-top: the promo list holds ${PROMO_PAGES.length} pages — ` +
+              `maxPages ${config.maxPages}; raise maxPages to cover the tail ` +
+              '(issue #176: overflow fails the store, never a truncated publish)',
+          })
+        }
+        const visited = PROMO_PAGES
         const items: CatalogItem[] = []
         const churnedPages: string[] = []
         for (const url of visited) {

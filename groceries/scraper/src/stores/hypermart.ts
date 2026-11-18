@@ -20,7 +20,7 @@ import path from 'node:path'
 import { Effect } from 'effect'
 
 import type { StoreConfig } from '../config.js'
-import type { FetchError } from '../fetch/errors.js'
+import { MaxPagesExceeded, type FetchError } from '../fetch/errors.js'
 import type { BrochurePage, BrochureStorePlugin, FetchContext } from './types.js'
 
 // The default ALL JAWA hub — the region picker's 23 sibling pages are a
@@ -104,9 +104,20 @@ export function createHypermartPlugin(config: StoreConfig): BrochureStorePlugin 
       return Effect.gen(function* () {
         const html = yield* ctx.fetchHtml(KORAN_HUB_URL)
         const urls = parseKoranImages(html)
-        return urls
-          .slice(0, config.maxPages)
-          .map((imageUrl) => ({ imageUrl, brochureUrl: KORAN_HUB_URL }))
+        if (urls.length > config.maxPages) {
+          // Issue #176 (owner decision): a koran larger than the budget
+          // fails typed instead of silently publishing a prefix — the
+          // filenames refresh in place weekly, so the dropped tail pages
+          // would never be re-fetched by a later run.
+          return yield* new MaxPagesExceeded({
+            url: KORAN_HUB_URL,
+            message:
+              `hypermart: the koran holds ${urls.length} pages — ` +
+              `maxPages ${config.maxPages}; raise maxPages to cover the tail ` +
+              '(issue #176: overflow fails the store, never a truncated publish)',
+          })
+        }
+        return urls.map((imageUrl) => ({ imageUrl, brochureUrl: KORAN_HUB_URL }))
       })
     },
   }

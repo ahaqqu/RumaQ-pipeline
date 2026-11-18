@@ -338,7 +338,8 @@ probed live on 2026-10-28:
   same shape as Lotte's `LOTTE_URL`) swaps the page list without a redeploy —
   full URLs because the parent category segment is required (`/c/beras-lokal-5858`
   404s). Only `astronauts.id` hosts are accepted and an override with no valid
-  entries falls back to the defaults; `maxPages` still caps the count. Note
+  entries falls back to the defaults; an override larger than `maxPages` now
+  FAILS the store typed (issue #176) instead of silently scraping a prefix. Note
   Astro has no leaflet-style image brochure — promos are per-product in the
   inventory JSON (captured above) or client-rendered campaign pages
   (`/promo/…`) without the embedded JSON, so the catalog parser cannot read

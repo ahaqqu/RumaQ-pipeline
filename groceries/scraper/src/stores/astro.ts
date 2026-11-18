@@ -35,7 +35,7 @@
 import { Effect } from 'effect'
 
 import type { StoreConfig } from '../config.js'
-import type { FetchError } from '../fetch/errors.js'
+import { MaxPagesExceeded, type FetchError } from '../fetch/errors.js'
 import { parseUnit } from '../units/parse.js'
 import type { CatalogItem, CatalogStorePlugin, FetchContext } from './types.js'
 
@@ -395,7 +395,20 @@ export function createAstroPlugin(config: StoreConfig): CatalogStorePlugin {
       return Effect.gen(function* () {
         const items: CatalogItem[] = []
         const seen = new Set<number>()
-        for (const url of categoryPages.slice(0, config.maxPages)) {
+        if (categoryPages.length > config.maxPages) {
+          // Issue #176 (owner decision): a category list larger than the
+          // budget fails typed instead of silently scraping a prefix — the
+          // tail categories would vanish from the snapshot while the store
+          // looked healthy.
+          return yield* new MaxPagesExceeded({
+            url: categoryPages[0]!,
+            message:
+              `astro: the category list holds ${categoryPages.length} pages — ` +
+              `maxPages ${config.maxPages}; raise maxPages to cover the tail ` +
+              '(issue #176: overflow fails the store, never a truncated publish)',
+          })
+        }
+        for (const url of categoryPages) {
           const html = yield* ctx.fetchHtml(url)
           for (const product of parseProductObjects(extractFlightChunks(html))) {
             // The flight can carry the same product twice (SSR + widget

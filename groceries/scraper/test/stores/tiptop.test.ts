@@ -22,7 +22,7 @@ import {
   parseUnitLine,
   toCatalogItem,
 } from '../../src/stores/tiptop.js'
-import { ScrapeStructureError } from '../../src/fetch/errors.js'
+import { MaxPagesExceeded, ScrapeStructureError } from '../../src/fetch/errors.js'
 import { loadConfig, storeBySlug } from '../../src/config.js'
 import { exitError, fullFetchContext } from '../helpers.js'
 
@@ -236,11 +236,13 @@ describe('tip-top plugin', () => {
     expect(context.warnings.some((warning) => warning.includes('12-card grid cap'))).toBe(true)
   })
 
-  it('caps fetched pages at maxPages', async () => {
+  it('a promo list larger than maxPages fails typed before any fetch (issue #176)', async () => {
+    // PROMO_PAGES is fixed at two, so only a cap configured below the list
+    // can overflow — exactly the misconfiguration this verdict should name.
     const config = { ...storeBySlug(loadConfig(), 'tip-top')!, maxPages: 1 }
     const plugin = createTipTopPlugin(config)
     const fetched: string[] = []
-    await Effect.runPromise(
+    const exit = await Effect.runPromiseExit(
       plugin.listItems(
         fullFetchContext({
           runStartedAt: '2026-11-03T00:00:00Z',
@@ -252,7 +254,11 @@ describe('tip-top plugin', () => {
         })
       )
     )
-    expect(fetched).toEqual([KATALOG_URL])
+    const error = exitError(exit) as MaxPagesExceeded
+    expect(error._tag).toBe('MaxPagesExceeded')
+    expect(error.message).toContain('the promo list holds 2 pages')
+    expect(error.message).toContain('maxPages 1')
+    expect(fetched).toEqual([])
   })
 })
 

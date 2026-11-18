@@ -19,7 +19,8 @@ import {
   parseKoranImages,
 } from '../../src/stores/hypermart.js'
 import { loadConfig, storeBySlug } from '../../src/config.js'
-import { fullFetchContext } from '../helpers.js'
+import { MaxPagesExceeded } from '../../src/fetch/errors.js'
+import { exitError, fullFetchContext } from '../helpers.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
@@ -137,10 +138,13 @@ describe('hypermart plugin', () => {
     }
   })
 
-  it('caps pages at maxPages', async () => {
+  it('a koran larger than maxPages fails typed instead of publishing a prefix (issue #176)', async () => {
+    // 11 fixture pages against maxPages 3: the overflow verdict carries the
+    // numbers — the old rule silently published the first 3 and the tail
+    // pages (refreshed in place weekly) were never re-fetched.
     const config = { ...storeBySlug(loadConfig(), 'hypermart')!, maxPages: 3 }
     const plugin = createHypermartPlugin(config)
-    const pages = await Effect.runPromise(
+    const exit = await Effect.runPromiseExit(
       plugin.listBrochurePages(
         fullFetchContext({
           fetchHtml: () => Effect.succeed(loadFixture('promo-koran.html')),
@@ -148,7 +152,11 @@ describe('hypermart plugin', () => {
         })
       )
     )
-    expect(pages.map((page) => page.imageUrl)).toEqual(expectedKoranUrls().slice(0, 3))
+    const error = exitError(exit) as MaxPagesExceeded
+    expect(error._tag).toBe('MaxPagesExceeded')
+    expect(error.url).toBe(KORAN_HUB_URL)
+    expect(error.message).toContain('the koran holds 11 pages')
+    expect(error.message).toContain('maxPages 3')
   })
 })
 

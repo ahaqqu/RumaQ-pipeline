@@ -33,6 +33,8 @@ import {
   VERIFIER_PROMPT_VERSION,
 } from '../src/ocr/verify.js'
 import { md5Hash } from '../src/fetch/state.js'
+import { PINNED_AES_KEY, PROMO_URL } from '../src/stores/lotte-grosir.js'
+import { encryptCryptoJsAes } from '../src/util/cryptojs-aes.js'
 import { BROCHURE_UPLOAD_MAX_BYTES } from '../src/util/pdf.js'
 import { runReportSchema, type IngestPayloadV2, type RunReport } from '@rumaq/contract'
 import { parse } from 'valibot'
@@ -2249,6 +2251,102 @@ describe('runPipeline --stores scoping (docs/plan/scrape-now.md §2)', () => {
       const failure = exitError(exit)
       expect(failure).not.toBeNull()
       expect(failure!.exitCode).toBe(1)
+    } finally {
+      process.env.LOTTE_SOURCE = 'site'
+    }
+  })
+
+  // Issue #176, at the pipeline level: the overflow verdict rides the SAME
+  // per-store isolation as any other typed failure — the store reddens with
+  // status + report entries, the run exits 1 after the remaining stores
+  // publish, and NOT A SINGLE truncated item reaches the payload.
+  it('lotte-grosir over maxPages fails the store typed and publishes nothing for it', async () => {
+    const stateDir = await tempStateDir('rumaq-pipeline')
+    // The captured resolution fixtures + a fully-served fake action whose
+    // page 1 discloses 1300 items (65 pages) against the shipped maxPages
+    // 60: the overflow verdict fires before page 2 is ever POSTed, so the
+    // fake sees exactly one action call.
+    const promoPage = await readFile(
+      path.join(__dirname, 'fixtures/lotte-grosir/promo-page.html'),
+      'utf8'
+    )
+    const pageChunk = await readFile(
+      path.join(__dirname, 'fixtures/lotte-grosir/page-chunk.js'),
+      'utf8'
+    )
+    const keyChunk = await readFile(
+      path.join(__dirname, 'fixtures/lotte-grosir/key-chunk.js'),
+      'utf8'
+    )
+    const envelope = {
+      status: true,
+      data: {
+        product: {
+          totalItems: 1300,
+          data: [
+            {
+              prod_nm: 'OVERFLOW PROBE 100 GR',
+              sale_prc: '1700',
+              normal_prc: '2100',
+              bblm_flag: false,
+            },
+          ],
+        },
+      },
+    }
+    const blob = encryptCryptoJsAes(PINNED_AES_KEY, JSON.stringify(envelope))
+    const flight = `0:["$@1",["build",null]]\n2:T${blob.length.toString(16)},${blob}\n`
+    let actionPosts = 0
+    const fetchMock = async (
+      url: string,
+      init?: RequestInit & { proxy?: string }
+    ): Promise<Response> => {
+      expect(init?.headers).toBeDefined()
+      if (url === PROMO_URL && init?.method === 'POST') {
+        actionPosts++
+        return new Response(flight, { status: 200 })
+      }
+      if (url === PROMO_URL) return new Response(promoPage, { status: 200 })
+      if (url.includes('page-')) return new Response(pageChunk, { status: 200 })
+      if (url.includes('9853-')) return new Response(keyChunk, { status: 200 })
+      return new Response(`unexpected fetch ${url}`, { status: 404 })
+    }
+    delete process.env.LOTTE_SOURCE
+    try {
+      const exit = await Effect.runPromiseExit(
+        runPipeline(
+          scopedOptions(stateDir, ['lotte-grosir'], {
+            dryRun: true,
+            fetch: fetchMock,
+            ocrClient: fakeChatClient(() => '[]'),
+          })
+        )
+      )
+      // The overflow verdict fails the run (exit 1) with the typed error in
+      // the store_failed aggregate.
+      const failure = exitError(exit) as Error & { exitCode?: number }
+      expect(failure).not.toBeNull()
+      expect(failure.exitCode).toBe(1)
+      expect(failure.message).toContain('lotte-grosir')
+      expect(failure.message).toContain('MaxPagesExceeded')
+      expect(failure.message).toContain('holds 1300 items across 65 pages')
+      // status.json carries the typed per-store failure — same shape as any
+      // other store failure (code 'other': the site is healthy, the cap is
+      // behind the source).
+      const statusFile = JSON.parse(await readFile(path.join(stateDir, 'status.json'), 'utf8'))
+      expect(statusFile.stores['lotte-grosir'].error).toContain('holds 1300 items across 65 pages')
+      expect(statusFile.stores['lotte-grosir'].failure).toMatchObject({
+        store: 'lotte-grosir',
+        code: 'other',
+      })
+      // Exactly one action POST — page 1 only; no doomed pages 2..65.
+      expect(actionPosts).toBe(1)
+      // The publish still went out, with ZERO lotte-grosir items — a failed
+      // night, never a truncated snapshot.
+      const payload = JSON.parse(
+        await readFile(path.join(stateDir, 'payload-2026-10-24T23-00-05-000Z.json'), 'utf8')
+      )
+      expect(payload.items).toEqual([])
     } finally {
       process.env.LOTTE_SOURCE = 'site'
     }

@@ -34,7 +34,18 @@ export interface StoreConfig {
    * convention).
    */
   family?: string
-  /** Hard cap on pages fetched per run — vision quota guard (§9). */
+  /**
+   * Hard cap on pages fetched per run — vision quota guard (§9).
+   *
+   * Overflow rule (issue #176, owner decision): a source list larger than
+   * this cap FAILS the store typed (`MaxPagesExceeded`, report code 'other')
+   * instead of warn-and-truncating the tail — the next run re-ingests a red
+   * night, while a silently dropped tail just disappears. Each store's page
+   * loop enforces it on its own source shape; deferral-style budgets keep
+   * their owner-approved warn-and-defer semantics instead (yogya's campaign
+   * rotation, hari-hari's novelty window — their overflow rides a later
+   * run, it does not drop the tail).
+   */
   maxPages: number
   /** Optional per-store proxy (Tier 3), read from this env var when set. */
   proxyEnv?: string
@@ -302,8 +313,11 @@ const LOTTE_MART: StoreConfig = {
  * `family: 'lotte'` groups it with the dormant mart under one brand (X4).
  * The outlet rides the action payload (`str_cd '06007'` Alam Sutera —
  * outlet-scoped labeling, X1); there is no outlet field in the model.
- * maxPages 40 exactly covers today's 790 items; growth truncates the tail
- * with a typed warning.
+ * maxPages 60 covers today's 827 items across 42 pages with headroom
+ * (issue #176); growth past the cap now FAILS the store typed
+ * (MaxPagesExceeded) instead of warn-and-truncating the tail — the
+ * 2026-11-18 nightly silently skipped the 27-item tail under the old
+ * warn-and-continue rule.
  */
 const LOTTE_GROSIR: StoreConfig = {
   slug: 'lotte-grosir',
@@ -312,7 +326,7 @@ const LOTTE_GROSIR: StoreConfig = {
   strategy: 'plain',
   region: 'jakarta',
   website: 'https://order.lottemart.co.id/',
-  maxPages: 40,
+  maxPages: 60,
   proxyEnv: 'LOTTE_PROXY_URL',
   family: 'lotte',
 }
