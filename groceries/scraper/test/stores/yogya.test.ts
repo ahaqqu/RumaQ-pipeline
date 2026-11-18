@@ -320,4 +320,17 @@ describe('yogya config entry', () => {
     expect(store.region).toBe('yogyakarta')
     expect(store.website).toBe('https://www.yogyagroup.com/')
   })
+
+  it('carries the Apify key env and pins the CDN image tier DIRECT (issue #179 scope guard)', () => {
+    const store = storeBySlug(loadConfig(), 'yogya')!
+    // The Apify key is the Tier-3 source's first candidate (the #130
+    // precedence, reused — no second composition).
+    expect(store.apifyKeyEnv).toBe('YOGYA_APIFY_KEY')
+    // Cost scope guard (issue #179): the proxy rides ONLY the challenge-gated
+    // HTML surface (hub + campaign pages, the browser tier); the
+    // mno.yogyagroup.com CDN catalogue JPGs (~19 MB/run) stay DIRECT — the
+    // CDN is not challenge-gated (probe 2026-11-19), and ~19 MB/run must not
+    // ride the ~$8/GB residential proxy.
+    expect(store.proxyHtmlOnly).toBe(true)
+  })
 })

@@ -171,8 +171,13 @@ export interface CreateFetcherOptions {
   timeoutMs?: number
   sleep?: (ms: number) => Promise<void>
   log?: (message: string) => void
-  /** Tier-3 override; defaults to the store's proxyEnv value. */
-  proxyUrl?: string
+  /**
+   * Tier-3 override: a string rides it verbatim; `null` forces DIRECT egress
+   * for this tier (issue #179: the dispatch keeps a proxyHtmlOnly store's
+   * image tier off the residential proxy even though the store HAS a Tier-3
+   * source); unset resolves the store's own Tier-3 source (storeProxyUrl).
+   */
+  proxyUrl?: string | null
   /**
    * Issue #54: the store's deadline signal. It is combined with the
    * per-attempt timeout, so a run budget that fires aborts an in-flight
@@ -195,7 +200,10 @@ export function createFetcher(
   const timeoutMs = options.timeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS
   const sleep = options.sleep ?? ((ms: number) => new Promise((resolve) => setTimeout(resolve, ms)))
   const log = options.log ?? (() => {})
-  const proxyUrl = options.proxyUrl ?? storeProxyUrl(store)
+  // `null` is the explicit-direct sentinel (issue #179): the caller decided
+  // this tier stays off the proxy, so no store-level resolution applies.
+  const proxyUrl =
+    options.proxyUrl === null ? undefined : (options.proxyUrl ?? storeProxyUrl(store))
   const signal = options.signal
   const jar: CookieJar = { jars: new Map() }
   /**
@@ -459,8 +467,19 @@ export function createStoreFetcher(
       log: options.log,
       signal: options.signal,
     })
-    // Image bytes ride the plain tier with the store's own cookie jar.
-    const plain = createFetcher(store, options)
+    // Image bytes ride the plain tier with the store's own cookie jar — and
+    // by default that tier inherits the store's Tier-3 source (hari-hari's
+    // X-facing media, #130). Issue #179's scope guard: a proxyHtmlOnly store
+    // proxies ONLY the challenge-gated HTML surface (the browser tier above),
+    // so its image/document tier is forced DIRECT — yogya's ~19 MB/run of
+    // mno.yogyagroup.com catalogue JPGs must not ride the ~$8/GB residential
+    // proxy (the CDN is not challenge-gated). The browser tier itself keeps
+    // resolving the full store proxy (storeProxyUrl inside
+    // createBrowserFetcher) — the ladder's shape is untouched.
+    const plain = createFetcher(store, {
+      ...options,
+      proxyUrl: store.proxyHtmlOnly ? null : options.proxyUrl,
+    })
     return {
       fetchHtml: (url) => browser.fetchHtml(url),
       fetchRendered: (url, opts) => browser.fetchRendered(url, opts),

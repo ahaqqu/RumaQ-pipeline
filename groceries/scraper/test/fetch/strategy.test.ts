@@ -11,8 +11,19 @@ import { Effect } from 'effect'
 
 import { challengeHtml, exitError, f5BlockHtml, fakeBrowserLauncher } from '../helpers.js'
 
-import { createFetcher, createStoreFetcher, DEFAULT_HEADERS } from '../../src/fetch/strategy.js'
-import { AntiBotChallenge, FetchHttpStatus, NotPdfContent } from '../../src/fetch/errors.js'
+import {
+  createFetcher,
+  createStoreFetcher,
+  DEFAULT_HEADERS,
+  type StoreFetcher,
+} from '../../src/fetch/strategy.js'
+import {
+  AntiBotChallenge,
+  BrowserTierRequired,
+  FetchHttpStatus,
+  NotPdfContent,
+} from '../../src/fetch/errors.js'
+import { apifyProxyUrl, loadConfig, storeBySlug, storeProxyUrl } from '../../src/config.js'
 import type { StoreConfig } from '../../src/config.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
@@ -654,6 +665,243 @@ describe('proxy auth failure mapping (issue #130)', () => {
       expect(fetchMock).toHaveBeenCalledTimes(1)
       expect(sleep).not.toHaveBeenCalled()
       expect(error.message).not.toContain(FAKE_KEY)
+    } finally {
+      restoreEnv()
+    }
+  })
+})
+
+// Issue #179: yogya's Tier-3 egress (YOGYA_APIFY_KEY > YOGYA_PROXY_URL >
+// direct) rides ONLY the challenge-gated HTML surface — the browser tier the
+// dispatch hands every fetchHtml/fetchRendered to. The CDN catalogue-image
+// and document downloads ride the plain tier, and the proxyHtmlOnly scope
+// guard keeps that tier DIRECT: the mno.yogyagroup.com JPGs (~19 MB/run) must
+// not ride the ~$8/GB residential proxy (the CDN is not challenge-gated).
+describe('yogya image tier stays direct (issue #179 scope guard)', () => {
+  const FAKE_KEY = 'fake-apify-key-yogya'
+  // The real yogya config entry (browser strategy, apifyKeyEnv +
+  // proxyHtmlOnly — pinned in yogya.test.ts).
+  function yogya(): StoreConfig {
+    return storeBySlug(loadConfig(), 'yogya')!
+  }
+
+  function setYogyaEnv(): void {
+    process.env.YOGYA_APIFY_KEY = FAKE_KEY
+    delete process.env.YOGYA_PROXY_URL
+  }
+
+  function restoreEnv(): void {
+    delete process.env.YOGYA_APIFY_KEY
+    delete process.env.YOGYA_PROXY_URL
+  }
+
+  it('the image and document tiers resolve NO proxy even when the Apify key is set', async () => {
+    setYogyaEnv()
+    try {
+      const fetchMock = vi.fn(async (_url: string, _init?: RequestInit & { proxy?: string }) =>
+        _url.endsWith('.pdf')
+          ? new Response('%PDF-1.4 test', { status: 200 })
+          : new Response(new Uint8Array([1, 2, 3]), { status: 200 })
+      )
+      const fetcher = createStoreFetcher(yogya(), {
+        fetch: fetchMock,
+        launcher: fakeBrowserLauncher('<html><body>hub</body></html>').launcher,
+        sleep: async () => {},
+      })
+      const initOf = (call: number) =>
+        (fetchMock.mock.calls[call]![1] ?? {}) as RequestInit & { proxy?: string }
+      // The catalogue JPGs go out DIRECT — no init.proxy, the ~19 MB/run
+      // volume never reaches the residential proxy.
+      await Effect.runPromise(
+        fetcher.fetchBytes('https://mno.yogyagroup.com/production/digital-catalogue/47/p1.jpg')
+      )
+      expect(initOf(0).proxy).toBeUndefined()
+      // Documents too (same plain tier, same scope).
+      await Effect.runPromise(
+        fetcher.fetchDocument('https://mno.yogyagroup.com/production/digital-catalogue/47/p2.pdf')
+      )
+      expect(initOf(1).proxy).toBeUndefined()
+      await fetcher.close()
+    } finally {
+      restoreEnv()
+    }
+  })
+
+  it('the control: hari-hari (no proxyHtmlOnly) keeps its media tier on the composed proxy (#130)', async () => {
+    // The SAME dispatch, hari-hari's real entry (no proxyHtmlOnly): its
+    // X-facing media rides the composed proxy as #130 shipped it. The
+    // directness above is the yogya flag's decision, not a dispatch-wide
+    // behavior change.
+    process.env.HARIHARI_APIFY_KEY = 'fake-apify-key-harihari'
+    delete process.env.HARIHARI_PROXY_URL
+    try {
+      const hariHari = storeBySlug(loadConfig(), 'hari-hari')!
+      const fetchMock = vi.fn(
+        async (_url: string, _init?: RequestInit & { proxy?: string }) =>
+          new Response(new Uint8Array([1, 2, 3]), { status: 200 })
+      )
+      const fetcher = createStoreFetcher(hariHari, {
+        fetch: fetchMock,
+        launcher: fakeBrowserLauncher('<html><body>profile</body></html>').launcher,
+        sleep: async () => {},
+      })
+      await Effect.runPromise(fetcher.fetchBytes('https://pbs.twimg.com/media/abc?format=jpg'))
+      const init = fetchMock.mock.calls[0]![1] as RequestInit & { proxy?: string }
+      expect(init.proxy).toContain('groups-RESIDENTIAL,session-hari_hari')
+      expect(init.proxy).toContain('@proxy.apify.com:8000')
+      await fetcher.close()
+    } finally {
+      delete process.env.HARIHARI_APIFY_KEY
+      delete process.env.HARIHARI_PROXY_URL
+    }
+  })
+
+  it('a persisting challenge still escalates typed, and no key material reaches the failure or logs', async () => {
+    // The Tier-2 ladder's shape is untouched (#130 shipped the wiring): with
+    // the Apify key configured the browser navigations ride the composed
+    // residential URL (playwrightLauncher receives storeProxyUrl), and the
+    // escalation covers exactly the challenge that persists THROUGH it —
+    // typed BrowserTierRequired, one navigation, no retry storm (#417).
+    setYogyaEnv()
+    try {
+      const logs: string[] = []
+      const { launcher, state } = fakeBrowserLauncher(challengeHtml())
+      const fetcher = createStoreFetcher(yogya(), {
+        fetch: vi.fn(),
+        launcher,
+        retries: 3,
+        backoffMs: 1,
+        sleep: async () => {},
+        log: (message) => logs.push(message),
+      })
+      const failure = await Effect.runPromiseExit(fetcher.fetchHtml('https://www.yogyagroup.com/'))
+      expect(failure._tag).toBe('Failure')
+      const error = exitError(failure)
+      expect(error).toBeInstanceOf(BrowserTierRequired)
+      // The verdict is a Tier-3 decision, not a retry: one navigation even
+      // though the settle window polled the page (the challenge persisted
+      // through every read the fake served).
+      expect(state.navigations.length).toBe(1)
+      // The typed failure names the target and the tier verdict — never the
+      // composed credential (env-name-only discipline, #133).
+      const message = (error as Error).message
+      expect(message).toContain('https://www.yogyagroup.com/')
+      expect(message).not.toContain(FAKE_KEY)
+      expect(message).not.toContain('proxy.apify.com')
+      expect(message).not.toContain('groups-RESIDENTIAL')
+      // The settle/escalation logs scrub the same way.
+      const logged = logs.join('\n')
+      expect(logged).not.toContain(FAKE_KEY)
+      expect(logged).not.toContain('proxy.apify.com')
+      await fetcher.close()
+    } finally {
+      restoreEnv()
+    }
+  })
+
+  it('the composed proxy reaches the browser tier through the unchanged #130 wiring', () => {
+    // The browser tier's proxy is `playwrightLauncher({ proxyUrl:
+    // storeProxyUrl(store) })` inside createBrowserFetcher — unchanged by
+    // this PR — and the fake launcher makes the launch URL unobservable. The
+    // two contract halves the wiring composes are pinned separately (the
+    // composition in config.test.ts, the Chromium split in browser.test.ts);
+    // here the yogya-shaped store's effective Tier-3 URL is re-pinned as the
+    // shared composer's output so a forked composition cannot slip in
+    // unnoticed between those layers.
+    setYogyaEnv()
+    try {
+      const composed = storeProxyUrl(yogya())!
+      const session = /session-([^:@]+):/.exec(composed)![1]!
+      expect(composed).toBe(apifyProxyUrl({ key: FAKE_KEY, session }))
+      expect(session.startsWith('yogya_')).toBe(true)
+    } finally {
+      restoreEnv()
+    }
+  })
+})
+
+// Issue #179: the 401/407 machinery mirror (#130's proven mapping) on the
+// real yogya store shape. In production yogya's plain tier is DIRECT (the
+// scope guard above), so a proxy auth failure surfaces on the HTML tier as a
+// Chromium navigation error — a bounded, credential-free FetchTransport; the
+// test rides the explicit proxyUrl override (the CreateFetcherOptions test
+// seam) to pin that ANY proxied request on this store still maps proxy auth
+// failures to the fast typed status: one attempt, no retry storm, no key
+// material in the failure (#169 per-store isolation).
+describe('proxy auth failure mapping for yogya (issue #179)', () => {
+  const FAKE_KEY = 'fake-apify-key-yogya'
+
+  function yogya(): StoreConfig {
+    return storeBySlug(loadConfig(), 'yogya')!
+  }
+
+  function restoreEnv(): void {
+    delete process.env.YOGYA_APIFY_KEY
+    delete process.env.YOGYA_PROXY_URL
+  }
+
+  function authFailureFetcher(
+    fetchMock: (url: string, init?: RequestInit & { proxy?: string }) => Promise<Response>,
+    sleep: (ms: number) => Promise<void>
+  ): StoreFetcher {
+    return createFetcher(yogya(), {
+      fetch: fetchMock,
+      sleep,
+      retries: 3,
+      backoffMs: 1,
+      // Explicit composed override (the test seam) — the plain tier the
+      // dispatch builds for yogya is direct; the machinery under test is the
+      // shared request() path any proxied tier rides.
+      proxyUrl: apifyProxyUrl({ key: FAKE_KEY, session: 'yogya_test' }),
+    })
+  }
+
+  it('maps a 407 to the typed status — one attempt, no backoff, no credential', async () => {
+    try {
+      const fetchMock = vi.fn(
+        async (_url: string, _init?: RequestInit & { proxy?: string }) =>
+          new Response('proxy auth required', { status: 407 })
+      )
+      const sleep = vi.fn(async () => {})
+      const fetcher = authFailureFetcher(fetchMock, sleep)
+      const exit = await Effect.runPromiseExit(
+        fetcher.fetchHtml('https://promo.yogyagroup.com/promo?id=47')
+      )
+      const error = exitError(exit) as FetchHttpStatus
+      expect(error._tag).toBe('FetchHttpStatus')
+      expect(error.status).toBe(407)
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+      expect(sleep).not.toHaveBeenCalled()
+      // The composed proxy rides the request init (fixture key; session is
+      // the explicit test one).
+      const init = fetchMock.mock.calls[0]![1] as RequestInit & { proxy?: string }
+      expect(init.proxy).toContain('groups-RESIDENTIAL,session-yogya_test')
+      expect(init.proxy).toContain('@proxy.apify.com:8000')
+      // The typed failure names the target, never the proxy credential.
+      expect(error.message).toContain('https://promo.yogyagroup.com/promo?id=47')
+      expect(error.message).not.toContain(FAKE_KEY)
+      expect(error.message).not.toContain('proxy.apify.com')
+    } finally {
+      restoreEnv()
+    }
+  })
+
+  it('maps a 401 the same way — one attempt, typed, no credential in the failure', async () => {
+    try {
+      const fetchMock = vi.fn(
+        async (_url: string, _init?: RequestInit & { proxy?: string }) =>
+          new Response('unauthorized', { status: 401 })
+      )
+      const sleep = vi.fn(async () => {})
+      const fetcher = authFailureFetcher(fetchMock, sleep)
+      const exit = await Effect.runPromiseExit(fetcher.fetchHtml('https://www.yogyagroup.com/'))
+      const error = exitError(exit) as FetchHttpStatus
+      expect(error._tag).toBe('FetchHttpStatus')
+      expect(error.status).toBe(401)
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+      expect(sleep).not.toHaveBeenCalled()
+      expect(error.message).not.toContain(FAKE_KEY)
+      expect(error.message).not.toContain('proxy.apify.com')
     } finally {
       restoreEnv()
     }

@@ -60,6 +60,20 @@ export interface StoreConfig {
    */
   apifyKeyEnv?: string
   /**
+   * Issue #179 scope guard (cost): when true, the store's Tier-3 proxy rides
+   * ONLY the HTML tier (the browser tier for a browser-strategy store — the
+   * challenge-gated surface); the plain tier's image and document downloads
+   * stay DIRECT. A browser-strategy store's image tier is the plain tier
+   * (strategy.ts dispatch), so this is where CDN-heavy brochure stores keep
+   * their catalogue JPGs (~19 MB/run for yogya) off the ~$8/GB residential
+   * proxy while the hub + campaign pages still ride it. Unset (the default)
+   * keeps every tier the store runs on the resolved proxy — hari-hari's
+   * X-facing egress, media included (#130). A plain-strategy store must not
+   * set it: its HTML surface IS the plain tier, so the flag would silently
+   * disable the whole Tier-3.
+   */
+  proxyHtmlOnly?: boolean
+  /**
    * Per-store header overrides merged over DEFAULT_HEADERS on the plain
    * tier (haqita's per-store HEADERS dicts). Accept stays per-request
    * (html vs image) and always wins.
@@ -544,8 +558,20 @@ export function loadConfig(): ScraperConfig {
         // the challenge usually self-resolves under real JS, and a
         // persisting challenge escalates to the Tier-3 decision). The
         // challenge is IP-triggered, so clean-IP probes stay green while
-        // the VPS is gated; YOGYA_PROXY_URL is the Tier-3 fallback (unset
-        // = by-design needs-proxy skip, lotte pattern). yogya.co.id serves
+        // the VPS is gated. Tier-3 egress (issue #179, owner decision
+        // 2026-11-19, under the #411 Apify umbrella): YOGYA_APIFY_KEY
+        // composes the Apify residential URL through the shared #130
+        // helper (apifyProxyUrl, precedence written once in
+        // resolveStoreProxy) and rides ONLY the challenge-gated HTML
+        // surface (hub + campaign pages, the browser tier) —
+        // YOGYA_PROXY_URL stays the legacy fallback, direct the last
+        // resort; with neither set the by-design needs-proxy skip applies
+        // (lotte pattern). proxyHtmlOnly keeps the mno.yogyagroup.com CDN
+        // image fetches DIRECT: the CDN is not challenge-gated (probe
+        // 2026-11-19: hub, campaign page and catalogue JPEG all clean, no
+        // markers), and the ~19 MB/run image volume must not ride the
+        // ~$8/GB residential proxy — HTML-only proxying is negligible.
+        // yogya.co.id serves
         // a stale *.pel.co.id certificate (a misconfigured domain, not
         // Yogya's infra) — yogyagroup.com is the real first-party surface.
         // maxPages clamps the flattened page list over a campaign order
@@ -563,6 +589,8 @@ export function loadConfig(): ScraperConfig {
         website: 'https://www.yogyagroup.com/',
         maxPages: 40,
         proxyEnv: 'YOGYA_PROXY_URL',
+        apifyKeyEnv: 'YOGYA_APIFY_KEY',
+        proxyHtmlOnly: true,
       },
     ],
   }
