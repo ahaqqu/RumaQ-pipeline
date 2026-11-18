@@ -401,12 +401,13 @@ describe('AI usage accounting (owner decision 2026-11-08)', () => {
     cost,
   })
 
-  it('starts every stage at zero — decision included (issue #537)', () => {
+  it('starts every stage at zero — decision and research included (issue #537, pipeline #177)', () => {
     expect(emptyAiUsage()).toEqual({
       ocr: { calls: 0, tokensIn: 0, tokensOut: 0, cost: 0, costMissing: 0 },
       verifier: { calls: 0, tokensIn: 0, tokensOut: 0, cost: 0, costMissing: 0 },
       embedding: { calls: 0, tokensIn: 0, tokensOut: 0, cost: 0, costMissing: 0 },
       decision: { calls: 0, tokensIn: 0, tokensOut: 0, cost: 0, costMissing: 0 },
+      research: { calls: 0, tokensIn: 0, tokensOut: 0, cost: 0, costMissing: 0 },
     })
     expect(aiUsageCalls(emptyAiUsage())).toBe(0)
     expect(formatAiUsage(emptyAiUsage())).toContain('ocr 0 call(s), 0 in / 0 out, $0.000000')

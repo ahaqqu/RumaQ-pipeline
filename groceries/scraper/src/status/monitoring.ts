@@ -154,6 +154,13 @@ export interface AiUsage {
    * ~1,412 calls (~$0.06) that no surface recorded.
    */
   decision: AiStageUsage
+  /**
+   * Pipeline #177: the search-grounded research second pass for the names the
+   * classifier flagged — metered as its own stage (per-stage cost attribution
+   * is the whole point of #537), and it rides the run report's `ai.usage`
+   * alongside the four base stages (additive-nullish on the Worker).
+   */
+  research: AiStageUsage
 }
 
 export type AiUsageStage = keyof AiUsage
@@ -166,7 +173,7 @@ export function emptyAiUsage(): AiUsage {
     cost: 0,
     costMissing: 0,
   })
-  return { ocr: zero(), verifier: zero(), embedding: zero(), decision: zero() }
+  return { ocr: zero(), verifier: zero(), embedding: zero(), decision: zero(), research: zero() }
 }
 
 /**
@@ -190,7 +197,13 @@ export type AiUsageRecorder = (stage: AiUsageStage, usage: OpenRouterUsage) => v
 
 /** Billable AI replies this run made — the journal line's "was there any" gate. */
 export function aiUsageCalls(usage: AiUsage): number {
-  return usage.ocr.calls + usage.verifier.calls + usage.embedding.calls + usage.decision.calls
+  return (
+    usage.ocr.calls +
+    usage.verifier.calls +
+    usage.embedding.calls +
+    usage.decision.calls +
+    usage.research.calls
+  )
 }
 
 /** One human line for the journal: the run's AI spend per stage. */
@@ -203,6 +216,7 @@ export function formatAiUsage(usage: AiUsage): string {
     stage('verifier', usage.verifier),
     stage('embedding', usage.embedding),
     stage('decision', usage.decision),
+    stage('research', usage.research),
   ].join('; ')
 }
 

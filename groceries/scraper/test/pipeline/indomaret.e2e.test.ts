@@ -25,6 +25,7 @@ import {
   receiptForPayload,
   stubEmbedClient,
   stubDecisionClient,
+  stubResearchClient,
   stubVerifyClient,
 } from './stubs.js'
 
@@ -136,6 +137,7 @@ describe('indomaret render path E2E (issue #322)', () => {
         embedClient: stubEmbedClient,
         verifyClient: stubVerifyClient,
         decisionClient: stubDecisionClient,
+        researchClient: stubResearchClient,
         stateDir,
         stores: ['indomaret'],
         dryRun: false,
@@ -198,6 +200,7 @@ describe('indomaret render path E2E (issue #322)', () => {
         embedClient: stubEmbedClient,
         verifyClient: stubVerifyClient,
         decisionClient: stubDecisionClient,
+        researchClient: stubResearchClient,
         stateDir,
         stores: ['indomaret'],
         dryRun: false,

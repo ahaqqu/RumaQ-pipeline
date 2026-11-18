@@ -30,6 +30,7 @@ import {
   canonicalIndexFixture,
   makeReportCapture,
   stubEmbedClient,
+  stubResearchClient,
   stubVerifyClient,
 } from './stubs.js'
 
@@ -182,6 +183,7 @@ async function runOnce(options: RunOptions = {}) {
         embedClient: stubEmbedClient,
         verifyClient: stubVerifyClient,
         decisionClient: decision.client,
+        researchClient: stubResearchClient,
         stateDir,
         stores: ['indomaret'],
         dryRun: false,

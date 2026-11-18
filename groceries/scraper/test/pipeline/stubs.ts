@@ -18,6 +18,8 @@ import {
 
 import type { DecisionClient } from '../../src/categorize/decision.js'
 import { DecisionError } from '../../src/categorize/decision.js'
+import type { ResearchClient } from '../../src/categorize/research.js'
+import { ResearchError } from '../../src/categorize/research.js'
 import type { EmbeddingClient } from '../../src/match/embedding.js'
 import { fakeBrowserLauncher, fakeChatClient, fakeEmbeddingClient } from '../helpers.js'
 
@@ -131,6 +133,19 @@ export const stubDecisionClient: DecisionClient = {
     Effect.fail(
       new DecisionError({ message: 'test stub: decision model unavailable (rules fallback)' })
     ),
+}
+
+/**
+ * A research client that never answers (pipeline #177): the second pass for
+ * flagged names stays OFFLINE in every scenario — a null-category name under
+ * the always-failing decision stub would otherwise fire a real web-search
+ * call, and the stub keeps the first pass's answer as the whole outcome (the
+ * same degradation a production failure produces). Scenarios that exercise
+ * the research pass inject their own scripted client.
+ */
+export const stubResearchClient: ResearchClient = {
+  research: () =>
+    Effect.fail(new ResearchError({ message: 'test stub: research pass unavailable' })),
 }
 
 export const ocrItems = [

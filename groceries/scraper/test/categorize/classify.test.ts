@@ -806,3 +806,401 @@ describe('classifyItems — sealed-domain guard (thermos A2, #373)', () => {
     expect(record.entryObservedAt).toBeNull()
   })
 })
+
+// Pipeline #177: the search-grounded second pass for the names the first pass
+// flagged or could not answer. The stub rides the same posture as the
+// decision stub: typed failures, usage attached (a paid reply the pass cannot
+// use was still spent), and the client is always injected — OPEN_ROUTER_KEY is
+// never read here.
+
+import { RESEARCH_BREAKER_THRESHOLD } from '../../src/categorize/classify.js'
+import {
+  ResearchError,
+  type ResearchClient,
+  type ResearchState,
+} from '../../src/categorize/research.js'
+import { TAXO_VERSION } from '../../src/categorize/taxonomy.js'
+
+/** Per-call usage a research stub replies with, so a test can watch cost accounting. */
+const RESEARCH_STUB_USAGE: OpenRouterUsage = {
+  promptTokens: 5200,
+  completionTokens: 210,
+  cost: 0.000052,
+}
+
+function researchStub(
+  answers: Record<string, { choice: string; confidence: number } | 'FAIL'>,
+  usage: OpenRouterUsage = RESEARCH_STUB_USAGE
+) {
+  const calls: ResearchState[] = []
+  const client: ResearchClient = {
+    research(state) {
+      calls.push(state)
+      const answer = answers[state.name]
+      if (answer === 'FAIL' || answer === undefined) {
+        return Effect.fail(new ResearchError({ message: 'stub failure', usage }))
+      }
+      return Effect.succeed({ choice: answer.choice, confidence: answer.confidence, usage })
+    },
+  }
+  return { client, calls }
+}
+
+/** A summary of the outcome as the run report sees it (Maps stringify first). */
+function outcomeSummary(outcome: {
+  byName: Map<string, unknown>
+  flags: unknown[]
+  stats: unknown
+}) {
+  return {
+    byName: Object.fromEntries(outcome.byName),
+    flags: outcome.flags,
+    stats: outcome.stats,
+  }
+}
+
+describe('classifyItems research pass (pipeline #177)', () => {
+  it('a >=0.95 research answer clears the flag — no pair, and the cache entry is research-sourced', async () => {
+    const dir = await tempStateDir('rumaq-classify')
+    const cacheFile = path.join(dir, 'category-cache.json')
+    const decision = decisionStub({
+      'Beras Ramos 5kg': { choice: 'beras', confidence: 0.4 },
+    })
+    const research = researchStub({
+      'Beras Ramos 5kg': { choice: 'susu-uht', confidence: 0.97 },
+    })
+    const researchUsage: OpenRouterUsage[] = []
+    const outcome = await Effect.runPromise(
+      classifyItems([item('Beras Ramos 5kg')], {
+        decision: decision.client,
+        research: research.client,
+        cache: emptyCache('v0.2'),
+        cacheFile,
+        onResearchUsage: (usage) => researchUsage.push(usage),
+      })
+    )
+    // The researched category publishes UNFLAGGED — the review queue shrinks.
+    expect(outcome.byName.get('Beras Ramos 5kg')).toEqual({
+      category: 'susu-uht',
+      confidence: 0.97,
+      source: 'research',
+      flagged: null,
+    })
+    expect(outcome.flags).toEqual([])
+    // The billable reply landed in the research accumulator.
+    expect(researchUsage).toEqual([RESEARCH_STUB_USAGE])
+    // And the answer is final for the taxonomy version: the persisted cache
+    // entry carries the research tag (it must NOT re-classify like a rules
+    // entry would).
+    const loaded = await Effect.runPromise(loadCategoryCache(cacheFile, 'v0.2'))
+    expect(loaded.entries[nameHash('Beras Ramos 5kg')]).toEqual({
+      category: 'susu-uht',
+      // The entry stamps the sealed version constant, exactly like the
+      // model/rules writes do (the FILE is gated by the loader's version).
+      taxoVersion: TAXO_VERSION,
+      confidence: 0.97,
+      source: 'research',
+    })
+    // The research call carried the OCR'd brand, so the model sees what the
+    // extractor saw.
+    expect(research.calls[0]).toMatchObject({ name: 'Beras Ramos 5kg', store: 'superindo' })
+  })
+
+  it('a sub-floor research answer publishes the researched category with the original flag riding', async () => {
+    const dir = await tempStateDir('rumaq-classify')
+    const cacheFile = path.join(dir, 'category-cache.json')
+    const decision = decisionStub({
+      'Beras Ramos 5kg': { choice: 'beras', confidence: 0.4 },
+      'Susu Beras Aneh': { choice: 'beras', confidence: 0.9 },
+    })
+    const research = researchStub({
+      // Same name, same low research confidence — the low_confidence kind the
+      // decision pass tripped is preserved...
+      'Beras Ramos 5kg': { choice: 'susu-uht', confidence: 0.7 },
+      // ...and a rules disagreement stays a disagreement below the floor.
+      'Susu Beras Aneh': { choice: 'susu-uht', confidence: 0.8 },
+    })
+    const outcome = await Effect.runPromise(
+      classifyItems([item('Beras Ramos 5kg'), item('Susu Beras Aneh')], {
+        decision: decision.client,
+        research: research.client,
+        cache: emptyCache('v0.2'),
+        cacheFile,
+      })
+    )
+    const first = outcome.byName.get('Beras Ramos 5kg')!
+    expect(first).toMatchObject({
+      category: 'susu-uht',
+      confidence: 0.7,
+      flagged: 'low_confidence',
+    })
+    const second = outcome.byName.get('Susu Beras Aneh')!
+    expect(second).toMatchObject({ category: 'susu-uht', confidence: 0.8, flagged: 'disagreement' })
+    // The pairs ride with the researched confidence (the queue card shows the
+    // answer that is actually publishing).
+    expect(outcome.flags).toHaveLength(2)
+    expect(outcome.flags[0]).toMatchObject({
+      name: 'Beras Ramos 5kg',
+      confidence: 0.7,
+      kind: 'low_confidence',
+    })
+    expect(outcome.flags[0]!.record).toMatchObject({ confidence: 0.7 })
+    expect(outcome.flags[1]).toMatchObject({
+      name: 'Susu Beras Aneh',
+      confidence: 0.8,
+      kind: 'disagreement',
+    })
+  })
+
+  it('a null-category name gets researched: >=floor publishes unflagged, sub-floor flags low_confidence', async () => {
+    const dir = await tempStateDir('rumaq-classify')
+    const cacheFile = path.join(dir, 'category-cache.json')
+    // Both names miss the rules head AND the decision model fails — the
+    // "no answer at all" shape that enters the research set with no flag.
+    const decision = decisionStub({})
+    const research = researchStub({
+      'Zxing Zang Anyer': { choice: 'minuman-lain', confidence: 0.99 },
+      'Barang Aneh Qq': { choice: 'lainnya', confidence: 0.5 },
+    })
+    const outcome = await Effect.runPromise(
+      classifyItems([item('Zxing Zang Anyer'), item('Barang Aneh Qq')], {
+        decision: decision.client,
+        research: research.client,
+        cache: emptyCache('v0.2'),
+        cacheFile,
+      })
+    )
+    expect(outcome.byName.get('Zxing Zang Anyer')).toEqual({
+      category: 'minuman-lain',
+      confidence: 0.99,
+      source: 'research',
+      flagged: null,
+    })
+    // Below the floor the researched answer STILL publishes, but the name
+    // rides the queue with the null-category shape's low_confidence kind.
+    expect(outcome.byName.get('Barang Aneh Qq')).toMatchObject({
+      category: 'lainnya',
+      confidence: 0.5,
+      source: 'research',
+      flagged: 'low_confidence',
+    })
+    expect(outcome.flags).toHaveLength(1)
+    expect(outcome.flags[0]).toMatchObject({ name: 'Barang Aneh Qq', kind: 'low_confidence' })
+  })
+
+  it("a research failure leaves today's outcome byte-for-byte (never blocks publishing)", async () => {
+    const dir = await tempStateDir('rumaq-classify')
+    const decisionAnswers = { 'Beras Ramos 5kg': { choice: 'beras', confidence: 0.4 } as const }
+
+    // The degraded run: the research stub fails (with usage — the reply was
+    // billable) and the outcome must equal a run with NO research client.
+    const decision1 = decisionStub(decisionAnswers)
+    const research1 = researchStub({ 'Beras Ramos 5kg': 'FAIL' })
+    const researchUsage: OpenRouterUsage[] = []
+    const degraded = await Effect.runPromise(
+      classifyItems([item('Beras Ramos 5kg')], {
+        decision: decision1.client,
+        research: research1.client,
+        cache: emptyCache('v0.2'),
+        cacheFile: path.join(dir, 'degraded.json'),
+        onResearchUsage: (usage) => researchUsage.push(usage),
+      })
+    )
+    // The baseline: no research client at all (the backfill's shape).
+    const decision2 = decisionStub(decisionAnswers)
+    const baseline = await Effect.runPromise(
+      classifyItems([item('Beras Ramos 5kg')], {
+        decision: decision2.client,
+        cache: emptyCache('v0.2'),
+        cacheFile: path.join(dir, 'baseline.json'),
+      })
+    )
+    expect(outcomeSummary(degraded)).toEqual(outcomeSummary(baseline))
+    // The failed call was still metered (#537).
+    expect(researchUsage).toEqual([RESEARCH_STUB_USAGE])
+    // And the cache keeps the MODEL entry — a failed research pass must not
+    // overwrite the answer it failed to improve.
+    const loaded = await Effect.runPromise(
+      loadCategoryCache(path.join(dir, 'degraded.json'), 'v0.2')
+    )
+    expect(loaded.entries[nameHash('Beras Ramos 5kg')]).toMatchObject({ source: 'model' })
+  })
+
+  it("the cap researches the first N flagged names; the over-cap names keep today's outcome", async () => {
+    const dir = await tempStateDir('rumaq-classify')
+    const cacheFile = path.join(dir, 'category-cache.json')
+    const names = ['Beras A', 'Beras B', 'Beras C']
+    const decision = decisionStub(
+      Object.fromEntries(names.map((name) => [name, { choice: 'beras', confidence: 0.4 }]))
+    )
+    const research = researchStub(
+      Object.fromEntries(names.map((name) => [name, { choice: 'susu-uht', confidence: 0.97 }]))
+    )
+    // A small CATEGORY_RESEARCH_MAX_CALLS is the production lever; the
+    // integration reads it through resolveResearchMaxCalls like the run does.
+    process.env.CATEGORY_RESEARCH_MAX_CALLS = '2'
+    try {
+      const outcome = await Effect.runPromise(
+        classifyItems(
+          names.map((name) => item(name)),
+          {
+            decision: decision.client,
+            research: research.client,
+            cache: emptyCache('v0.2'),
+            cacheFile,
+          }
+        )
+      )
+      // First-seen order, capped at 2: the third name keeps its flag.
+      expect(research.calls.map((state) => state.name)).toEqual(['Beras A', 'Beras B'])
+      expect(outcome.byName.get('Beras A')).toMatchObject({
+        category: 'susu-uht',
+        source: 'research',
+        flagged: null,
+      })
+      expect(outcome.byName.get('Beras C')).toMatchObject({
+        category: 'beras',
+        source: 'model',
+        flagged: 'low_confidence',
+      })
+      expect(outcome.flags.map((flag) => flag.name)).toEqual(['Beras C'])
+    } finally {
+      delete process.env.CATEGORY_RESEARCH_MAX_CALLS
+    }
+  })
+
+  it(`the breaker stops the pass after ${RESEARCH_BREAKER_THRESHOLD} consecutive failures, logging once`, async () => {
+    const dir = await tempStateDir('rumaq-classify')
+    const cacheFile = path.join(dir, 'category-cache.json')
+    const names = ['Beras A', 'Beras B', 'Beras C', 'Beras D', 'Beras E']
+    const decision = decisionStub(
+      Object.fromEntries(names.map((name) => [name, { choice: 'beras', confidence: 0.4 }]))
+    )
+    const research = researchStub(Object.fromEntries(names.map((name) => [name, 'FAIL' as const])))
+    const logs: string[] = []
+    const outcome = await Effect.runPromise(
+      classifyItems(
+        names.map((name) => item(name)),
+        {
+          decision: decision.client,
+          research: research.client,
+          cache: emptyCache('v0.2'),
+          cacheFile,
+          log: (message) => logs.push(message),
+        }
+      )
+    )
+    // Exactly threshold calls — the breaker stopped the pass before the rest.
+    expect(research.calls).toHaveLength(RESEARCH_BREAKER_THRESHOLD)
+    // One log line, not one per skipped name.
+    expect(logs.filter((message) => message.includes('research calls failed'))).toHaveLength(1)
+    // Every name keeps its first-pass answer.
+    for (const name of names) {
+      expect(outcome.byName.get(name)).toMatchObject({ category: 'beras', source: 'model' })
+    }
+  })
+
+  it('a research cache entry is final: re-flagged per run under the research floor, never re-classified', async () => {
+    const dir = await tempStateDir('rumaq-classify')
+    const cacheFile = path.join(dir, 'category-cache.json')
+    // A rules-miss name (the null-category shape): the cache-hit recompute
+    // then exercises ONLY the research floor, no rules-disagreement guard.
+    const name = 'Zxing Zang Anyer'
+
+    // First run: the decision pass fails outright, the research pass answers
+    // above the floor — the answer caches as research-sourced.
+    const decision1 = decisionStub({})
+    const research1 = researchStub({ [name]: { choice: 'minuman-lain', confidence: 0.96 } })
+    await Effect.runPromise(
+      classifyItems([item(name)], {
+        decision: decision1.client,
+        research: research1.client,
+        cache: emptyCache('v0.2'),
+        cacheFile,
+      })
+    )
+    const loaded = await Effect.runPromise(loadCategoryCache(cacheFile, 'v0.2'))
+
+    // Second run: neither stub may be called — the research-sourced entry is
+    // final ("one research per unique name per taxonomy version"), and its
+    // 0.96 clears the floor on the recompute too.
+    const decision2 = decisionStub({})
+    const research2 = researchStub({})
+    const second = await Effect.runPromise(
+      classifyItems([item(name)], {
+        decision: decision2.client,
+        research: research2.client,
+        cache: loaded,
+        cacheFile,
+      })
+    )
+    expect(decision2.calls).toEqual([])
+    expect(research2.calls).toEqual([])
+    expect(second.byName.get(name)).toEqual({
+      category: 'minuman-lain',
+      confidence: 0.96,
+      source: 'cache',
+      flagged: null,
+    })
+
+    // And a sub-floor research entry keeps riding the queue on every run —
+    // the cache stores the answer, the flag is recomputed (0.9 < 0.95) —
+    // while still costing ZERO research calls: the flag riding is the owner
+    // policy, not a reason to re-ask.
+    const cache2 = emptyCache('v0.2')
+    cache2.entries[nameHash(name)] = {
+      category: 'minuman-lain',
+      taxoVersion: TAXO_VERSION,
+      confidence: 0.9,
+      source: 'research',
+    }
+    const decision3 = decisionStub({})
+    const research3 = researchStub({})
+    const third = await Effect.runPromise(
+      classifyItems([item(name)], {
+        decision: decision3.client,
+        research: research3.client,
+        cache: cache2,
+        cacheFile,
+      })
+    )
+    expect(research3.calls).toEqual([])
+    expect(third.byName.get(name)).toMatchObject({
+      category: 'minuman-lain',
+      confidence: 0.9,
+      source: 'cache',
+      flagged: 'low_confidence',
+    })
+    // The decision wire's floor does NOT apply to research entries: 0.9 is
+    // above TAXONOMY_LOW_CONFIDENCE but still under the research pass's own.
+    expect(0.9).toBeGreaterThan(0.5)
+    expect(0.9).toBeLessThan(0.95)
+  })
+
+  it('two runs of the same input write the same report bytes (determinism)', async () => {
+    const dir = await tempStateDir('rumaq-classify')
+    const decisionAnswers = {
+      'Beras Ramos 5kg': { choice: 'beras', confidence: 0.4 },
+      'Zxing Zang Anyer': 'FAIL' as const,
+    }
+    const researchAnswers = {
+      'Beras Ramos 5kg': { choice: 'susu-uht', confidence: 0.8 },
+      'Zxing Zang Anyer': { choice: 'minuman-lain', confidence: 0.99 },
+    }
+    const items = [item('Beras Ramos 5kg'), item('Zxing Zang Anyer')]
+    const run = async () =>
+      outcomeSummary(
+        await Effect.runPromise(
+          classifyItems(items, {
+            decision: decisionStub(decisionAnswers).client,
+            research: researchStub(researchAnswers).client,
+            cache: emptyCache('v0.2'),
+            cacheFile: path.join(dir, `run-${Math.random()}.json`),
+          })
+        )
+      )
+    const first = await run()
+    const second = await run()
+    expect(JSON.stringify(second)).toBe(JSON.stringify(first))
+  })
+})

@@ -20,6 +20,7 @@ import { isMissingCredential, PipelineFailure, runPipeline } from '../src/pipeli
 import { exitError, fakeBrowserLauncher } from './helpers.js'
 import {
   stubDecisionClient,
+  stubResearchClient,
   stubEmbedClient,
   stubVerifyClient,
   TEST_OPENROUTER_KEY,
@@ -98,6 +99,7 @@ describe('runPipeline credential preflight (issue #58)', () => {
           embedClient: stubEmbedClient,
           verifyClient: stubVerifyClient,
           decisionClient: stubDecisionClient,
+          researchClient: stubResearchClient,
           now: () => new Date('2026-11-09T02:14:07Z'),
           sleep: async () => {},
           log: (message) => logs.push(message),
@@ -179,6 +181,7 @@ describe('runPipeline credential preflight (issue #58)', () => {
           embedClient: stubEmbedClient,
           verifyClient: stubVerifyClient,
           decisionClient: stubDecisionClient,
+          researchClient: stubResearchClient,
           now: () => new Date('2026-11-09T02:14:07Z'),
           sleep: async () => {},
         })

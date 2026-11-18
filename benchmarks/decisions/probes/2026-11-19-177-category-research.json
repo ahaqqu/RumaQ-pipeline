@@ -1,0 +1,1025 @@
+{
+  "schema": 1,
+  "capturedAt": "2026-11-18T20:26:13.582Z",
+  "issue": "ahaqqu/RumaQ-pipeline#177",
+  "purpose": "Gold-set probe of the search-grounded category research arm before it ships default-on. Owner gate: accuracy materially worse than the incumbent decisions arm (perplexity/pplx-decider-v1.2, 60/60 at samples v3, benchmarks/decisions/report.md) would STOP the PR. Verdict: 60/60 — the gate passes; the arms agree on every name and the three sub-floor answers are still correct.",
+  "endpoint": "https://openrouter.ai/api/v1/chat/completions",
+  "model": "deepseek/deepseek-v4.1-flash",
+  "transport": "The production research client (groceries/scraper/src/categorize/research.ts, createResearchClient): chat completions with plugins: [{id:'web'}], the sealed CRITERIA map verbatim in the prompt, deterministic config (temperature 0, seed 42), 30 s per-attempt timeout, one sealed retry on 429/5xx, strict JSON answer {choice, confidence} membership-checked against BUCKETS. One attempt per name, sequential in gold-set order; every call answered 2xx with a parseable reply, so no retry fired and no arm degraded.",
+  "gold": {
+    "source": "benchmarks/decisions/samples/gold.json (version 1, unchanged)",
+    "items": 60,
+    "taxonomy": {
+      "version": "v0.4",
+      "hash": "sha256:169d36eef7f2070a86f6bff2dcdcbf020dc6eb630d56045c517fb7b438d5c64b",
+      "buckets": 49
+    }
+  },
+  "budget": {
+    "capCalls": 60,
+    "calls": 60,
+    "spendUsd": 0.461441,
+    "costMissing": 0,
+    "note": "Every billable reply carried a provider cost — costMissing stayed 0."
+  },
+  "summary": {
+    "correct": 60,
+    "accuracy": "60/60",
+    "incumbentArm": "perplexity/pplx-decider-v1.2 (decisions wire): 60/60",
+    "atOrAboveFloor": 57,
+    "correctAtOrAboveFloor": 57,
+    "belowFloor": [
+      {
+        "name": "COMPACT STORE Ikan Kembung",
+        "confidence": 0.9,
+        "correct": true,
+        "choice": "ikan-seafood",
+        "expected": "ikan-seafood"
+      },
+      {
+        "name": "5 DAYS MINI CROISSANT KOREAN STRAWBERRY PCK 128GR",
+        "confidence": 0.9,
+        "correct": true,
+        "choice": "roti-bakery-cake",
+        "expected": "roti-bakery-cake"
+      },
+      {
+        "name": "Golda Minuman Kopi Aren Latte Pet 200 ml",
+        "confidence": 0.92,
+        "correct": true,
+        "choice": "teh-kopi",
+        "expected": "teh-kopi"
+      }
+    ],
+    "meanCostPerCallUsd": 0.00769068,
+    "totalSpendUsd": 0.461441,
+    "meanTokensIn": 4034,
+    "meanTokensOut": 76,
+    "confidenceMin": 0.9,
+    "confidenceMean": 0.972,
+    "costContext": "~207x the decisions arm's $0.0000371/call — the point of the pass is that it runs only on the flagged minority (first N per run, CATEGORY_RESEARCH_MAX_CALLS default 40) and once per unique name per taxonomy version (the cache), while the decisions arm still answers every name first."
+  },
+  "note": "Each call records the parsed answer the pass ships (the same parseResearchAnswer the categorizer consumes), the provider usage verbatim, the SHA-256 of the exact request body sent (JSON.stringify of the chat envelope — prompt identity without committing ~3.9k tokens of sealed criteria per call; the template itself is buildResearchPrompt and is pinned by the unit suite), and the raw reply text as captured (capped at 1,000 chars — the longest reply observed is 318). brand: null on every call (the gold set carries names only); store: null.",
+  "calls": [
+    {
+      "id": "g001",
+      "name": "Bawang merah",
+      "expected": "sayuran",
+      "choice": "sayuran",
+      "confidence": 0.97,
+      "correct": true,
+      "atOrAboveFloor": true,
+      "usage": {
+        "promptTokens": 4554,
+        "completionTokens": 40,
+        "cost": 0.00756648
+      },
+      "requestBodySha256": "59a7138a59bf79d50aa3a205c6e85a25de348d81638a8fce56d476c19449260e",
+      "reply": "\n         \n{\"id\":\"gen-1795033574-icTHu0j639q1zFP42Q3m\",\"object\":\"chat.completion\",\"created\":1795033574,\"model\":\"deepseek/deepseek-v4.1-flash\",\"provider\":\"Relace\",\"system_fingerprint\":null,\"service_tier\":null,\"choices\":[{\"index\":0,\"logprobs\":null,\"finish_reason\":\"stop\",\"native_finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\",\"content\":\"{\\\"choice\\\":\\\"sayuran\\\",\\\"confidence\\\":0.97}\",\"refusal\":null,\"reasoning\":\"The product is \\\"Bawang merah\\\" (shallot/red onion), a fresh vegetable. Bucket: sayuran.\",\"reasoning_details\":[{\"type\":\"reasoning.text\",\"text\":\"The product is \\\"Bawang merah\\\" (shallot/red onion), a fresh vegetable. Bucket: sayuran.\",\"format\":\"unknown\",\"index\":0}],\"annotations\":[{\"type\":\"url_citation\",\"url_citation\":{\"url\":\"https://satudata.pertanian.go.id/assets/docs/publikasi/Outlook_Bawang_Merah_2024.pdf\",\"title\":\"satudata.pertanian.go.id\",\"start_index\":0,\"end_index\":0,\"content\":\"#### Subsektor Hortikultura\\n\\n## OUTLOOK\\n\\n## BAWANG MERAH\\n\\nPUSAT DATA DAN SISTEM INFORMASI PE"
+    },
+    {
+      "id": "g002",
+      "name": "Apel Fuji RRC",
+      "expected": "buah",
+      "choice": "buah",
+      "confidence": 0.98,
+      "correct": true,
+      "atOrAboveFloor": true,
+      "usage": {
+        "promptTokens": 3789,
+        "completionTokens": 36,
+        "cost": 0.007411867
+      },
+      "requestBodySha256": "e18a7bfd5994a9bffac0bde552f1e94d46d1f2efbd5234823174f278a1541728",
+      "reply": "\n         \n\n         \n\n         \n{\"id\":\"gen-1795033577-V1ouKI7XGaHYnZlE5Mtp\",\"object\":\"chat.completion\",\"created\":1795033577,\"model\":\"deepseek/deepseek-v4.1-flash\",\"provider\":\"InferenceNet\",\"system_fingerprint\":\"inference.net\",\"service_tier\":null,\"choices\":[{\"index\":0,\"logprobs\":null,\"finish_reason\":\"stop\",\"native_finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\",\"content\":\"{\\\"choice\\\":\\\"buah\\\",\\\"confidence\\\":0.98}\",\"refusal\":null,\"reasoning\":\"The product is Apel Fuji RRC — a fresh apple variety. Bucket: buah. Confidence high.\",\"reasoning_details\":[{\"type\":\"reasoning.text\",\"text\":\"The product is Apel Fuji RRC — a fresh apple variety. Bucket: buah. Confidence high.\",\"format\":\"unknown\",\"index\":0}],\"annotations\":[{\"type\":\"url_citation\",\"url_citation\":{\"url\":\"https://www.happyharvest.id/post/apel-fuji-super-blush-dan-rrc\",\"title\":\"Bingung Pilih Apel Fuji? Kenali Dulu Beda Super, Blush, dan RRC\",\"start_index\":0,\"end_index\":0,\"content\":\"# Bingung Pilih Apel Fuji? Kenali Dulu Beda Super, Bl"
+    },
+    {
+      "id": "g003",
+      "name": "Happy Egg Telur Ayam Negeri 10's",
+      "expected": "telur",
+      "choice": "telur",
+      "confidence": 0.99,
+      "correct": true,
+      "atOrAboveFloor": true,
+      "usage": {
+        "promptTokens": 3555,
+        "completionTokens": 41,
+        "cost": 0.007204552
+      },
+      "requestBodySha256": "bdf3d004e808d074ce3e092d26a51c21742f3c5596bb2232e93cdcc204245b23",
+      "reply": "\n         \n{\"id\":\"gen-1795033584-XNuzHiNiozStu7RMM8hI\",\"object\":\"chat.completion\",\"created\":1795033584,\"model\":\"deepseek/deepseek-v4.1-flash\",\"provider\":\"Wafer\",\"system_fingerprint\":null,\"service_tier\":null,\"choices\":[{\"index\":0,\"logprobs\":null,\"finish_reason\":\"stop\",\"native_finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\",\"content\":\"{\\\"choice\\\":\\\"telur\\\",\\\"confidence\\\":0.99}\",\"refusal\":null,\"reasoning\":\"The product is \\\"Happy Egg Telur Ayam Negeri 10's\\\" - eggs. Bucket: telur. Confidence high.\",\"reasoning_details\":[{\"type\":\"reasoning.text\",\"text\":\"The product is \\\"Happy Egg Telur Ayam Negeri 10's\\\" - eggs. Bucket: telur. Confidence high.\",\"format\":\"unknown\",\"index\":0}],\"annotations\":[{\"type\":\"url_citation\",\"url_citation\":{\"url\":\"https://www.tokojda.com/produk/Happyegg-Telur-Ayam-Negeri-10-s-17124345\",\"title\":\"JDA Online – Jual Happyegg Telur Ayam Negeri 10`s\",\"start_index\":0,\"end_index\":0,\"content\":\"JDA Online – Jual Happyegg Telur Ayam Negeri 10`s\\n\\n \\n\\n#### Happyegg Telur Ayam "
+    },
+    {
+      "id": "g004",
+      "name": "Cimory Susu UHT Tanpa Gula Tambahan Matcha 225 ml",
+      "expected": "susu-uht",
+      "choice": "susu-uht",
+      "confidence": 0.97,
+      "correct": true,
+      "atOrAboveFloor": true,
+      "usage": {
+        "promptTokens": 4502,
+        "completionTokens": 64,
+        "cost": 0.00792013
+      },
+      "requestBodySha256": "0d9bb9bfd07813c19ee3129d5c8768d825e89850d44ef653ee97329294038a8d",
+      "reply": "\n         \n{\"id\":\"gen-1795033587-Z17bW9weUSOpoLrTAASC\",\"object\":\"chat.completion\",\"created\":1795033587,\"model\":\"deepseek/deepseek-v4.1-flash\",\"provider\":\"Cohere\",\"system_fingerprint\":\"vllm-0.33.0rc1.dev421+g2b009fc6d-tp2-53b4252c\",\"service_tier\":null,\"choices\":[{\"index\":0,\"logprobs\":null,\"finish_reason\":\"stop\",\"native_finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\",\"content\":\"{\\\"choice\\\":\\\"susu-uht\\\",\\\"confidence\\\":0.97}\",\"refusal\":null,\"reasoning\":\"The product is Cimory Susu UHT Tanpa Gula Tambahan Matcha 225 ml — a UHT milk drink, no added sugar, matcha flavor. Bucket: susu-uht.\\n\\nConfidence high.\",\"reasoning_details\":[{\"type\":\"reasoning.text\",\"text\":\"The product is Cimory Susu UHT Tanpa Gula Tambahan Matcha 225 ml — a UHT milk drink, no added sugar, matcha flavor. Bucket: susu-uht.\\n\\nConfidence high.\",\"format\":\"unknown\",\"index\":0}],\"annotations\":[{\"type\":\"url_citation\",\"url_citation\":{\"url\":\"https://www.astronauts.id/p/cimory-zero-sugar-matcha-susu-uht-225ml-47109\",\"title\":\"Ju"
+    },
+    {
+      "id": "g005",
+      "name": "Bebelac 1+ GroGreat+ Susu Bubuk Pertumbuhan Anak Madu 1 kg",
+      "expected": "susu-formula",
+      "choice": "susu-formula",
+      "confidence": 0.97,
+      "correct": true,
+      "atOrAboveFloor": true,
+      "usage": {
+        "promptTokens": 4814,
+        "completionTokens": 62,
+        "cost": 0.00795496
+      },
+      "requestBodySha256": "3567ebd564894032fe14ee3f223f0348501cdfec2e900776311b2d38b281320f",
+      "reply": "\n         \n\n         \n{\"id\":\"gen-1795033589-y5iqRH2d8eKWL7Lh6cNI\",\"object\":\"chat.completion\",\"created\":1795033589,\"model\":\"deepseek/deepseek-v4.1-flash\",\"provider\":\"Wafer\",\"system_fingerprint\":null,\"service_tier\":null,\"choices\":[{\"index\":0,\"logprobs\":null,\"finish_reason\":\"stop\",\"native_finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\",\"content\":\"{\\\"choice\\\":\\\"susu-formula\\\",\\\"confidence\\\":0.97}\",\"refusal\":null,\"reasoning\":\"The product is Bebelac 1+ GroGreat+ Susu Bubuk Pertumbuhan Anak Madu 1 kg — a growing-up milk formula for children 1-3 years. Bucket: susu-formula.\",\"reasoning_details\":[{\"type\":\"reasoning.text\",\"text\":\"The product is Bebelac 1+ GroGreat+ Susu Bubuk Pertumbuhan Anak Madu 1 kg — a growing-up milk formula for children 1-3 years. Bucket: susu-formula.\",\"format\":\"unknown\",\"index\":0}],\"annotations\":[{\"type\":\"url_citation\",\"url_citation\":{\"url\":\"https://www.astronauts.id/p/bebelac-1-madu-great-susu-formula-13-tahun-800gram\",\"title\":\"Bebelac 1+ Madu Great+ Susu Formula 1-"
+    },
+    {
+      "id": "g006",
+      "name": "Milna Bubur Bayi Organik Creamy Quinoa & Berries 100 g",
+      "expected": "makanan-bayi",
+      "choice": "makanan-bayi",
+      "confidence": 0.98,
+      "correct": true,
+      "atOrAboveFloor": true,
+      "usage": {
+        "promptTokens": 4242,
+        "completionTokens": 50,
+        "cost": 0.00761488
+      },
+      "requestBodySha256": "2bfac89cf72195d1c9a574c9810431f1aca1bc02b85ca9aceb8be343673d61d1",
+      "reply": "\n         \n\n         \n{\"id\":\"gen-1795033594-NG5qKMzYguJMxab1qbuy\",\"object\":\"chat.completion\",\"created\":1795033594,\"model\":\"deepseek/deepseek-v4.1-flash\",\"provider\":\"DeepInfra\",\"system_fingerprint\":null,\"service_tier\":\"default\",\"choices\":[{\"index\":0,\"logprobs\":null,\"finish_reason\":\"stop\",\"native_finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\",\"content\":\"{\\\"choice\\\":\\\"makanan-bayi\\\",\\\"confidence\\\":0.98}\",\"refusal\":null,\"reasoning\":\"The product is Milna Bubur Bayi Organik Creamy Quinoa & Berries 100 g — baby porridge. Bucket: makanan-bayi.\",\"reasoning_details\":[{\"type\":\"reasoning.text\",\"text\":\"The product is Milna Bubur Bayi Organik Creamy Quinoa & Berries 100 g — baby porridge. Bucket: makanan-bayi.\",\"format\":\"unknown\",\"index\":0}],\"annotations\":[{\"type\":\"url_citation\",\"url_citation\":{\"url\":\"https://www.aurodigo.com/informasi-milna-bubur-bayi-organic-creamy-quinoa-berries\",\"title\":\"Informasi Milna Bubur Bayi Organic Creamy Quinoa & Berries | Aurodigo\",\"start_index\":0,\"end_index\":0,\"co"
+    },
+    {
+      "id": "g007",
+      "name": "Cap Lang Minyak Telon Lang 150 ml",
+      "expected": "popok-perlengkapan-bayi",
+      "choice": "popok-perlengkapan-bayi",
+      "confidence": 0.97,
+      "correct": true,
+      "atOrAboveFloor": true,
+      "usage": {
+        "promptTokens": 4116,
+        "completionTokens": 114,
+        "cost": 0.007274554
+      },
+      "requestBodySha256": "602b75a678bb2cc50e6c6d08d6acc3d7fbaec78f2e79fc1f96d335a0e55c5ad6",
+      "reply": "\n         \n{\"id\":\"gen-1795033601-52Rz0Gv6TUONeSrZ2wJx\",\"object\":\"chat.completion\",\"created\":1795033601,\"model\":\"deepseek/deepseek-v4.1-flash\",\"provider\":\"Wafer\",\"system_fingerprint\":null,\"service_tier\":null,\"choices\":[{\"index\":0,\"logprobs\":null,\"finish_reason\":\"stop\",\"native_finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\",\"content\":\"{\\\"choice\\\":\\\"popok-perlengkapan-bayi\\\",\\\"confidence\\\":0.97}\",\"refusal\":null,\"reasoning\":\"The product is Cap Lang Minyak Telon Lang 150 ml. Minyak telon is explicitly listed in popok-perlengkapan-bayi bucket: \\\"Popok bayi & dewasa, minyak telon, babypowder, baby bath (ZWITSAL), botol susu, dot, pencuci botol susu, tisu bayi/baby wipes\\\".\\n\\nSo choice: popok-perlengkapan-bayi, confidence high.\",\"reasoning_details\":[{\"type\":\"reasoning.text\",\"text\":\"The product is Cap Lang Minyak Telon Lang 150 ml. Minyak telon is explicitly listed in popok-perlengkapan-bayi bucket: \\\"Popok bayi & dewasa, minyak telon, babypowder, baby bath (ZWITSAL), botol susu, dot, penc"
+    },
+    {
+      "id": "g008",
+      "name": "AYAM DADA SLICE PCK 300GR",
+      "expected": "ayam-unggas",
+      "choice": "ayam-unggas",
+      "confidence": 0.95,
+      "correct": true,
+      "atOrAboveFloor": true,
+      "usage": {
+        "promptTokens": 3761,
+        "completionTokens": 81,
+        "cost": 0.007435983
+      },
+      "requestBodySha256": "d6282104fd5bd63de9139dd97d8a4b92503276855abc4f563fe7d23987e316ba",
+      "reply": "\n         \n\n         \n{\"id\":\"gen-1795033603-jgSRvcjINq1dTR5vihGO\",\"object\":\"chat.completion\",\"created\":1795033603,\"model\":\"deepseek/deepseek-v4.1-flash\",\"provider\":\"InferenceNet\",\"system_fingerprint\":\"inference.net\",\"service_tier\":null,\"choices\":[{\"index\":0,\"logprobs\":null,\"finish_reason\":\"stop\",\"native_finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\",\"content\":\"{\\\"choice\\\":\\\"ayam-unggas\\\",\\\"confidence\\\":0.95}\",\"refusal\":null,\"reasoning\":\"The product is AYAM DADA SLICE PCK 300GR — chicken breast slice, 300g pack. That's ayam-unggas.\\n\\nNote \\\"PCK\\\" likely \\\"pack\\\". It's fresh/frozen chicken breast slice. Bucket: ayam-unggas.\\n\\nConfidence high.\",\"reasoning_details\":[{\"type\":\"reasoning.text\",\"text\":\"The product is AYAM DADA SLICE PCK 300GR — chicken breast slice, 300g pack. That's ayam-unggas.\\n\\nNote \\\"PCK\\\" likely \\\"pack\\\". It's fresh/frozen chicken breast slice. Bucket: ayam-unggas.\\n\\nConfidence high.\",\"format\":\"unknown\",\"index\":0}],\"annotations\":[{\"type\":\"url_citation\",\"url_cita"
+    },
+    {
+      "id": "g009",
+      "name": "BEEF DAGING HAS LUAR/SIRLOIN",
+      "expected": "sapi-beef",
+      "choice": "sapi-beef",
+      "confidence": 0.98,
+      "correct": true,
+      "atOrAboveFloor": true,
+      "usage": {
+        "promptTokens": 3365,
+        "completionTokens": 48,
+        "cost": 0.00742684
+      },
+      "requestBodySha256": "8c3e8c0cc1db3bf8372322d97431e2732263c8b97eaaacbe60d817f5eeed63e2",
+      "reply": "\n         \n{\"id\":\"gen-1795033608-WMW9aQsO6EJWyRiANGhE\",\"object\":\"chat.completion\",\"created\":1795033608,\"model\":\"deepseek/deepseek-v4.1-flash\",\"provider\":\"River\",\"system_fingerprint\":null,\"service_tier\":null,\"choices\":[{\"index\":0,\"logprobs\":null,\"finish_reason\":\"stop\",\"native_finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\",\"content\":\"{\\\"choice\\\":\\\"sapi-beef\\\",\\\"confidence\\\":0.98}\",\"refusal\":null,\"reasoning\":\"The product is \\\"BEEF DAGING HAS LUAR/SIRLOIN\\\" - beef sirloin. Bucket: sapi-beef.\",\"reasoning_details\":[{\"type\":\"reasoning.text\",\"text\":\"The product is \\\"BEEF DAGING HAS LUAR/SIRLOIN\\\" - beef sirloin. Bucket: sapi-beef.\",\"format\":\"unknown\",\"index\":0}],\"annotations\":[{\"type\":\"url_citation\",\"url_citation\":{\"url\":\"https://daging.co.id/product/daging-has-luar-sirloin-200-g/\",\"title\":\"Daging Has Luar (Sirloin) 200 G - BBF Meat Shop\",\"start_index\":0,\"end_index\":0,\"content\":\"Daging Has Luar (Sirloin) 200 G - BBF Meat Shop\\n\\n# Daging Has Luar (Sirloin) 200 G\\n\\nRp 37.000\\n\\nDaging Has"
+    },
+    {
+      "id": "g010",
+      "name": "COMPACT STORE Ikan Kembung",
+      "expected": "ikan-seafood",
+      "choice": "ikan-seafood",
+      "confidence": 0.9,
+      "correct": true,
+      "atOrAboveFloor": false,
+      "usage": {
+        "promptTokens": 3629,
+        "completionTokens": 157,
+        "cost": 0.00779156
+      },
+      "requestBodySha256": "022f21a0a01d57694f1e51e246cc9d283e7926595cb3e95bdf92a65cee6c4e96",
+      "reply": "\n         \n{\"id\":\"gen-1795033612-k6dATvvPplXIlKuJpBBK\",\"object\":\"chat.completion\",\"created\":1795033612,\"model\":\"deepseek/deepseek-v4.1-flash\",\"provider\":\"Wafer\",\"system_fingerprint\":null,\"service_tier\":null,\"choices\":[{\"index\":0,\"logprobs\":null,\"finish_reason\":\"stop\",\"native_finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\",\"content\":\"{\\\"choice\\\":\\\"ikan-seafood\\\",\\\"confidence\\\":0.9}\",\"refusal\":null,\"reasoning\":\"The product is \\\"COMPACT STORE Ikan Kembung\\\" - mackerel fish. Bucket: ikan-seafood. But note \\\"BUKAN produk beku (makanan-beku)\\\". Compact Store likely sells frozen fish? Hmm. The name is ambiguous but ikan kembung is fish. The bucket ikan-seafood says \\\"Ikan/seafood segar atau olahan; BUKAN produk beku (makanan-beku)\\\". Frozen fish products... The search results show frozen ikan kembung sold as fresh frozen. Typically these grocery classification tasks: ikan kembung → ikan-seafood. Confidence high.\\n\\nI'll answer ikan-seafood with 0.9.\",\"reasoning_details\":[{\"type\":\"reasonin"
+    },
+    {
+      "id": "g011",
+      "name": "Belfoods Chicken Nugget Ceria 450gr",
+      "expected": "makanan-beku",
+      "choice": "makanan-beku",
+      "confidence": 0.98,
+      "correct": true,
+      "atOrAboveFloor": true,
+      "usage": {
+        "promptTokens": 3115,
+        "completionTokens": 61,
+        "cost": 0.007357445
+      },
+      "requestBodySha256": "a3eb67ff759fe7d56ed66afccc1c06cb27245592e1b3edab7dc9bf95baefdbef",
+      "reply": "\n         \n{\"id\":\"gen-1795033615-DeAoleSdixbS9IocOoir\",\"object\":\"chat.completion\",\"created\":1795033615,\"model\":\"deepseek/deepseek-v4.1-flash\",\"provider\":\"InferenceNet\",\"system_fingerprint\":\"inference.net\",\"service_tier\":null,\"choices\":[{\"index\":0,\"logprobs\":null,\"finish_reason\":\"stop\",\"native_finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\",\"content\":\"{\\\"choice\\\":\\\"makanan-beku\\\",\\\"confidence\\\":0.98}\",\"refusal\":null,\"reasoning\":\"The product is Belfoods Chicken Nugget Ceria 450gr — a frozen chicken nugget. Bucket: makanan-beku (frozen ready-to-cook food: nugget).\\n\\nConfidence high.\",\"reasoning_details\":[{\"type\":\"reasoning.text\",\"text\":\"The product is Belfoods Chicken Nugget Ceria 450gr — a frozen chicken nugget. Bucket: makanan-beku (frozen ready-to-cook food: nugget).\\n\\nConfidence high.\",\"format\":\"unknown\",\"index\":0}],\"annotations\":[{\"type\":\"url_citation\",\"url_citation\":{\"url\":\"https://belfoods.com/id/belfoods-chicken-nugget-ceria.html\",\"title\":\"Belfoods Chicken Nugget Ceria\",\"sta"
+    },
+    {
+      "id": "g012",
+      "name": "READY TO EAT NASI SAYAP GORENG TEPUNG PCK",
+      "expected": "makanan-siap-saji",
+      "choice": "makanan-siap-saji",
+      "confidence": 0.95,
+      "correct": true,
+      "atOrAboveFloor": true,
+      "usage": {
+        "promptTokens": 4970,
+        "completionTokens": 330,
+        "cost": 0.008887
+      },
+      "requestBodySha256": "232ba4c50d2f6ed58a729b5ccebd9e350ee9c78670aa85119796f68fb5f03ef1",
+      "reply": "\n         \n\n         \n{\"id\":\"gen-1795033617-LrQ4juN1zsLT72hNQx31\",\"object\":\"chat.completion\",\"created\":1795033617,\"model\":\"deepseek/deepseek-v4.1-flash\",\"provider\":\"Together\",\"system_fingerprint\":\"default\",\"service_tier\":null,\"choices\":[{\"index\":0,\"logprobs\":null,\"finish_reason\":\"stop\",\"native_finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\",\"content\":\"{\\\"choice\\\":\\\"makanan-siap-saji\\\",\\\"confidence\\\":0.95}\",\"refusal\":null,\"reasoning\":\"We need answer only JSON. Need classify product: \\\"READY TO EAT NASI SAYAP GORENG TEPUNG PCK\\\". Indonesian supermarket brochure. Need research online? We have web search results but not specific. Need infer. \\\"Nasi Sayap Goreng Tepung PCK\\\" likely ready-to-eat rice with fried chicken wing coated in flour? \\\"Sayap\\\" = wing. \\\"Goreng tepung\\\" = battered/fried. PCK maybe brand? Ready to eat. Bucket likely makanan-siap-saji (ready to eat). Need ensure not ayam-unggas? It's ready-to-eat nasi sayap goreng tepung, a complete meal. The bucket makanan-siap-saji"
+    },
+    {
+      "id": "g013",
+      "name": "Whiskas Makanan Kucing Basah Adult Ayam & Salmon 80 g",
+      "expected": "makanan-hewan",
+      "choice": "makanan-hewan",
+      "confidence": 0.99,
+      "correct": true,
+      "atOrAboveFloor": true,
+      "usage": {
+        "promptTokens": 4243,
+        "completionTokens": 31,
+        "cost": 0.00723397
+      },
+      "requestBodySha256": "e2342e326705044e9fc8bcff2d143c21760df961046f8b2bef9df89c5dab6e1b",
+      "reply": "\n         \n{\"id\":\"gen-1795033622-DUgHLJ3rHx0h4rey5U46\",\"object\":\"chat.completion\",\"created\":1795033622,\"model\":\"deepseek/deepseek-v4.1-flash\",\"provider\":\"Wafer\",\"system_fingerprint\":null,\"service_tier\":null,\"choices\":[{\"index\":0,\"logprobs\":null,\"finish_reason\":\"stop\",\"native_finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\",\"content\":\"{\\\"choice\\\":\\\"makanan-hewan\\\",\\\"confidence\\\":0.99}\",\"refusal\":null,\"reasoning\":\"The product is Whiskas wet cat food — makanan-hewan.\",\"reasoning_details\":[{\"type\":\"reasoning.text\",\"text\":\"The product is Whiskas wet cat food — makanan-hewan.\",\"format\":\"unknown\",\"index\":0}],\"annotations\":[{\"type\":\"url_citation\",\"url_citation\":{\"url\":\"https://www.ruparupa.com/p/whiskas-80-gr-makanan-kucing-basah-adult-chicken-salmon.html\",\"title\":\"Jual Whiskas Makanan Kucing Basah Adult Chicken Salmon 80 gr Terbaru | Ruparupa\",\"start_index\":0,\"end_index\":0,\"content\":\"Jual Whiskas Makanan Kucing Basah Adult Chicken Salmon 80 gr Terbaru | Ruparupa\\n\\n# Whiskas Makanan Kucing"
+    },
+    {
+      "id": "g014",
+      "name": "Beras Pandan Wangi Astro Goods",
+      "expected": "beras",
+      "choice": "beras",
+      "confidence": 0.98,
+      "correct": true,
+      "atOrAboveFloor": true,
+      "usage": {
+        "promptTokens": 3699,
+        "completionTokens": 37,
+        "cost": 0.007865575
+      },
+      "requestBodySha256": "b897cc5675cb3ea7d2555af59995c66b03825c3b663925cfb9db509bbf78b0ae",
+      "reply": "\n         \n{\"id\":\"gen-1795033624-22sAGhTP4banNsC2MHK2\",\"object\":\"chat.completion\",\"created\":1795033624,\"model\":\"deepseek/deepseek-v4.1-flash\",\"provider\":\"DigitalOcean\",\"system_fingerprint\":null,\"service_tier\":null,\"choices\":[{\"index\":0,\"logprobs\":null,\"finish_reason\":\"stop\",\"native_finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\",\"content\":\"{\\\"choice\\\":\\\"beras\\\",\\\"confidence\\\":0.98}\",\"refusal\":null,\"reasoning\":\"The product is \\\"Beras Pandan Wangi Astro Goods\\\" — rice. Bucket: beras.\",\"reasoning_details\":[{\"type\":\"reasoning.text\",\"text\":\"The product is \\\"Beras Pandan Wangi Astro Goods\\\" — rice. Bucket: beras.\",\"format\":\"unknown\",\"index\":0}],\"annotations\":[{\"type\":\"url_citation\",\"url_citation\":{\"url\":\"https://www.astronauts.id/p/topi-koki-beras-pandan-wangi-5kg-1pcs-52601\",\"title\":\"Topi Koki Beras Pandan Wangi | ASTRO\",\"start_index\":0,\"end_index\":0,\"content\":\"Topi Koki Beras Pandan Wangi | ASTRO\\n\\n# Topi Koki Beras Pandan Wangi\\n\\nRp143.000\\n\\nDeskripsi Produk\\n\\nTopi Koki Beras Pand"
+    },
+    {
+      "id": "g015",
+      "name": "Bimoli Minyak Goreng Pouch",
+      "expected": "minyak-goreng",
+      "choice": "minyak-goreng",
+      "confidence": 1,
+      "correct": true,
+      "atOrAboveFloor": true,
+      "usage": {
+        "promptTokens": 4521,
+        "completionTokens": 42,
+        "cost": 0.007490863
+      },
+      "requestBodySha256": "3d4f532b97c4aaa1667b64670c85d7c6e0d8dcb6aed005477f16e95e03689e28",
+      "reply": "\n         \n{\"id\":\"gen-1795033628-VLymSnN8k4vkMV1c7ITV\",\"object\":\"chat.completion\",\"created\":1795033628,\"model\":\"deepseek/deepseek-v4.1-flash\",\"provider\":\"InferenceNet\",\"system_fingerprint\":\"inference.net\",\"service_tier\":null,\"choices\":[{\"index\":0,\"logprobs\":null,\"finish_reason\":\"stop\",\"native_finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\",\"content\":\"{\\\"choice\\\":\\\"minyak-goreng\\\",\\\"confidence\\\":1.0}\",\"refusal\":null,\"reasoning\":\"The product is Bimoli Minyak Goreng Pouch — cooking oil. Bucket: minyak-goreng.\",\"reasoning_details\":[{\"type\":\"reasoning.text\",\"text\":\"The product is Bimoli Minyak Goreng Pouch — cooking oil. Bucket: minyak-goreng.\",\"format\":\"unknown\",\"index\":0}],\"annotations\":[{\"type\":\"url_citation\",\"url_citation\":{\"url\":\"https://www.bimoli.com/tentang-kami\",\"title\":\"TENTANG BIMOLI\",\"start_index\":0,\"end_index\":0,\"content\":\"Bimoli | Tentang Kami\\n\\n#### DARINYA, KERENYAHAN MASAKAN BERMULA\\n\\nSejak era 1970-an, minyak goreng Bimoli hadir menjadi minyak goreng berkualitas yang"
+    },
+    {
+      "id": "g016",
+      "name": "BIHUNKU BIHUN INSTANT PCK 55GR",
+      "expected": "mi-instan-pasta",
+      "choice": "mi-instan-pasta",
+      "confidence": 0.98,
+      "correct": true,
+      "atOrAboveFloor": true,
+      "usage": {
+        "promptTokens": 3420,
+        "completionTokens": 46,
+        "cost": 0.00749812
+      },
+      "requestBodySha256": "9477e93b6561efa9073cf5a33891fab10f1a16a666688e527abc30b5544c9e49",
+      "reply": "\n         \n{\"id\":\"gen-1795033630-YOEDfZtygsaGomnkcTPr\",\"object\":\"chat.completion\",\"created\":1795033630,\"model\":\"deepseek/deepseek-v4.1-flash\",\"provider\":\"DeepInfra\",\"system_fingerprint\":null,\"service_tier\":\"default\",\"choices\":[{\"index\":0,\"logprobs\":null,\"finish_reason\":\"stop\",\"native_finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\",\"content\":\"{\\\"choice\\\":\\\"mi-instan-pasta\\\",\\\"confidence\\\":0.98}\",\"refusal\":null,\"reasoning\":\"The product is Bihunku Bihun Instant 55gr — rice vermicelli instant. Bucket: mi-instan-pasta.\",\"reasoning_details\":[{\"type\":\"reasoning.text\",\"text\":\"The product is Bihunku Bihun Instant 55gr — rice vermicelli instant. Bucket: mi-instan-pasta.\",\"format\":\"unknown\",\"index\":0}],\"annotations\":[{\"type\":\"url_citation\",\"url_citation\":{\"url\":\"https://www.bihunku.id/produk-det/Bihunku-Ayam-Bawang\",\"title\":\"Bihunku | Produk | Bihunku Ayam Bawang\",\"start_index\":0,\"end_index\":0,\"content\":\"Bihunku | Produk | Bihunku Ayam Bawang\\n\\n## Bihunku Ayam Bawang\\n\\nBihunku Ayam Bawang m"
+    },
+    {
+      "id": "g017",
+      "name": "Sasa Tepung Bumbu Serbaguna Original 210 g",
+      "expected": "tepung-bahan-kue",
+      "choice": "tepung-bahan-kue",
+      "confidence": 0.95,
+      "correct": true,
+      "atOrAboveFloor": true,
+      "usage": {
+        "promptTokens": 4213,
+        "completionTokens": 85,
+        "cost": 0.007263058
+      },
+      "requestBodySha256": "a3a042303e089e9a2e3f0c4d91bae46c5e08071325960229ff272fbae8a447cb",
+      "reply": "\n         \n\n         \n{\"id\":\"gen-1795033632-BIl9m37vgI3ATpP5BJam\",\"object\":\"chat.completion\",\"created\":1795033632,\"model\":\"deepseek/deepseek-v4.1-flash\",\"provider\":\"Wafer\",\"system_fingerprint\":null,\"service_tier\":null,\"choices\":[{\"index\":0,\"logprobs\":null,\"finish_reason\":\"stop\",\"native_finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\",\"content\":\"{\\\"choice\\\":\\\"tepung-bahan-kue\\\",\\\"confidence\\\":0.95}\",\"refusal\":null,\"reasoning\":\"The product is Sasa Tepung Bumbu Serbaguna Original 210 g — a seasoned flour (tepung bumbu). The bucket \\\"tepung-bahan-kue\\\" explicitly includes \\\"tepung bumbu\\\". So answer: tepung-bahan-kue.\\n\\nConfidence high, 0.95.\",\"reasoning_details\":[{\"type\":\"reasoning.text\",\"text\":\"The product is Sasa Tepung Bumbu Serbaguna Original 210 g — a seasoned flour (tepung bumbu). The bucket \\\"tepung-bahan-kue\\\" explicitly includes \\\"tepung bumbu\\\". So answer: tepung-bahan-kue.\\n\\nConfidence high, 0.95.\",\"format\":\"unknown\",\"index\":0}],\"annotations\":[{\"type\":\"url_citation\",\"url_c"
+    },
+    {
+      "id": "g018",
+      "name": "GRANOLA TOASTED MUESLI DARK CHOCOLATE & BANANA, FRUITS & NUTS",
+      "expected": "kacang-bijian",
+      "choice": "kacang-bijian",
+      "confidence": 0.95,
+      "correct": true,
+      "atOrAboveFloor": true,
+      "usage": {
+        "promptTokens": 3614,
+        "completionTokens": 97,
+        "cost": 0.00774971
+      },
+      "requestBodySha256": "20804e70e67d3a75c41f3afa787e92f472ff2daad28c6288b67a49da12b6c315",
+      "reply": "\n         \n\n         \n{\"id\":\"gen-1795033639-cWZd6I0UGCfkN8gKLErX\",\"object\":\"chat.completion\",\"created\":1795033639,\"model\":\"deepseek/deepseek-v4.1-flash\",\"provider\":\"Wafer\",\"system_fingerprint\":null,\"service_tier\":null,\"choices\":[{\"index\":0,\"logprobs\":null,\"finish_reason\":\"stop\",\"native_finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\",\"content\":\"{\\\"choice\\\":\\\"kacang-bijian\\\",\\\"confidence\\\":0.95}\",\"refusal\":null,\"reasoning\":\"The product is granola/muesli - \\\"GRANOLA TOASTED MUESLI DARK CHOCOLATE & BANANA, FRUITS & NUTS\\\". The bucket kacang-bijian explicitly includes \\\"oat/havermut, muesli, granola\\\". So choice: kacang-bijian.\\n\\nConfidence high, 0.95.\",\"reasoning_details\":[{\"type\":\"reasoning.text\",\"text\":\"The product is granola/muesli - \\\"GRANOLA TOASTED MUESLI DARK CHOCOLATE & BANANA, FRUITS & NUTS\\\". The bucket kacang-bijian explicitly includes \\\"oat/havermut, muesli, granola\\\". So choice: kacang-bijian.\\n\\nConfidence high, 0.95.\",\"format\":\"unknown\",\"index\":0}],\"annotations\":[{\"type"
+    },
+    {
+      "id": "g019",
+      "name": "365 GARAM MEJA PCK",
+      "expected": "bumbu-bahan-masak",
+      "choice": "bumbu-bahan-masak",
+      "confidence": 0.97,
+      "correct": true,
+      "atOrAboveFloor": true,
+      "usage": {
+        "promptTokens": 4654,
+        "completionTokens": 63,
+        "cost": 0.00758998
+      },
+      "requestBodySha256": "2d0ac636dc9405b1f4b5971de1362ce0f59b61dde0b31fd6866840525c00d1c1",
+      "reply": "\n         \n\n         \n{\"id\":\"gen-1795033642-rBFOOn3fexLne4zFkCPX\",\"object\":\"chat.completion\",\"created\":1795033642,\"model\":\"deepseek/deepseek-v4.1-flash\",\"provider\":\"Relace\",\"system_fingerprint\":null,\"service_tier\":null,\"choices\":[{\"index\":0,\"logprobs\":null,\"finish_reason\":\"stop\",\"native_finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\",\"content\":\"{\\\"choice\\\":\\\"bumbu-bahan-masak\\\",\\\"confidence\\\":0.97}\",\"refusal\":null,\"reasoning\":\"The product is \\\"365 GARAM MEJA PCK\\\" - table salt, 365 brand (Alfamidi's private label). Salt → bumbu-bahan-masak.\\n\\nConfidence high.\",\"reasoning_details\":[{\"type\":\"reasoning.text\",\"text\":\"The product is \\\"365 GARAM MEJA PCK\\\" - table salt, 365 brand (Alfamidi's private label). Salt → bumbu-bahan-masak.\\n\\nConfidence high.\",\"format\":\"unknown\",\"index\":0}],\"annotations\":[{\"type\":\"url_citation\",\"url_citation\":{\"url\":\"https://www.tokopedia.com/goodyshop/garam-meja-garam-makan-garam-yodium-kiloan-1-kg-500-gram-repack-500-gram\",\"title\":\"garam meja garam makan gar"
+    },
+    {
+      "id": "g020",
+      "name": "Bango Kecap Manis Refill 950 g",
+      "expected": "saus-kecap",
+      "choice": "saus-kecap",
+      "confidence": 0.99,
+      "correct": true,
+      "atOrAboveFloor": true,
+      "usage": {
+        "promptTokens": 4007,
+        "completionTokens": 49,
+        "cost": 0.007442121
+      },
+      "requestBodySha256": "2b0abeaa539f5a6cda5a3b4fe6ac3543372d4aa3ec3d2d11e73df8ba90be474f",
+      "reply": "\n         \n\n         \n{\"id\":\"gen-1795033646-IaSvg9rE6dtAzWsGt5d5\",\"object\":\"chat.completion\",\"created\":1795033646,\"model\":\"deepseek/deepseek-v4.1-flash\",\"provider\":\"InferenceNet\",\"system_fingerprint\":\"inference.net\",\"service_tier\":null,\"choices\":[{\"index\":0,\"logprobs\":null,\"finish_reason\":\"stop\",\"native_finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\",\"content\":\"{\\\"choice\\\":\\\"saus-kecap\\\",\\\"confidence\\\":0.99}\",\"refusal\":null,\"reasoning\":\"The product is Bango Kecap Manis Refill 950 g — sweet soy sauce. Bucket: saus-kecap.\\n\\nConfidence high.\",\"reasoning_details\":[{\"type\":\"reasoning.text\",\"text\":\"The product is Bango Kecap Manis Refill 950 g — sweet soy sauce. Bucket: saus-kecap.\\n\\nConfidence high.\",\"format\":\"unknown\",\"index\":0}],\"annotations\":[{\"type\":\"url_citation\",\"url_citation\":{\"url\":\"https://www.bango.co.id/products/bango-manis.html\",\"title\":\"Bango Manis | Bango\",\"start_index\":0,\"end_index\":0,\"content\":\"Bango Manis | Bango\\n\\n# Bango Manis\\n\\nJadikan masakan sederhana lebih ist"
+    },
+    {
+      "id": "g021",
+      "name": "CIMORY YOGURT SQUEEZE PCH 120GR",
+      "expected": "keju-yogurt",
+      "choice": "keju-yogurt",
+      "confidence": 0.99,
+      "correct": true,
+      "atOrAboveFloor": true,
+      "usage": {
+        "promptTokens": 3783,
+        "completionTokens": 86,
+        "cost": 0.00820027
+      },
+      "requestBodySha256": "dc95334dd0cf14fa990ff5b3739faabcf170567896ea0886206f1eeba438f062",
+      "reply": "\n         \n\n         \n{\"id\":\"gen-1795033650-Q4pYu4lK8NKrFCk6gjJR\",\"object\":\"chat.completion\",\"created\":1795033650,\"model\":\"deepseek/deepseek-v4.1-flash\",\"provider\":\"Crusoe\",\"system_fingerprint\":null,\"service_tier\":null,\"choices\":[{\"index\":0,\"logprobs\":null,\"finish_reason\":\"stop\",\"native_finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\",\"content\":\"{\\\"choice\\\":\\\"keju-yogurt\\\",\\\"confidence\\\":0.99}\",\"refusal\":null,\"reasoning\":\"We need answer only JSON. Need classify CIMORY YOGURT SQUEEZE PCH 120GR. It's yogurt, peach flavor, 120g. Bucket keju-yogurt includes yogurt. Need confidence high. Need maybe cite? User says reply ONLY JSON. We should not include citations. Need exact JSON.\",\"reasoning_details\":[{\"type\":\"reasoning.text\",\"text\":\"We need answer only JSON. Need classify CIMORY YOGURT SQUEEZE PCH 120GR. It's yogurt, peach flavor, 120g. Bucket keju-yogurt includes yogurt. Need confidence high. Need maybe cite? User says reply ONLY JSON. We should not include citations. Need exact JSON.\""
+    },
+    {
+      "id": "g022",
+      "name": "Chitato Keripik Kentang Indomie Goreng 65 g",
+      "expected": "snack",
+      "choice": "snack",
+      "confidence": 0.98,
+      "correct": true,
+      "atOrAboveFloor": true,
+      "usage": {
+        "promptTokens": 4057,
+        "completionTokens": 33,
+        "cost": 0.00750268
+      },
+      "requestBodySha256": "69bd818ef767f926cd5abb9fe87cf661ff3e679cc7f147eab5666ccf92c8de66",
+      "reply": "\n         \n{\"id\":\"gen-1795033654-0ewEnnGQjaY4meiNaVLj\",\"object\":\"chat.completion\",\"created\":1795033654,\"model\":\"deepseek/deepseek-v4.1-flash\",\"provider\":\"Novita\",\"system_fingerprint\":null,\"service_tier\":null,\"choices\":[{\"index\":0,\"logprobs\":null,\"finish_reason\":\"stop\",\"native_finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\",\"content\":\"{\\\"choice\\\":\\\"snack\\\",\\\"confidence\\\":0.98}\",\"refusal\":null,\"reasoning\":\"The product is Chitato potato chips, a snack. Bucket: snack. Confidence high.\",\"reasoning_details\":[{\"type\":\"reasoning.text\",\"text\":\"The product is Chitato potato chips, a snack. Bucket: snack. Confidence high.\",\"format\":\"unknown\",\"index\":0}],\"annotations\":[{\"type\":\"url_citation\",\"url_citation\":{\"url\":\"https://padiumkm.id/product/chitato-keripik-kentang-indomie-goreng-65-g/69eb05f9907917ca7b6d8c83\",\"title\":\"Jual Chitato Keripik Kentang Indomie Goreng 65 g | PaDi UMKM\",\"start_index\":0,\"end_index\":0,\"content\":\"# Chitato Keripik Kentang Indomie Goreng 65 g\\n\\nRp16.120\\n\\n10%\\n\\nRp18.0"
+    },
+    {
+      "id": "g023",
+      "name": "Campina Es Krim Neapolitan 350 ml",
+      "expected": "es-krim-dessert",
+      "choice": "es-krim-dessert",
+      "confidence": 0.99,
+      "correct": true,
+      "atOrAboveFloor": true,
+      "usage": {
+        "promptTokens": 3706,
+        "completionTokens": 43,
+        "cost": 0.00773209
+      },
+      "requestBodySha256": "c8ce1c9659a266ec53eef4ec4d91e4df8cb956ccef97cfc7750f09edd4917e82",
+      "reply": "\n         \n\n         \n{\"id\":\"gen-1795033657-Sa1L0o1o0Y2nwZ5AD8wK\",\"object\":\"chat.completion\",\"created\":1795033657,\"model\":\"deepseek/deepseek-v4.1-flash\",\"provider\":\"Wafer\",\"system_fingerprint\":null,\"service_tier\":null,\"choices\":[{\"index\":0,\"logprobs\":null,\"finish_reason\":\"stop\",\"native_finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\",\"content\":\"{\\\"choice\\\":\\\"es-krim-dessert\\\",\\\"confidence\\\":0.99}\",\"refusal\":null,\"reasoning\":\"The product is Campina Neapolitan ice cream 350ml. Bucket: es-krim-dessert. Confidence high.\",\"reasoning_details\":[{\"type\":\"reasoning.text\",\"text\":\"The product is Campina Neapolitan ice cream 350ml. Bucket: es-krim-dessert. Confidence high.\",\"format\":\"unknown\",\"index\":0}],\"annotations\":[{\"type\":\"url_citation\",\"url_citation\":{\"url\":\"https://www.campina.co.id/products/350-ml-neapolitan-isi-16\",\"title\":\"Campina - NEAPOLITAN 350 ML\",\"start_index\":0,\"end_index\":0,\"content\":\"Campina - NEAPOLITAN 350 ML \\n\\n \\n\\n \\n\\n \\n\\n## NEAPOLITAN 350 ML\\n\\n350 ML NEAPOLITAN ( ISI"
+    },
+    {
+      "id": "g024",
+      "name": "5 DAYS MINI CROISSANT KOREAN STRAWBERRY PCK 128GR",
+      "expected": "roti-bakery-cake",
+      "choice": "roti-bakery-cake",
+      "confidence": 0.9,
+      "correct": true,
+      "atOrAboveFloor": false,
+      "usage": {
+        "promptTokens": 3688,
+        "completionTokens": 121,
+        "cost": 0.00779902
+      },
+      "requestBodySha256": "5f96ccc7f8aacf6907e1f98ef804eb81af14a269442e80834c27919b1618d177",
+      "reply": "\n         \n\n         \n\n         \n{\"id\":\"gen-1795033661-1NXnZeIFwK1Uy4Y2IPQz\",\"object\":\"chat.completion\",\"created\":1795033661,\"model\":\"deepseek/deepseek-v4.1-flash\",\"provider\":\"Cohere\",\"system_fingerprint\":\"vllm-0.33.0rc1.dev421+g2b009fc6d-tp2-53b4252c\",\"service_tier\":null,\"choices\":[{\"index\":0,\"logprobs\":null,\"finish_reason\":\"stop\",\"native_finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\",\"content\":\"{\\\"choice\\\":\\\"roti-bakery-cake\\\",\\\"confidence\\\":0.9}\",\"refusal\":null,\"reasoning\":\"The product is a mini croissant with Korean strawberry filling — a bakery/pastry product. Bucket: roti-bakery-cake. Note the \\\"snack\\\" bucket excludes... roti-bakery-cake says \\\"Roti tawar, kue/cake, bolu, kue tradisional Indonesia, pastry; BUKAN snack kemasan (snack)\\\". Croissant is a pastry, so roti-bakery-cake.\\n\\nConfidence high ~0.9.\",\"reasoning_details\":[{\"type\":\"reasoning.text\",\"text\":\"The product is a mini croissant with Korean strawberry filling — a bakery/pastry product. Bucket: roti-bakery-cake. N"
+    },
+    {
+      "id": "g025",
+      "name": "BETADINE ANTISEPTIC SOLUTION BTL 30ML",
+      "expected": "suplemen-herbal-obat",
+      "choice": "suplemen-herbal-obat",
+      "confidence": 0.98,
+      "correct": true,
+      "atOrAboveFloor": true,
+      "usage": {
+        "promptTokens": 3859,
+        "completionTokens": 77,
+        "cost": 0.007803325
+      },
+      "requestBodySha256": "2bf82a98627ec90aa34974418ffe4f31ee177e7083144d4b79bfe32617128f07",
+      "reply": "\n         \n{\"id\":\"gen-1795033667-LQTnLhw0qids3AOFLeNf\",\"object\":\"chat.completion\",\"created\":1795033667,\"model\":\"deepseek/deepseek-v4.1-flash\",\"provider\":\"Cohere\",\"system_fingerprint\":\"vllm-0.33.0rc1.dev421+g2b009fc6d-tp2-53b4252c\",\"service_tier\":null,\"choices\":[{\"index\":0,\"logprobs\":null,\"finish_reason\":\"stop\",\"native_finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\",\"content\":\"{\\\"choice\\\":\\\"suplemen-herbal-obat\\\",\\\"confidence\\\":0.98}\",\"refusal\":null,\"reasoning\":\"The product is BETADINE Antiseptic Solution, an antiseptic. The bucket suplemen-herbal-obat explicitly mentions antiseptik (SANGOBION, BETADINE, CAP KAPAK). So choice: suplemen-herbal-obat.\",\"reasoning_details\":[{\"type\":\"reasoning.text\",\"text\":\"The product is BETADINE Antiseptic Solution, an antiseptic. The bucket suplemen-herbal-obat explicitly mentions antiseptik (SANGOBION, BETADINE, CAP KAPAK). So choice: suplemen-herbal-obat.\",\"format\":\"unknown\",\"index\":0}],\"annotations\":[{\"type\":\"url_citation\",\"url_citation\":{\"url\":\"ht"
+    },
+    {
+      "id": "g026",
+      "name": "Bonteh Minuman Serbuk Teh Tarik 10 x 25 g",
+      "expected": "teh-kopi",
+      "choice": "teh-kopi",
+      "confidence": 0.97,
+      "correct": true,
+      "atOrAboveFloor": true,
+      "usage": {
+        "promptTokens": 3414,
+        "completionTokens": 60,
+        "cost": 0.007387642
+      },
+      "requestBodySha256": "8417a5eb33d0cb6f900bdc212d9089b9c469d8d7edc3d8e76642b09a4bc4bb7b",
+      "reply": "\n         \n{\"id\":\"gen-1795033670-g276jIpWvjeifUlQOoEw\",\"object\":\"chat.completion\",\"created\":1795033670,\"model\":\"deepseek/deepseek-v4.1-flash\",\"provider\":\"InferenceNet\",\"system_fingerprint\":\"inference.net\",\"service_tier\":null,\"choices\":[{\"index\":0,\"logprobs\":null,\"finish_reason\":\"stop\",\"native_finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\",\"content\":\"{\\\"choice\\\":\\\"teh-kopi\\\",\\\"confidence\\\":0.97}\",\"refusal\":null,\"reasoning\":\"The product is Bonteh Minuman Serbuk Teh Tarik - instant powdered drink, tea tarik. Bucket: teh-kopi (Teh, kopi, minuman bubuk/sachet).\",\"reasoning_details\":[{\"type\":\"reasoning.text\",\"text\":\"The product is Bonteh Minuman Serbuk Teh Tarik - instant powdered drink, tea tarik. Bucket: teh-kopi (Teh, kopi, minuman bubuk/sachet).\",\"format\":\"unknown\",\"index\":0}],\"annotations\":[{\"type\":\"url_citation\",\"url_citation\":{\"url\":\"https://alfagift.id/p/bonteh-minuman-serbuk-teh-tarik-10-x-25-g-833838\",\"title\":\"Bonteh Minuman Serbuk Teh Tarik 10 x 25 g | Alfagift\",\"start_index\""
+    },
+    {
+      "id": "g027",
+      "name": "Aqua Air Mineral Galon (Isi Ulang) 19 L",
+      "expected": "minuman-lain",
+      "choice": "minuman-lain",
+      "confidence": 0.97,
+      "correct": true,
+      "atOrAboveFloor": true,
+      "usage": {
+        "promptTokens": 5117,
+        "completionTokens": 58,
+        "cost": 0.00764304
+      },
+      "requestBodySha256": "17d5076a03fae16f2e73336d8780613fc186f08776957ce12181ad778f55dab4",
+      "reply": "\n         \n{\"id\":\"gen-1795033672-uOBZ4X9qEk1nqsH4BVld\",\"object\":\"chat.completion\",\"created\":1795033672,\"model\":\"deepseek/deepseek-v4.1-flash\",\"provider\":\"Relace\",\"system_fingerprint\":null,\"service_tier\":null,\"choices\":[{\"index\":0,\"logprobs\":null,\"finish_reason\":\"stop\",\"native_finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\",\"content\":\"{\\\"choice\\\":\\\"minuman-lain\\\",\\\"confidence\\\":0.97}\",\"refusal\":null,\"reasoning\":\"The product is Aqua Air Mineral Galon (Isi Ulang) 19 L — bottled water, gallon refill. Bucket: minuman-lain (includes air mineral).\\n\\nConfidence high.\",\"reasoning_details\":[{\"type\":\"reasoning.text\",\"text\":\"The product is Aqua Air Mineral Galon (Isi Ulang) 19 L — bottled water, gallon refill. Bucket: minuman-lain (includes air mineral).\\n\\nConfidence high.\",\"format\":\"unknown\",\"index\":0}],\"annotations\":[{\"type\":\"url_citation\",\"url_citation\":{\"url\":\"https://www.sehataqua.co.id/product/aqua-galon/\",\"title\":\"Air Galon AQUA | 100% Murni, 100% Aman\",\"start_index\":0,\"end_index\":0,\""
+    },
+    {
+      "id": "g028",
+      "name": "AZZURA Sunscreen Diamond Bright SPF50 30g",
+      "expected": "kosmetik",
+      "choice": "kosmetik",
+      "confidence": 0.98,
+      "correct": true,
+      "atOrAboveFloor": true,
+      "usage": {
+        "promptTokens": 3921,
+        "completionTokens": 28,
+        "cost": 0.007420663
+      },
+      "requestBodySha256": "bc6eea7afaec2ec5f13ccbd7e467e5568c8975ee9deba9766942b9b24b7674d4",
+      "reply": "\n         \n{\"id\":\"gen-1795033675-cwn5GPQbOL9iw1qrBxma\",\"object\":\"chat.completion\",\"created\":1795033675,\"model\":\"deepseek/deepseek-v4.1-flash\",\"provider\":\"InferenceNet\",\"system_fingerprint\":\"inference.net\",\"service_tier\":null,\"choices\":[{\"index\":0,\"logprobs\":null,\"finish_reason\":\"stop\",\"native_finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\",\"content\":\"{\\\"choice\\\":\\\"kosmetik\\\",\\\"confidence\\\":0.98}\",\"refusal\":null,\"reasoning\":\"The product is a sunscreen, which fits \\\"kosmetik\\\".\",\"reasoning_details\":[{\"type\":\"reasoning.text\",\"text\":\"The product is a sunscreen, which fits \\\"kosmetik\\\".\",\"format\":\"unknown\",\"index\":0}],\"annotations\":[{\"type\":\"url_citation\",\"url_citation\":{\"url\":\"https://www.watsons.co.id/id/azzura-diamond-bright-sunscreen-spf50-30g/p/BP_75855\",\"title\":\"AZZURA, Diamond Bright Sunscreen SPF50 30g | Watsons Indonesia\",\"start_index\":0,\"end_index\":0,\"content\":\"AZZURA, Diamond Bright Sunscreen SPF50 30g | Watsons Indonesia\\n\\n# Diamond Bright Sunscreen SPF50 30g\\n\\n## AZZURA\\n"
+    },
+    {
+      "id": "g029",
+      "name": "Clear Sampo Anti Ketombe Menthol Segar 110 ml",
+      "expected": "alat-mandi",
+      "choice": "alat-mandi",
+      "confidence": 0.98,
+      "correct": true,
+      "atOrAboveFloor": true,
+      "usage": {
+        "promptTokens": 5290,
+        "completionTokens": 69,
+        "cost": 0.00766792
+      },
+      "requestBodySha256": "792c8474b493c4b04a52f3887b4e8e1ef414e048774cfc9d8b3483d54ab8d72a",
+      "reply": "\n         \n\n         \n{\"id\":\"gen-1795033677-e7nERfCQW6XHdXKVpxBf\",\"object\":\"chat.completion\",\"created\":1795033677,\"model\":\"deepseek/deepseek-v4.1-flash\",\"provider\":\"Novita\",\"system_fingerprint\":null,\"service_tier\":null,\"choices\":[{\"index\":0,\"logprobs\":null,\"finish_reason\":\"stop\",\"native_finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\",\"content\":\"{\\\"choice\\\":\\\"alat-mandi\\\",\\\"confidence\\\":0.98}\",\"refusal\":null,\"reasoning\":\"The product is Clear Sampo Anti Ketombe Menthol Segar 110 ml — a shampoo. Bucket: alat-mandi (sabun mandi, sampo, conditioner). The product is not baby shampoo, so alat-mandi.\\n\\nConfidence high.\",\"reasoning_details\":[{\"type\":\"reasoning.text\",\"text\":\"The product is Clear Sampo Anti Ketombe Menthol Segar 110 ml — a shampoo. Bucket: alat-mandi (sabun mandi, sampo, conditioner). The product is not baby shampoo, so alat-mandi.\\n\\nConfidence high.\",\"format\":\"unknown\",\"index\":0}],\"annotations\":[{\"type\":\"url_citation\",\"url_citation\":{\"url\":\"https://www.watsons.co.id/id/cle"
+    },
+    {
+      "id": "g030",
+      "name": "Dove Deodorant Roll On Btl 40ml, 45ml",
+      "expected": "parfum-deodoran",
+      "choice": "parfum-deodoran",
+      "confidence": 0.98,
+      "correct": true,
+      "atOrAboveFloor": true,
+      "usage": {
+        "promptTokens": 4897,
+        "completionTokens": 42,
+        "cost": 0.007982635
+      },
+      "requestBodySha256": "75f80d72e30a084fe13a88effbbe35f3e79304ba48bae50e36adb3d5b3d81a64",
+      "reply": "\n         \n{\"id\":\"gen-1795033682-ljCB35fBzGOgoDBmWEAi\",\"object\":\"chat.completion\",\"created\":1795033682,\"model\":\"deepseek/deepseek-v4.1-flash\",\"provider\":\"Cohere\",\"system_fingerprint\":\"vllm-0.33.0rc1.dev421+g2b009fc6d-tp2-53b4252c\",\"service_tier\":null,\"choices\":[{\"index\":0,\"logprobs\":null,\"finish_reason\":\"stop\",\"native_finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\",\"content\":\"{\\\"choice\\\":\\\"parfum-deodoran\\\",\\\"confidence\\\":0.98}\",\"refusal\":null,\"reasoning\":\"The product is Dove Deodorant Roll On — deodorant. Bucket: parfum-deodoran.\",\"reasoning_details\":[{\"type\":\"reasoning.text\",\"text\":\"The product is Dove Deodorant Roll On — deodorant. Bucket: parfum-deodoran.\",\"format\":\"unknown\",\"index\":0}],\"annotations\":[{\"type\":\"url_citation\",\"url_citation\":{\"url\":\"https://www.dove.com/id/p/complete-care-menutrisi-melembutkan-antiperspirant-deodorant-ro.html/08999999005580\",\"title\":\"Complete Care Menutrisi & Melembutkan Antiperspirant Deodorant Roll-On | Dove\",\"start_index\":0,\"end_index\":0,\"conte"
+    },
+    {
+      "id": "g031",
+      "name": "Bagus Pengharum Ruangan Gantung Luwak Coffee",
+      "expected": "pewangi-ruangan",
+      "choice": "pewangi-ruangan",
+      "confidence": 0.97,
+      "correct": true,
+      "atOrAboveFloor": true,
+      "usage": {
+        "promptTokens": 3500,
+        "completionTokens": 60,
+        "cost": 0.0073965
+      },
+      "requestBodySha256": "fff8e9baa2e7f023b8f7fa70d58f1b891e7ea7edf4489766627db6a82b5fdab0",
+      "reply": "\n         \n{\"id\":\"gen-1795033685-VR9bcz90xEvB4aTYmNIc\",\"object\":\"chat.completion\",\"created\":1795033685,\"model\":\"deepseek/deepseek-v4.1-flash\",\"provider\":\"InferenceNet\",\"system_fingerprint\":\"inference.net\",\"service_tier\":null,\"choices\":[{\"index\":0,\"logprobs\":null,\"finish_reason\":\"stop\",\"native_finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\",\"content\":\"{\\\"choice\\\":\\\"pewangi-ruangan\\\",\\\"confidence\\\":0.97}\",\"refusal\":null,\"reasoning\":\"The product is \\\"Bagus Pengharum Ruangan Gantung Luwak Coffee\\\" - a hanging room freshener with luwak coffee scent. This is clearly pewangi-ruangan.\\n\\nConfidence high.\",\"reasoning_details\":[{\"type\":\"reasoning.text\",\"text\":\"The product is \\\"Bagus Pengharum Ruangan Gantung Luwak Coffee\\\" - a hanging room freshener with luwak coffee scent. This is clearly pewangi-ruangan.\\n\\nConfidence high.\",\"format\":\"unknown\",\"index\":0}],\"annotations\":[{\"type\":\"url_citation\",\"url_citation\":{\"url\":\"https://tokotermurah.com/pengharum-ruangan-bagus-fresh-nsh20154552240.html\""
+    },
+    {
+      "id": "g032",
+      "name": "Pepsodent Pasta Gigi Multi Protection 150 g",
+      "expected": "perawatan-mulut",
+      "choice": "perawatan-mulut",
+      "confidence": 0.99,
+      "correct": true,
+      "atOrAboveFloor": true,
+      "usage": {
+        "promptTokens": 4116,
+        "completionTokens": 84,
+        "cost": 0.007474348
+      },
+      "requestBodySha256": "f38927c1d62bc91d64dd5f024e944780b24e35d81786e17ce0edbb917555da5d",
+      "reply": "\n         \n{\"id\":\"gen-1795033688-gMqTVJ3Jq6sXXiYk1XCD\",\"object\":\"chat.completion\",\"created\":1795033688,\"model\":\"deepseek/deepseek-v4.1-flash\",\"provider\":\"InferenceNet\",\"system_fingerprint\":\"inference.net\",\"service_tier\":null,\"choices\":[{\"index\":0,\"logprobs\":null,\"finish_reason\":\"stop\",\"native_finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\",\"content\":\"{\\\"choice\\\":\\\"perawatan-mulut\\\",\\\"confidence\\\":0.99}\",\"refusal\":null,\"reasoning\":\"The product is toothpaste - Pepsodent Pasta Gigi Multi Protection 150 g. Bucket: perawatan-mulut. Note there's a trap \\\"susu-formula\\\" mentioning \\\"BUKAN pasta gigi ('FORMULA sikat gigi')\\\". So answer perawatan-mulut.\",\"reasoning_details\":[{\"type\":\"reasoning.text\",\"text\":\"The product is toothpaste - Pepsodent Pasta Gigi Multi Protection 150 g. Bucket: perawatan-mulut. Note there's a trap \\\"susu-formula\\\" mentioning \\\"BUKAN pasta gigi ('FORMULA sikat gigi')\\\". So answer perawatan-mulut.\",\"format\":\"unknown\",\"index\":0}],\"annotations\":[{\"type\":\"url_citation\","
+    },
+    {
+      "id": "g033",
+      "name": "CHARM PEMBALUT 24'S DAUN SIRIH MAXI",
+      "expected": "pembalut",
+      "choice": "pembalut",
+      "confidence": 0.99,
+      "correct": true,
+      "atOrAboveFloor": true,
+      "usage": {
+        "promptTokens": 4188,
+        "completionTokens": 47,
+        "cost": 0.00752512
+      },
+      "requestBodySha256": "6b4b7988f441ea67a7243dfae4dd5c76c538198db0a6c9112a3b21c8cca0f131",
+      "reply": "\n         \n\n         \n{\"id\":\"gen-1795033691-QpLvGwq6afMVAQWIy9Bq\",\"object\":\"chat.completion\",\"created\":1795033691,\"model\":\"deepseek/deepseek-v4.1-flash\",\"provider\":\"River\",\"system_fingerprint\":null,\"service_tier\":null,\"choices\":[{\"index\":0,\"logprobs\":null,\"finish_reason\":\"stop\",\"native_finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\",\"content\":\"{\\\"choice\\\":\\\"pembalut\\\",\\\"confidence\\\":0.99}\",\"refusal\":null,\"reasoning\":\"The product is CHARM PEMBALUT 24'S DAUN SIRIH MAXI — a sanitary pad. Bucket: pembalut.\",\"reasoning_details\":[{\"type\":\"reasoning.text\",\"text\":\"The product is CHARM PEMBALUT 24'S DAUN SIRIH MAXI — a sanitary pad. Bucket: pembalut.\",\"format\":\"unknown\",\"index\":0}],\"annotations\":[{\"type\":\"url_citation\",\"url_citation\":{\"url\":\"https://www.charm.co.id/id/products/daunsirihplusherbal/d23_non_wing.html\",\"title\":\"Charm Daun Sirih+Herbal Non Wing 23cm-Pembalut Wanita & Panty Liner CHARM\",\"start_index\":0,\"end_index\":0,\"content\":\"Charm Daun Sirih+Herbal Non Wing 23cm-Pembalut Wanita"
+    },
+    {
+      "id": "g034",
+      "name": "365 BATHROOM TISSUE",
+      "expected": "tissue-towel",
+      "choice": "tissue-towel",
+      "confidence": 0.97,
+      "correct": true,
+      "atOrAboveFloor": true,
+      "usage": {
+        "promptTokens": 3634,
+        "completionTokens": 47,
+        "cost": 0.0081466
+      },
+      "requestBodySha256": "8fe7c74451963676b33a5144dc878580c1dd29bbfa853067381cbc3a2ba3438a",
+      "reply": "\n         \n{\"id\":\"gen-1795033695-tF0eloLI2L0o7Xdbi5qG\",\"object\":\"chat.completion\",\"created\":1795033695,\"model\":\"deepseek/deepseek-v4.1-flash\",\"provider\":\"BaseTen\",\"system_fingerprint\":null,\"service_tier\":null,\"choices\":[{\"index\":0,\"logprobs\":null,\"finish_reason\":\"stop\",\"native_finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\",\"content\":\"{\\\"choice\\\":\\\"tissue-towel\\\",\\\"confidence\\\":0.97}\",\"refusal\":null,\"reasoning\":\"The product \\\"365 BATHROOM TISSUE\\\" is toilet paper / bath tissue. Bucket: tissue-towel.\\n\\nConfidence high.\",\"reasoning_details\":[{\"type\":\"reasoning.text\",\"text\":\"The product \\\"365 BATHROOM TISSUE\\\" is toilet paper / bath tissue. Bucket: tissue-towel.\\n\\nConfidence high.\",\"format\":\"unknown\",\"index\":0}],\"annotations\":[{\"type\":\"url_citation\",\"url_citation\":{\"url\":\"https://www.wholefoodsmarket.com/grocery/product/365-by-whole-foods-market-100-recycled-bath-tissue-ultra-strong-260-sheets-per-roll-24-count-b07qmwlk7h\",\"title\":\"100% Recycled Bath Tissue, Ultra-Strong, 260 Sheets"
+    },
+    {
+      "id": "g035",
+      "name": "ATTACK DETERJEN CAIR MATIC PCH 1200ML",
+      "expected": "cuci-baju",
+      "choice": "cuci-baju",
+      "confidence": 0.98,
+      "correct": true,
+      "atOrAboveFloor": true,
+      "usage": {
+        "promptTokens": 3631,
+        "completionTokens": 43,
+        "cost": 0.0081409
+      },
+      "requestBodySha256": "84abf248fd8671c6648027c0b6b0c552c0a7ec3dd46562e9fa85e161f13ad778",
+      "reply": "\n         \n{\"id\":\"gen-1795033698-GKLYpP23JWyL7madvsoG\",\"object\":\"chat.completion\",\"created\":1795033698,\"model\":\"deepseek/deepseek-v4.1-flash\",\"provider\":\"Parasail\",\"system_fingerprint\":null,\"service_tier\":null,\"choices\":[{\"index\":0,\"logprobs\":null,\"finish_reason\":\"stop\",\"native_finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\",\"content\":\"{\\\"choice\\\":\\\"cuci-baju\\\",\\\"confidence\\\":0.98}\",\"refusal\":null,\"reasoning\":\"The product is Attack Deterjen Cair Matic 1200ml — liquid laundry detergent. Bucket: cuci-baju.\",\"reasoning_details\":[{\"type\":\"reasoning.text\",\"text\":\"The product is Attack Deterjen Cair Matic 1200ml — liquid laundry detergent. Bucket: cuci-baju.\",\"format\":\"unknown\",\"index\":0}],\"annotations\":[{\"type\":\"url_citation\",\"url_citation\":{\"url\":\"https://www.kao.com/id/id/products/attack/atk_liq_sensormatic_00/\",\"title\":\"Kao Indonesia | Katalog Produk | Attack Sensor Matic Liquid 1200ml\",\"start_index\":0,\"end_index\":0,\"content\":\"Kao Indonesia | Katalog Produk | Attack Sensor Matic Liqu"
+    },
+    {
+      "id": "g036",
+      "name": "Mama Lemon Sabun Cuci Piring Jeruk Nipis Refill 920 g",
+      "expected": "cuci-piring",
+      "choice": "cuci-piring",
+      "confidence": 0.99,
+      "correct": true,
+      "atOrAboveFloor": true,
+      "usage": {
+        "promptTokens": 3361,
+        "completionTokens": 44,
+        "cost": 0.007372583
+      },
+      "requestBodySha256": "d560e8e27032ab6dbe9a17f3f0ab3e37bdd40e8c8864c29c3ab819b76684d0f2",
+      "reply": "\n         \n{\"id\":\"gen-1795033700-ylf2ayVU59BrEAeFe0S9\",\"object\":\"chat.completion\",\"created\":1795033700,\"model\":\"deepseek/deepseek-v4.1-flash\",\"provider\":\"InferenceNet\",\"system_fingerprint\":\"inference.net\",\"service_tier\":null,\"choices\":[{\"index\":0,\"logprobs\":null,\"finish_reason\":\"stop\",\"native_finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\",\"content\":\"{\\\"choice\\\":\\\"cuci-piring\\\",\\\"confidence\\\":0.99}\",\"refusal\":null,\"reasoning\":\"The product is Mama Lemon dish soap, lime scent, refill 920g. Bucket: cuci-piring. Confidence high.\",\"reasoning_details\":[{\"type\":\"reasoning.text\",\"text\":\"The product is Mama Lemon dish soap, lime scent, refill 920g. Bucket: cuci-piring. Confidence high.\",\"format\":\"unknown\",\"index\":0}],\"annotations\":[{\"type\":\"url_citation\",\"url_citation\":{\"url\":\"https://www.mamaindonesia.com/products/mama-lemon/mama-lemon-jeruk-nipis\",\"title\":\"Mama Lemon Jeruk Nipis\",\"start_index\":0,\"end_index\":0,\"content\":\"Mama Lemon Jeruk Nipis\\n\\n \\n\\n \\n\\n \\n\\n \\n\\n## MAMA Lemon Jeruk Nip"
+    },
+    {
+      "id": "g037",
+      "name": "Harpic Cairan Pembersih Kamar Mandi Original 450 ml",
+      "expected": "pembersih-rumah",
+      "choice": "pembersih-rumah",
+      "confidence": 0.98,
+      "correct": true,
+      "atOrAboveFloor": true,
+      "usage": {
+        "promptTokens": 4841,
+        "completionTokens": 44,
+        "cost": 0.007271839
+      },
+      "requestBodySha256": "4965e076c5b195da244a71203c8621919ff72c4a4177c0b3cdf3e988389a426d",
+      "reply": "\n         \n{\"id\":\"gen-1795033703-uYfgeltAQHrBRhCCAXyT\",\"object\":\"chat.completion\",\"created\":1795033703,\"model\":\"deepseek/deepseek-v4.1-flash\",\"provider\":\"Wafer\",\"system_fingerprint\":null,\"service_tier\":null,\"choices\":[{\"index\":0,\"logprobs\":null,\"finish_reason\":\"stop\",\"native_finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\",\"content\":\"{\\\"choice\\\":\\\"pembersih-rumah\\\",\\\"confidence\\\":0.98}\",\"refusal\":null,\"reasoning\":\"The product is Harpic bathroom cleaner, which falls under pembersih-rumah (explicitly mentions HARPIC).\",\"reasoning_details\":[{\"type\":\"reasoning.text\",\"text\":\"The product is Harpic bathroom cleaner, which falls under pembersih-rumah (explicitly mentions HARPIC).\",\"format\":\"unknown\",\"index\":0}],\"annotations\":[{\"type\":\"url_citation\",\"url_citation\":{\"url\":\"https://www.harpic.co.id/produk/bersih-maksimal/harpic-pembersih-kamar-mandi-lime-botol-450ml/\",\"title\":\"Harpic Pembersih Kamar Mandi - Lime Botol 450ml | Harpic ID\",\"start_index\":0,\"end_index\":0,\"content\":\"Harpic Pembersih"
+    },
+    {
+      "id": "g038",
+      "name": "ABC Alkaline Baterai AA Millenium Power LR-06 4 pcs",
+      "expected": "elektronik",
+      "choice": "elektronik",
+      "confidence": 0.98,
+      "correct": true,
+      "atOrAboveFloor": true,
+      "usage": {
+        "promptTokens": 3638,
+        "completionTokens": 52,
+        "cost": 0.00746152
+      },
+      "requestBodySha256": "bc2f22c888a9547f7a1e468836f09e5a5ed574546b38ec6437e4c1578cd8944f",
+      "reply": "\n         \n\n         \n{\"id\":\"gen-1795033705-AL08RSfiNIbkmHLfd8g0\",\"object\":\"chat.completion\",\"created\":1795033705,\"model\":\"deepseek/deepseek-v4.1-flash\",\"provider\":\"River\",\"system_fingerprint\":null,\"service_tier\":null,\"choices\":[{\"index\":0,\"logprobs\":null,\"finish_reason\":\"stop\",\"native_finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\",\"content\":\"{\\\"choice\\\":\\\"elektronik\\\",\\\"confidence\\\":0.98}\",\"refusal\":null,\"reasoning\":\"The product is ABC Alkaline Battery AA LR6 4pcs — batteries. Bucket: elektronik (Lampu, baterai, rice cooker...). Confidence high.\",\"reasoning_details\":[{\"type\":\"reasoning.text\",\"text\":\"The product is ABC Alkaline Battery AA LR6 4pcs — batteries. Bucket: elektronik (Lampu, baterai, rice cooker...). Confidence high.\",\"format\":\"unknown\",\"index\":0}],\"annotations\":[{\"type\":\"url_citation\",\"url_citation\":{\"url\":\"https://order.lottemart.co.id/product/abc-alkaline-lr6-4b-millen-4pcs/lotte-grosir-medan\",\"title\":\"ABC ALKALINE LR6 4B MILLEN/ 4PCS – Lotte Grosir Medan | Lotte Gr"
+    },
+    {
+      "id": "g039",
+      "name": "Gelas set",
+      "expected": "alat-makan",
+      "choice": "alat-makan",
+      "confidence": 0.96,
+      "correct": true,
+      "atOrAboveFloor": true,
+      "usage": {
+        "promptTokens": 5092,
+        "completionTokens": 71,
+        "cost": 0.007299949
+      },
+      "requestBodySha256": "04da1f41ab6bfecce3f360cfa9eacffd77d9e01e87c8eddb1ae7fe64a32b47a9",
+      "reply": "\n         \n{\"id\":\"gen-1795033710-wj2Q4VsMxhwTEid3cgbK\",\"object\":\"chat.completion\",\"created\":1795033710,\"model\":\"deepseek/deepseek-v4.1-flash\",\"provider\":\"Wafer\",\"system_fingerprint\":null,\"service_tier\":null,\"choices\":[{\"index\":0,\"logprobs\":null,\"finish_reason\":\"stop\",\"native_finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\",\"content\":\"{\\\"choice\\\":\\\"alat-makan\\\",\\\"confidence\\\":0.96}\",\"refusal\":null,\"reasoning\":\"The product \\\"Gelas set\\\" is a set of drinking glasses. That's alat-makan (piring, gelas, tumbler, sendok, garpu, kotak makan). So choice: alat-makan.\\n\\nConfidence high, 0.95.\",\"reasoning_details\":[{\"type\":\"reasoning.text\",\"text\":\"The product \\\"Gelas set\\\" is a set of drinking glasses. That's alat-makan (piring, gelas, tumbler, sendok, garpu, kotak makan). So choice: alat-makan.\\n\\nConfidence high, 0.95.\",\"format\":\"unknown\",\"index\":0}],\"annotations\":[{\"type\":\"url_citation\",\"url_citation\":{\"url\":\"https://www.ruparupa.com/c/dapur-minimalis/perlengkapan-makan/peralatan-minum/set-"
+    },
+    {
+      "id": "g040",
+      "name": "365 KANTONG SAMPAH 2X15'S WANGI PCK 60X80CM, 365 KANTONG SAMPAH 2X20'S WANGI PCK 40X50CM",
+      "expected": "perlengkapan-rumah",
+      "choice": "perlengkapan-rumah",
+      "confidence": 0.97,
+      "correct": true,
+      "atOrAboveFloor": true,
+      "usage": {
+        "promptTokens": 4185,
+        "completionTokens": 73,
+        "cost": 0.007474855
+      },
+      "requestBodySha256": "0bf1db5a990c2d7695ee5ad2717f1e4f1511d1216982ad2a596eb2f860a61f13",
+      "reply": "\n         \n{\"id\":\"gen-1795033712-asbsI19dbT3UUYe1IQbX\",\"object\":\"chat.completion\",\"created\":1795033712,\"model\":\"deepseek/deepseek-v4.1-flash\",\"provider\":\"InferenceNet\",\"system_fingerprint\":\"inference.net\",\"service_tier\":null,\"choices\":[{\"index\":0,\"logprobs\":null,\"finish_reason\":\"stop\",\"native_finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\",\"content\":\"{\\\"choice\\\":\\\"perlengkapan-rumah\\\",\\\"confidence\\\":0.97}\",\"refusal\":null,\"reasoning\":\"The product: \\\"365 KANTONG SAMPAH 2X15'S WANGI PCK 60X80CM\\\" — trash bags, scented. Bucket: perlengkapan-rumah (includes kantong sampah).\\n\\nConfidence high.\",\"reasoning_details\":[{\"type\":\"reasoning.text\",\"text\":\"The product: \\\"365 KANTONG SAMPAH 2X15'S WANGI PCK 60X80CM\\\" — trash bags, scented. Bucket: perlengkapan-rumah (includes kantong sampah).\\n\\nConfidence high.\",\"format\":\"unknown\",\"index\":0}],\"annotations\":[{\"type\":\"url_citation\",\"url_citation\":{\"url\":\"https://packbag.id/\",\"title\":\"PACKBAG ID | Kantong Sampah Wangi Premium yang Kuat & Anti Bocor"
+    },
+    {
+      "id": "g041",
+      "name": "Kaos Khaki Panjang, Pendek Mix",
+      "expected": "pakaian",
+      "choice": "pakaian",
+      "confidence": 0.95,
+      "correct": true,
+      "atOrAboveFloor": true,
+      "usage": {
+        "promptTokens": 4504,
+        "completionTokens": 146,
+        "cost": 0.0085264
+      },
+      "requestBodySha256": "e0d81b2c68244f81f1a640d3804711329c814476ede0420e243f4573093f0853",
+      "reply": "\n         \n{\"id\":\"gen-1795033715-csYHMgFxmRfRIfVkJU4Q\",\"object\":\"chat.completion\",\"created\":1795033715,\"model\":\"deepseek/deepseek-v4.1-flash\",\"provider\":\"Parasail\",\"system_fingerprint\":null,\"service_tier\":null,\"choices\":[{\"index\":0,\"logprobs\":null,\"finish_reason\":\"stop\",\"native_finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\",\"content\":\"{\\\"choice\\\":\\\"pakaian\\\",\\\"confidence\\\":0.95}\",\"refusal\":null,\"reasoning\":\"The product name \\\"Kaos Khaki Panjang, Pendek Mix\\\" - \\\"Kaos\\\" in Indonesian means t-shirt. Khaki is a color. Panjang = long, Pendek = short, Mix = mixed. So this is a t-shirt (long sleeve and short sleeve mix) in khaki color. That's clothing → pakaian.\\n\\nThe web search results confirm \\\"kaos\\\" means t-shirt (baju yang terbuat dari bahan kaus). The taefoo.com result shows \\\"Kaos Cropped Oversized\\\" - clothing. So bucket: pakaian.\\n\\nConfidence high, ~0.95.\",\"reasoning_details\":[{\"type\":\"reasoning.text\",\"text\":\"The product name \\\"Kaos Khaki Panjang, Pendek Mix\\\" - \\\"Kaos\\\" in I"
+    },
+    {
+      "id": "g042",
+      "name": "GTman Celana Dalam Pria GMKM Size XL 3 pcs",
+      "expected": "pakaian-dalam",
+      "choice": "pakaian-dalam",
+      "confidence": 0.97,
+      "correct": true,
+      "atOrAboveFloor": true,
+      "usage": {
+        "promptTokens": 3567,
+        "completionTokens": 55,
+        "cost": 0.007400401
+      },
+      "requestBodySha256": "a977f2e414f1b6297bd279ad0eb317afd95c0c7ce127ad429b731f1ea8a2867b",
+      "reply": "\n         \n{\"id\":\"gen-1795033718-VM23HACW7Va3APC7fwIs\",\"object\":\"chat.completion\",\"created\":1795033718,\"model\":\"deepseek/deepseek-v4.1-flash\",\"provider\":\"InferenceNet\",\"system_fingerprint\":\"inference.net\",\"service_tier\":null,\"choices\":[{\"index\":0,\"logprobs\":null,\"finish_reason\":\"stop\",\"native_finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\",\"content\":\"{\\\"choice\\\":\\\"pakaian-dalam\\\",\\\"confidence\\\":0.97}\",\"refusal\":null,\"reasoning\":\"The product is \\\"GTman Celana Dalam Pria GMKM Size XL 3 pcs\\\" — men's underwear. Bucket: pakaian-dalam.\\n\\nConfidence high.\",\"reasoning_details\":[{\"type\":\"reasoning.text\",\"text\":\"The product is \\\"GTman Celana Dalam Pria GMKM Size XL 3 pcs\\\" — men's underwear. Bucket: pakaian-dalam.\\n\\nConfidence high.\",\"format\":\"unknown\",\"index\":0}],\"annotations\":[{\"type\":\"url_citation\",\"url_citation\":{\"url\":\"https://renyswalayanku.com/web/products/29c7326c-eb25-4283-98a7-35a276eb516a\",\"title\":\"Reny Swalayanku - GT MAN GMKM L\",\"start_index\":0,\"end_index\":0,\"content\":\"Reny S"
+    },
+    {
+      "id": "g043",
+      "name": "Disney Rubik Mainan Anak D100S2 Assorted",
+      "expected": "mainan",
+      "choice": "mainan",
+      "confidence": 0.95,
+      "correct": true,
+      "atOrAboveFloor": true,
+      "usage": {
+        "promptTokens": 3500,
+        "completionTokens": 59,
+        "cost": 0.0078406
+      },
+      "requestBodySha256": "abf85dab16762e118ea4d0f2a6275cd3b5ba8f9c4e444d6810bba32f47df35e4",
+      "reply": "\n         \n\n         \n{\"id\":\"gen-1795033720-zmExSohMBmwurhMyq0Dy\",\"object\":\"chat.completion\",\"created\":1795033720,\"model\":\"deepseek/deepseek-v4.1-flash\",\"provider\":\"DigitalOcean\",\"system_fingerprint\":null,\"service_tier\":null,\"choices\":[{\"index\":0,\"logprobs\":null,\"finish_reason\":\"stop\",\"native_finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\",\"content\":\"{\\\"choice\\\":\\\"mainan\\\",\\\"confidence\\\":0.95}\",\"refusal\":null,\"reasoning\":\"The product is \\\"Disney Rubik Mainan Anak D100S2 Assorted\\\" — a children's toy (Rubik's cube / puzzle). Bucket: mainan.\\n\\nConfidence high ~0.95.\",\"reasoning_details\":[{\"type\":\"reasoning.text\",\"text\":\"The product is \\\"Disney Rubik Mainan Anak D100S2 Assorted\\\" — a children's toy (Rubik's cube / puzzle). Bucket: mainan.\\n\\nConfidence high ~0.95.\",\"format\":\"unknown\",\"index\":0}],\"annotations\":[{\"type\":\"url_citation\",\"url_citation\":{\"url\":\"https://tokojda.com/produk/Disney-Rubik-D100S2-Mainan-Anak-Assorted-14103124\",\"title\":\"JDA Online – Jual Disney Rubik D100S2 Maina"
+    },
+    {
+      "id": "g044",
+      "name": "Carrera Sampo Mobil 800 ml",
+      "expected": "otomotif",
+      "choice": "otomotif",
+      "confidence": 0.97,
+      "correct": true,
+      "atOrAboveFloor": true,
+      "usage": {
+        "promptTokens": 3668,
+        "completionTokens": 87,
+        "cost": 0.00755006
+      },
+      "requestBodySha256": "b1d2617cdd64e7d46b5b64eeb773cbb24d3b0168ae2292a50f1b155f9970e2ef",
+      "reply": "\n         \n\n         \n{\"id\":\"gen-1795033725-WskttA3Tk1lIXhSYxkzZ\",\"object\":\"chat.completion\",\"created\":1795033725,\"model\":\"deepseek/deepseek-v4.1-flash\",\"provider\":\"DeepInfra\",\"system_fingerprint\":null,\"service_tier\":\"default\",\"choices\":[{\"index\":0,\"logprobs\":null,\"finish_reason\":\"stop\",\"native_finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\",\"content\":\"{\\\"choice\\\":\\\"otomotif\\\",\\\"confidence\\\":0.97}\",\"refusal\":null,\"reasoning\":\"The product is Carrera Sampo Mobil 800ml - car shampoo. Bucket: otomotif (Perawatan mobil & motor: car shampoo, tire gel). Confidence high.\\n\\nNote: the source tokopedia listing categorizes as \\\"Obat Jamur Mobil\\\" but it's car shampoo. Bucket otomotif.\\n\\nAnswer JSON only.\",\"reasoning_details\":[{\"type\":\"reasoning.text\",\"text\":\"The product is Carrera Sampo Mobil 800ml - car shampoo. Bucket: otomotif (Perawatan mobil & motor: car shampoo, tire gel). Confidence high.\\n\\nNote: the source tokopedia listing categorizes as \\\"Obat Jamur Mobil\\\" but it's car shampoo. B"
+    },
+    {
+      "id": "g045",
+      "name": "HIT ANTI NYAMUK KLG 400ML",
+      "expected": "pembasmi-serangga",
+      "choice": "pembasmi-serangga",
+      "confidence": 0.99,
+      "correct": true,
+      "atOrAboveFloor": true,
+      "usage": {
+        "promptTokens": 3699,
+        "completionTokens": 56,
+        "cost": 0.00813991
+      },
+      "requestBodySha256": "01aa20892a4e21e1c0efad74505f083a21d90a6cec08f90b44361d3bd29f8dcc",
+      "reply": "\n         \n\n         \n{\"id\":\"gen-1795033729-4t58vHMjgqiid6R3t8hP\",\"object\":\"chat.completion\",\"created\":1795033729,\"model\":\"deepseek/deepseek-v4.1-flash\",\"provider\":\"Crusoe\",\"system_fingerprint\":null,\"service_tier\":null,\"choices\":[{\"index\":0,\"logprobs\":null,\"finish_reason\":\"stop\",\"native_finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\",\"content\":\"{\\\"choice\\\":\\\"pembasmi-serangga\\\",\\\"confidence\\\":0.99}\",\"refusal\":null,\"reasoning\":\"We need answer only JSON. Need classify HIT ANTI NYAMUK KLG 400ML. Clearly pembasmi-serangga. Need confidence high. Ensure JSON only.\",\"reasoning_details\":[{\"type\":\"reasoning.text\",\"text\":\"We need answer only JSON. Need classify HIT ANTI NYAMUK KLG 400ML. Clearly pembasmi-serangga. Need confidence high. Ensure JSON only.\",\"format\":\"unknown\",\"index\":0}],\"annotations\":[{\"type\":\"url_citation\",\"url_citation\":{\"url\":\"https://renyswalayanku.com/web/products/d14a9d8e-8eb9-41f9-a396-59002c152c55\",\"title\":\"Reny Swalayanku - HIT AEROSOL FRESH CITRUS KLG 400 ML\",\"start_"
+    },
+    {
+      "id": "g046",
+      "name": "Kertas Hvs A4 75gr",
+      "expected": "alat-tulis-kantor",
+      "choice": "alat-tulis-kantor",
+      "confidence": 0.98,
+      "correct": true,
+      "atOrAboveFloor": true,
+      "usage": {
+        "promptTokens": 3657,
+        "completionTokens": 55,
+        "cost": 0.00746524
+      },
+      "requestBodySha256": "6f5ceb1b3929441ed89148913c0b255b037f622ca5dcb469e4bcf041baf357ba",
+      "reply": "\n         \n\n         \n{\"id\":\"gen-1795033734-Uw4BEME37hlAbnatjRWV\",\"object\":\"chat.completion\",\"created\":1795033734,\"model\":\"deepseek/deepseek-v4.1-flash\",\"provider\":\"River\",\"system_fingerprint\":null,\"service_tier\":null,\"choices\":[{\"index\":0,\"logprobs\":null,\"finish_reason\":\"stop\",\"native_finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\",\"content\":\"{\\\"choice\\\":\\\"alat-tulis-kantor\\\",\\\"confidence\\\":0.98}\",\"refusal\":null,\"reasoning\":\"The product is \\\"Kertas Hvs A4 75gr\\\" - HVS paper A4 75gsm. This is office paper, classified under alat-tulis-kantor.\",\"reasoning_details\":[{\"type\":\"reasoning.text\",\"text\":\"The product is \\\"Kertas Hvs A4 75gr\\\" - HVS paper A4 75gsm. This is office paper, classified under alat-tulis-kantor.\",\"format\":\"unknown\",\"index\":0}],\"annotations\":[{\"type\":\"url_citation\",\"url_citation\":{\"url\":\"https://www.gramedia.com/products/kertas-hvs-sidu-a4-75gsm\",\"title\":\"Jual Kertas HVS Sidu A4 75Gsm  |  Toko Buku Online Terbesar | Gramedia.com\",\"start_index\":0,\"end_index\":0,\"conten"
+    },
+    {
+      "id": "g047",
+      "name": "Dua Kelinci Kacang Kulit Garing 160 g",
+      "expected": "snack",
+      "choice": "snack",
+      "confidence": 0.97,
+      "correct": true,
+      "atOrAboveFloor": true,
+      "usage": {
+        "promptTokens": 3083,
+        "completionTokens": 72,
+        "cost": 0.00740452
+      },
+      "requestBodySha256": "ff65be542bf00cf96f0b37f025f47eb7ea40cf8f7e04ccde20c5064ea6618526",
+      "reply": "\n         \n\n         \n{\"id\":\"gen-1795033739-Mt9DiBW6HhkoWHSJI3hB\",\"object\":\"chat.completion\",\"created\":1795033739,\"model\":\"deepseek/deepseek-v4.1-flash\",\"provider\":\"River\",\"system_fingerprint\":null,\"service_tier\":null,\"choices\":[{\"index\":0,\"logprobs\":null,\"finish_reason\":\"stop\",\"native_finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\",\"content\":\"{\\\"choice\\\":\\\"snack\\\",\\\"confidence\\\":0.97}\",\"refusal\":null,\"reasoning\":\"The product is Dua Kelinci Kacang Kulit Garing 160 g — a packaged peanut snack. Bucket: snack. The kacang-bijian bucket explicitly excludes kacang snack kemasan (DUA KELINCI → snack).\\n\\nConfidence high.\",\"reasoning_details\":[{\"type\":\"reasoning.text\",\"text\":\"The product is Dua Kelinci Kacang Kulit Garing 160 g — a packaged peanut snack. Bucket: snack. The kacang-bijian bucket explicitly excludes kacang snack kemasan (DUA KELINCI → snack).\\n\\nConfidence high.\",\"format\":\"unknown\",\"index\":0}],\"annotations\":[{\"type\":\"url_citation\",\"url_citation\":{\"url\":\"https://duakelinci.com"
+    },
+    {
+      "id": "g048",
+      "name": "Dua Belibis Saus Cabe Ekstra Pedas Botol 235 ml",
+      "expected": "saus-kecap",
+      "choice": "saus-kecap",
+      "confidence": 0.98,
+      "correct": true,
+      "atOrAboveFloor": true,
+      "usage": {
+        "promptTokens": 3940,
+        "completionTokens": 35,
+        "cost": 0.00777135
+      },
+      "requestBodySha256": "87f473397ee8b386d437f6d3daa7a5a2ce18f6f4678ac93f679fbc0154e07c26",
+      "reply": "\n         \n{\"id\":\"gen-1795033743-7f1rrWF7zN1QSMqEm7hv\",\"object\":\"chat.completion\",\"created\":1795033743,\"model\":\"deepseek/deepseek-v4.1-flash\",\"provider\":\"Wafer\",\"system_fingerprint\":null,\"service_tier\":null,\"choices\":[{\"index\":0,\"logprobs\":null,\"finish_reason\":\"stop\",\"native_finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\",\"content\":\"{\\\"choice\\\":\\\"saus-kecap\\\",\\\"confidence\\\":0.98}\",\"refusal\":null,\"reasoning\":\"The product is a chili sauce (saus cabe) - bucket saus-kecap.\",\"reasoning_details\":[{\"type\":\"reasoning.text\",\"text\":\"The product is a chili sauce (saus cabe) - bucket saus-kecap.\",\"format\":\"unknown\",\"index\":0}],\"annotations\":[{\"type\":\"url_citation\",\"url_citation\":{\"url\":\"https://www.megaswalayan.com/web/products/0aece363-b33d-43af-9e20-f88c92602dbd\",\"title\":\"Mega Swalayan - DUA BELIBIS SAUS CABE EXTRA PEDAS 235MLX24\",\"start_index\":0,\"end_index\":0,\"content\":\"Mega Swalayan - DUA BELIBIS SAUS CABE EXTRA PEDAS 235MLX24\\n\\n \\n\\n \\n\\n# DUA BELIBIS SAUS CABE EXTRA PEDAS 235MLX24\\n\\nMe"
+    },
+    {
+      "id": "g049",
+      "name": "Bumbu rendang, soto, opor 45gr",
+      "expected": "bumbu-bahan-masak",
+      "choice": "bumbu-bahan-masak",
+      "confidence": 0.97,
+      "correct": true,
+      "atOrAboveFloor": true,
+      "usage": {
+        "promptTokens": 3775,
+        "completionTokens": 60,
+        "cost": 0.0082045
+      },
+      "requestBodySha256": "1c1a4255edf5a5f5a5d8c76038226d1f7ebece5678694f41440fa3f6e21da30a",
+      "reply": "\n         \n\n         \n{\"id\":\"gen-1795033746-aB6yJJUka8i51Yt9Vz4g\",\"object\":\"chat.completion\",\"created\":1795033746,\"model\":\"deepseek/deepseek-v4.1-flash\",\"provider\":\"Parasail\",\"system_fingerprint\":null,\"service_tier\":null,\"choices\":[{\"index\":0,\"logprobs\":null,\"finish_reason\":\"stop\",\"native_finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\",\"content\":\"{\\\"choice\\\":\\\"bumbu-bahan-masak\\\",\\\"confidence\\\":0.97}\",\"refusal\":null,\"reasoning\":\"The product is \\\"Bumbu rendang, soto, opor 45gr\\\" — instant seasoning mixes. Bucket: bumbu-bahan-masak.\\n\\nConfidence high.\",\"reasoning_details\":[{\"type\":\"reasoning.text\",\"text\":\"The product is \\\"Bumbu rendang, soto, opor 45gr\\\" — instant seasoning mixes. Bucket: bumbu-bahan-masak.\\n\\nConfidence high.\",\"format\":\"unknown\",\"index\":0}],\"annotations\":[{\"type\":\"url_citation\",\"url_citation\":{\"url\":\"https://www.samaramicron.com/product/spice-mix/product/68-bumbu-rendang\",\"title\":\"bumbu-rendang\",\"start_index\":0,\"end_index\":0,\"content\":\"# Bumbu Rendang (Traditional "
+    },
+    {
+      "id": "g050",
+      "name": "Bayclin Pemutih Pakaian Reguler 1 L",
+      "expected": "cuci-baju",
+      "choice": "cuci-baju",
+      "confidence": 0.98,
+      "correct": true,
+      "atOrAboveFloor": true,
+      "usage": {
+        "promptTokens": 4119,
+        "completionTokens": 50,
+        "cost": 0.007836205
+      },
+      "requestBodySha256": "3c601d6bbbff744dee92780aef774ec06d49a74e1ac72af3f856a2cc8a04c6d6",
+      "reply": "\n         \n\n         \n{\"id\":\"gen-1795033749-M1aSfs49gp61SzRafsRQ\",\"object\":\"chat.completion\",\"created\":1795033749,\"model\":\"deepseek/deepseek-v4.1-flash\",\"provider\":\"Cohere\",\"system_fingerprint\":\"vllm-0.33.0rc1.dev421+g2b009fc6d-tp2-53b4252c\",\"service_tier\":null,\"choices\":[{\"index\":0,\"logprobs\":null,\"finish_reason\":\"stop\",\"native_finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\",\"content\":\"{\\\"choice\\\":\\\"cuci-baju\\\",\\\"confidence\\\":0.98}\",\"refusal\":null,\"reasoning\":\"The product is Bayclin Pemutih Pakaian Reguler 1 L — a bleach/whitener for laundry. Bucket: cuci-baju.\",\"reasoning_details\":[{\"type\":\"reasoning.text\",\"text\":\"The product is Bayclin Pemutih Pakaian Reguler 1 L — a bleach/whitener for laundry. Bucket: cuci-baju.\",\"format\":\"unknown\",\"index\":0}],\"annotations\":[{\"type\":\"url_citation\",\"url_citation\":{\"url\":\"https://whatsinsidescjohnson.com/id-id/brands/bayclin/pemutih-pakaian/bayclin-regular---pemutih-desinfektan\",\"title\":\"Bayclin® Regular - Pemutih Desinfektan | SC Johnson\",\"star"
+    },
+    {
+      "id": "g051",
+      "name": "DOWNY PARFUM COLLECTION PCH 1350ML (SEMUA JENIS)",
+      "expected": "cuci-baju",
+      "choice": "cuci-baju",
+      "confidence": 0.98,
+      "correct": true,
+      "atOrAboveFloor": true,
+      "usage": {
+        "promptTokens": 4869,
+        "completionTokens": 39,
+        "cost": 0.007975195
+      },
+      "requestBodySha256": "f7b997a4efbef6ac306655613325e4ba533fe4a4ecae7e0c631373fd0ad41a04",
+      "reply": "\n         \n\n         \n{\"id\":\"gen-1795033754-v8KRgGE6eAxMuEdSRPHV\",\"object\":\"chat.completion\",\"created\":1795033754,\"model\":\"deepseek/deepseek-v4.1-flash\",\"provider\":\"Cohere\",\"system_fingerprint\":\"vllm-0.33.0rc1.dev421+g2b009fc6d-tp2-53b4252c\",\"service_tier\":null,\"choices\":[{\"index\":0,\"logprobs\":null,\"finish_reason\":\"stop\",\"native_finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\",\"content\":\"{\\\"choice\\\":\\\"cuci-baju\\\",\\\"confidence\\\":0.98}\",\"refusal\":null,\"reasoning\":\"The product is Downy Parfum Collection, a fabric softener. Bucket: cuci-baju.\",\"reasoning_details\":[{\"type\":\"reasoning.text\",\"text\":\"The product is Downy Parfum Collection, a fabric softener. Bucket: cuci-baju.\",\"format\":\"unknown\",\"index\":0}],\"annotations\":[{\"type\":\"url_citation\",\"url_citation\":{\"url\":\"https://www.hemat.id/harga/downy.parfum-collection.66150/\",\"title\":\"Harga Downy Parfum Collection hari ini Selasa, 28 Apr 2026 02.01 WIB\",\"start_index\":0,\"end_index\":0,\"content\":\"Harga Downy Parfum Collection hari ini Sabtu, 2"
+    },
+    {
+      "id": "g052",
+      "name": "Braven Code Eau de Parfum Pria Cool Water 100 ml",
+      "expected": "parfum-deodoran",
+      "choice": "parfum-deodoran",
+      "confidence": 1,
+      "correct": true,
+      "atOrAboveFloor": true,
+      "usage": {
+        "promptTokens": 5193,
+        "completionTokens": 677,
+        "cost": 0.008256395
+      },
+      "requestBodySha256": "ab7ef8022e7f76fa6ba149a79d4898f4f6125a25b6a4301f11e2a4333f0ccedc",
+      "reply": "\n         \n\n         \n\n         \n{\"id\":\"gen-1795033757-P9b5GvS5MQ15FAQfjXZd\",\"object\":\"chat.completion\",\"created\":1795033757,\"model\":\"deepseek/deepseek-v4.1-flash\",\"provider\":\"OpenInference\",\"system_fingerprint\":\"vllm-0.0.0.dev0-dp4-1a178507\",\"service_tier\":null,\"choices\":[{\"index\":0,\"logprobs\":null,\"finish_reason\":\"stop\",\"native_finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\",\"content\":\"```json\\n{\\n  \\\"choice\\\": \\\"parfum-deodoran\\\",\\n  \\\"confidence\\\": 1.0\\n}\\n```\",\"refusal\":null,\"reasoning\":\"Thinking Process:\\n\\n1.  **Analyze the Request:** The user wants me to classify a product (\\\"Braven Code Eau de Parfum Pria Cool Water 100 ml\\\") from an Indonesian supermarket brochure into one of the provided buckets.\\n2.  **Analyze the Product:**\\n    *   Name: Braven Code Eau de Parfum Pria Cool Water 100 ml.\\n    *   Type: Eau de Parfum (a type of fragrance/perfume).\\n    *   Target: Pria (Men).\\n    *   Volume: 100 ml.\\n3.  **Determine the Product Category:** An Eau de Parfum is a type of"
+    },
+    {
+      "id": "g053",
+      "name": "Biore Pure Mild Sabun Mandi Cair Refill 750 ml",
+      "expected": "alat-mandi",
+      "choice": "alat-mandi",
+      "confidence": 0.98,
+      "correct": true,
+      "atOrAboveFloor": true,
+      "usage": {
+        "promptTokens": 3583,
+        "completionTokens": 51,
+        "cost": 0.00771392
+      },
+      "requestBodySha256": "82cb4cb2b27638bf0b7b5280237a0acd1ab2ee5a3cc76faf86b7842ef31272bf",
+      "reply": "\n         \n\n         \n{\"id\":\"gen-1795033766-SOeNEOj7uOsKeRjBTTxT\",\"object\":\"chat.completion\",\"created\":1795033766,\"model\":\"deepseek/deepseek-v4.1-flash\",\"provider\":\"Wafer\",\"system_fingerprint\":null,\"service_tier\":null,\"choices\":[{\"index\":0,\"logprobs\":null,\"finish_reason\":\"stop\",\"native_finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\",\"content\":\"{\\\"choice\\\":\\\"alat-mandi\\\",\\\"confidence\\\":0.98}\",\"refusal\":null,\"reasoning\":\"The product is Biore Pure Mild Sabun Mandi Cair Refill 750 ml - a body wash / liquid soap. Bucket: alat-mandi.\\n\\nConfidence high.\",\"reasoning_details\":[{\"type\":\"reasoning.text\",\"text\":\"The product is Biore Pure Mild Sabun Mandi Cair Refill 750 ml - a body wash / liquid soap. Bucket: alat-mandi.\\n\\nConfidence high.\",\"format\":\"unknown\",\"index\":0}],\"annotations\":[{\"type\":\"url_citation\",\"url_citation\":{\"url\":\"https://www.kao.com/id/id/products/biore/bio_body_puremild_02/\",\"title\":\"Kao Indonesia | Katalog Produk | Biore Body Foam Pure Mild 450ml\",\"start_index\":0,\"end_ind"
+    },
+    {
+      "id": "g054",
+      "name": "Garnier Bright Complete Serum Malam Pencerah Wajah Pure Vit C 15 ml",
+      "expected": "kosmetik",
+      "choice": "kosmetik",
+      "confidence": 0.98,
+      "correct": true,
+      "atOrAboveFloor": true,
+      "usage": {
+        "promptTokens": 5025,
+        "completionTokens": 41,
+        "cost": 0.0085567
+      },
+      "requestBodySha256": "fed336e474ad39fc8c0fafeb80fc084c0b89a1cb01414efe34a54f8789a4594e",
+      "reply": "\n         \n\n         \n{\"id\":\"gen-1795033770-w786UNPDwruzv5NzYQ4j\",\"object\":\"chat.completion\",\"created\":1795033770,\"model\":\"deepseek/deepseek-v4.1-flash\",\"provider\":\"Together\",\"system_fingerprint\":\"default\",\"service_tier\":null,\"choices\":[{\"index\":0,\"logprobs\":null,\"finish_reason\":\"stop\",\"native_finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\",\"content\":\"{\\\"choice\\\":\\\"kosmetik\\\",\\\"confidence\\\":0.98}\",\"refusal\":null,\"reasoning\":\"The product is a skincare serum (Garnier Bright Complete Vitamin C Overnight Serum). Bucket: kosmetik.\",\"reasoning_details\":[{\"type\":\"reasoning.text\",\"text\":\"The product is a skincare serum (Garnier Bright Complete Vitamin C Overnight Serum). Bucket: kosmetik.\",\"format\":\"unknown\",\"index\":0}],\"annotations\":[{\"type\":\"url_citation\",\"url_citation\":{\"url\":\"https://www.garnier.co.id/tentang-brands/bright-complete/serum/bright-complete-vitamin-c-overnight-serum\",\"title\":\"Produk Bright Complete Overnight Serum | Garnier Indonesia\",\"start_index\":0,\"end_index\":0,\"content"
+    },
+    {
+      "id": "g055",
+      "name": "Buavita Jus Apel 1 L",
+      "expected": "minuman-lain",
+      "choice": "minuman-lain",
+      "confidence": 0.97,
+      "correct": true,
+      "atOrAboveFloor": true,
+      "usage": {
+        "promptTokens": 3419,
+        "completionTokens": 47,
+        "cost": 0.00743378
+      },
+      "requestBodySha256": "4a63b252a1c129b460bce93fceed0adaaa3af4b0fdd999973728bd9615ac6654",
+      "reply": "\n         \n\n         \n{\"id\":\"gen-1795033776-6URSzALyW0gvr8TQ5arC\",\"object\":\"chat.completion\",\"created\":1795033776,\"model\":\"deepseek/deepseek-v4.1-flash\",\"provider\":\"Relace\",\"system_fingerprint\":null,\"service_tier\":null,\"choices\":[{\"index\":0,\"logprobs\":null,\"finish_reason\":\"stop\",\"native_finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\",\"content\":\"{\\\"choice\\\":\\\"minuman-lain\\\",\\\"confidence\\\":0.97}\",\"refusal\":null,\"reasoning\":\"The product is Buavita Jus Apel 1L - apple juice drink. Bucket: minuman-lain (jus). Confidence high.\",\"reasoning_details\":[{\"type\":\"reasoning.text\",\"text\":\"The product is Buavita Jus Apel 1L - apple juice drink. Bucket: minuman-lain (jus). Confidence high.\",\"format\":\"unknown\",\"index\":0}],\"annotations\":[{\"type\":\"url_citation\",\"url_citation\":{\"url\":\"https://www.unileverfoodsolutions.co.id/id/product/buavita-apple-1l-43-ID-693883.html\",\"title\":\"Buavita Jus Apel 1L - Unilever Food Solutions\",\"start_index\":0,\"end_index\":0,\"content\":\"Buavita Jus Apel 1L - Unilever Food "
+    },
+    {
+      "id": "g056",
+      "name": "Golda Minuman Kopi Aren Latte Pet 200 ml",
+      "expected": "teh-kopi",
+      "choice": "teh-kopi",
+      "confidence": 0.92,
+      "correct": true,
+      "atOrAboveFloor": false,
+      "usage": {
+        "promptTokens": 4373,
+        "completionTokens": 102,
+        "cost": 0.007511619
+      },
+      "requestBodySha256": "3c151e171e0c98e9a1101d73f541f9c2070d2c94fb6a5251c9a6ea0a6556dea2",
+      "reply": "\n         \n\n         \n{\"id\":\"gen-1795033779-uOTPYSHiThalv15SRHCF\",\"object\":\"chat.completion\",\"created\":1795033779,\"model\":\"deepseek/deepseek-v4.1-flash\",\"provider\":\"InferenceNet\",\"system_fingerprint\":\"inference.net\",\"service_tier\":null,\"choices\":[{\"index\":0,\"logprobs\":null,\"finish_reason\":\"stop\",\"native_finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\",\"content\":\"{\\\"choice\\\":\\\"teh-kopi\\\",\\\"confidence\\\":0.92}\",\"refusal\":null,\"reasoning\":\"The product: Golda Minuman Kopi Aren Latte PET 200 ml — ready-to-drink coffee. Bucket \\\"teh-kopi\\\": Teh, kopi, minuman bubuk/sachet. It's RTD coffee, which fits teh-kopi best. Alternatively minuman-lain, but teh-kopi covers kopi. Choose teh-kopi.\\n\\nConfidence high, 0.9.\",\"reasoning_details\":[{\"type\":\"reasoning.text\",\"text\":\"The product: Golda Minuman Kopi Aren Latte PET 200 ml — ready-to-drink coffee. Bucket \\\"teh-kopi\\\": Teh, kopi, minuman bubuk/sachet. It's RTD coffee, which fits teh-kopi best. Alternatively minuman-lain, but teh-kopi covers kopi. "
+    },
+    {
+      "id": "g057",
+      "name": "365 FRENCH FRIES PCK 1KG",
+      "expected": "makanan-beku",
+      "choice": "makanan-beku",
+      "confidence": 0.97,
+      "correct": true,
+      "atOrAboveFloor": true,
+      "usage": {
+        "promptTokens": 4097,
+        "completionTokens": 41,
+        "cost": 0.00755926
+      },
+      "requestBodySha256": "36f63582bda2f3a7975464f99023b81bd8f5bbeff2305437c905833d5fde038d",
+      "reply": "\n         \n\n         \n{\"id\":\"gen-1795033784-QuxHgZzonFsDQagQPt1n\",\"object\":\"chat.completion\",\"created\":1795033784,\"model\":\"deepseek/deepseek-v4.1-flash\",\"provider\":\"CoreWeave\",\"system_fingerprint\":null,\"service_tier\":null,\"choices\":[{\"index\":0,\"logprobs\":null,\"finish_reason\":\"stop\",\"native_finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\",\"content\":\"{\\\"choice\\\":\\\"makanan-beku\\\",\\\"confidence\\\":0.97}\",\"refusal\":null,\"reasoning\":\"The product is 365 French Fries 1kg — frozen french fries. Bucket: makanan-beku.\",\"reasoning_details\":[{\"type\":\"reasoning.text\",\"text\":\"The product is 365 French Fries 1kg — frozen french fries. Bucket: makanan-beku.\",\"format\":\"unknown\",\"index\":0}],\"annotations\":[{\"type\":\"url_citation\",\"url_citation\":{\"url\":\"https://www.hemat.id/harga-365-french-fries-1-kg-superindo-1031309/\",\"title\":\"Promo Harga 365 French Fries 1 kg 1000 gr - Superindo | Hemat.id\",\"start_index\":0,\"end_index\":0,\"content\":\"# Harga 365 French Fries 1 kg di Superindo\\n\\nSuperindo\\n\\n365 French Fr"
+    },
+    {
+      "id": "g058",
+      "name": "Anlene Gold 5X Susu Bubuk Dewasa Cokelat 1.2 kg",
+      "expected": "susu-uht",
+      "choice": "susu-uht",
+      "confidence": 0.97,
+      "correct": true,
+      "atOrAboveFloor": true,
+      "usage": {
+        "promptTokens": 4688,
+        "completionTokens": 65,
+        "cost": 0.0084844
+      },
+      "requestBodySha256": "43fb7078520a3512f507aa0b49433614bb70b57a5295e4aff737baa5d80ff2f6",
+      "reply": "\n         \n\n         \n{\"id\":\"gen-1795033788-hYlmRE9oTTm8hE7sOH2R\",\"object\":\"chat.completion\",\"created\":1795033788,\"model\":\"deepseek/deepseek-v4.1-flash\",\"provider\":\"Together\",\"system_fingerprint\":\"default\",\"service_tier\":null,\"choices\":[{\"index\":0,\"logprobs\":null,\"finish_reason\":\"stop\",\"native_finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\",\"content\":\"{\\\"choice\\\":\\\"susu-uht\\\",\\\"confidence\\\":0.97}\",\"refusal\":null,\"reasoning\":\"The product is Anlene Gold 5X Susu Bubuk Dewasa Cokelat 1.2 kg — adult milk powder. Bucket: susu-uht (susu bubuk dewasa/keluarga).\",\"reasoning_details\":[{\"type\":\"reasoning.text\",\"text\":\"The product is Anlene Gold 5X Susu Bubuk Dewasa Cokelat 1.2 kg — adult milk powder. Bucket: susu-uht (susu bubuk dewasa/keluarga).\",\"format\":\"unknown\",\"index\":0}],\"annotations\":[{\"type\":\"url_citation\",\"url_citation\":{\"url\":\"https://www.alodokter.com/aloshop/products/anlene-gold-5x-coklat-640g/666efd17658f2dfdaa356391\",\"title\":\"Anlene Gold 5x Coklat 640g - Alodokter Shop\",\"start_"
+    },
+    {
+      "id": "g059",
+      "name": "PASEO Kitchen Towel",
+      "expected": "tissue-towel",
+      "choice": "tissue-towel",
+      "confidence": 0.97,
+      "correct": true,
+      "atOrAboveFloor": true,
+      "usage": {
+        "promptTokens": 3445,
+        "completionTokens": 39,
+        "cost": 0.0076799
+      },
+      "requestBodySha256": "a42844f440ae6c19ba38e93a298453abc9dda62ebcbaf1eb9342403f9330df85",
+      "reply": "\n         \n\n         \n{\"id\":\"gen-1795033792-7xorvAgztJxksS9keFt0\",\"object\":\"chat.completion\",\"created\":1795033792,\"model\":\"deepseek/deepseek-v4.1-flash\",\"provider\":\"Wafer\",\"system_fingerprint\":null,\"service_tier\":null,\"choices\":[{\"index\":0,\"logprobs\":null,\"finish_reason\":\"stop\",\"native_finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\",\"content\":\"{\\\"choice\\\":\\\"tissue-towel\\\",\\\"confidence\\\":0.97}\",\"refusal\":null,\"reasoning\":\"The product is PASEO Kitchen Towel — a tissue/kitchen towel. Bucket: tissue-towel.\",\"reasoning_details\":[{\"type\":\"reasoning.text\",\"text\":\"The product is PASEO Kitchen Towel — a tissue/kitchen towel. Bucket: tissue-towel.\",\"format\":\"unknown\",\"index\":0}],\"annotations\":[{\"type\":\"url_citation\",\"url_citation\":{\"url\":\"https://store.paseo.co.id/product/paseo-elegant-towel-roll-white-emboss-1-roll-70s\",\"title\":\"Paseo Elegant Towel Roll White Emboss 1 Roll 70's - Paseo\",\"start_index\":0,\"end_index\":0,\"content\":\"# Paseo Elegant Towel Roll White Emboss 1 Roll 70's\\n\\nPaseo Cal"
+    },
+    {
+      "id": "g060",
+      "name": "CARNATION Kental Manis 6x38g",
+      "expected": "susu-uht",
+      "choice": "susu-uht",
+      "confidence": 0.97,
+      "correct": true,
+      "atOrAboveFloor": true,
+      "usage": {
+        "promptTokens": 3145,
+        "completionTokens": 59,
+        "cost": 0.0074472
+      },
+      "requestBodySha256": "f70e248b186ccea72770291b0bdbddcceeca1b65845e8ba9cafa46df0226e4b6",
+      "reply": "\n         \n\n         \n{\"id\":\"gen-1795033796-eC9UtjPnMRtCiNgDHLp2\",\"object\":\"chat.completion\",\"created\":1795033796,\"model\":\"deepseek/deepseek-v4.1-flash\",\"provider\":\"CoreWeave\",\"system_fingerprint\":null,\"service_tier\":null,\"choices\":[{\"index\":0,\"logprobs\":null,\"finish_reason\":\"stop\",\"native_finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\",\"content\":\"{\\\"choice\\\":\\\"susu-uht\\\",\\\"confidence\\\":0.97}\",\"refusal\":null,\"reasoning\":\"The product is CARNATION Kental Manis 6x38g — sweetened condensed milk sachets. Bucket: susu-uht (kental manis explicitly included).\\n\\nConfidence high.\",\"reasoning_details\":[{\"type\":\"reasoning.text\",\"text\":\"The product is CARNATION Kental Manis 6x38g — sweetened condensed milk sachets. Bucket: susu-uht (kental manis explicitly included).\\n\\nConfidence high.\",\"format\":\"unknown\",\"index\":0}],\"annotations\":[{\"type\":\"url_citation\",\"url_citation\":{\"url\":\"https://www.nestle.co.id/produk/produkkuliner/carnation\",\"title\":\"CARNATION Krimer Kental Manis | Nestlé Indonesia\",\""
+    }
+  ]
+}
