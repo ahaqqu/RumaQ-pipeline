@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vite-plus/test'
 import { Effect } from 'effect'
 
 import {
+  chromiumProxyOptions,
   createBrowserFetcher,
   type BrowserLauncher,
   type BrowserPage,
@@ -615,5 +616,33 @@ describe('createBrowserFetcher', () => {
     expect(read.cards).toEqual([capturedCard])
     expect(read.captureAttempted).toBe(true)
     await fetcher.close()
+  })
+})
+
+// Issue #130: a credentialed proxy URL must split before it reaches Chromium
+// — --proxy-server cannot carry credentials and playwright-core strips
+// userinfo from proxy.server, so a verbatim URL would silently lose its auth
+// and 407 at the proxy. The origin rides `server`; the userinfo becomes the
+// username/password Playwright answers auth challenges with.
+describe('chromiumProxyOptions (issue #130)', () => {
+  it('splits userinfo credentials out of the proxy URL, decoding them', () => {
+    // The Apify username carries the comma-separated parameters; the key is
+    // percent-encoded in the composed URL (apifyProxyUrl) and decodes back.
+    const composed = `http://groups-RESIDENTIAL,session-hari_hari_abc:${encodeURIComponent(
+      'a@b:c/d%e'
+    )}@proxy.apify.com:8000`
+    const options = chromiumProxyOptions(composed)
+    expect(options.server).toBe('http://proxy.apify.com:8000')
+    expect(options.username).toBe('groups-RESIDENTIAL,session-hari_hari_abc')
+    expect(options.password).toBe('a@b:c/d%e')
+  })
+
+  it('passes a credential-free proxy URL through untouched', () => {
+    const url = 'http://residential-proxy.example:8080'
+    expect(chromiumProxyOptions(url)).toEqual({ server: url })
+  })
+
+  it('degrades a non-URL proxy value to the verbatim server', () => {
+    expect(chromiumProxyOptions('not a url')).toEqual({ server: 'not a url' })
   })
 })

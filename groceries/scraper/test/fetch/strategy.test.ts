@@ -12,7 +12,7 @@ import { Effect } from 'effect'
 import { challengeHtml, exitError, f5BlockHtml, fakeBrowserLauncher } from '../helpers.js'
 
 import { createFetcher, createStoreFetcher, DEFAULT_HEADERS } from '../../src/fetch/strategy.js'
-import { AntiBotChallenge, NotPdfContent } from '../../src/fetch/errors.js'
+import { AntiBotChallenge, FetchHttpStatus, NotPdfContent } from '../../src/fetch/errors.js'
 import type { StoreConfig } from '../../src/config.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
@@ -566,5 +566,96 @@ describe('fetchAction (issue #25: Next.js server-action POST)', () => {
     })
     expect(fetcher.fetchAction).toBeUndefined()
     await fetcher.close()
+  })
+})
+
+// Issue #130: the hari-hari egress rides Apify Proxy residential through the
+// storeProxyUrl seam (the composed URL in init.proxy — Bun's fetch parses the
+// userinfo credentials). A proxy auth failure (401/407) must fail the store
+// the same clean typed way any access failure does (#169 isolation): both are
+// permanent client statuses, so the ladder is not burned and neither the
+// composed credential nor the typed failure carries the key.
+describe('proxy auth failure mapping (issue #130)', () => {
+  const FAKE_KEY = 'fake-apify-key-harihari'
+  const apifyStore: StoreConfig = {
+    ...plainStore,
+    slug: 'hari-hari',
+    proxyEnv: 'HARIHARI_PROXY_URL',
+    apifyKeyEnv: 'HARIHARI_APIFY_KEY',
+  }
+
+  function setApifyEnv(): void {
+    process.env.HARIHARI_APIFY_KEY = FAKE_KEY
+    delete process.env.HARIHARI_PROXY_URL
+  }
+
+  function restoreEnv(): void {
+    delete process.env.HARIHARI_APIFY_KEY
+    delete process.env.HARIHARI_PROXY_URL
+  }
+
+  it('composes the proxy onto the request and maps a 407 to the typed status, failing fast', async () => {
+    setApifyEnv()
+    try {
+      const fetchMock = vi.fn(
+        async (_url: string, _init?: RequestInit & { proxy?: string }) =>
+          new Response('proxy auth required', { status: 407 })
+      )
+      const sleep = vi.fn(async () => {})
+      const fetcher = createFetcher(apifyStore, {
+        fetch: fetchMock,
+        sleep,
+        retries: 3,
+        backoffMs: 1,
+      })
+      const exit = await Effect.runPromiseExit(fetcher.fetchHtml('https://x.com/hariharips'))
+      const error = exitError(exit) as FetchHttpStatus
+      expect(error._tag).toBe('FetchHttpStatus')
+      expect(error.status).toBe(407)
+      // 407 can never succeed on retry: one attempt, no backoff — a bad key
+      // fails the store cleanly instead of storming the proxy.
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+      expect(sleep).not.toHaveBeenCalled()
+      // The composed proxy rides the request init (the fake key is a fixture;
+      // the session is per-run and charset-safe).
+      const init = fetchMock.mock.calls[0]![1] as RequestInit & { proxy?: string }
+      expect(init.proxy).toContain('groups-RESIDENTIAL,session-')
+      expect(init.proxy).toContain('@proxy.apify.com:8000')
+      expect(init.proxy).toContain(encodeURIComponent(FAKE_KEY))
+      // The typed failure names the target, never the proxy credential.
+      expect(error.message).toContain('https://x.com/hariharips')
+      expect(error.message).not.toContain(FAKE_KEY)
+      expect(error.message).not.toContain('proxy.apify.com')
+    } finally {
+      restoreEnv()
+    }
+  })
+
+  it('maps a 401 the same way — one attempt, typed, no credential in the failure', async () => {
+    setApifyEnv()
+    try {
+      const fetchMock = vi.fn(
+        async (_url: string, _init?: RequestInit & { proxy?: string }) =>
+          new Response('unauthorized', { status: 401 })
+      )
+      const sleep = vi.fn(async () => {})
+      const fetcher = createFetcher(apifyStore, {
+        fetch: fetchMock,
+        sleep,
+        retries: 3,
+        backoffMs: 1,
+      })
+      const exit = await Effect.runPromiseExit(
+        fetcher.fetchHtml('https://cdn.syndication.twimg.com/tweet-result')
+      )
+      const error = exitError(exit) as FetchHttpStatus
+      expect(error._tag).toBe('FetchHttpStatus')
+      expect(error.status).toBe(401)
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+      expect(sleep).not.toHaveBeenCalled()
+      expect(error.message).not.toContain(FAKE_KEY)
+    } finally {
+      restoreEnv()
+    }
   })
 })

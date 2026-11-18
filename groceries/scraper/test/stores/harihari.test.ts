@@ -551,11 +551,19 @@ describe('blocked-day evidence (issue #133)', () => {
   // nor its credentials ever reach the warning line — the env-var NAME is
   // the only proxy identity the evidence block may carry.
   const FAKE_PROXY = 'http://scraper:hunter2@proxy.example:8080'
-  const envBackup = process.env.HARIHARI_PROXY_URL
+  // Issue #130: the Apify key rides the same discipline — a fake value that
+  // must never reach a warning line either.
+  const FAKE_APIFY_KEY = 'fake-apify-key-harihari'
+  const envBackup = {
+    proxyUrl: process.env.HARIHARI_PROXY_URL,
+    apifyKey: process.env.HARIHARI_APIFY_KEY,
+  }
 
   function restoreEnv(): void {
-    if (envBackup === undefined) delete process.env.HARIHARI_PROXY_URL
-    else process.env.HARIHARI_PROXY_URL = envBackup
+    if (envBackup.proxyUrl === undefined) delete process.env.HARIHARI_PROXY_URL
+    else process.env.HARIHARI_PROXY_URL = envBackup.proxyUrl
+    if (envBackup.apifyKey === undefined) delete process.env.HARIHARI_APIFY_KEY
+    else process.env.HARIHARI_APIFY_KEY = envBackup.apifyKey
   }
 
   /** A context whose profile read serves `html` (+ nav when given); anything further dies loudly. */
@@ -579,6 +587,7 @@ describe('blocked-day evidence (issue #133)', () => {
       '(status, markers, proxy flag, branch), leaking no proxy URL',
     async () => {
       process.env.HARIHARI_PROXY_URL = FAKE_PROXY
+      delete process.env.HARIHARI_APIFY_KEY
       try {
         const plugin = createHariHariPlugin(storeBySlug(loadConfig(), 'hari-hari')!)
         const context = blockedContext(loadFixture('login-wall.html'), {
@@ -616,6 +625,7 @@ describe('blocked-day evidence (issue #133)', () => {
 
   it('degrades to an unknown status and the unset proxy without nav metadata', async () => {
     delete process.env.HARIHARI_PROXY_URL
+    delete process.env.HARIHARI_APIFY_KEY
     try {
       const plugin = createHariHariPlugin(storeBySlug(loadConfig(), 'hari-hari')!)
       const context = blockedContext(loadFixture('login-wall.html'))
@@ -624,9 +634,34 @@ describe('blocked-day evidence (issue #133)', () => {
       expect(warning).toContain('status=?')
       expect(warning).toContain('ct=?')
       expect(warning).not.toContain('redirect=')
-      expect(warning).toContain('proxy=none (HARIHARI_PROXY_URL unset)')
+      expect(warning).toContain('proxy=none (HARIHARI_APIFY_KEY or HARIHARI_PROXY_URL unset)')
       // Body markers alone still classify the wall.
       expect(warning).toContain('branch=login-wall')
+    } finally {
+      restoreEnv()
+    }
+  })
+
+  it('names the Apify key as the effective proxy by env var only (issue #130)', async () => {
+    // The Apify key wins the precedence; the label carries its NAME and the
+    // composed credential (key, session) never reaches any warning line.
+    process.env.HARIHARI_APIFY_KEY = FAKE_APIFY_KEY
+    delete process.env.HARIHARI_PROXY_URL
+    try {
+      const plugin = createHariHariPlugin(storeBySlug(loadConfig(), 'hari-hari')!)
+      const context = blockedContext(loadFixture('login-wall.html'), {
+        status: 403,
+        contentType: 'text/html; charset=utf-8',
+        redirects: null,
+      })
+      await Effect.runPromise(plugin.listHybrid(context))
+      const warning = context.warnings[0]!
+      expect(warning).toContain('status=403')
+      expect(warning).toContain('proxy=per-store (HARIHARI_APIFY_KEY)')
+      const logged = context.warnings.join('\n')
+      expect(logged).not.toContain(FAKE_APIFY_KEY)
+      expect(logged).not.toContain('proxy.apify.com')
+      expect(logged).not.toContain('groups-RESIDENTIAL')
     } finally {
       restoreEnv()
     }
