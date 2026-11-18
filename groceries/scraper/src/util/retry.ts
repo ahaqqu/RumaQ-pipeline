@@ -195,6 +195,12 @@ export function isSaturationError(error: unknown): boolean {
 export interface RetryOptions {
   /** Extra attempts after the first (default 3). */
   retries?: number
+  /**
+   * Exponential backoff base in ms — transient waits grow as
+   * `backoffMs * 2 ** attempt` (default 1000). Honoured by both engines
+   * (`withRetries` and `withQuotaPolicy`); server-parsed rate-limit delays
+   * ignore it and sleep what the provider asked for instead.
+   */
   backoffMs?: number
   /** Errors that never succeed on retry — failed immediately, no sleep. */
   isFatal?: (error: unknown) => boolean
@@ -229,6 +235,41 @@ export interface RetryOptions {
    * degradation semantics.
    */
   exhaustOnPersistentRateLimit?: boolean
+}
+
+/** The knobs the publish retry policy resolves (a slice of PublishOptions-like
+ * option bags); structural so the publish modules need no import cycle. */
+export interface PublishRetryOverrides {
+  retries?: number
+  backoffMs?: number
+}
+
+/**
+ * The publish family's ONE retry ladder (audit T1): 3 extra attempts on a 5s
+ * exponential base. Shared by the ingest POST (publish/client.ts) and the
+ * brochure PUT (publish/brochures.ts) — they previously retyped the same
+ * 3×5000 defaults by hand. The run-report client (publish/runs.ts) lowers the
+ * count to ONE extra attempt via the override — deliberate, not drift:
+ * reporting is strictly best-effort telemetry (a monitor outage must never
+ * stall or fail the run), and that two-call behavior is pinned by
+ * test/publish/runs.test.ts ("retries once on a server error") since the
+ * module was scaffolded.
+ */
+export const PUBLISH_RETRY = { retries: 3, backoffMs: 5000 } as const
+
+/**
+ * Resolve the publish retry policy for one call site: an explicit option wins
+ * (operator tuning), then the call-site override (runs.ts's single extra
+ * attempt), then the shared `PUBLISH_RETRY` ladder.
+ */
+export function publishRetryDefaults(
+  options: PublishRetryOverrides,
+  overrides: PublishRetryOverrides = {}
+): { retries: number; backoffMs: number } {
+  return {
+    retries: options.retries ?? overrides.retries ?? PUBLISH_RETRY.retries,
+    backoffMs: options.backoffMs ?? overrides.backoffMs ?? PUBLISH_RETRY.backoffMs,
+  }
 }
 
 /** The effective wait for an attempt: exponential or server-parsed, then
@@ -313,6 +354,10 @@ export function withQuotaPolicy<A, E>(
   options: RetryOptions = {}
 ): Effect.Effect<A, E | QuotaExhausted> {
   const retries = options.retries ?? 2
+  // Audit T2: the documented `backoffMs` knob shapes the transient exponential
+  // ladder here too (withRetries always honored it); 1000 keeps the default
+  // schedule byte-identical — 1000 * 2**n ≡ the old 2**n * 1000.
+  const backoffMs = options.backoffMs ?? 1000
   const context = options.context ?? 'call'
   const sleep = options.sleep ?? defaultSleep
   const log = options.log ?? (() => {})
@@ -341,7 +386,7 @@ export function withQuotaPolicy<A, E>(
           }
           // parseRetryDelay speaks seconds (haqita convention); sleep speaks ms.
           const waitTime = retryWait(
-            isRateLimit ? (parseRetryDelay(errStr) ?? 60) * 1000 : 2 ** n * 1000,
+            isRateLimit ? (parseRetryDelay(errStr) ?? 60) * 1000 : backoffMs * 2 ** n,
             options
           )
           return Effect.sync(() => {
