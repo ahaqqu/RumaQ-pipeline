@@ -19,7 +19,8 @@ import {
   type AstroProduct,
 } from '../../src/stores/astro.js'
 import { loadConfig, storeBySlug } from '../../src/config.js'
-import { fullFetchContext } from '../helpers.js'
+import { MaxPagesExceeded } from '../../src/fetch/errors.js'
+import { exitError, fullFetchContext } from '../helpers.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
@@ -412,11 +413,14 @@ describe('astro plugin', () => {
     expect(items).toHaveLength(3)
   })
 
-  it('caps category pages at maxPages', async () => {
+  it('a category list larger than maxPages fails typed before any fetch (issue #176)', async () => {
+    // 5 default categories against maxPages 2: the overflow verdict fires
+    // before the loop — the old rule silently scraped a prefix while the
+    // tail categories vanished from the snapshot.
     const config = { ...storeBySlug(loadConfig(), 'astro')!, maxPages: 2 }
     const plugin = createAstroPlugin(config)
     const fetched: string[] = []
-    await Effect.runPromise(
+    const exit = await Effect.runPromiseExit(
       plugin.listItems(
         fullFetchContext({
           fetchHtml: (url) =>
@@ -428,7 +432,11 @@ describe('astro plugin', () => {
         })
       )
     )
-    expect(fetched).toHaveLength(2)
+    const error = exitError(exit) as MaxPagesExceeded
+    expect(error._tag).toBe('MaxPagesExceeded')
+    expect(error.message).toContain('the category list holds 5 pages')
+    expect(error.message).toContain('maxPages 2')
+    expect(fetched).toEqual([])
   })
 
   it('yields [] when a page has no embedded inventory', async () => {

@@ -254,9 +254,13 @@ describe('loadConfig', () => {
   })
 
   it('caps pages per store as a Gemini quota guard', () => {
+    // 60 = the #176 owner decision: lotte-grosir's wholesale list outgrew 40
+    // and 60 covers 827 items across 42 pages with headroom. The catalog
+    // store spends no vision quota (no OCR) — the brochure stores stay far
+    // below the ceiling, which is what the guard exists for.
     for (const store of loadConfig().stores) {
       expect(store.maxPages).toBeGreaterThan(0)
-      expect(store.maxPages).toBeLessThanOrEqual(50)
+      expect(store.maxPages).toBeLessThanOrEqual(60)
     }
   })
 
@@ -368,7 +372,7 @@ describe('LOTTE_SOURCE switch (issue #25 dormancy)', () => {
         strategy: 'plain',
         region: 'jakarta',
         website: 'https://order.lottemart.co.id/',
-        maxPages: 40,
+        maxPages: 60,
         proxyEnv: 'LOTTE_PROXY_URL',
         family: 'lotte',
       })

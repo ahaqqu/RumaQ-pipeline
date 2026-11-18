@@ -62,7 +62,12 @@
 import { Effect } from 'effect'
 
 import type { StoreConfig } from '../config.js'
-import { ScrapeStructureError, type FetchError, FetchHttpStatus } from '../fetch/errors.js'
+import {
+  MaxPagesExceeded,
+  ScrapeStructureError,
+  type FetchError,
+  FetchHttpStatus,
+} from '../fetch/errors.js'
 import { parseIdrValue } from '../ocr/parse.js'
 import { decryptCryptoJsAes, encryptCryptoJsAes } from '../util/cryptojs-aes.js'
 import type { CatalogItem, CatalogStorePlugin, FetchContext } from './types.js'
@@ -558,16 +563,22 @@ export function createLotteGrosirPlugin(config: StoreConfig): CatalogStorePlugin
         const page1Mapped = mapRecords(page1.records, 1)
 
         const totalPages = Math.ceil(page1.totalItems / PAGE_SIZE)
-        const fetchablePages = Math.min(totalPages, config.maxPages)
         if (totalPages > config.maxPages) {
-          // The yogya rotation precedent: growth past the cap truncates the
-          // tail WITH a typed warning — never silent, never a failure (a
-          // snapshot is allowed to be partial).
-          ctx.warn(
-            `lotte-grosir: ${PROMO_SLUG} holds ${page1.totalItems} items across ` +
+          // Issue #176 (owner decision): growth past the cap FAILS the store
+          // typed instead of warn-and-truncating the tail — the 2026-11-18
+          // nightly skipped a 27-item tail under the old warn-and-continue
+          // rule, and a partial snapshot that looks healthy is worse than a
+          // failed night (the re-ingest repairs; the drop does not). The
+          // verdict fires before page 2 so no doomed POSTs burn: page 1
+          // already disclosed the full total.
+          return yield* new MaxPagesExceeded({
+            url: PROMO_URL,
+            message:
+              `lotte-grosir: ${PROMO_SLUG} holds ${page1.totalItems} items across ` +
               `${totalPages} pages — maxPages ${config.maxPages} covers the first ` +
-              `${config.maxPages * PAGE_SIZE}; raise maxPages to cover the tail`
-          )
+              `${config.maxPages * PAGE_SIZE}; raise maxPages to cover the tail ` +
+              '(issue #176: overflow fails the store, never a truncated publish)',
+          })
         }
 
         // Page 1's items are already in hand; if it mapped NOTHING (every row
@@ -588,7 +599,7 @@ export function createLotteGrosirPlugin(config: StoreConfig): CatalogStorePlugin
 
         const churnedPages: number[] = []
         let attemptedPages = 1
-        for (let page = 2; page <= fetchablePages; page++) {
+        for (let page = 2; page <= totalPages; page++) {
           attemptedPages++
           // Mid-loop failures propagate typed: a challenge is access
           // (blocked/needsProxy semantics), a spent transport ladder is an

@@ -87,6 +87,23 @@ export class PdfRenderError extends Data.TaggedError('PdfRenderError')<{
   cause?: unknown
 }> {}
 
+/**
+ * A store's source list outgrew its configured maxPages budget (issue #176,
+ * owner decision): overflow FAILS the store instead of warn-and-truncating
+ * the tail — a partial snapshot that looks healthy is worse than a failed
+ * night, because the next run re-ingests a red night while a silently
+ * dropped tail just disappears. Maps to report code 'other'
+ * (scrapeFailureCode's default) on purpose: the site is healthy and the
+ * structure intact — the operator action is raising maxPages, not diffing
+ * a site change. Deferral-style budgets (yogya's rotation, hari-hari's
+ * novelty window) never raise this: their overflow rides a later run, it
+ * does not drop the tail.
+ */
+export class MaxPagesExceeded extends Data.TaggedError('MaxPagesExceeded')<{
+  url: string
+  message: string
+}> {}
+
 export type FetchError =
   | BrowserTierRequired
   | AntiBotChallenge
@@ -96,3 +113,4 @@ export type FetchError =
   | NotPdfContent
   | ScrapeStructureError
   | PdfRenderError
+  | MaxPagesExceeded

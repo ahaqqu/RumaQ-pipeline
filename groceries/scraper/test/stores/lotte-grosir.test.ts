@@ -34,6 +34,7 @@ import {
 import {
   AntiBotChallenge,
   FetchHttpStatus,
+  MaxPagesExceeded,
   ScrapeStructureError,
   type FetchError,
 } from '../../src/fetch/errors.js'
@@ -445,13 +446,14 @@ describe('buildCandidates — runtime first, pinned pair last, cap 3', () => {
 // ---------------------------------------------------------------------------
 
 describe('listItems — happy path (runtime resolution + captured fixtures)', () => {
-  it('resolves id AND key from the captured chunks, serves every page, warns only the clamp', async () => {
-    const { ctx, scripted } = happyContext()
+  it('resolves id AND key from the captured chunks, serves every page up to the cap', async () => {
+    // totalItems 40 → exactly 2 pages, the configured cap: the loop walks
+    // every page and nothing truncates.
+    const { ctx, scripted } = happyContext({ totalItems: 40 })
     const config = { ...plugin().config, maxPages: 2 }
     const items = await Effect.runPromise(createLotteGrosirPlugin(config).listItems(ctx))
     // 3 GETs (page + page chunk + the shared key chunk the HTML references)
-    // + 2 POSTs (page 1 + page 2; totalItems 790 would be 40 pages, maxPages
-    // 2 clamps the loop).
+    // + 2 POSTs (page 1 + page 2).
     expect(scripted.calls).toHaveLength(2)
     expect(scripted.calls[0]!.actionId).toBe(PINNED_ACTION_ID)
     expect(scripted.calls[0]!.page).toBe(1)
@@ -461,16 +463,13 @@ describe('listItems — happy path (runtime resolution + captured fixtures)', ()
     expect(items[0]!.name).toContain('BUKRIM')
     expect(items[1]!.pageUrl).toBe(`${PROMO_URL}?page=1`)
     expect(items[2]!.pageUrl).toBe(`${PROMO_URL}?page=2`)
-    // A healthy night carries NO resolution warning — the key heals from the
-    // shared api-client chunk (9853) — and exactly the truncation clamp
-    // (2 of 40 pages) as warning.
-    expect(ctx.warnings).toHaveLength(1)
-    expect(ctx.warnings[0]).toContain('790 items across 40 pages')
-    expect(ctx.warnings[0]).toContain('maxPages 2 covers the first 40')
+    // A healthy night carries NO warning at all — the key heals from the
+    // shared api-client chunk (9853) and the source fits the cap.
+    expect(ctx.warnings).toEqual([])
   })
 
   it('the page-1 POST carries the encrypted payload under the Next-Action header', async () => {
-    const { ctx, scripted } = happyContext()
+    const { ctx, scripted } = happyContext({ totalItems: 20 })
     const config = { ...plugin().config, maxPages: 1 }
     await Effect.runPromise(createLotteGrosirPlugin(config).listItems(ctx))
     const first = JSON.parse(scripted.calls[0]!.body) as [string]
@@ -858,12 +857,37 @@ describe('listItems — the churn sentinel over the page loop (§Q6)', () => {
   })
 })
 
-describe('listItems — truncation at maxPages (the yogya clamp precedent)', () => {
-  it('growth past maxPages truncates the tail WITH the typed warning', async () => {
-    // 900 items → 45 pages against maxPages 40: the loop clamps at 40 and
-    // the warning names the numbers.
+describe('listItems — overflow past maxPages fails the store (issue #176)', () => {
+  it('growth past maxPages fails typed — no truncated publish, no doomed POSTs', async () => {
+    // 1300 items → 65 pages against the shipped maxPages 60: page 1
+    // discloses the total, the overflow verdict fires, and pages 2+ are
+    // never POSTed (the old warn-and-truncate rule dropped the tail nightly
+    // instead).
     const scripted = scriptedFetchAction((page) =>
-      Effect.succeed(fakeFlight([record(`P${page} 100 GR`, '1700', '2100')], 900))
+      Effect.succeed(fakeFlight([record(`P${page} 100 GR`, '1700', '2100')], 1300))
+    )
+    const ctx = fullFetchContext({
+      runStartedAt: '2026-11-16T00:00:00Z',
+      fetchHtml: (url: string) =>
+        url === PROMO_URL ? Effect.succeed(promoPageHtml) : Effect.succeed(pageChunkJs),
+      fetchAction: scripted.fetchAction,
+    })
+    const exit = await Effect.runPromiseExit(plugin().listItems(ctx))
+    const error = exitError(exit) as MaxPagesExceeded
+    expect(error._tag).toBe('MaxPagesExceeded')
+    expect(error.url).toBe(PROMO_URL)
+    expect(error.message).toContain('holds 1300 items across 65 pages')
+    expect(error.message).toContain('maxPages 60 covers the first 1200')
+    expect(error.message).toContain('raise maxPages to cover the tail')
+    // Nothing rode past page 1: one POST total, zero items published.
+    expect(scripted.calls).toHaveLength(1)
+    expect(scripted.calls[0]!.page).toBe(1)
+  })
+
+  it('exactly maxPages pages publishes everything and warns nothing beyond the disclosed shape', async () => {
+    // 1200 items → 60 pages == maxPages: in-cap, the full loop runs.
+    const scripted = scriptedFetchAction((page) =>
+      Effect.succeed(fakeFlight([record(`P${page} 100 GR`, '1700', '2100')], 1200))
     )
     const ctx = fullFetchContext({
       runStartedAt: '2026-11-16T00:00:00Z',
@@ -872,27 +896,8 @@ describe('listItems — truncation at maxPages (the yogya clamp precedent)', () 
       fetchAction: scripted.fetchAction,
     })
     const items = await Effect.runPromise(plugin().listItems(ctx))
-    expect(scripted.calls).toHaveLength(40)
-    expect(ctx.warnings.some((warning) => warning.includes('900 items across 45 pages'))).toBe(true)
-    expect(
-      ctx.warnings.some((warning) => warning.includes('maxPages 40 covers the first 800'))
-    ).toBe(true)
-    expect(items).toHaveLength(40)
-  })
-
-  it('exactly maxPages pages truncates nothing and warns nothing beyond the disclosed shape', async () => {
-    // 800 items → 40 pages == maxPages.
-    const scripted = scriptedFetchAction((page) =>
-      Effect.succeed(fakeFlight([record(`P${page} 100 GR`, '1700', '2100')], 800))
-    )
-    const ctx = fullFetchContext({
-      runStartedAt: '2026-11-16T00:00:00Z',
-      fetchHtml: (url: string) =>
-        url === PROMO_URL ? Effect.succeed(promoPageHtml) : Effect.succeed(pageChunkJs),
-      fetchAction: scripted.fetchAction,
-    })
-    await Effect.runPromise(plugin().listItems(ctx))
-    expect(scripted.calls).toHaveLength(40)
+    expect(scripted.calls).toHaveLength(60)
+    expect(items).toHaveLength(60)
     expect(ctx.warnings).toEqual([expect.stringContaining(EXPECTED_NO_KEY_WARNING)])
   })
 })
@@ -954,7 +959,7 @@ describe('plugin configuration', () => {
     expect(config.name).toBe('Lotte Grosir Alam Sutera')
     expect(config.kind).toBe('catalog')
     expect(config.strategy).toBe('plain')
-    expect(config.maxPages).toBe(40)
+    expect(config.maxPages).toBe(60)
     expect(config.proxyEnv).toBe('LOTTE_PROXY_URL')
     expect(config.family).toBe('lotte')
   })
