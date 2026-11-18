@@ -29,6 +29,7 @@ import {
   silentIndomaretRender,
   stubEmbedClient,
   stubDecisionClient,
+  stubResearchClient,
   stubVerifyClient,
 } from './stubs.js'
 
@@ -137,6 +138,7 @@ describe('alfamart catalog E2E (issue #322)', () => {
         embedClient: stubEmbedClient,
         verifyClient: stubVerifyClient,
         decisionClient: stubDecisionClient,
+        researchClient: stubResearchClient,
         stateDir,
         dryRun: false,
         fetch: async (url: string) =>
@@ -255,6 +257,7 @@ describe('alfamart catalog E2E (issue #322)', () => {
         embedClient: stubEmbedClient,
         verifyClient: stubVerifyClient,
         decisionClient: stubDecisionClient,
+        researchClient: stubResearchClient,
         stateDir,
         stores: ['alfamart'],
         dryRun: false,
@@ -319,6 +322,7 @@ describe('alfamart catalog E2E (issue #322)', () => {
         embedClient: stubEmbedClient,
         verifyClient: stubVerifyClient,
         decisionClient: stubDecisionClient,
+        researchClient: stubResearchClient,
         stateDir,
         stores: ['alfamart'],
         dryRun: false,
@@ -400,6 +404,7 @@ describe('alfamart catalog E2E (issue #322)', () => {
         embedClient: stubEmbedClient,
         verifyClient: stubVerifyClient,
         decisionClient: stubDecisionClient,
+        researchClient: stubResearchClient,
         stateDir,
         stores: ['alfamart'],
         dryRun: false,
@@ -462,6 +467,7 @@ describe('alfamart catalog E2E (issue #322)', () => {
         embedClient: stubEmbedClient,
         verifyClient: stubVerifyClient,
         decisionClient: stubDecisionClient,
+        researchClient: stubResearchClient,
         stateDir,
         stores: ['alfamart'],
         dryRun: false,

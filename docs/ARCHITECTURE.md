@@ -80,7 +80,8 @@ matching. Host configuration is operator-managed in
   `monitoring` block — pages, the full reject histogram, quality counters,
   audit health and the failure class — so the extraction-quality questions are
   answerable from one file. The configuration half stays pipeline-private; the
-  metering (`ai.usage`, all four stages including the taxonomy classifier), the
+  metering (`ai.usage`, all five stages including the taxonomy classifier and
+  the search-grounded research second pass, pipeline #177), the
   verifier prompt identity that produced the night's decisions
   (`ai.verifierPrompt`, pipeline #83) and the typed per-store failures ride the
   run report as well (issue #537).
@@ -145,7 +146,11 @@ matching. Host configuration is operator-managed in
    the last checkpoint left it, and the staged items stay for the next run. A
    category pass follows every successful match: every item is classified
    (OpenRouter decisions, sealed-rules fallback) and its category proposal
-   rides the payload.
+   rides the payload. Names the pass flags (low confidence, a rules↔model
+   disagreement) or cannot answer get ONE search-grounded research call each
+   (pipeline #177, capped and breaker-bounded): at confidence ≥ 0.95 the
+   researched answer publishes unflagged, below it the flag rides, and a
+   failed pass leaves the first answer untouched.
 8. **Publish (per store).** Each completed store's snapshot is validated,
    split into bounded chunks that each declare only the stores they use, and
    sent to RumaQ at that store's completion boundary — data lands minutes
@@ -479,7 +484,8 @@ page whose scrolling is slow loses the warm-up, never every crop.
   the verifier stops the sweep and leaves the remaining pairs flagged for
   review rather than guessing; the embedding sweep aborts the run before
   publish (above); and a decisions-provider outage falls back to sealed rules.
-  `OCR_MODEL` / `OCR_VERIFIER_MODEL` / `EMBEDDING_MODEL` are the deliberate
+  `OCR_MODEL` / `OCR_VERIFIER_MODEL` / `EMBEDDING_MODEL` /
+  `CATEGORY_RESEARCH_MODEL` are the deliberate
   overrides, and the post-deploy self-check validates the vision ids against
   the OpenRouter chat catalogue and `EMBEDDING_MODEL` against the embeddings
   catalogue. Provider spend is metered per stage

@@ -23,6 +23,7 @@ import {
   noSleep,
   stubEmbedClient,
   stubDecisionClient,
+  stubResearchClient,
   stubVerifyClient,
 } from './stubs.js'
 
@@ -186,6 +187,7 @@ async function runWithIndex(
         embedClient: stubEmbedClient,
         verifyClient: stubVerifyClient,
         decisionClient: stubDecisionClient,
+        researchClient: stubResearchClient,
         stateDir,
         launcher: challengedLotte.launcher,
         stores: ['indomaret', 'lotte-mart'],

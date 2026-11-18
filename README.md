@@ -20,7 +20,10 @@ flowchart LR
     B --> C["Page OCR<br/>google/gemini-3.8-flash"]
     C --> D["Validate and match<br/>similarity: qwen/qwen3-embedding-8b<br/>verifier: google/gemini-3.8-flash"]
     D --> E["Categorize<br/>perplexity/pplx-decider-v1.2<br/>(sealed rules fallback)"]
-    E --> F[Publish one snapshot<br/>to RumaQ]
+    E --> R{"Flagged or unknown<br/>names"}
+    R --> S["Research category<br/>deepseek/deepseek-v4.1-flash (web)"]
+    R --> F[Publish one snapshot<br/>to RumaQ]
+    S --> F
 ```
 
 Unchanged pages are skipped by content fingerprint. Fresh pages are read by
@@ -99,6 +102,19 @@ the run makes.
   upgrade candidates and re-asked on a later run, while low-confidence answers
   and rules disagreements are flagged for review. Category labelling never
   blocks publishing.
+- **deepseek/deepseek-v4.1-flash (category research, pipeline #177)** re-asks
+  the names the decision pass flagged (low confidence, a rules disagreement)
+  or could not answer at all. ONE web-search call per unique name per taxonomy
+  version (the answer caches like a classification), capped per run by
+  `CATEGORY_RESEARCH_MAX_CALLS` (default 40, first-seen order) with a
+  consecutive-failure breaker, on the model's web plugin so the answer is
+  grounded in what the product actually is. At confidence ≥ 0.95 the
+  researched answer publishes with NO review flag; below it the researched
+  category publishes with the flag riding as before. Every failure — a
+  timeout, a 429 past the sealed retry, an unparseable reply — leaves the
+  first pass's answer untouched: the review queue keeps today's shape, and
+  publishing is never blocked. `CATEGORY_RESEARCH_MODEL` selects another id,
+  and the pass's spend meters into its own `ai.usage.research` stage.
 
 ### How accuracy is protected
 

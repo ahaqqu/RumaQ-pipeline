@@ -14,6 +14,7 @@ import type { RunTaxonomy } from '@rumaq/contract'
 import { nameHash, saveCategoryCache, type CategoryCache } from './cache.js'
 import type { DecisionClient } from './decision.js'
 import type { OpenRouterUsage } from '../util/openrouter.js'
+import { RESEARCH_FLAG_FLOOR, resolveResearchMaxCalls, type ResearchClient } from './research.js'
 import { classifyByRules } from './rules.js'
 import { BUCKETS, TAXO_VERSION } from './taxonomy.js'
 import { parsePromo } from '../match/promo.js'
@@ -43,6 +44,17 @@ export const TAXONOMY_BREAKER_THRESHOLD = 5
 /** Decision calls in flight at once when nothing overrides it. */
 export const CLASSIFY_CONCURRENCY_DEFAULT = 4
 
+/**
+ * After this many consecutive research failures (pipeline #177), stop calling
+ * the research pass for the rest of the run and leave the remaining flagged
+ * names exactly as the first pass answered them — the #418 breaker pattern at
+ * a lower threshold, because a research call is ~3x the wait (web search at a
+ * 30 s timeout) and the pass has no rules-style fallback to degrade into: its
+ * absence IS the first pass's answer. The research pass runs sequentially
+ * (see the pass below), so the count is exact, not completion-ordered.
+ */
+export const RESEARCH_BREAKER_THRESHOLD = 3
+
 /** The hard ceiling: more sockets than this buys nothing on one small endpoint. */
 export const CLASSIFY_CONCURRENCY_MAX = 8
 
@@ -63,7 +75,8 @@ export interface NameClassification {
   category: string | null
   /** Decision-model confidence; null for rules-head answers (they carry none). */
   confidence: number | null
-  source: 'model' | 'rules' | 'cache'
+  /** `research` is the search-grounded second pass (pipeline #177). */
+  source: 'model' | 'rules' | 'research' | 'cache'
   flagged: 'low_confidence' | 'disagreement' | null
 }
 
@@ -143,6 +156,21 @@ export interface ClassifyDeps {
    * A cache hit makes no call and reports nothing.
    */
   onUsage?: (usage: OpenRouterUsage) => void
+  /**
+   * Pipeline #177: the search-grounded second pass for the names the first
+   * pass flagged or could not answer. Optional on purpose — the offline
+   * backfill replays classifications without it (a research call needs the
+   * web and has no report surface there), while the nightly always passes a
+   * client. Absent means the pass never runs and every outcome is today's
+   * byte-for-byte.
+   */
+  research?: ResearchClient
+  /**
+   * Pipeline #177: every BILLABLE research reply's usage, the same contract
+   * `onUsage` holds for the decision wire — a usable answer, a reply whose
+   * body could not be used, both were paid for and both count.
+   */
+  onResearchUsage?: (usage: OpenRouterUsage) => void
   /** In-flight decision calls; defaults to CLASSIFY_CONCURRENCY (1..8). */
   concurrency?: number
 }
@@ -241,17 +269,22 @@ export function classifyItems(
         // A rules-sourced cache entry is an upgrade candidate: when the decision
         // model is reachable the name re-classifies once properly (the canon's
         // "each unique product name classified once"). A model-sourced entry is
-        // final.
-        if (cached && cached.source === 'model') {
+        // final — and so is a research-sourced one (pipeline #177): the second
+        // pass is that name's last word for the taxonomy version, and it
+        // re-flags under the SAME policy, with the research pass's own floor
+        // (0.95) in place of the decision wire's — a sub-floor research answer
+        // keeps riding the queue every run, exactly like a sub-floor model one.
+        if (cached && (cached.source === 'model' || cached.source === 'research')) {
           // The cache stores the answer, not the review flag: recompute it so a
           // doubtful category keeps riding the queue on every run, not just the
           // run that first asked the decision model. Same precedence as the
           // path below — a rules disagreement outranks low confidence.
           const rulesCategory = classifyByRules(name)
+          const floor = cached.source === 'research' ? RESEARCH_FLAG_FLOOR : TAXONOMY_LOW_CONFIDENCE
           let flagged: NameClassification['flagged'] = null
           if (rulesCategory !== null && rulesCategory !== cached.category) {
             flagged = 'disagreement'
-          } else if (cached.confidence !== null && cached.confidence < TAXONOMY_LOW_CONFIDENCE) {
+          } else if (cached.confidence !== null && cached.confidence < floor) {
             flagged = 'low_confidence'
           }
           return {
@@ -347,6 +380,93 @@ export function classifyItems(
     const answers = yield* Effect.forEach(order, answerName, {
       concurrency: resolveClassifyConcurrency(deps.concurrency),
     })
+
+    // Pipeline #177: the search-grounded second pass. The research set is the
+    // names the first pass flagged (low confidence, a rules↔model
+    // disagreement) or could not answer at all (category null happens only
+    // when the rules head had no hit either) — exactly the queue-bound names
+    // the issue exists to shrink. First `cap` distinct names in first-seen
+    // order get a call; the over-cap names keep today's outcome. The pass is
+    // SEQUENTIAL on purpose: the cap is "first N in first-seen order" and the
+    // breaker counts CONSECUTIVE failures, so a concurrent pool would make
+    // both completion-order-dependent — two runs of the same input could
+    // write different report bytes, and determinism is the requirement the
+    // run report's replay trust rests on. The wall time is bounded by the cap
+    // (default 40) and this breaker, not by a pool.
+    if (deps.research) {
+      const cap = resolveResearchMaxCalls()
+      const researchIndexes: number[] = []
+      for (let index = 0; index < order.length && researchIndexes.length < cap; index++) {
+        const classification = answers[index]!
+        // A research-sourced cache entry is that name's FINAL answer: its flag
+        // was already recomputed on the cache hit above, so researching it
+        // again would spend one call per RUN on a name whose answer cannot
+        // change — the "one research per unique name per taxonomy version"
+        // bound the cache exists for (pipeline #177).
+        if (
+          (classification.flagged !== null || classification.category === null) &&
+          cache.entries[nameHash(order[index]!)]?.source !== 'research'
+        ) {
+          researchIndexes.push(index)
+        }
+      }
+      let researchFailures = 0
+      let researchBreakerTripped = false
+      for (const index of researchIndexes) {
+        if (researchBreakerTripped) break
+        const name = order[index]!
+        const firstItem = seen.get(name)!
+        const researched = yield* deps.research
+          .research({ name, brand: firstItem.product.brand, store: firstItem.storeSlug })
+          .pipe(
+            Effect.map((answer) => ({ ok: true as const, answer })),
+            Effect.catch((error) => Effect.succeed({ ok: false as const, usage: error.usage }))
+          )
+        // The #537 rule on the research wire: billable replies are counted
+        // before the answer is judged — a reply the pass cannot use was still
+        // paid for and lands in `ai.usage.research` either way.
+        const researchUsage = researched.ok ? researched.answer.usage : researched.usage
+        if (researchUsage) deps.onResearchUsage?.(researchUsage)
+        if (!researched.ok) {
+          researchFailures++
+          // Trip once, on the crossing (the decision breaker's rule): the
+          // remaining flagged names keep the first pass's answer unchanged.
+          if (!researchBreakerTripped && researchFailures >= RESEARCH_BREAKER_THRESHOLD) {
+            researchBreakerTripped = true
+            log(
+              `[taxonomy] research calls failed ${researchFailures} times in a row — ` +
+                'the remaining flagged names keep their first-pass answer'
+            )
+          }
+          continue
+        }
+        researchFailures = 0
+        const { choice, confidence } = researched.answer
+        // #177 owner policy: at or above the floor the researched answer
+        // publishes UNFLAGGED (no pair); below it the researched
+        // category/confidence publish with the flag riding — the kind that
+        // tripped originally, or low_confidence for a name the first pass
+        // could not answer at all. A failure above left `answers[index]`
+        // untouched, so the degraded path is byte-for-byte today's.
+        const previous = answers[index]!
+        answers[index] = {
+          category: choice,
+          confidence,
+          source: 'research',
+          flagged:
+            confidence >= RESEARCH_FLAG_FLOOR ? null : (previous.flagged ?? 'low_confidence'),
+        }
+        // The researched answer is final for the taxonomy version (a
+        // research-sourced entry behaves like a model one: no upgrade, the
+        // flag recomputed per run on cache hits).
+        cache.entries[nameHash(name)] = {
+          category: choice,
+          taxoVersion: TAXO_VERSION,
+          confidence,
+          source: 'research',
+        }
+      }
+    }
 
     // Second, single-threaded pass: key the answers, count the stats and build
     // the flags in first-seen order. Nothing here — and nothing in the cache

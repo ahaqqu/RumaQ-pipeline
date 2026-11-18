@@ -33,6 +33,7 @@ import {
   silentIndomaretRender,
   stubEmbedClient,
   stubDecisionClient,
+  stubResearchClient,
   stubVerifyClient,
   ocrItems,
 } from './stubs.js'
@@ -128,6 +129,7 @@ function baseOptions(
     embedClient: stubEmbedClient,
     verifyClient: stubVerifyClient,
     decisionClient: stubDecisionClient,
+    researchClient: stubResearchClient,
     ocrClient,
     stateDir,
     stores: ['hari-hari'],

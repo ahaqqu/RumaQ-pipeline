@@ -133,6 +133,13 @@ export interface ChatRequest {
    * does not opt in (the bench pins those hashes).
    */
   reasoning?: ChatReasoning
+  /**
+   * OpenRouter plugin attachments, e.g. `[{ id: 'web' }]` for server-side web
+   * search (pipeline #177's category research — the explicit form of the
+   * `:online` model-id suffix). Unset means no `plugins` key in the body at
+   * all, same byte-identical guarantee as `reasoning` above.
+   */
+  plugins?: { id: string }[]
 }
 
 export interface ChatResult {
@@ -400,6 +407,7 @@ function bodyOf(request: ChatRequest | EmbedRequest, context: 'chat' | 'embeddin
       // Last key and fully omitted when unset: a caller that does not ask for
       // a reasoning budget sends the same bytes it always did.
       ...(chat.reasoning === undefined ? {} : { reasoning: chat.reasoning }),
+      ...(chat.plugins === undefined ? {} : { plugins: chat.plugins }),
     })
   }
   const embed = request as EmbedRequest

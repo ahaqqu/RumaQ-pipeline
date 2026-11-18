@@ -30,6 +30,7 @@ import {
   silentIndomaretRender,
   stubEmbedClient,
   stubDecisionClient,
+  stubResearchClient,
   stubVerifyClient,
 } from './stubs.js'
 
@@ -77,6 +78,7 @@ function baseOptions(stateDir: string, overrides: Partial<PipelineOptions>): Pip
     embedClient: stubEmbedClient,
     verifyClient: stubVerifyClient,
     decisionClient: stubDecisionClient,
+    researchClient: stubResearchClient,
     stateDir,
     stores: ['superindo', 'astro'],
     dryRun: false,

@@ -25,12 +25,15 @@ export class CategoryCacheIo extends Data.TaggedError('CategoryCacheIo')<{
 const io = wrapIo(CategoryCacheIo)
 
 /**
- * Where the name was answered: the decision model (primary) or the sealed rules
- * head. The tag used to be `'jev'`; an entry carrying the old tag fails
+ * Where the name was answered: the decision model (primary), the sealed rules
+ * head, or the search-grounded research pass (pipeline #177). A research
+ * entry is FINAL like a model one — the pass is the last word on that name
+ * for the taxonomy version — while a rules entry stays an upgrade candidate.
+ * The tag used to be `'jev'`; an entry carrying the old tag fails
  * `isEntry` and recomputes once (fail-safe by design — a stale label never
  * masquerades as a fresh answer).
  */
-export type CategorySource = 'model' | 'rules'
+export type CategorySource = 'model' | 'rules' | 'research'
 
 export interface CategoryCacheEntry {
   category: string
@@ -64,7 +67,7 @@ function isEntry(value: unknown): value is CategoryCacheEntry {
     typeof entry.category === 'string' &&
     BUCKETS.includes(entry.category) &&
     typeof entry.taxoVersion === 'string' &&
-    (entry.source === 'model' || entry.source === 'rules') &&
+    (entry.source === 'model' || entry.source === 'rules' || entry.source === 'research') &&
     (entry.confidence === null || typeof entry.confidence === 'number')
   )
 }

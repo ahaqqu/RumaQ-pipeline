@@ -75,6 +75,7 @@ import {
 } from './ocr/audit.js'
 import { classifyItems, storeTaxonomy, type ClassifyItem } from './categorize/classify.js'
 import { createDecisionClient, type DecisionClient } from './categorize/decision.js'
+import { createResearchClient, type ResearchClient } from './categorize/research.js'
 import { loadCategoryCache, type CategoryCache } from './categorize/cache.js'
 import { TAXO_VERSION } from './categorize/taxonomy.js'
 import {
@@ -617,6 +618,11 @@ export interface PipelineOptions {
    * createDecisionClient() — resolved lazily, OPEN_ROUTER_KEY read at classify
    * time, and a missing key degrades to the rules head instead of failing. */
   decisionClient?: DecisionClient
+  /** Research-client override (pipeline #177; tests inject a stub). Default:
+   * createResearchClient() — the second pass for the names the first pass
+   * flagged; a failure leaves the first pass's answer untouched, so like the
+   * decision client it can never fail a run. */
+  researchClient?: ResearchClient
   /** OpenRouter key override; defaults to OPEN_ROUTER_KEY. */
   openRouterApiKey?: string
   /**
@@ -2234,6 +2240,8 @@ interface StorePhaseInput {
   embeddingsFile: string
   catCacheFile: string
   decision: DecisionClient
+  /** The search-grounded second pass for flagged names (pipeline #177). */
+  research: ResearchClient
   shared: StorePhaseShared
   publishOptions: PublishOptions
   /** The run's per-stage AI usage recorder (owner decision 2026-11-08). */
@@ -2438,12 +2446,16 @@ function runStorePhase(input: StorePhaseInput): Effect.Effect<void, PipelineFail
       }
       const taxonomy = yield* classifyItems(classifyInput, {
         decision: input.decision,
+        research: input.research,
         cache: shared.categoryCache,
         cacheFile: input.catCacheFile,
         log,
         // Issue #537: the classifier's spend lands in the same per-stage
         // accumulator as every other AI stage.
         onUsage: (usage) => input.recordUsage('decision', usage),
+        // Pipeline #177: the research pass meters into its own stage the same
+        // way — every billable reply, usable or not.
+        onResearchUsage: (usage) => input.recordUsage('research', usage),
       })
       entry.taxonomy = storeTaxonomy(classifyInput, taxonomy.byName)
       // Flags ride the existing review queue (reason 'taxonomy') — the
@@ -2624,6 +2636,12 @@ export function runPipeline(
   // never blocks publishing.
   const decision: DecisionClient =
     options.decisionClient ?? createDecisionClient({ sleep: runSleep, log })
+  // Pipeline #177: the search-grounded second pass for the names the decision
+  // pass flagged or could not answer. Same injection posture as the decision
+  // client — the capped, breaker-bounded pass degrades to today's answer on
+  // any failure, so it can never block publishing.
+  const research: ResearchClient =
+    options.researchClient ?? createResearchClient({ sleep: runSleep, log })
   // scopedPlugins (→ activePlugins) is the single source of truth for which
   // stores run: both the work list and the status map come from it, so they
   // cannot drift. A scope that matches nothing fails before any IO.
@@ -3188,6 +3206,7 @@ export function runPipeline(
               embeddingsFile,
               catCacheFile,
               decision,
+              research,
               shared,
               publishOptions,
               recordUsage,
