@@ -9,7 +9,7 @@
     "check:lotte-order": "bun scripts/check-lotte-order.ts"
   },
   "dependencies": {
-    "@google/genai": "^3.3.0",
+    "@google/genai": "^3.4.0",
     "@rumaq/contract": "workspace:*",
     "blockhash-core": "^0.1.0",
     "cheerio": "^1.1.2",
