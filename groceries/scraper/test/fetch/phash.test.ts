@@ -11,6 +11,7 @@ import {
   perceptualHash,
   PHASH_BLOCK_BITS,
   PHASH_HEX_LENGTH,
+  PHASH_MAX_SOURCE_DIMENSION,
 } from '../../src/fetch/phash.js'
 import { leafletJpeg, leafletPng } from '../support/phash-images.js'
 import { md5Hash } from '../../src/fetch/state.js'
@@ -98,5 +99,53 @@ describe('hammingDistanceHex', () => {
   it('never compares unequal lengths — null, not a crash', () => {
     expect(hammingDistanceHex('00', '0000')).toBeNull()
     expect(hammingDistanceHex('', 'f')).toBeNull()
+  })
+})
+
+// C1 (thermos review): the decode guard. A full RGBA decode allocates
+// width × height × 4 bytes, so a header declaring an oversized image must be
+// refused BEFORE jpeg-js/pngjs run — the probe is O(bytes-walk), the guard
+// is the OOM hardening. Both builders below are header-only fixtures: the
+// guard fires before any decoder, so no real entropy is needed.
+describe('oversized-source guard (C1)', () => {
+  /** JPEG header (SOI + APP0 + SOF0) declaring the given dimensions. */
+  function jpegHeader(width: number, height: number): Uint8Array {
+    const bytes = new Uint8Array(64)
+    const view = new DataView(bytes.buffer)
+    view.setUint16(0, 0xffd8)
+    view.setUint8(2, 0xff)
+    view.setUint8(3, 0xe0)
+    view.setUint16(4, 16)
+    view.setUint8(20, 0xff)
+    view.setUint8(21, 0xc0)
+    view.setUint16(22, 17)
+    view.setUint8(24, 8)
+    view.setUint16(25, height)
+    view.setUint16(27, width)
+    return bytes
+  }
+
+  /** PNG header (magic + IHDR) declaring the given dimensions. */
+  function pngHeader(width: number, height: number): Uint8Array {
+    const bytes = new Uint8Array(32)
+    bytes.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+    const view = new DataView(bytes.buffer)
+    view.setUint32(8, 13)
+    bytes.set([0x49, 0x48, 0x44, 0x52], 12)
+    view.setUint32(16, width)
+    view.setUint32(20, height)
+    return bytes
+  }
+
+  it('refuses a source whose declared dimensions exceed the guard — no decode attempt', () => {
+    expect(PHASH_MAX_SOURCE_DIMENSION).toBe(4096)
+    // 50,000 px declared → a 10 GB RGBA allocation if the decoders ran; the
+    // guard refuses in O(1) instead.
+    expect(perceptualHash(jpegHeader(50_000, 50_000))).toBeNull()
+    expect(perceptualHash(pngHeader(50_000, 50_000))).toBeNull()
+  })
+
+  it('refuses the unparseable header too — the probe decides before any decoder', () => {
+    expect(perceptualHash(new TextEncoder().encode('not an image'))).toBeNull()
   })
 })

@@ -11,7 +11,12 @@ import { Cause, Data, Effect } from 'effect'
 
 import type { BrochurePage } from '../stores/types.js'
 import { writeFileAtomic, wrapIo } from '../util/io.js'
-import { hammingDistanceHex, perceptualHash } from './phash.js'
+// The dimension probe lives beside the perceptual hash (C1's decode guard
+// needs it first); re-exported here so every existing importer stays put.
+import { hammingDistanceHex, perceptualHash, probeImageDimensions } from './phash.js'
+
+export { probeImageDimensions } from './phash.js'
+export type { ImageDimensions } from './phash.js'
 import type { DownloadedImage, StoreFetcher } from './strategy.js'
 
 export class StateIo extends Data.TaggedError('StateIo')<{
@@ -92,12 +97,21 @@ export const PHASH_WINDOW_DAYS = 7
  * re-encode population and below the different-page population. The known
  * trade-off, documented because the tests pin it: a page with only 1–2 of
  * its tiles refreshed can be perceptually identical to the processed one
- * (measured 0–6) and will be skipped — its unchanged tiles were already
- * published (the (product, store, observed_date) upsert dedupes), and the
- * changed tiles surface when the window expires, because a skipped image is
- * NEVER remembered as processed. A perceptual skip additionally requires
- * the same store (per-store state), a matching aspect ratio and a live
- * window entry, and records BOTH hashes for QA audit.
+ * (measured 0–6) and will be skipped — for those the unchanged tiles were
+ * already published and the changed tiles surface when the window expires,
+ * because a skipped image is NEVER remembered as processed. The WORSE
+ * subclass, stated plainly: a PRICE-TEXT-ONLY refresh (same layout, same
+ * photos, every price bar's digits changed) measures 0–2 and is equally
+ * skipped — and for THAT subclass the changed prices are exactly what does
+ * not reach the pipeline for the whole window; the "already published"
+ * mitigation does not apply. A skipped image is therefore never silent:
+ * the pipeline folds every perceptual skip into the store's `warnings`
+ * (status.json + run report) so the monitor sees the dedupe instead of a
+ * quiet zero. Tightening this bound to catch the subclass would give up
+ * re-encode coverage (the re-encode population starts at 0) — an owner
+ * decision, deliberately not taken here. A perceptual skip additionally
+ * requires the same store (per-store state), a matching aspect ratio and
+ * a live window entry, and records BOTH hashes for QA audit.
  */
 export const PHASH_MAX_HAMMING_DISTANCE = 6
 
@@ -410,42 +424,6 @@ function composeFilename(stem: string, ext: string, suffix: string): string {
   const stemBudget = WORKER_MAX_FILENAME_CHARS - suffix.length - ext.length
   if (stemBudget < 1) return `${fallbackStem()}${suffix}.jpg`
   return `${stem.slice(0, stemBudget)}${suffix}${ext}`
-}
-
-export interface ImageDimensions {
-  width: number
-  height: number
-}
-
-/** Minimal JPEG (SOF) / PNG (IHDR) dimension probe; null when unparseable. */
-export function probeImageDimensions(bytes: Uint8Array): ImageDimensions | null {
-  if (bytes.length > 24 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e) {
-    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
-    return { width: view.getUint32(16), height: view.getUint32(20) }
-  }
-  if (bytes.length > 4 && bytes[0] === 0xff && bytes[1] === 0xd8) {
-    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
-    let offset = 2
-    while (offset + 9 < view.byteLength) {
-      if (view.getUint8(offset) !== 0xff) {
-        offset++
-        continue
-      }
-      const marker = view.getUint8(offset + 1)
-      // SOF0..SOF15 minus DHT (C4), JPG (C8), DAC (CC) carry dimensions.
-      const isStartOfFrame =
-        marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc
-      if (isStartOfFrame) {
-        return { height: view.getUint16(offset + 5), width: view.getUint16(offset + 7) }
-      }
-      if (marker === 0xd8 || (marker >= 0xd0 && marker <= 0xd7)) {
-        offset += 2
-        continue
-      }
-      offset += 2 + view.getUint16(offset + 2)
-    }
-  }
-  return null
 }
 
 const EXTENSION_MIME: Record<string, string> = {

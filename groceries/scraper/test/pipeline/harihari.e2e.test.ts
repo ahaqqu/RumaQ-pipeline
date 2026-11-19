@@ -287,23 +287,19 @@ describe('hari-hari hybrid E2E (issue #375)', () => {
     await Effect.runPromise(runPipeline(baseOptions(stateDir, first.launcher)))
     const navigationsAfterFirst = first.state.navigations.length
 
-    const { reported } = makeReportCapture()
+    // The capture's own publishFetch drives the run: it answers the
+    // canonical-index/brochure/ingest routes AND parses the runs POST with
+    // the strict runReportSchema — so a report field that drifts from the
+    // contract fails here instead of silently 400ing in production.
+    const { reported, publishFetch } = makeReportCapture()
     const second = hariHariBrowser(loadFixture('profile.html'))
     const status = await Effect.runPromise(
       runPipeline(
         baseOptions(stateDir, second.launcher, {
-          // A same-day rerun is a manual Scrape Now — still dry-run here, but
-          // the report capture proves the skip is visible machinery.
+          // A same-day rerun is a manual Scrape Now — a live run whose report
+          // the capture below pins.
           dryRun: false,
-          publishFetch: async (url: string, init?: RequestInit) =>
-            url.endsWith('/api/internal/canonical-index')
-              ? new Response(JSON.stringify(canonicalIndexFixture()), { status: 200 })
-              : url.endsWith('/api/internal/ingest/prices')
-                ? new Response(
-                    JSON.stringify(receiptForPayload(JSON.parse(init!.body as string))),
-                    { status: 200 }
-                  )
-                : new Response(JSON.stringify({ ok: true }), { status: 200 }),
+          publishFetch,
           ingestUrl: 'https://api.example.com/api/internal/ingest/prices',
           ingestSecret: 's3cret',
         })
@@ -315,7 +311,18 @@ describe('hari-hari hybrid E2E (issue #375)', () => {
     expect(entry.error).toBeUndefined()
     expect(entry.itemsExtracted).toBe(0)
     expect(entry.warnings![0]).toContain('one fetch/day policy')
-    void reported
+    // B1 (thermos review on QA-08): `blockedDay` is status.json-ONLY — the
+    // strict report store schema has no field for it, and reportRun strips
+    // it. Effect.ignore swallows the capture's ParseError, so REMOVING the
+    // strip line would pass CI silently unless this pins it: one report,
+    // POSTed and schema-valid, and the reported store carries no blockedDay.
+    expect(reported).toHaveLength(1)
+    const reportedEntry = reported[0]!.perStore['hari-hari']!
+    expect(reportedEntry).toBeDefined()
+    expect('blockedDay' in reportedEntry).toBe(false)
+    // The blocked-day CLASSIFICATION still lives where it belongs: the
+    // monitoring block (status.json), not the report.
+    expect(status.monitoring?.stores['hari-hari']?.runState).toBe('blocked_day')
   })
 
   it('raises the window-gap warning when the window cannot reach the watermark', async () => {

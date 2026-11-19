@@ -56,6 +56,54 @@ export const PHASH_BLOCK_BITS = 16
 export const PHASH_HEX_LENGTH = (PHASH_BLOCK_BITS * PHASH_BLOCK_BITS) / 4
 
 /**
+ * C1 (thermos review): the decode guard. A full RGBA decode allocates
+ * width × height × 4 bytes, so the header probe below runs BEFORE either
+ * decoder sees the bytes, and a source whose larger side exceeds this bound
+ * yields no hash instead of an allocation the box cannot survive (a
+ * lying/corrupt header declaring 60,000 px would otherwise OOM the nightly
+ * before the catch could help). 4096 is far above every store page observed
+ * (~1,000–2,500 px) and bounds the worst decode at 4096² × 4 ≈ 67 MB; a
+ * guarded image simply never participates in the perceptual comparison.
+ */
+export const PHASH_MAX_SOURCE_DIMENSION = 4096
+
+export interface ImageDimensions {
+  width: number
+  height: number
+}
+
+/** Minimal JPEG (SOF) / PNG (IHDR) dimension probe; null when unparseable. */
+export function probeImageDimensions(bytes: Uint8Array): ImageDimensions | null {
+  if (bytes.length > 24 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e) {
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+    return { width: view.getUint32(16), height: view.getUint32(20) }
+  }
+  if (bytes.length > 4 && bytes[0] === 0xff && bytes[1] === 0xd8) {
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+    let offset = 2
+    while (offset + 9 < view.byteLength) {
+      if (view.getUint8(offset) !== 0xff) {
+        offset++
+        continue
+      }
+      const marker = view.getUint8(offset + 1)
+      // SOF0..SOF15 minus DHT (C4), JPG (C8), DAC (CC) carry dimensions.
+      const isStartOfFrame =
+        marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc
+      if (isStartOfFrame) {
+        return { height: view.getUint16(offset + 5), width: view.getUint16(offset + 7) }
+      }
+      if (marker === 0xd8 || (marker >= 0xd0 && marker <= 0xd7)) {
+        offset += 2
+        continue
+      }
+      offset += 2 + view.getUint16(offset + 2)
+    }
+  }
+  return null
+}
+
+/**
  * Decode and hash the image bytes, or null when the bytes are not a
  * decodable JPEG/PNG (or decoding raised). Pure and deterministic for the
  * same bytes.
@@ -73,12 +121,25 @@ export function perceptualHash(bytes: Uint8Array): string | null {
   }
 }
 
-/** JPEG SOI / PNG magic — the same sniff the vision type resolver trusts. */
+/**
+ * Probe, GUARD, then decode. The dimension probe runs first (C1): an
+ * oversized or lying header means the decoders never run — jpeg-js's own
+ * working-set cap (maxMemoryUsageInMB) is the second belt, and pngjs is
+ * only reached for headers inside the guard.
+ */
 function decodePixels(
   bytes: Uint8Array
 ): { width: number; height: number; data: Uint8Array } | null {
+  const dims = probeImageDimensions(bytes)
+  if (
+    !dims ||
+    dims.width > PHASH_MAX_SOURCE_DIMENSION ||
+    dims.height > PHASH_MAX_SOURCE_DIMENSION
+  ) {
+    return null
+  }
   if (bytes.length > 2 && bytes[0] === 0xff && bytes[1] === 0xd8) {
-    const decoded = jpeg.decode(bytes, { useTArray: true })
+    const decoded = jpeg.decode(bytes, { useTArray: true, maxMemoryUsageInMB: 256 })
     if (typeof decoded.width !== 'number' || typeof decoded.height !== 'number') return null
     return { width: decoded.width, height: decoded.height, data: decoded.data }
   }

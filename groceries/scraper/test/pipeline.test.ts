@@ -3225,6 +3225,15 @@ describe('perceptual novelty fallback (F8)', () => {
     // The run outcome is the classified quiet day, not a healthy-looking zero:
     // nothing extracted, nothing newly staged.
     expect(entry.itemsExtracted).toBe(0)
+    // B2 (thermos review): the skip is NEVER silent — the store's warnings
+    // (status.json AND the run report's additive field) carry the
+    // perceptual-duplication summary, so a price-text-only refresh riding
+    // the skip is detectable instead of reading as a quiet zero. Both skips
+    // (one per distinct re-encoded page) fold into ONE bounded line.
+    const phashWarning = entry.warnings?.find((w) => w.startsWith('perceptual_duplication'))
+    expect(phashWarning).toContain('2 page(s) skipped')
+    expect(phashWarning).toContain('7-day window')
+    expect(phashWarning!.length).toBeLessThanOrEqual(500) // contract warning cap
   })
 })
 

@@ -53,6 +53,7 @@ import {
   classifyImages,
   loadState,
   loadXState,
+  PHASH_WINDOW_DAYS,
   pruneImages,
   rememberPerceptual,
   rememberProcessed,
@@ -925,6 +926,35 @@ function runBrochureFlow(input: BrochureFlowInput): Effect.Effect<ImageProducts[
     entry.newImages = classified.newImages.length
     entry.existingImages = classified.existingImages.length
     entry.skipped = classified.skipped.length
+    // B2 (thermos review on F8): a perceptual skip must never be SILENT. The
+    // measured blind spot: a PRICE-TEXT-ONLY refresh (same layout, same
+    // photos, all price digits changed) hashes 0–2 bits from the processed
+    // original — indistinguishable from a re-encode — so the store reads as
+    // a quiet zero for up to the whole window while its NEW prices went
+    // unpublished. The skip reason (both hashes, the matched md5) stays in
+    // the journal and the run's skip records; this warning is the
+    // status.json/report surface the monitor watches. One bounded line per
+    // store run (the contract caps each warning at 500 chars), naming the
+    // count and the first matched pair; the audit detail stays in the logs.
+    const perceptualSkips = classified.skipped.filter((skip) =>
+      skip.reason.startsWith('perceptual_duplication')
+    )
+    if (perceptualSkips.length > 0) {
+      const firstMatch = /processed (\S{8})/.exec(perceptualSkips[0]!.reason)?.[1]
+      const names = perceptualSkips
+        .slice(0, 3)
+        .map((skip) => skip.imageUrl.slice(skip.imageUrl.lastIndexOf('/') + 1))
+      entry.warnings = [
+        ...(entry.warnings ?? []),
+        `perceptual_duplication: ${perceptualSkips.length} page(s) skipped — same picture as ` +
+          `an image processed within the ${PHASH_WINDOW_DAYS}-day window` +
+          (firstMatch
+            ? ` (first match: processed md5 ${firstMatch}…; files: ${names.join(', ')})`
+            : '') +
+          '. A price-text-only refresh is perceptually identical and is NOT ' +
+          're-OCR’d during the window (owner-accepted trade-off).',
+      ]
+    }
     // Issue #64: the fetch leg is over — listing parsed, candidate images
     // downloaded. Everything from here is OCR/upload work, which the per-store
     // FETCH budget must not race: OCR time scales with the page count, so a
