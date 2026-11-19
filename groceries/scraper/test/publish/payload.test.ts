@@ -765,6 +765,27 @@ describe('buildPayload — period correctness (QA-02/QA-03, 2026-11-18 OCR QA)',
     }
   })
 
+  it('QA-11(a): the live cross-year campaign window keeps its two years (C1)', () => {
+    // The Frestea h1 (live-verified 2026-11-20): range2 in match/promo.ts
+    // parses each dated half independently and boundYear keeps 2027 (|2027 −
+    // 2026| = 1 is inside the plausibility window), so the cross-year pair
+    // publishes. A regression in the range2/boundYear ordering is caught
+    // here, not only by a live probe.
+    const payload = build([
+      {
+        products: [
+          {
+            name: 'Frestea Starfestival 350 ml',
+            price: 7500,
+            period: 'Frestea Starfestival 16 November 2026 - 15 Februari 2027',
+          },
+        ],
+      },
+    ])
+    expect(payload.items[0]!.validFrom).toBe('2026-11-16')
+    expect(payload.items[0]!.validUntil).toBe('2027-02-15')
+  })
+
   it('QA-11(a): a campaign page without a window keeps the period null', () => {
     // "no window → null period, never a wrong one": a heading that states no
     // window yields no CatalogItem.period, so nothing is inferred.

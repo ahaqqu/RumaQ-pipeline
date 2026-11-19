@@ -578,7 +578,7 @@ const WINDOW_RANGE_RE = new RegExp(
 // Year-less same-month range ("Festival Segar Alfagift 1-30 November"): the
 // printed text is verbatim and the payload's year-less anchoring (QA-03)
 // supplies the observation year — the same rule the OCR tile periods use.
-const WINDOW_RANGE_YEABLESS_RE = new RegExp(
+const WINDOW_RANGE_YEARLESS_RE = new RegExp(
   String.raw`(\d{1,2})\s*[-–—]\s*(\d{1,2})\s+(${CAMPAIGN_MONTHS})\b`,
   'i'
 )
@@ -591,7 +591,7 @@ const WINDOW_PATTERNS = [
   WINDOW_TWO_DATES_RE,
   WINDOW_TWO_MONTHS_RE,
   WINDOW_RANGE_RE,
-  WINDOW_RANGE_YEABLESS_RE,
+  WINDOW_RANGE_YEARLESS_RE,
   WINDOW_SINGLE_RE,
 ]
 

@@ -342,11 +342,14 @@ export function buildPayload(input: {
       // X+Y pack ("70+5g bag" → 5 g) and a per-pack size on a carton-priced
       // row, so unit_price came out garbage for every such pack; the seam
       // rebases it on the parsed total (or nulls it when none can be parsed
-      // confidently — a missing unit price beats a corrupt one). The
-      // single-quantity path is byte-identical: the seam returns the
-      // canonical parse untouched when no bonus/karton shape is present. The
-      // applied split rides the monitoring block (status-only), never the
-      // payload contract.
+      // confidently — a missing unit price beats a corrupt one). Precedence
+      // is field-first, name-fallback (the canonical parser's own): the
+      // split is read from the structured unit field when it carries one,
+      // and from the name only when the field proves no mass/volume size —
+      // so a clean unit-field parse is never replaced by a name-borne token,
+      // and the path without a bonus/karton shape stays byte-identical (the
+      // canonical parse passes through untouched). The applied split rides
+      // the monitoring block (status-only), never the payload contract.
       const { parsed: parsedUnit } = unitTotalOf(product.unit, product.name, product.promo)
       // pipeline #116: the structured unit's identity tuple for ingest's size
       // write. Same parser pair as the index item evidence; undefined when the

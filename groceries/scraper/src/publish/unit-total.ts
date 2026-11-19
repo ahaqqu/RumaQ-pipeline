@@ -14,12 +14,21 @@
 //
 //  1. plus-split — a mass/volume `A+B unit` token ("70+5g", "350+50ml klg",
 //     "600/600+50ml"): the two parts of ONE pack share the trailing unit, so
-//     the total is A+B. Bonus grams printed after the base size are part of
-//     what the customer buys; count units ("3+1 pcs") are deliberately
-//     excluded — a plus-shaped COUNT is a buy-N-get-N mechanic, not a size.
+//     the total is A+B. Field-first, name-fallback (the canonical
+//     precedence): the split is read from the structured unit field when it
+//     carries one, and from the name only when the field proves no
+//     mass/volume size (no parse, or a count) — a clean field parse is never
+//     replaced by a name-borne token. Bonus grams printed after the base
+//     size are part of what the customer buys; count units ("3+1 pcs") are
+//     deliberately excluded — a plus-shaped COUNT is a buy-N-get-N mechanic,
+//     not a size.
 //  2. isi-karton — a karton marker plus a unit-less "isi N" plus a separate
 //     per-pack mass/volume size ("330ML, KARTON ISI : 24 BTL"): the price
-//     basis is the carton, so the total is N × per-pack. The `N x M unit`
+//     basis is the carton, so the total is N × per-pack. With both a total
+//     and a per-pack size printed, the SMALLEST token is the per-pack (a
+//     total is never smaller than one pack); a single token stays ambiguous
+//     (total or per-pack — see the rule body) and is multiplied as-is, with
+//     the monitoring sample surfacing the decision. The `N x M unit`
 //     multipack shape is left entirely to the canonical parser (it already
 //     publishes the listed total there) and is never multiplied again.
 //  3. bulk-basis-null — the guard. A promo label marking the price basis as
@@ -40,7 +49,12 @@
 // read, and a matched key's unit segment must keep meaning what it meant
 // when the pair was gated.
 
-import { parseUnit, type CanonicalUnit, type ParsedUnit } from '../units/parse.js'
+import {
+  MASS_VOLUME_UNIT_TABLE,
+  parseUnit,
+  type CanonicalUnit,
+  type ParsedUnit,
+} from '../units/parse.js'
 
 export type UnitTotalRule = 'plus-split' | 'isi-karton' | 'bulk-basis-null'
 
@@ -60,23 +74,12 @@ export interface UnitTotalAudit {
 // Number literal: integers and one decimal separator, as everywhere else.
 const NUM = String.raw`\d+(?:[.,]\d+)?`
 
-// Mass/volume unit tokens with their scale to the canonical base — the
-// canonical parser's weight/volume table verbatim (longest tokens first so
-// "grms" never degrades to "gr", "liter" never to "l"). Count units are
-// deliberately absent: a plus-shaped count is a promo mechanic, and an isi
-// count without a size is already the canonical "isi N → N pcs".
-const MASS_VOLUME_TABLE: Record<string, { unit: CanonicalUnit; scale: number }> = {
-  liter: { unit: 'ml', scale: 1000 },
-  grms: { unit: 'g', scale: 1 },
-  gram: { unit: 'g', scale: 1 },
-  klg: { unit: 'g', scale: 1000 },
-  ltr: { unit: 'ml', scale: 1000 },
-  kg: { unit: 'g', scale: 1000 },
-  gr: { unit: 'g', scale: 1 },
-  ml: { unit: 'ml', scale: 1 },
-  g: { unit: 'g', scale: 1 },
-  l: { unit: 'ml', scale: 1000 },
-}
+// Mass/volume unit tokens — the canonical parser's own table (units/parse.ts
+// exports it; one source for the grammar, two readers). Count units are
+// deliberately absent from the seam's patterns: a plus-shaped count is a
+// promo mechanic, and an isi count without a size is already the canonical
+// "isi N → N pcs".
+const MASS_VOLUME_TABLE = MASS_VOLUME_UNIT_TABLE
 const MASS_VOLUME_ALT = Object.keys(MASS_VOLUME_TABLE).join('|')
 const MASS_VOLUME_UNITS: ReadonlySet<CanonicalUnit> = new Set(['g', 'ml'])
 
@@ -135,7 +138,7 @@ function parseQty(raw: string): number {
  * here even though it is no evidence elsewhere (sizeEvidenceOf, the
  * canonical-index item guard): this seam exists to fix what the canonical
  * parser PUBLISHES, and the canonical parser scans fractional fields as-is
-// — the "600/600+50ml" slash-variant lists are exactly such sources. The
+ * — the "600/600+50ml" slash-variant lists are exactly such sources. The
  * fraction-shaped misreads the guard exists for are kept out at the operand
  * level instead (the extra lookbehind in PLAIN_MV_RE).
  */
@@ -173,10 +176,18 @@ export function unitTotalOf(
     canonicalUnit: canonical?.unit ?? null,
   }
 
-  // Rule 1 — plus-split. Unit field first, then name (the canonical
-  // precedence); the first USABLE token wins, like the canonical scan's
-  // `consider` walking past matches that carry no quantity.
-  for (const text of scannableFields(unit, name)) {
+  // Rule 1 — plus-split. The canonical precedence (units/parse.ts): the
+  // split is read from the structured UNIT FIELD when it carries one, and
+  // the NAME is consulted only when the field proves no mass/volume size of
+  // its own — no parse at all, or a count (a "pcs"/"2 PCS" field says
+  // nothing about grams, so a name-borne "70+5g" is then the only size
+  // source). A clean field parse ("500 ml") is therefore never replaced by
+  // a name-borne token: without a split in the field, the canonical parse
+  // passes through byte-identical. Within one field the first USABLE token
+  // wins, like the canonical scan's `consider` walking past matches that
+  // carry no quantity.
+  const [unitField, nameField] = scannableFields(unit, name)
+  const scanPlus = (text: string): { parsed: ParsedUnit; audit: UnitTotalAudit } | null => {
     for (const detail of text.matchAll(PLUS_RE)) {
       const a = parseQty(detail[1]!)
       const b = parseQty(detail[2]!)
@@ -194,13 +205,22 @@ export function unitTotalOf(
         },
       }
     }
+    return null
+  }
+  const plusInField = scanPlus(unitField)
+  if (plusInField !== null) return plusInField
+  // The field-only parse decides the name fallback — the same read the
+  // canonical parser makes before it ever looks at the name.
+  const fieldOnly = parseUnit(unitField.length > 0 ? unitField : null, '')
+  if (fieldOnly === null || fieldOnly.unit === 'pcs') {
+    const plusInName = scanPlus(nameField)
+    if (plusInName !== null) return plusInName
   }
 
   // Rule 2 — isi-karton. Needs all three facts on the item's own fields: a
   // karton marker, a unit-less isi count, and a per-pack mass/volume size.
   // The combined text is the domain because the carton description routinely
   // splits across the unit field and the name ("330ML" + "KARTON ISI : 24 BTL").
-  const [unitField, nameField] = scannableFields(unit, name)
   const combined = `${unitField}\n${nameField}`
   if (BULK_MARKER_RE.test(combined) && !NX_M_RE.test(combined)) {
     const isi = combined.match(ISI_SHAPE_RE)
@@ -209,21 +229,39 @@ export function unitTotalOf(
     // canonical parser already publishes it; the count form multiplies.
     const isiIsCount = isi !== null && isi[2] === undefined
     if (isiIsCount && Number.isFinite(isiQty) && isiQty > 0) {
+      // Per-pack operand selection: with BOTH a net-weight total and a
+      // per-pack size printed ("KARTON ISI 12 BTL 1656 GR 69GR per botol"),
+      // the SMALLEST token is provably the per-pack — a total can never be
+      // smaller than one pack when the pack count is ≥ 1 — so match POSITION
+      // never decides between them. A SINGLE mass/volume token stays
+      // ambiguous: it may be the printed karton total ("ISI 24 BTL 1656 GR"
+      // is 1656 g total, not 24 × 1656) or the per-pack size ("ISI 24 BTL
+      // 69GR" is 69 g per pack), and this seam never divides — it multiplies
+      // the one token it has and lets the monitoring sample surface the
+      // decision rather than guess. No QA-evidenced listing carries the
+      // single-total form today.
+      let best: { base: number; unit: CanonicalUnit; token: string } | null = null
       for (const m of combined.matchAll(PLAIN_MV_RE)) {
         const perPack = parseQty(m[1]!)
         if (!Number.isFinite(perPack) || perPack <= 0) continue
         const entry = MASS_VOLUME_TABLE[m[2]!.toLowerCase()]!
-        const total = isiQty * perPack * entry.scale
-        if (!Number.isFinite(total) || total <= 0) continue
-        return {
-          parsed: { qty: total, unit: entry.unit },
-          audit: {
-            rule: 'isi-karton',
-            from: `${isi[0].trim()} × ${m[0].trim()}`,
-            ...canonicalAudit,
-            qty: total,
-            unit: entry.unit,
-          },
+        const base = perPack * entry.scale
+        if (!Number.isFinite(base) || base <= 0) continue
+        if (best === null || base < best.base) best = { base, unit: entry.unit, token: m[0].trim() }
+      }
+      if (best !== null) {
+        const total = isiQty * best.base
+        if (Number.isFinite(total) && total > 0) {
+          return {
+            parsed: { qty: total, unit: best.unit },
+            audit: {
+              rule: 'isi-karton',
+              from: `${isi[0].trim()} × ${best.token}`,
+              ...canonicalAudit,
+              qty: total,
+              unit: best.unit,
+            },
+          }
         }
       }
     }

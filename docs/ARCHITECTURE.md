@@ -402,8 +402,11 @@ page whose scrolling is slow loses the warm-up, never every crop.
   `raw-size.ts`. The detector never changes `unitQty` / `unitPrice`: `parseUnit`
   remains the canonical publisher. The publisher itself rebases `unitQty` once,
   at the payload seam (`src/publish/unit-total.ts`, C-3 of the 2026-11-18 OCR
-  QA): an `X+Y` bonus pack publishes the parsed total ("70+5g" → 75 g), a
-  counted karton publishes isi × per-pack, and a bulk-carton-priced row whose
+  QA): an `X+Y` bonus pack publishes the parsed total ("70+5g" → 75 g) — read
+  from the structured unit field when it carries one, from the name only when
+  the field proves no mass/volume size (the canonical field-first, name-fallback
+  precedence, so a clean field parse is never replaced by a name-borne token) —
+  a counted karton publishes isi × per-pack, and a bulk-carton-priced row whose
   total cannot be parsed confidently publishes NO unit_qty (a missing unit
   price beats a corrupt one); the monitoring block carries the per-store audit
   of those decisions. On the committed 82-pair variant sample this

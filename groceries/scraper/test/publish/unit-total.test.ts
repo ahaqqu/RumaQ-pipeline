@@ -53,6 +53,34 @@ describe('unitTotalOf — plus-split (C-3 report shapes)', () => {
     }
   })
 
+  it('a clean unit-field parse is NEVER replaced by a name-borne split (A1)', () => {
+    // Field-first, name-fallback — the canonical parser's own precedence:
+    // the unit field says 500 ml, so the name's "70+5g" is another variant's
+    // business and the canonical parse passes through byte-identical.
+    const { parsed, audit } = unitTotalOf(
+      '500 ml',
+      'GLADE Air Freshener One For All 70+5g bag semua varian',
+      null
+    )
+    expect(audit).toBeNull()
+    expect(parsed).toMatchObject({ qty: 500, unit: 'ml' })
+    expect(parsed).toEqual(
+      parseUnit('500 ml', 'GLADE Air Freshener One For All 70+5g bag semua varian')
+    )
+  })
+
+  it('the name fallback fires when the unit field proves no mass/volume size', () => {
+    // Count-only field ("2 PCS" — the grammation-label shape): the field
+    // says nothing about grams, so the name's split is the only size source.
+    const pcs = unitTotalOf('2 PCS', 'GLADE Air Freshener One For All 70+5g bag', null)
+    expect(pcs.audit?.rule).toBe('plus-split')
+    expect(pcs.parsed).toMatchObject({ qty: 75, unit: 'g' })
+    // No field at all: the name is the only size source, as before.
+    const blind = unitTotalOf(null, 'GLADE Air Freshener One For All 70+5g bag', null)
+    expect(blind.audit?.rule).toBe('plus-split')
+    expect(blind.parsed).toMatchObject({ qty: 75, unit: 'g' })
+  })
+
   it('records the raw token the total came from', () => {
     const { audit } = unitTotalOf('70+5g bag', null, null)
     expect(audit?.from).toBe('70+5g')
@@ -112,11 +140,39 @@ describe('unitTotalOf — isi-karton multiply', () => {
     expect(parsed?.qty).toBe(6400)
   })
 
+  it('with both a total and a per-pack size printed, the SMALLEST token is the per-pack (A2)', () => {
+    // "1656 GR" is the printed karton total (24 × 69), "69GR per botol" the
+    // per-pack size: first-match position would multiply the total again
+    // (12 × 1656), the smallest token is provably the per-pack (a total is
+    // never smaller than one pack when the count is ≥ 1).
+    const { parsed, audit } = unitTotalOf(null, 'KARTON ISI 12 BTL 1656 GR 69GR per botol', null)
+    expect(parsed).toMatchObject({ qty: 828, unit: 'g' })
+    expect(audit).toMatchObject({
+      rule: 'isi-karton',
+      qty: 828,
+      unit: 'g',
+    })
+    expect(audit?.from).toContain('69GR')
+    expect(audit?.from).not.toContain('1656')
+  })
+
   it('an isi count without a karton marker stays canonical ("isi 24" → 24 pcs)', () => {
     const { parsed, audit } = unitTotalOf(null, 'SACHET ISI 24', null)
     expect(audit).toBeNull()
     expect(parsed).toEqual(parseUnit(null, 'SACHET ISI 24'))
     expect(parsed?.qty).toBe(24)
+  })
+
+  it('a SINGLE mass/volume token stays ambiguous and is multiplied as-is (A2, documented limitation)', () => {
+    // "1656 GR" may be the printed karton TOTAL (then 1656 g is already the
+    // correct unit_qty and the multiply corrupts it) or the per-pack size
+    // (then the multiply is what C-3 wants). The seam never divides, so it
+    // cannot tell: it multiplies the one token and the monitoring sample
+    // surfaces the decision. No QA-evidenced listing carries this shape
+    // today — the pin documents the behavior, it does not bless it.
+    const { parsed, audit } = unitTotalOf(null, 'MINYAK GORENG KARTON ISI 24 BTL 1656 GR', null)
+    expect(audit?.rule).toBe('isi-karton')
+    expect(parsed).toMatchObject({ qty: 39744, unit: 'g' })
   })
 
   it('an isi WITH its own unit is a direct size the canonical parser owns', () => {

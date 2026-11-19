@@ -41,10 +41,14 @@ export interface ParsedUnit {
 // 200 ml") is source noise for 6, not a model number (issue #145).
 const NUM = String.raw`\d+(?:[.,]\d+)?`
 
-// Unit tokens and their scale to the canonical base (kg/klg→g ×1000,
-// l/ltr/liter→ml ×1000). Alternation order matters: longer tokens first so
-// "grms" never degrades to "gr", "liter" never to "l".
-const UNIT_TABLE: Record<string, { unit: CanonicalUnit; scale: number }> = {
+// Mass/volume tokens and their scale to the canonical base (kg/klg→g ×1000,
+// l/ltr/liter→ml ×1000). Exported so the payload's unit-qty seam (publish/
+// unit-total.ts) derives its patterns from the SAME table — one source for
+// the unit grammar, two readers; a token added here is visible to the seam
+// instead of silently reverting it to pre-C-3 behavior for that token.
+// Longer tokens first within the family so "grms" never degrades to "gr",
+// "liter" never to "l".
+export const MASS_VOLUME_UNIT_TABLE: Record<string, { unit: CanonicalUnit; scale: number }> = {
   kg: { unit: 'g', scale: 1000 },
   klg: { unit: 'g', scale: 1000 },
   grms: { unit: 'g', scale: 1 },
@@ -55,11 +59,22 @@ const UNIT_TABLE: Record<string, { unit: CanonicalUnit; scale: number }> = {
   ltr: { unit: 'ml', scale: 1000 },
   liter: { unit: 'ml', scale: 1000 },
   l: { unit: 'ml', scale: 1000 },
+}
+
+// Count tokens. The merged table's insertion order is the alternation order
+// (mass/volume family first, then count), so UNIT_ALT below is byte-identical
+// to the pre-split table.
+const COUNT_UNIT_TABLE: Record<string, { unit: CanonicalUnit; scale: number }> = {
   pcs: { unit: 'pcs', scale: 1 },
   pc: { unit: 'pcs', scale: 1 },
   buah: { unit: 'pcs', scale: 1 },
   btg: { unit: 'pcs', scale: 1 },
   batang: { unit: 'pcs', scale: 1 },
+}
+
+const UNIT_TABLE: Record<string, { unit: CanonicalUnit; scale: number }> = {
+  ...MASS_VOLUME_UNIT_TABLE,
+  ...COUNT_UNIT_TABLE,
 }
 
 const UNIT_ALT = Object.keys(UNIT_TABLE).join('|')
