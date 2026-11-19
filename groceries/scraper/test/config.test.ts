@@ -6,6 +6,7 @@ import { SCRAPE_STORE_SLUGS } from '@rumaq/contract'
 
 import {
   apifyProxyUrl,
+  dormantStoreSlugs,
   EMBEDDING_AMBIGUOUS_LOW,
   EMBEDDING_AUTO_MATCH,
   loadConfig,
@@ -712,6 +713,28 @@ describe('Apify proxy precedence for yogya (issue #179)', () => {
       expect(storeProxyEnvName(yogya())).toBeUndefined()
     } finally {
       restoreEnv()
+    }
+  })
+})
+
+// QA-08 (OCR QA 2026-11-18): dormancy as data. The monitoring block
+// synthesizes an explicit `dormant` row per configured-out slug, so the
+// monitor can tell a store configured out by design from one that quietly
+// did nothing. The list is derived from the ONE existing dormancy surface —
+// the issue #25 Lotte source switch — never a second config knob.
+describe('dormantStoreSlugs (QA-08)', () => {
+  it('order mode benches the mart; site mode benches the grosir catalog', () => {
+    const previous = process.env.LOTTE_SOURCE
+    try {
+      delete process.env.LOTTE_SOURCE
+      expect(dormantStoreSlugs()).toEqual(['lotte-mart'])
+      expect(loadConfig().stores.map((store) => store.slug)).not.toContain('lotte-mart')
+      setLotteSource('site')
+      expect(dormantStoreSlugs()).toEqual(['lotte-grosir'])
+      expect(loadConfig().stores.map((store) => store.slug)).not.toContain('lotte-grosir')
+    } finally {
+      if (previous !== undefined) process.env.LOTTE_SOURCE = previous
+      else delete process.env.LOTTE_SOURCE
     }
   })
 })

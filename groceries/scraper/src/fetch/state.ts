@@ -11,6 +11,12 @@ import { Cause, Data, Effect } from 'effect'
 
 import type { BrochurePage } from '../stores/types.js'
 import { writeFileAtomic, wrapIo } from '../util/io.js'
+// The dimension probe lives beside the perceptual hash (C1's decode guard
+// needs it first); re-exported here so every existing importer stays put.
+import { hammingDistanceHex, perceptualHash, probeImageDimensions } from './phash.js'
+
+export { probeImageDimensions } from './phash.js'
+export type { ImageDimensions } from './phash.js'
 import type { DownloadedImage, StoreFetcher } from './strategy.js'
 
 export class StateIo extends Data.TaggedError('StateIo')<{
@@ -31,6 +37,29 @@ export interface ScraperState {
    * on load. Bounded by MAX_PROCESSED_HASHES (FIFO eviction).
    */
   processed: string[]
+  /**
+   * F8 (OCR QA 2026-11-18): perceptual hashes of PROCESSED images, recorded
+   * at the same checkpoint as the md5 — never earlier, because an image whose
+   * OCR failed must stay re-OCR-able, and a hash recorded before the OCR
+   * outcome would mask exactly that retry (the at-least-once rule the
+   * append-before-remember ordering already encodes for the outbox). Additive
+   * and optional: a state.json from before the field existed loads unchanged,
+   * and the fallback only ever compares against entries it actually has.
+   */
+  perceptual?: PerceptualEntry[]
+}
+
+/** One processed image's perceptual-hash record (see ScraperState.perceptual). */
+export interface PerceptualEntry {
+  /** The processed image's MD5 — the file-hash novelty key this complements. */
+  md5: string
+  /** The blockhash over a 16×16 grid (256 hash bits, 64 hex chars). */
+  phash: string
+  /** Decoded pixel dimensions at persist time — the comparison's shape bound. */
+  width: number
+  height: number
+  /** ISO time the image was processed — the freshness bound of the window. */
+  at: string
 }
 
 /**
@@ -47,6 +76,143 @@ export function rememberProcessed(state: ScraperState, md5: string): void {
   if (state.processed.length > MAX_PROCESSED_HASHES) {
     state.processed.splice(0, state.processed.length - MAX_PROCESSED_HASHES)
   }
+}
+
+/**
+ * F8: how far back a perceptual match may reach. The evidence class is a
+ * same-week leaflet re-served re-encoded (JAWA-1: downloaded 11-12 under
+ * 8fc78cfa, again 11-13 under d323ac4e), so a one-week window covers it;
+ * a page that returns bytes-different after a week is a new observation,
+ * not a duplicate. Same bound as IMAGE_RETENTION_DAYS, by design.
+ */
+export const PHASH_WINDOW_DAYS = 7
+
+/**
+ * F8: the Hamming bound under which two 256-bit hashes declare the same
+ * picture. Measured on leaflet-shaped fixtures (product-tile grid, shared
+ * template, three seeds; hash computed on the 256-wide downscale): a
+ * same-image re-encode moves ≤ 3 bits (all qualities 25–95 plus PNG),
+ * a genuinely different page of the SAME template (4+ of 48 tiles changed)
+ * ≥ 8, a different campaign ≥ 76 — 6 sits above the whole measured
+ * re-encode population and below the different-page population. The known
+ * trade-off, documented because the tests pin it: a page with only 1–2 of
+ * its tiles refreshed can be perceptually identical to the processed one
+ * (measured 0–6) and will be skipped — for those the unchanged tiles were
+ * already published and the changed tiles surface when the window expires,
+ * because a skipped image is NEVER remembered as processed. The WORSE
+ * subclass, stated plainly: a PRICE-TEXT-ONLY refresh (same layout, same
+ * photos, every price bar's digits changed) measures 0–2 and is equally
+ * skipped — and for THAT subclass the changed prices are exactly what does
+ * not reach the pipeline for the whole window; the "already published"
+ * mitigation does not apply. A skipped image is therefore never silent:
+ * the pipeline folds every perceptual skip into the store's `warnings`
+ * (status.json + run report) so the monitor sees the dedupe instead of a
+ * quiet zero. Tightening this bound to catch the subclass would give up
+ * re-encode coverage (the re-encode population starts at 0) — an owner
+ * decision, deliberately not taken here. A perceptual skip additionally
+ * requires the same store (per-store state), a matching aspect ratio and
+ * a live window entry, and records BOTH hashes for QA audit.
+ */
+export const PHASH_MAX_HAMMING_DISTANCE = 6
+
+/**
+ * F8: the aspect-ratio bound (|a−b| / max ≤ tolerance). A re-encode keeps
+ * the picture's shape; comparing only shape-alike images keeps a hash
+ * coincidence on a differently-shaped image (banner vs full page) from ever
+ * skipping. 2% tolerates decode-rounding drift, not a different crop.
+ */
+export const PHASH_ASPECT_TOLERANCE = 0.02
+
+/**
+ * Record one processed image's perceptual hash. Evicts entries outside the
+ * window first (age beats count here: the comparison is windowed, so a
+ * stale entry is dead weight), then bounds the list like the md5 cap.
+ */
+export function rememberPerceptual(state: ScraperState, entry: PerceptualEntry): void {
+  const list = (state.perceptual ??= [])
+  const windowMs = PHASH_WINDOW_DAYS * 24 * 60 * 60 * 1000
+  const oldest = Date.parse(entry.at) - windowMs
+  state.perceptual = list.filter((existing) => Date.parse(existing.at) >= oldest)
+  state.perceptual.push(entry)
+  if (state.perceptual.length > MAX_PROCESSED_HASHES) {
+    state.perceptual.splice(0, state.perceptual.length - MAX_PROCESSED_HASHES)
+  }
+}
+
+/**
+ * Whether two dimension pairs carry the same shape within
+ * PHASH_ASPECT_TOLERANCE. Dimensions of 0 (unprobeable) never match — an
+ * unbounded comparison is not a comparison.
+ */
+export function aspectRatioClose(
+  a: { width: number; height: number },
+  b: { width: number; height: number }
+): boolean {
+  if (a.width <= 0 || a.height <= 0 || b.width <= 0 || b.height <= 0) return false
+  const ratioA = a.width / a.height
+  const ratioB = b.width / b.height
+  const largest = Math.max(ratioA, ratioB)
+  if (largest <= 0) return false
+  return Math.abs(ratioA - ratioB) / largest <= PHASH_ASPECT_TOLERANCE
+}
+
+/**
+ * The processed image the given perceptual hash duplicates, if any: an
+ * entry inside PHASH_WINDOW_DAYS, of the same shape (aspectRatioClose) and
+ * within PHASH_MAX_HAMMING_DISTANCE bits. All three bounds must hold — a
+ * hash coincidence outside the shape or the window is not evidence.
+ */
+export function findPerceptualDuplicate(
+  state: ScraperState,
+  phash: string,
+  dimensions: { width: number; height: number },
+  now: string
+): { entry: PerceptualEntry; distance: number } | null {
+  const list = state.perceptual
+  if (!list || list.length === 0) return null
+  const windowMs = PHASH_WINDOW_DAYS * 24 * 60 * 60 * 1000
+  const oldest = Date.parse(now) - windowMs
+  let best: { entry: PerceptualEntry; distance: number } | null = null
+  for (const entry of list) {
+    if (Date.parse(entry.at) < oldest) continue
+    if (!aspectRatioClose(dimensions, entry)) continue
+    const distance = hammingDistanceHex(phash, entry.phash)
+    if (distance === null || distance > PHASH_MAX_HAMMING_DISTANCE) continue
+    if (!best || distance < best.distance) best = { entry, distance }
+  }
+  return best
+}
+
+/**
+ * Normalize `perceptual` entries: junk (wrong types, non-hex garbage) is
+ * dropped rather than crashing the run — same recovery contract as
+ * compactProcessed below.
+ */
+function parsePerceptual(entries: unknown): PerceptualEntry[] | undefined {
+  if (!Array.isArray(entries)) return undefined
+  const parsed = entries.flatMap((entry) => {
+    const candidate = entry as Partial<PerceptualEntry> | null
+    if (
+      typeof candidate?.md5 !== 'string' ||
+      typeof candidate?.phash !== 'string' ||
+      typeof candidate?.width !== 'number' ||
+      typeof candidate?.height !== 'number' ||
+      typeof candidate?.at !== 'string' ||
+      Number.isNaN(Date.parse(candidate.at))
+    ) {
+      return []
+    }
+    return [
+      {
+        md5: candidate.md5,
+        phash: candidate.phash,
+        width: candidate.width,
+        height: candidate.height,
+        at: candidate.at,
+      },
+    ]
+  })
+  return parsed.length > 0 ? parsed : undefined
 }
 
 /**
@@ -69,11 +235,12 @@ export function md5Hash(data: Uint8Array): string {
 
 export function loadState(stateFile: string): Effect.Effect<ScraperState, StateIo> {
   return io('read', stateFile, async () => {
-    let parsed: { lastRun?: string | null; processed?: unknown }
+    let parsed: { lastRun?: string | null; processed?: unknown; perceptual?: unknown }
     try {
       parsed = JSON.parse(await readFile(stateFile, 'utf8')) as {
         lastRun?: string | null
         processed?: unknown
+        perceptual?: unknown
       }
     } catch (cause) {
       // Corrupt JSON (e.g. truncated by a crash before saves were atomic)
@@ -83,9 +250,13 @@ export function loadState(stateFile: string): Effect.Effect<ScraperState, StateI
       if ((cause as NodeJS.ErrnoException)?.code) throw cause
       return { lastRun: null, processed: [] }
     }
+    // F8: present only when the file carries usable entries, so a legacy
+    // state round-trips byte-shaped (toEqual) instead of growing a field.
+    const perceptual = parsePerceptual(parsed.perceptual)
     return {
       lastRun: parsed.lastRun ?? null,
       processed: compactProcessed(parsed.processed),
+      ...(perceptual === undefined ? {} : { perceptual }),
     }
   }).pipe(
     Effect.catchIf(
@@ -255,42 +426,6 @@ function composeFilename(stem: string, ext: string, suffix: string): string {
   return `${stem.slice(0, stemBudget)}${suffix}${ext}`
 }
 
-export interface ImageDimensions {
-  width: number
-  height: number
-}
-
-/** Minimal JPEG (SOF) / PNG (IHDR) dimension probe; null when unparseable. */
-export function probeImageDimensions(bytes: Uint8Array): ImageDimensions | null {
-  if (bytes.length > 24 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e) {
-    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
-    return { width: view.getUint32(16), height: view.getUint32(20) }
-  }
-  if (bytes.length > 4 && bytes[0] === 0xff && bytes[1] === 0xd8) {
-    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
-    let offset = 2
-    while (offset + 9 < view.byteLength) {
-      if (view.getUint8(offset) !== 0xff) {
-        offset++
-        continue
-      }
-      const marker = view.getUint8(offset + 1)
-      // SOF0..SOF15 minus DHT (C4), JPG (C8), DAC (CC) carry dimensions.
-      const isStartOfFrame =
-        marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc
-      if (isStartOfFrame) {
-        return { height: view.getUint16(offset + 5), width: view.getUint16(offset + 7) }
-      }
-      if (marker === 0xd8 || (marker >= 0xd0 && marker <= 0xd7)) {
-        offset += 2
-        continue
-      }
-      offset += 2 + view.getUint16(offset + 2)
-    }
-  }
-  return null
-}
-
 const EXTENSION_MIME: Record<string, string> = {
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
@@ -355,6 +490,14 @@ export interface ClassifyOptions {
   minDimensionPx: number
   fetcher: Pick<StoreFetcher, 'fetchBytes'>
   log?: (message: string) => void
+  /**
+   * F8: injectable clock for the perceptual window's "now" (and the entries'
+   * downloadedAt). Production leaves it unset (wall clock); the pipeline
+   * threads its OWN `options.now` so the recorded perceptual `at` (the run's
+   * scrapedAt) and the comparison's window read from ONE clock — a fixed
+   * test/embedded clock must not compare itself against the wall clock.
+   */
+  now?: () => Date
 }
 
 export interface ClassifiedImage {
@@ -375,6 +518,18 @@ export interface ClassifiedImage {
    * disk — existing entries are classified without re-writing their bytes.
    */
   filePath: string
+  /**
+   * F8: the image's perceptual hash (blockhash, 64 hex chars), computed once
+   * at download/persist time. Present only when the bytes decoded; the
+   * pipeline records it into state.perceptual at the same checkpoint as the
+   * md5 (after a successful OCR/upload), so the hash never masks a retry.
+   */
+  phash?: string
+  /**
+   * F8: decoded pixel dimensions, when probeable — the shape bound the
+   * perceptual comparison needs (recorded next to the hash).
+   */
+  dimensions?: { width: number; height: number }
 }
 
 export interface ClassifyResult {
@@ -401,6 +556,7 @@ export function classifyImages(
   const result: ClassifyResult = { newImages: [], existingImages: [], skipped: [] }
   const minSize = options.minImageSizeKb * 1024
   const log = options.log ?? (() => {})
+  const nowAt = options.now ?? (() => new Date())
 
   const download = (page: BrochurePage): Effect.Effect<DownloadedImage | null> =>
     // Pre-fetched bytes (issue #322, Indomaret's rendered PDF pages) skip
@@ -458,12 +614,13 @@ export function classifyImages(
 
       const filename = filenameFromUrl(page.filename ?? page.imageUrl, hash)
       const filePath = path.join(options.imagesDir, filename)
+      const downloadedAt = nowAt().toISOString()
       const entry: ClassifiedImage = {
         filename,
         md5: hash,
         imageUrl: page.imageUrl,
         brochureUrl: page.brochureUrl,
-        downloadedAt: new Date().toISOString(),
+        downloadedAt,
         contentType: imageMimeType({
           contentTypeHeader: downloaded.contentType,
           bytes: data,
@@ -475,6 +632,31 @@ export function classifyImages(
         result.existingImages.push(entry)
         log(`[SKIP] ${filename} — already processed (MD5 match)`)
         return Effect.succeed(undefined)
+      }
+      // F8 perceptual fallback: the file hash is NEW, but the store may be
+      // re-serving the same picture re-encoded (bytes changed, content did
+      // not). Hash once here at download/persist time and compare against
+      // this store's PROCESSED images inside the window — a match skips the
+      // re-OCR with a recorded reason instead of paying for it again. Every
+      // bound must hold (same store is inherent: the state is per-store, plus
+      // window + aspect ratio + Hamming distance), and the reason carries both
+      // hashes so QA can audit the skip. An undecodable image (no hash) falls
+      // through to the ordinary path — the fallback can only ever skip, never
+      // fail.
+      const phash = perceptualHash(data)
+      if (phash !== null && dimensions) {
+        entry.phash = phash
+        entry.dimensions = dimensions
+        const duplicate = findPerceptualDuplicate(state, phash, dimensions, downloadedAt)
+        if (duplicate) {
+          const reason =
+            `perceptual_duplication: same picture as processed ${duplicate.entry.md5} ` +
+            `(hamming ${duplicate.distance}/${PHASH_MAX_HAMMING_DISTANCE}, ` +
+            `new phash ${phash}, stored ${duplicate.entry.phash})`
+          log(`[SKIP] ${filename} — ${reason}`)
+          result.skipped.push({ imageUrl: page.imageUrl, reason })
+          return Effect.succeed(undefined)
+        }
       }
       return io('write', filePath, () => writeFile(filePath, data)).pipe(
         Effect.map(() => {

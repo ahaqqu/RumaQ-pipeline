@@ -54,6 +54,7 @@ import {
   stubVerifyClient,
   TEST_OPENROUTER_KEY,
 } from './pipeline/stubs.js'
+import { leafletJpeg } from './support/phash-images.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
@@ -2229,7 +2230,15 @@ describe('runPipeline --stores scoping (docs/plan/scrape-now.md §2)', () => {
       expect(Object.keys(status.stores)).toEqual(['superindo'])
       expect(status.stores['lotte-mart']).toBeUndefined()
       expect(status.stores['lotte-grosir']).toBeUndefined()
-      expect(status.monitoring?.stores['lotte-mart']).toBeUndefined()
+      // QA-08: the monitoring block DOES name the configured-out store — an
+      // explicit zeroed `dormant` row instead of an ambiguous absence. The
+      // run itself still ran nothing for it (the store entry above stays
+      // absent; the report's perStore is built from status.stores).
+      const dormantRow = status.monitoring?.stores['lotte-mart']
+      expect(dormantRow?.runState).toBe('dormant')
+      expect(dormantRow?.pages).toEqual({ found: 0, ocr: 0, failed: 0 })
+      expect(dormantRow?.publishable).toBe(0)
+      expect(status.monitoring?.runStates.dormant).toBe(1)
     } finally {
       process.env.LOTTE_SOURCE = 'site'
     }
@@ -3122,6 +3131,112 @@ describe('per-page recall accounting + density-triggered second pass (QA-05, iss
 // records the effective AI config, the per-store monitoring block (full reject
 // histogram + quality + audit health) and banner rows are rejected instead of
 // publishing. One run, one file, every claim checked against disk and payload.
+
+// F8 (OCR QA 2026-11-18): the same leaflet re-served re-encoded — the bytes
+// (and the MD5 novelty key) change, the picture does not — must be skipped
+// with a recorded `perceptual_duplication` reason instead of re-OCR'd (the
+// JAWA-1 double-OCR night). The pipeline-level wiring this pins: the hash is
+// computed at download/persist time, recorded into state.json ONLY at the
+// successful OCR checkpoint, and the classify clock is the run's own `now`.
+describe('perceptual novelty fallback (F8)', () => {
+  it('skips a re-encoded same-picture page and records the hash at the OCR checkpoint', async () => {
+    const stateDir = await tempStateDir('rumaq-pipeline')
+    const katalogHtml = await readFile(
+      path.join(__dirname, 'fixtures/superindo/katalog-super-hemat.html'),
+      'utf8'
+    )
+    const koranHtml = await readFile(
+      path.join(__dirname, 'fixtures/superindo/promo-koran.html'),
+      'utf8'
+    )
+    // Two distinct pages, each downloaded once per run in a stable
+    // first-seen order (the fixtures' discovery order is deterministic); run
+    // 2 re-serves each one re-encoded — new bytes, same picture.
+    const originalA = leafletJpeg({ seed: 42, quality: 90 })
+    const originalB = leafletJpeg({ seed: 7, quality: 90 })
+    const reencodedA = leafletJpeg({ seed: 42, quality: 60 })
+    const reencodedB = leafletJpeg({ seed: 7, quality: 60 })
+    expect(md5Hash(originalA)).not.toBe(md5Hash(reencodedA))
+    const makeFetch = (reencoded: boolean) => {
+      const seen = new Map<string, Uint8Array<ArrayBuffer>>()
+      return async (url: string): Promise<Response> => {
+        if (url.includes('katalog-super-hemat')) return new Response(katalogHtml, { status: 200 })
+        if (url.includes('promo-koran')) return new Response(koranHtml, { status: 200 })
+        if (!seen.has(url)) {
+          const first = seen.size === 0
+          seen.set(
+            url,
+            reencoded ? (first ? reencodedA : reencodedB) : first ? originalA : originalB
+          )
+        }
+        return new Response(seen.get(url)!, {
+          status: 200,
+          headers: { 'content-type': 'image/jpeg' },
+        })
+      }
+    }
+
+    // Run 1: both pages are new and OCR'd; the perceptual hashes land in
+    // state.json at the same checkpoint as the md5s.
+    const ocrRun1 = fakeChatClient(() => JSON.stringify(ocrItems))
+    await Effect.runPromise(
+      runPipeline(
+        scopedOptions(stateDir, ['superindo'], {
+          dryRun: true,
+          fetch: makeFetch(false),
+          ocrClient: ocrRun1,
+        })
+      )
+    )
+    expect(ocrRun1.calls.length).toBe(2) // two distinct pages, one OCR each
+    const state1 = JSON.parse(
+      await readFile(path.join(stateDir, 'superindo', 'state.json'), 'utf8')
+    ) as {
+      processed: string[]
+      perceptual?: { md5: string; phash: string; width: number; height: number }[]
+    }
+    expect(state1.processed).toHaveLength(2)
+    expect(state1.perceptual).toHaveLength(2)
+    // Recorded beside the file hash, for the same md5s, with dimensions.
+    expect(state1.perceptual!.map((entry) => entry.md5).sort()).toEqual(
+      [...state1.processed].sort()
+    )
+    expect(state1.perceptual![0]!.phash).toHaveLength(64)
+    expect(state1.perceptual![0]!.width).toBe(1080)
+    expect(state1.perceptual![0]!.height).toBe(1527)
+
+    // Run 2: same URLs, re-encoded bytes — the file-hash gate sees all-new
+    // content, the perceptual fallback sees the same pictures.
+    const ocrRun2 = fakeChatClient(() => JSON.stringify(ocrItems))
+    const status2 = await Effect.runPromise(
+      runPipeline(
+        scopedOptions(stateDir, ['superindo'], {
+          dryRun: true,
+          fetch: makeFetch(true),
+          ocrClient: ocrRun2,
+        })
+      )
+    )
+    const entry = status2.stores['superindo']!
+    expect(entry.newImages).toBe(0)
+    expect(entry.existingImages).toBe(0) // NOT an md5 match — the F8 premise
+    expect(entry.skipped).toBeGreaterThan(0)
+    expect(ocrRun2.calls.length).toBe(0) // zero re-OCR spend
+    // The run outcome is the classified quiet day, not a healthy-looking zero:
+    // nothing extracted, nothing newly staged.
+    expect(entry.itemsExtracted).toBe(0)
+    // B2 (thermos review): the skip is NEVER silent — the store's warnings
+    // (status.json AND the run report's additive field) carry the
+    // perceptual-duplication summary, so a price-text-only refresh riding
+    // the skip is detectable instead of reading as a quiet zero. Both skips
+    // (one per distinct re-encoded page) fold into ONE bounded line.
+    const phashWarning = entry.warnings?.find((w) => w.startsWith('perceptual_duplication'))
+    expect(phashWarning).toContain('2 page(s) skipped')
+    expect(phashWarning).toContain('7-day window')
+    expect(phashWarning!.length).toBeLessThanOrEqual(500) // contract warning cap
+  })
+})
+
 describe('status ai + monitoring block (issue #373 review items 1, 3 and 4)', () => {
   function scrubMonitoringEnv(): () => void {
     const names = ['RUMAQ_OCR_AUDIT', 'RUMAQ_OCR_AUDIT_MODEL', 'RUMAQ_OCR_AUDIT_MAX_SAMPLES']
@@ -3224,7 +3339,10 @@ describe('status ai + monitoring block (issue #373 review items 1, 3 and 4)', ()
 
       // --- item 4: the monitoring block -------------------------------------
       const monitoring = status.monitoring!
-      expect(Object.keys(monitoring.stores)).toEqual(['superindo'])
+      // QA-08: the scoped run's store plus the dormant grosir row (this
+      // file pins site mode, so grosir is the configured-out store).
+      expect(Object.keys(monitoring.stores)).toEqual(['superindo', 'lotte-grosir'])
+      expect(monitoring.stores['lotte-grosir']!.runState).toBe('dormant')
       const store = monitoring.stores['superindo']!
       // 12 page URLs discovered across the two fixtures; two DISTINCT images
       // survive novelty and are each OCR'd once.
