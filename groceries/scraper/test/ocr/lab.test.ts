@@ -109,6 +109,7 @@ describe('scoreResponse', () => {
       banner_like: 0,
       price_text_mismatch: 0,
       bblm_tier_pricing: 0,
+      tile_unextracted: 0,
       other: 0,
     })
   })
@@ -698,6 +699,7 @@ describe('report classification', () => {
       banner_like: 0,
       price_text_mismatch: 0,
       bblm_tier_pricing: 0,
+      tile_unextracted: 0,
       other: 0,
     })
     expect(store.quality.source).toBe('catalog-last-sighting')
@@ -796,6 +798,7 @@ describe('report classification', () => {
       banner_like: 0,
       price_text_mismatch: 0,
       bblm_tier_pricing: 0,
+      tile_unextracted: 0,
       other: 0,
     })
 
