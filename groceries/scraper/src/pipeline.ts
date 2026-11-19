@@ -95,6 +95,16 @@ import {
   type ValidatedProduct,
 } from './ocr/parse.js'
 import {
+  countValidated,
+  needsSecondPass,
+  printedPriceValues,
+  reconcilePasses,
+  recordPageRecall,
+  shortfallTiles,
+  type StoreRecall,
+  unclaimedTiles,
+} from './ocr/recall.js'
+import {
   addAiUsage,
   aiUsageCalls,
   buildAiConfig,
@@ -478,6 +488,19 @@ export interface PipelineStatus {
        * into the monitoring block. status.json only — reportRun strips it.
        */
       auditHealth?: AuditHealth
+      /**
+       * OCR QA 2026-11-18 (QA-05): per-page recall accounting — tilesVisible
+       * (distinct printed Rupiah amounts in each page's OCR output) vs
+       * tilesExtracted (validated products), the raw shortfall that used to
+       * be silent, and how many pages spent their ONE enumeration second
+       * pass. The PUBLISHED reject (`rejects.tile_unextracted` +
+       * `itemsRejected`) is the stricter claimed-based residual (A1: a tile
+       * printing two amounts claims both and never fabricates a phantom);
+       * this block keeps the per-page RAW gap. status.json only — reportRun
+       * strips it (the strict report store schema has no field for it and
+       * must never grow one without a RumaQ contract PR).
+       */
+      recall?: StoreRecall
       /** Set when this store's run failed — the run still publishes the rest. */
       error?: string
       /**
@@ -969,7 +992,58 @@ function runBrochureFlow(input: BrochureFlowInput): Effect.Effect<ImageProducts[
       // page's object URL IS the observation's only evidence — so a dry run
       // falls back to where every pre-#293 run pointed, the source page.
       const evidenceUrl = options.dryRun ? image.brochureUrl : brochureObjectUrl(uploadTarget)
-      const { products } = yield* appendValidatedBatch(
+      // OCR QA 2026-11-18 (QA-05): per-page recall accounting. tilesVisible
+      // counts the distinct printed Rupiah amounts the OCR output reports
+      // (the RAW count — a tile printing two amounts counts both); a raw
+      // shortfall (visible − extracted − rejected) at or above
+      // RECALL_SHORTFALL_TRIGGER buys this page's ONE enumeration second pass
+      // with the `enumerate` prompt variant, reconciled by normalized
+      // name+price (plus the price-equality + name-containment duplicate rule)
+      // so a tile can never double-count. The trigger stays RAW deliberately:
+      // a claimed-based trigger would never fire, because a merged tile's
+      // sibling prices ride the merged item's own promo and are claimed. The
+      // merged set feeds the SAME appendValidatedBatch below — the outbox line
+      // is still written once per page. Bounded spend by construction: at most
+      // one extra OCR call, and only when the first pass already shows a gap.
+      const visibleValues = printedPriceValues(rawItems)
+      const tilesVisible = visibleValues.size
+      const firstPass = countValidated(rawItems, image.filename)
+      let pageRawItems = rawItems
+      let secondPass = false
+      if (needsSecondPass(tilesVisible, firstPass.extracted, firstPass.rejected)) {
+        secondPass = true
+        log(
+          `[pipeline] ${store.slug}: recall second pass on ${image.filename} ` +
+            `(visible ${tilesVisible}, extracted ${firstPass.extracted}, rejected ${firstPass.rejected})`
+        )
+        clock.start('ocr')
+        // Best effort by design: the first pass already succeeded, so a failed
+        // recovery attempt costs a log line and nothing else — the store must
+        // not fail on it (the same swallow rule the shadow audit runs under).
+        const secondRaw = yield* ocr
+          .ocrImage(bytes, image.contentType, { variant: 'enumerate' })
+          .pipe(
+            Effect.catch((error) =>
+              Effect.sync(() => {
+                log(
+                  `[pipeline] ${store.slug}: second pass failed, first pass stands: ` +
+                    `${error instanceof Error ? error.message : String(error)}`
+                )
+                return null
+              })
+            )
+          )
+        clock.stop('ocr')
+        if (secondRaw) {
+          const merged = reconcilePasses(rawItems, secondRaw)
+          log(
+            `[pipeline] ${store.slug}: second pass added ` +
+              `${merged.length - rawItems.length} item(s) for ${image.filename}`
+          )
+          pageRawItems = merged
+        }
+      }
+      const { products, rejectedCount } = yield* appendValidatedBatch(
         options,
         store.slug,
         runItemsFile,
@@ -984,10 +1058,44 @@ function runBrochureFlow(input: BrochureFlowInput): Effect.Effect<ImageProducts[
           page: pageByImageUrl.get(image.imageUrl) ?? null,
           // The one configured model — the id that actually read this page.
           ocrModel: usedModel,
-          rawItems,
+          rawItems: pageRawItems,
         },
         scrapedAt
       )
+      // QA-05: the shortfall AFTER reconciliation. The recall record keeps the
+      // page's RAW gap (visible − extracted − rejected; extracted-then-
+      // rejected tiles already surfaced under their own reason and are
+      // subtracted) — the quality signal the QA run asked for.
+      const rawShortfall = shortfallTiles(tilesVisible, products.length, rejectedCount)
+      // The PUBLISHED residual (thermos A1, PR #188 review): printed-price
+      // values NO emitted item claimed. Every batch item — product or reject —
+      // claims the price-string values it consumed (its shelf price plus every
+      // Rp-style string its own name/promo/period carries), so a tile printing
+      // TWO amounts (the F6b BELI-N dual-price tile, QA-01's one-day-price
+      // chip) claims both and never fabricates a phantom `tile_unextracted`
+      // into itemsRejected (contract surface), the rejectedItems sample,
+      // rejected-items.log or rejectRate. What remains — a value the visible
+      // count saw but nothing in the batch consumed — is the guard's count.
+      const unclaimed = unclaimedTiles(visibleValues, printedPriceValues(pageRawItems))
+      if (unclaimed > 0) {
+        entry.itemsRejected += unclaimed
+        ;(entry.rejects ??= emptyRejectHistogram()).tile_unextracted += unclaimed
+        const unextractedName = `${unclaimed} priced tile(s) visible in the OCR output but unextracted`
+        log(
+          `[pipeline] ${store.slug}: ${image.filename} shortfall ${unclaimed} tile(s) counted as tile_unextracted`
+        )
+        yield* recordRejectSample(options, store.slug, entry, image.filename, {
+          name: unextractedName,
+          reason: 'tile_unextracted',
+        })
+      }
+      entry.recall = recordPageRecall(entry.recall, {
+        image: image.filename,
+        tilesVisible,
+        tilesExtracted: products.length,
+        tilesUnextracted: rawShortfall,
+        secondPass,
+      })
       // Shadow-OCR audit (issue #367): only fresh pages ever reach this loop
       // (MD5-cached images are existingImages), so the gate here can never
       // re-OCR a page that was already paid for. One shadow call with ONE
@@ -1144,6 +1252,41 @@ export function unsettledEvidenceWarning(
 }
 
 /**
+ * The capped reject-sample protocol, ONE definition (thermos B1, PR #188
+ * review — the brochure batch and the recall shortfall block had drifted):
+ * the first REJECTED_ITEMS_CAP rejects ride the run report (issue #362), each
+ * field truncated to the contract caps (thermos A1, PR #364 — the strings are
+ * unbounded upstream and one over-cap field would 400 the ENTIRE report at
+ * the strict ingest), and the full untruncated line always appends to
+ * rejected-items.log.
+ */
+function recordRejectSample(
+  options: PipelineOptions,
+  storeSlug: string,
+  entry: PipelineStatus['stores'][string],
+  imageFilename: string,
+  reject: { name?: string; reason: string }
+): Effect.Effect<void, StateIo> {
+  return Effect.gen(function* () {
+    if ((entry.rejectedItems?.length ?? 0) < REJECTED_ITEMS_CAP) {
+      ;(entry.rejectedItems ??= []).push({
+        source: imageFilename.slice(0, REJECTED_ITEM_LIMITS.source),
+        name: reject.name?.slice(0, REJECTED_ITEM_LIMITS.name),
+        reason: reject.reason.slice(0, REJECTED_ITEM_LIMITS.reason),
+      })
+    }
+    yield* ioTry('append', path.join(options.stateDir, 'rejected-items.log'), () =>
+      logRejectedItem(options.stateDir, {
+        storeSlug,
+        imageFilename,
+        name: reject.name,
+        reason: reject.reason,
+      })
+    )
+  })
+}
+
+/**
  * Validate one batch of raw items, log the rejects, update the entry
  * counters, and append the batch to the run's outbox file — the at-least-once
  * mechanics shared by the brochure and catalog store paths, so the outbox
@@ -1181,6 +1324,9 @@ function appendValidatedBatch(
     // every downstream consumer (payload, match pairs, replay) relies on.
     const keptUrls: (string | null)[] = []
     let sawUrl = false
+    // The batch's reject tally (QA-05): every raw item lands in exactly one
+    // of the two buckets, so products.length + rejectedCount === rawItems.
+    let rejectedCount = 0
     for (const [index, raw] of batch.rawItems.entries()) {
       // QA-01: the validation-time date checks need the run's observation date
       // — the same date the staged line carries (`scrapedAt`) and the date the
@@ -1207,6 +1353,7 @@ function appendValidatedBatch(
           keptUrls.push(url)
         }
       } else {
+        rejectedCount += 1
         entry.itemsRejected++
         // Issue #373 review items 3 + 4: every reject lands in the FULL
         // histogram (banner_like included) — the 10-row sample below stays the
@@ -1221,21 +1368,10 @@ function appendValidatedBatch(
         // length, and a price_invalid reason embeds the raw price string) and
         // one over-cap field would 400 the ENTIRE report at the strict
         // ingest — silently losing every store's run data.
-        if ((entry.rejectedItems?.length ?? 0) < REJECTED_ITEMS_CAP) {
-          ;(entry.rejectedItems ??= []).push({
-            source: batch.imageFilename.slice(0, REJECTED_ITEM_LIMITS.source),
-            name: name?.slice(0, REJECTED_ITEM_LIMITS.name),
-            reason: rejectReason!.slice(0, REJECTED_ITEM_LIMITS.reason),
-          })
-        }
-        yield* ioTry('append', path.join(options.stateDir, 'rejected-items.log'), () =>
-          logRejectedItem(options.stateDir, {
-            storeSlug,
-            imageFilename: batch.imageFilename,
-            name,
-            reason: rejectReason!,
-          })
-        )
+        yield* recordRejectSample(options, storeSlug, entry, batch.imageFilename, {
+          name,
+          reason: rejectReason!,
+        })
       }
     }
     entry.itemsExtracted += products.length
@@ -1264,7 +1400,7 @@ function appendValidatedBatch(
         'utf8'
       )
     )
-    return { products, itemBrochureUrls }
+    return { products, itemBrochureUrls, rejectedCount }
   })
 }
 
@@ -1277,6 +1413,13 @@ interface ValidatedBatch {
    * batch).
    */
   itemBrochureUrls?: (string | null)[]
+  /**
+   * How many raw items the batch rejected (OCR QA 2026-11-18, QA-05): the
+   * brochure flow subtracts it from the page's tilesVisible so the
+   * `tile_unextracted` class owns only tiles that left NEITHER a product NOR
+   * a reject — an extracted-then-rejected tile must not be counted twice.
+   */
+  rejectedCount: number
 }
 
 /**
@@ -3553,6 +3696,12 @@ export function runPipeline(
             // A1 finding on this PR: the field's own doc claimed the strip
             // the list did not do).
             memberOnlyFlagged: _memberOnlyFlagged,
+            // OCR QA 2026-11-18 (QA-05, #188): status.json-only per-page
+            // recall accounting. The strict report store schema has no field
+            // for it (and must never grow one without a RumaQ contract PR);
+            // the shortfall itself already reaches the report through the
+            // additive itemsRejected/rejectedItems fields.
+            recall: _recall,
             // Issue #54: status.json-only failure class. The strict report
             // store schema has no such field, so it is stripped here and the
             // class reaches the report as the `error` prefix (and the run-level

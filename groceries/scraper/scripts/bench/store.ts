@@ -548,6 +548,10 @@ const rejectsSchema = object({
   // buckets. Same optional-with-0 treatment — frozen run files predate them.
   member_pair_missing: optional(number(), 0),
   price_date_mismatch: optional(number(), 0),
+  // OCR QA 2026-11-18 (QA-05, #188): the recall-accounting bucket (the
+  // pipeline's shortfall bump). Same optional-with-0 treatment — frozen run
+  // files predate it.
+  tile_unextracted: optional(number(), 0),
   other: number(),
 })
 

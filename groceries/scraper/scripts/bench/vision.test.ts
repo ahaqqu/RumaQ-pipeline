@@ -308,6 +308,9 @@ describe('runVision failure accounting', () => {
         // 0-present on pre-QA samples like the plugin bucket above.
         member_pair_missing: 0,
         price_date_mismatch: 0,
+        // QA-05 (2026-11-18, #188): the recall-accounting bucket, 0 on bench
+        // pages.
+        tile_unextracted: 0,
         other: 0,
       })
       // The call was paid for, so its usage still counts.

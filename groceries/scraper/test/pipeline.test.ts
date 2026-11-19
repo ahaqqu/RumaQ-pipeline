@@ -2873,6 +2873,251 @@ describe('shadow-OCR audit (issue #367)', () => {
   })
 })
 
+// OCR QA 2026-11-18 (QA-05, issue #160): per-page recall accounting + the ONE
+// enumeration second pass. The pass-1 reply is the QA-05 failure shape — the
+// model merged three size tiles into one item whose promo text still carries
+// the two other printed prices, so the page's OCR output shows 4 distinct
+// printed prices while only 2 items were emitted (shortfall 2 = the trigger).
+describe('per-page recall accounting + density-triggered second pass (QA-05, issue #160)', () => {
+  function scrubAuditEnv(): () => void {
+    const names = ['RUMAQ_OCR_AUDIT', 'RUMAQ_OCR_AUDIT_MODEL']
+    const previous = names.map((name) => process.env[name])
+    for (const name of names) delete process.env[name]
+    return () => {
+      names.forEach((name, index) => {
+        if (previous[index] === undefined) delete process.env[name]
+        else process.env[name] = previous[index]!
+      })
+    }
+  }
+
+  async function twoFreshPagesFetch(): Promise<(url: string) => Promise<Response>> {
+    const katalogHtml = await readFile(
+      path.join(__dirname, 'fixtures/superindo/katalog-super-hemat.html'),
+      'utf8'
+    )
+    const koranHtml = await readFile(
+      path.join(__dirname, 'fixtures/superindo/promo-koran.html'),
+      'utf8'
+    )
+    const jpegA = fakeJpegBytes()
+    const jpegB = (() => {
+      const bytes = fakeJpegBytes()
+      bytes.fill(0xdd, 29)
+      return bytes
+    })()
+    const seenUrls = new Map<string, Uint8Array<ArrayBuffer>>()
+    return async (url: string): Promise<Response> => {
+      if (url.includes('katalog-super-hemat')) return new Response(katalogHtml, { status: 200 })
+      if (url.includes('promo-koran')) return new Response(koranHtml, { status: 200 })
+      if (!seenUrls.has(url)) seenUrls.set(url, seenUrls.size === 0 ? jpegA : jpegB)
+      return new Response(seenUrls.get(url)!, {
+        status: 200,
+        headers: { 'content-type': 'image/jpeg' },
+      })
+    }
+  }
+
+  // The merged shape: ONE item for what the page printed as three priced
+  // tiles — the promo text still quotes the two sibling prices, which is what
+  // makes tilesVisible (4) exceed emitted items (2).
+  const pass1Reply = JSON.stringify([
+    {
+      name: 'Mamy Poko Pants',
+      brand: 'MamyPoko',
+      unit: 'S38/M32/XL24',
+      price: 56900,
+      priceText: 'Rp 56.900',
+      memberPrice: null,
+      originalPrice: null,
+      promo: ['M32 46.900', 'XL24 61.900'],
+      period: null,
+    },
+    {
+      name: 'Gula Pasir',
+      brand: null,
+      unit: '1 kg',
+      price: 17000,
+      priceText: 'Rp 17.000',
+      memberPrice: null,
+      originalPrice: null,
+      promo: null,
+      period: null,
+    },
+  ])
+
+  // The recovered tiles: the same page read again with the enumerate variant
+  // splits the merged tile. The first entry is the pass-1 merged item AGAIN
+  // (same normalized name+price) — the reconciliation must drop it.
+  const enumerateReply = JSON.stringify([
+    {
+      name: 'Mamy Poko Pants',
+      brand: 'MamyPoko',
+      unit: 'S38/M32/XL24',
+      price: 56900,
+      priceText: 'Rp 56.900',
+      memberPrice: null,
+      originalPrice: null,
+      promo: ['M32 46.900', 'XL24 61.900'],
+      period: null,
+    },
+    { name: 'Mamy Poko Pants M32', brand: null, unit: 'M32', price: 46900, priceText: 'Rp 46.900' },
+    {
+      name: 'Mamy Poko Pants XL24',
+      brand: null,
+      unit: 'XL24',
+      price: 61900,
+      priceText: 'Rp 61.900',
+    },
+  ])
+
+  it('runs ONE enumerate second pass per shortfall page, reconciles it, and records the accounting', async () => {
+    const stateDir = await tempStateDir('rumaq-pipeline')
+    const fetchMock = await twoFreshPagesFetch()
+    const ocrClient = fakeChatClient((request) => {
+      if (request.text.includes('DENSE-PAGE ENUMERATION PASS')) return enumerateReply
+      return pass1Reply
+    })
+    const { reported, posted, publishFetch } = makeReportCapture()
+    const restoreAudit = scrubAuditEnv()
+    try {
+      const status = await Effect.runPromise(
+        runPipeline(
+          scopedOptions(stateDir, ['superindo'], {
+            dryRun: false,
+            fetch: fetchMock,
+            ocrClient,
+            publishFetch,
+          })
+        )
+      )
+      const calls = ocrClient.calls
+      // Two pages, each spent its ONE second pass: 2 standard + 2 enumerate.
+      expect(calls).toHaveLength(4)
+      expect(calls.filter(({ text }) => text.includes('DENSE-PAGE ENUMERATION PASS'))).toHaveLength(
+        2
+      )
+      // Every enumerate call still carries the shipped prompt body.
+      for (const call of calls) expect(call.text).toContain('Return ONLY a valid JSON array')
+
+      const recall = status.stores['superindo']!.recall!
+      expect(recall.secondPasses).toBe(2)
+      expect(recall.pages).toHaveLength(2)
+      expect(recall.tilesVisible).toBe(8)
+      // The merged tile dedupes (same name+price), the two split tiles join:
+      // 4 products per page, 8 total — one tile never counted twice.
+      expect(recall.tilesExtracted).toBe(8)
+      expect(recall.tilesUnextracted).toBe(0)
+      expect(status.stores['superindo']!.itemsRejected).toBe(0)
+      // No rejects at all: the histogram block stays absent and the monitor
+      // renders its all-zero default.
+      expect(status.stores['superindo']!.rejects).toBeUndefined()
+
+      // The payload carries the recovered tiles, once per page — the
+      // reconciled batch was written to the outbox once per page and (a
+      // successful publish retires it) then consumed as exactly these rows.
+      const m32 = posted[0]!.items.filter((entry) => entry.rawName === 'Mamy Poko Pants M32')
+      expect(m32).toHaveLength(2)
+      expect(m32[0]!.price).toBe(46900)
+
+      // status.json-only: the recall block never reaches the strict report.
+      expect(reported[0]!.perStore['superindo']).not.toHaveProperty('recall')
+    } finally {
+      restoreAudit()
+    }
+  })
+
+  it('the claimed residual keeps a merged-tile gap out of itemsRejected; the record keeps the raw gap', async () => {
+    const stateDir = await tempStateDir('rumaq-pipeline')
+    const fetchMock = await twoFreshPagesFetch()
+    // The enumerate pass recovers nothing new (both replies are duplicates of
+    // the pass-1 items): per page the RAW gap is visible 4, extracted 2,
+    // rejected 0 → 2 shortfall tiles. The PUBLISHED residual is claimed-based
+    // (thermos A1): the merged item's promo quotes the sibling prices it
+    // swallowed, so nothing is unclaimed — no phantom tile_unextracted is
+    // fabricated into the contract-surface itemsRejected; the raw gap stays
+    // in the recall record, and the second pass stays raw-triggered.
+    const ocrClient = fakeChatClient((request) => {
+      if (request.text.includes('DENSE-PAGE ENUMERATION PASS')) return pass1Reply
+      return pass1Reply
+    })
+    const { reported, publishFetch } = makeReportCapture()
+    const restoreAudit = scrubAuditEnv()
+    try {
+      const status = await Effect.runPromise(
+        runPipeline(
+          scopedOptions(stateDir, ['superindo'], {
+            dryRun: false,
+            fetch: fetchMock,
+            ocrClient,
+            publishFetch,
+          })
+        )
+      )
+      const store = status.stores['superindo']!
+      expect(store.recall!.secondPasses).toBe(2)
+      // The record's RAW gap: 2 per page (visible 4 vs extracted 2).
+      expect(store.recall!.tilesUnextracted).toBe(4)
+      expect(store.recall!.pages[0]).toMatchObject({ tilesVisible: 4, tilesExtracted: 2 })
+      // The published residual is claimed-based: NO phantom reject anywhere.
+      expect(store.itemsRejected).toBe(0)
+      expect(store.rejects).toBeUndefined()
+      expect(store.rejectedItems).toBeUndefined()
+      // The report still validates: itemsRejected is additive contract
+      // surface, the histogram block stays status.json-only.
+      expect(reported[0]!.perStore['superindo']!.itemsRejected).toBe(0)
+      expect(reported[0]!.perStore['superindo']).not.toHaveProperty('recall')
+      expect(reported[0]!.perStore['superindo']).not.toHaveProperty('rejects')
+    } finally {
+      restoreAudit()
+    }
+  })
+
+  it('a healthy page spends no second pass — one OCR call per fresh page', async () => {
+    const stateDir = await tempStateDir('rumaq-pipeline')
+    const fetchMock = await twoFreshPagesFetch()
+    const ocrClient = fakeChatClient((request) => {
+      expect(request.text.includes('DENSE-PAGE ENUMERATION PASS')).toBe(false)
+      return JSON.stringify([
+        {
+          name: 'Gula Pasir',
+          brand: null,
+          unit: '1 kg',
+          price: 17000,
+          priceText: 'Rp 17.000',
+          memberPrice: null,
+          originalPrice: null,
+          promo: null,
+          period: null,
+        },
+      ])
+    })
+    const { publishFetch } = makeReportCapture()
+    const restoreAudit = scrubAuditEnv()
+    try {
+      const status = await Effect.runPromise(
+        runPipeline(
+          scopedOptions(stateDir, ['superindo'], {
+            dryRun: true,
+            fetch: fetchMock,
+            ocrClient,
+            publishFetch,
+          })
+        )
+      )
+      // Two fresh pages, one call each — no shortfall, no paid second pass.
+      expect(ocrClient.calls).toHaveLength(2)
+      const recall = status.stores['superindo']!.recall!
+      expect(recall.secondPasses).toBe(0)
+      expect(recall.tilesVisible).toBe(2)
+      expect(recall.tilesExtracted).toBe(2)
+      expect(recall.tilesUnextracted).toBe(0)
+    } finally {
+      restoreAudit()
+    }
+  })
+})
+
 // Issue #373 review items 1, 3 and 4, end to end: the run's status.json now
 // records the effective AI config, the per-store monitoring block (full reject
 // histogram + quality + audit health) and banner rows are rejected instead of
@@ -2996,6 +3241,7 @@ describe('status ai + monitoring block (issue #373 review items 1, 3 and 4)', ()
         bblm_tier_pricing: 0,
         member_pair_missing: 0,
         price_date_mismatch: 0,
+        tile_unextracted: 0,
         other: 0,
       })
       // Both accepted rows are the same product → one normalized duplicate group.

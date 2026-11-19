@@ -10,6 +10,7 @@ import { Effect } from 'effect'
 
 import {
   createOcr,
+  ENUMERATE_RULES,
   getPrompt,
   OCR_PROMPT_HASH,
   OCR_PROMPT_ID,
@@ -527,5 +528,44 @@ describe('createOcr — prompt override seam (issue #161)', () => {
     })
     await Effect.runPromise(ocr.ocrImage(new Uint8Array(4)))
     expect(fake.calls.map(({ text }) => text)).toEqual(['RETRY-MARKER', 'RETRY-MARKER'])
+  })
+})
+
+// OCR QA 2026-11-18 (QA-05): the density-triggered second pass's prompt
+// variant. The PRIMARY prompt is untouched (the hash pins above stay); the
+// enumerate variant is the store prompt plus the enumeration rules, sent only
+// when a call asks for it.
+describe('createOcr — enumerate variant (QA-05 second pass)', () => {
+  it('sends the store prompt plus the enumeration rules on the variant call', async () => {
+    const fake = fakeChatClient(() => '[]')
+    const ocr = createOcr({ model: 'm', storeSlug: 'superindo', client: fake })
+    await Effect.runPromise(ocr.ocrImage(new Uint8Array(4), 'image/jpeg', { variant: 'enumerate' }))
+    const sent = fake.calls[0]!.text
+    expect(sent.startsWith(getPrompt('superindo'))).toBe(true)
+    expect(sent).toContain('DENSE-PAGE ENUMERATION PASS')
+    expect(sent).toContain('Enumerate EVERY priced tile visible on the page')
+    expect(sent).toContain('Do NOT merge tiles into one item')
+    // The grounding rules still govern the variant pass.
+    expect(sent).toContain('"priceText" MUST quote the printed Rupiah string')
+  })
+
+  it('sends the shipped prompt byte-for-byte on the standard call', async () => {
+    const fake = fakeChatClient(() => '[]')
+    const ocr = createOcr({ model: 'm', storeSlug: 'superindo', client: fake })
+    await Effect.runPromise(ocr.ocrImage(new Uint8Array(4), 'image/jpeg', { variant: 'standard' }))
+    expect(fake.calls[0]!.text).toBe(getPrompt('superindo'))
+  })
+
+  it('keeps the variant per call — the same Ocr serves both, in either order', async () => {
+    const fake = fakeChatClient(() => '[]')
+    const ocr = createOcr({ model: 'm', storeSlug: 'superindo', client: fake })
+    await Effect.runPromise(ocr.ocrImage(new Uint8Array(4)))
+    await Effect.runPromise(ocr.ocrImage(new Uint8Array(4), 'image/jpeg', { variant: 'enumerate' }))
+    await Effect.runPromise(ocr.ocrImage(new Uint8Array(4)))
+    expect(fake.calls.map(({ text }) => text)).toEqual([
+      getPrompt('superindo'),
+      `${getPrompt('superindo')}\n${ENUMERATE_RULES}`,
+      getPrompt('superindo'),
+    ])
   })
 })

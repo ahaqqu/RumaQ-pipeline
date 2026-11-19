@@ -89,6 +89,7 @@ describe('reasonBucket (issue #373 review items 3 + 4)', () => {
       bblm_tier_pricing: 0,
       member_pair_missing: 0,
       price_date_mismatch: 0,
+      tile_unextracted: 0,
       other: 0,
     })
   })
@@ -276,6 +277,7 @@ describe('buildMonitoring (issue #373 review items 3 + 4)', () => {
       bblm_tier_pricing: 0,
       member_pair_missing: 0,
       price_date_mismatch: 0,
+      tile_unextracted: 0,
       other: 0,
     })
     expect(monitoring.stores['superindo']!.publishable).toBe(3)

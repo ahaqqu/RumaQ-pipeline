@@ -166,6 +166,13 @@ export type ValidatedProduct = OcrItem & { imageSource: string }
  * member price, no way to tell) and a tile whose only price is a one-day
  * price for a different observation date both fail closed here instead of
  * publishing a wrong number.
+ *
+ * `tile_unextracted` (OCR QA 2026-11-18, QA-05) is the second such entry: the
+ * per-page recall accounting counts printed price strings in a page's OCR
+ * output, and every tile that leaves neither a validated product nor a reject
+ * is the under-extraction the QA run proved invisible (13 confirmed misses
+ * with `itemsRejected = 0`). The pipeline's recall reconciliation bumps it —
+ * validateProduct never does.
  */
 export const REJECT_REASONS = [
   'name_too_short',
@@ -176,6 +183,7 @@ export const REJECT_REASONS = [
   'bblm_tier_pricing',
   'member_pair_missing',
   'price_date_mismatch',
+  'tile_unextracted',
 ] as const
 
 export type RejectReason = (typeof REJECT_REASONS)[number] | 'other'
@@ -193,6 +201,7 @@ export function emptyRejectHistogram(): RejectHistogram {
     bblm_tier_pricing: 0,
     member_pair_missing: 0,
     price_date_mismatch: 0,
+    tile_unextracted: 0,
     other: 0,
   }
 }
@@ -227,17 +236,24 @@ export function bumpReject(histogram: RejectHistogram, reason: string): void {
 //
 // Conservative by construction — each rule needs an unambiguous marker, and a
 // real product name that merely CONTAINS a promo word still passes:
-//   - a variant/selection marker ("All Variant", "selected item") — a banner,
-//     never a product name, wherever it appears;
+//   - a variant/selection marker ("All Variant", "selected item") — a banner
+//     UNLESS the row keeps the priced-product shape underneath (OCR QA
+//     2026-11-18 F6a: price + identity word outside the marker + a printed
+//     unit token — "ZINC Shampoo 170ml all variants" is a product with a
+//     selection footnote, not a banner);
 //   - a tile whose ENTIRE text is a promo instruction ("beli 2 gratis 1",
 //     "diskon 20%", "gratis 1 pcs") AND that shows no Rupiah price — the
 //     no-price qualifier is what keeps a genuine product whose name happens to
-//     carry a promo word out of the rule;
+//     carry a promo word out of the rule (and what keeps a Yomart BELI-N
+//     dual-price block, which prints a price, a product — F6b);
 //   - a repeated variant list: ≥3 comma-separated alternates of ≤2 words each
 //     ("PediSure Coklat, Madu, Vanilla 380gr"). Two-part names (a grade or a
 //     pack count plus the product) stay eligible.
 
-/** A variant/selection BANNER marker: present ⇒ the row is not a product. */
+/**
+ * A variant/selection BANNER marker. Present on its own says nothing about
+ * identity — `isBannerLike` pairs it with the priced-product shape check.
+ */
 const ALL_VARIANTS = /\ball\s+variants?\b/i
 const SELECTED_ITEM = /\bselected\s+items?\b/i
 
@@ -350,15 +366,33 @@ function hasIdentityWord(part: string): boolean {
 }
 
 /**
+ * A printed unit token in free text: a number (optionally multiplied) welded
+ * to or spaced from a size unit — "300ml", "botol 680ml", "170 g", "6 x 45
+ * ml". A banner block has no size to print; a priced product tile always
+ * names what it sells by. (OCR QA 2026-11-18 F6a: the banner signal is
+ * tightened to require this shape instead of whitelisting product names.)
+ */
+const UNIT_TOKEN = new RegExp(
+  `\\d+(?:[.,]\\d+)?(?:\\s*x\\s*\\d+(?:[.,]\\d+)?)?\\s*(?:${SIZE_UNITS.join('|')})\\b`,
+  'i'
+)
+
+/**
  * A repeated variant list: ≥3 comma/semicolon-separated alternates, each at
  * most two words and each carrying an identity word. "PediSure Coklat, Madu,
  * Vanilla 380gr" is one banner listing three variants, not three products;
  * "Bango Kecap Manis Pouch 520ml, 2 pcs" (two parts) and "Beras Pandan Wangi,
  * Premium, 5 kg" (a pack note, no identity word in the last part) stay
  * eligible — the rule rejects only a list that is unambiguously alternate
- * variants.
+ * variants. The variant/selection markers ("all variants", "*selected item")
+ * are stripped before the split: they are a tile footnote, not an alternate,
+ * and their words would push the last part over the word cap — without the
+ * strip, the marker compound ("PediSure Coklat, Madu, Vanilla 380gr all
+ * variants", priced + unit token) escapes both this rule and the marker rule's
+ * priced-product rescue (OCR QA 2026-11-18 A3, PR #188 review).
  */
-function isRepeatedVariantList(name: string): boolean {
+function isRepeatedVariantList(rawName: string): boolean {
+  const name = rawName.replace(ALL_VARIANTS, ' ').replace(SELECTED_ITEM, ' ')
   const parts = name
     .split(/[,;]/)
     .map((part) => part.trim())
@@ -370,15 +404,47 @@ function isRepeatedVariantList(name: string): boolean {
 }
 
 /**
+ * True when a marker-bearing row ("*selected item", "all variants") still has
+ * the shape of ONE priced product tile: a Rupiah price, a product identity
+ * word OUTSIDE the marker, and a printed unit token (in the name, or the
+ * model's `unit` field). OCR QA 2026-11-18 F6a: "HEAD & SHOULDERS Shampoo
+ * 300ml *selected item" is a product whose tile carries a selection footnote —
+ * the marker alone pushed it over the banner threshold and 3 priced tiles/week
+ * were rejected. The banner rule keeps its bite where the shape is banner: no
+ * price ("BIOKUL All variants"), no unit token ("Lifebuoy Shampoo *selected
+ * item", "PediSure All Variant") or no identity outside the marker ("All
+ * Variant 380g" — a size is not an identity).
+ */
+function isPricedProductShape(name: string, raw: RawOcrItem): boolean {
+  if (!hasRupiahPrice(raw.price)) return false
+  const outsideMarker = name.replace(ALL_VARIANTS, ' ').replace(SELECTED_ITEM, ' ')
+  const unit =
+    raw.unit !== null && raw.unit !== undefined && String(raw.unit).trim() !== ''
+      ? String(raw.unit)
+      : outsideMarker
+  return hasIdentityWord(outsideMarker) && UNIT_TOKEN.test(unit)
+}
+
+/**
  * The `banner_like` guard (issue #373 review item 3). Rejects only the
  * unambiguous banner/multi-buy/tile shapes above; a real product name that
  * merely contains a promo word ("Sabun Lifebuoy Diskon 20% 85g") does not
- * match any rule and still validates.
+ * match any rule and still validates. A Yomart BELI-N dual-price block (OCR QA
+ * 2026-11-18 F6b — "Tango 110 g BELI 2") carries the product name and a
+ * printed price, so no anchored tile pattern can match it and it validates.
  */
 export function isBannerLike(raw: RawOcrItem): boolean {
   const name = String(raw.name ?? '').trim()
   if (name.length === 0) return false
-  if (ALL_VARIANTS.test(name) || SELECTED_ITEM.test(name)) return true
+  if (ALL_VARIANTS.test(name) || SELECTED_ITEM.test(name)) {
+    // F6a: the variant/selection markers are a banner signal, not a verdict —
+    // a row with the priced-product shape underneath is a product. A rescued
+    // row still falls through to the repeated-variant-list rule below (which
+    // strips the marker words before splitting): "PediSure Coklat, Madu,
+    // Vanilla 380gr all variants" has the priced-product shape AND is a
+    // variant list — the list wins (OCR QA 2026-11-18 A3, PR #188 review).
+    if (!isPricedProductShape(name, raw)) return true
+  }
   if (!hasRupiahPrice(raw.price) && PURE_PROMO_TILES.some((re) => re.test(tileText(name)))) {
     return true
   }

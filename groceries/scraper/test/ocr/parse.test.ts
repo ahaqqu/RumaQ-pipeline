@@ -886,3 +886,137 @@ describe('reject vocabulary (QA-01/QA-04 additions)', () => {
     expect(histogram.price_date_mismatch).toBe(2)
   })
 })
+
+// The priced-product shape under a selection marker (OCR QA 2026-11-18
+// findings F6a/F6b, issue #160)
+// ---------------------------------------------------------------------------
+//
+// F6a: three priced tiles per week were extracted then rejected
+// `banner_like` because the tile's `*selected item` / `all variants`
+// footnote pushed the marker rule over the threshold ("HEAD & SHOULDERS
+// Shampoo 300ml *selected item" JAWA-1, "LIFEBUOY Shampoo botol 680ml
+// *selected item" JAWA-5, "ZINC Shampoo 170ml all variants" JAWA-5 — the
+// same shape recurs on LUX and GIV). F6b: Yomart Leaflet_46 p1 lost the
+// "Tango 110 g BELI 2" dual-price block and "INDOFOOD Bumbu Racik" the same
+// way. The fix tightens the banner signal — a marker row with a Rupiah
+// price, an identity word outside the marker and a printed unit token is a
+// priced product — instead of whitelisting names.
+describe('banner_like guard — priced-product shape under a marker (F6a/F6b)', () => {
+  it.each([
+    // The five named QA examples. The first three are the F6a recoverable
+    // misses; the last two are the F6b Yomart blocks, pinned so a BELI-N
+    // dual-price shape and a plain family block can never drift into the
+    // banner rules.
+    ['HEAD & SHOULDERS Shampoo 300ml *selected item', '300 ml', 49900],
+    ['LIFEBUOY Shampoo botol 680ml *selected item', '680 ml', 55900],
+    ['ZINC Shampoo 170ml all variants', '170 ml', 17900],
+    ['Tango 110 g BELI 2', '110 g', 23000],
+    ['INDOFOOD Bumbu Racik', '20 g', 2500],
+  ])('extracts the named QA tile %s as a product', (name, unit, price) => {
+    const [product, reason] = validateProduct({ name, unit, price }, 'page.jpg')
+    expect(reason).toBeNull()
+    expect(product!.name).toBe(name)
+    expect(product!.price).toBe(price)
+  })
+
+  it('keeps a BELI-N dual-price block a product when the second price rides promo', () => {
+    // The Yomart dual-price shape: the shelf price in price/priceText, the
+    // BELI-2 amount printed on the tile and reported in promo. One tile, one
+    // product.
+    const [product, reason] = validateProduct(
+      { name: 'Tango 110 g BELI 2', unit: '110 g', price: 23000, promo: ['BELI 2 27.500'] },
+      'page.jpg'
+    )
+    expect(reason).toBeNull()
+    expect(product!.price).toBe(23000)
+  })
+
+  it('extracts a variant family with a printed size and price (the QA-05 Pediasure tile)', () => {
+    // "Pediasure All Variant 800 g" 329.000 is one of QA-05's 13 confirmed
+    // misses — a priced tile with a unit token and a brand identity must
+    // publish even though it carries the marker.
+    const [product, reason] = validateProduct(
+      { name: 'Pediasure All Variant 800 g', unit: '800 g', price: 329000 },
+      'page.jpg'
+    )
+    expect(reason).toBeNull()
+    expect(product!.price).toBe(329000)
+  })
+
+  it('the model unit field carries the unit signal when the name omits the size', () => {
+    const [product, reason] = validateProduct(
+      { name: 'Sunsilk Shampoo *selected item', unit: '320 ml', price: 23000 },
+      'page.jpg'
+    )
+    expect(reason).toBeNull()
+    expect(product!.name).toBe('Sunsilk Shampoo *selected item')
+  })
+
+  it('still rejects the marker when no unit token exists anywhere', () => {
+    // The historical banner shapes survive: a price and a brand are not
+    // enough — a banner block has no size to print.
+    const [, reason] = validateProduct(
+      { name: 'Lifebuoy Shampoo *selected item', price: 18900 },
+      'page.jpg'
+    )
+    expect(reason).toBe('banner_like')
+    expect(validateProduct({ name: 'PediSure All Variant', price: 169900 }, 'page.jpg')[1]).toBe(
+      'banner_like'
+    )
+  })
+
+  it('still rejects a marker row whose only noun is the size ("All Variant 380g")', () => {
+    // A size is not an identity: outside the marker nothing names a product.
+    const [, reason] = validateProduct(
+      { name: 'All Variant 380g', unit: '380 g', price: 169900 },
+      'page.jpg'
+    )
+    expect(reason).toBe('banner_like')
+  })
+
+  it('still rejects the marker on an unpriced row (F3: the no-price BELI tiles)', () => {
+    const [, reason] = validateProduct(
+      { name: 'ZINC Shampoo 170ml all variants', price: null },
+      'page.jpg'
+    )
+    expect(reason).toBe('banner_like')
+  })
+
+  it('still rejects the marker compound whose variant list the shape rescue would publish (A3)', () => {
+    // "PediSure Coklat, Madu, Vanilla 380gr all variants" — priced + unit
+    // token, so the priced-product shape rescues the marker; the variant-list
+    // rule must still catch it. The marker words are a footnote, not an
+    // alternate: stripped before the split, the last part is "Vanilla 380gr"
+    // (two words, an identity) and the list is unambiguous.
+    const [, withUnit] = validateProduct(
+      { name: 'PediSure Coklat, Madu, Vanilla 380gr all variants', unit: '380 g', price: 169900 },
+      'page.jpg'
+    )
+    expect(withUnit).toBe('banner_like')
+    const [, nameOnlyUnit] = validateProduct(
+      { name: 'PediSure Coklat, Madu, Vanilla 380gr all variants', price: 169900 },
+      'page.jpg'
+    )
+    expect(nameOnlyUnit).toBe('banner_like')
+  })
+
+  it('marker stripping does not turn a pack-note part into a variant list (A3)', () => {
+    // The strip only removes the marker words: a part with no identity word
+    // ("68g") still keeps the row eligible, marker or not.
+    const [product, reason] = validateProduct(
+      { name: 'Chitato, Sapi Panggang, 68g all variants', unit: '68 g', price: 11000 },
+      'page.jpg'
+    )
+    expect(reason).toBeNull()
+    expect(product!.name).toBe('Chitato, Sapi Panggang, 68g all variants')
+  })
+
+  it('tile_unextracted is a first-class bucket the recall accounting can bump', () => {
+    expect(REJECT_REASONS).toContain('tile_unextracted')
+    expect(emptyRejectHistogram().tile_unextracted).toBe(0)
+    const histogram = emptyRejectHistogram()
+    bumpReject(histogram, 'tile_unextracted')
+    expect(histogram.tile_unextracted).toBe(1)
+    expect(histogram.other).toBe(0)
+  })
+})

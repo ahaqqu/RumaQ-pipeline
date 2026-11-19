@@ -132,6 +132,34 @@ export function getPrompt(storeSlug: string): string {
 }
 
 /**
+ * The enumeration variant's added rules (OCR QA 2026-11-18, QA-05): the
+ * density-triggered SECOND pass for a page whose recall accounting shows a
+ * shortfall asks the model to enumerate every priced tile instead of
+ * summarizing the page. Appended to the same store prompt (never replacing
+ * it), so every other rule — priceText grounding, member-price split — still
+ * governs the pass. The PRIMARY prompt is untouched (OCR_PROMPT_ID/Hash pin
+ * it); this text rides only the variant.
+ */
+export const ENUMERATE_RULES = `
+DENSE-PAGE ENUMERATION PASS (this page showed a shortfall on the first attempt):
+- Enumerate EVERY priced tile visible on the page, one JSON item per tile. Do not stop early; scan the whole page top-to-bottom, left-to-right, including small tiles at the edges.
+- Do NOT merge tiles into one item: variants, sizes or pack counts printed as separate tiles are separate items (three size tiles of one brand are three items).
+- A tile that prints any Rupiah amount is a priced tile — a selection footnote or a "BELI N" second price does not make it a banner.
+- All rules above still apply to every item.`
+
+/**
+ * How one OCR call is asked. `standard` (the default, and every existing call
+ * site by omission) sends the shipped store prompt byte-for-byte;
+ * `enumerate` is the QA-05 second pass's prompt variant — the store prompt
+ * plus ENUMERATE_RULES, used once per shortfall page at most.
+ */
+export type OcrVariant = 'standard' | 'enumerate'
+
+export interface OcrCallOptions {
+  variant?: OcrVariant
+}
+
+/**
  * The vision surface as this stage needs it: one chat call. The production
  * client is `util/openrouter.ts`; tests inject a structural double so no test
  * ever touches the network.
@@ -192,10 +220,15 @@ export interface OcrOptions {
 }
 
 export interface Ocr {
-  /** OCR one brochure page; returns raw items (validate separately). */
+  /**
+   * OCR one brochure page; returns raw items (validate separately). The
+   * optional call options carry the prompt variant — unset/`standard` is the
+   * shipped prompt, `enumerate` the QA-05 second pass's variant.
+   */
   ocrImage(
     imageBytes: Uint8Array,
-    mimeType?: string
+    mimeType?: string,
+    call?: OcrCallOptions
   ): Effect.Effect<RawOcrItem[], OcrError | VisionModelError | QuotaExhausted>
 }
 
@@ -223,19 +256,25 @@ export function createOcr(options: OcrOptions): Ocr {
   return {
     ocrImage(
       imageBytes: Uint8Array,
-      mimeType = 'image/jpeg'
+      mimeType = 'image/jpeg',
+      call?: OcrCallOptions
     ): Effect.Effect<RawOcrItem[], OcrError | VisionModelError | QuotaExhausted> {
       return Effect.gen(function* () {
         const activeClient = resolveClient()
         const base64 = Buffer.from(imageBytes).toString('base64')
         const model = options.model
+        // The QA-05 enumeration variant: the store prompt (or the lab's
+        // override) plus the enumerate rules. The standard call sends the
+        // effective prompt byte-for-byte, unchanged.
+        const promptText = call?.variant === 'enumerate' ? `${prompt}\n${ENUMERATE_RULES}` : prompt
         const response = yield* withQuotaPolicy(
           activeClient
             .chat({
               model,
               // Production sends the shipped prompt byte-for-byte; only the
-              // lab's explicit `prompt` override (issue #161) can differ.
-              text: prompt,
+              // lab's explicit `prompt` override (issue #161) and the QA-05
+              // enumeration variant can differ from it.
+              text: promptText,
               image: { mimeType, base64 },
               // Issue #373 review item 1: the ONE place the generation
               // parameters are decided. Same builder as the status.ai
