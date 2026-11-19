@@ -721,6 +721,35 @@ describe('banner_like guard — priced-product shape under a marker (F6a/F6b)', 
     expect(reason).toBe('banner_like')
   })
 
+  it('still rejects the marker compound whose variant list the shape rescue would publish (A3)', () => {
+    // "PediSure Coklat, Madu, Vanilla 380gr all variants" — priced + unit
+    // token, so the priced-product shape rescues the marker; the variant-list
+    // rule must still catch it. The marker words are a footnote, not an
+    // alternate: stripped before the split, the last part is "Vanilla 380gr"
+    // (two words, an identity) and the list is unambiguous.
+    const [, withUnit] = validateProduct(
+      { name: 'PediSure Coklat, Madu, Vanilla 380gr all variants', unit: '380 g', price: 169900 },
+      'page.jpg'
+    )
+    expect(withUnit).toBe('banner_like')
+    const [, nameOnlyUnit] = validateProduct(
+      { name: 'PediSure Coklat, Madu, Vanilla 380gr all variants', price: 169900 },
+      'page.jpg'
+    )
+    expect(nameOnlyUnit).toBe('banner_like')
+  })
+
+  it('marker stripping does not turn a pack-note part into a variant list (A3)', () => {
+    // The strip only removes the marker words: a part with no identity word
+    // ("68g") still keeps the row eligible, marker or not.
+    const [product, reason] = validateProduct(
+      { name: 'Chitato, Sapi Panggang, 68g all variants', unit: '68 g', price: 11000 },
+      'page.jpg'
+    )
+    expect(reason).toBeNull()
+    expect(product!.name).toBe('Chitato, Sapi Panggang, 68g all variants')
+  })
+
   it('tile_unextracted is a first-class bucket the recall accounting can bump', () => {
     expect(REJECT_REASONS).toContain('tile_unextracted')
     expect(emptyRejectHistogram().tile_unextracted).toBe(0)

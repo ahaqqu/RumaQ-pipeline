@@ -3027,12 +3027,16 @@ describe('per-page recall accounting + density-triggered second pass (QA-05, iss
     }
   })
 
-  it('counts a residual shortfall as tile_unextracted and surfaces it in itemsRejected', async () => {
+  it('the claimed residual keeps a merged-tile gap out of itemsRejected; the record keeps the raw gap', async () => {
     const stateDir = await tempStateDir('rumaq-pipeline')
     const fetchMock = await twoFreshPagesFetch()
     // The enumerate pass recovers nothing new (both replies are duplicates of
-    // the pass-1 items): visible 4, extracted 2, rejected 0 → 2 unextracted
-    // tiles per page — exactly the QA-05 signal that used to be silent.
+    // the pass-1 items): per page the RAW gap is visible 4, extracted 2,
+    // rejected 0 → 2 shortfall tiles. The PUBLISHED residual is claimed-based
+    // (thermos A1): the merged item's promo quotes the sibling prices it
+    // swallowed, so nothing is unclaimed — no phantom tile_unextracted is
+    // fabricated into the contract-surface itemsRejected; the raw gap stays
+    // in the recall record, and the second pass stays raw-triggered.
     const ocrClient = fakeChatClient((request) => {
       if (request.text.includes('DENSE-PAGE ENUMERATION PASS')) return pass1Reply
       return pass1Reply
@@ -3052,17 +3056,16 @@ describe('per-page recall accounting + density-triggered second pass (QA-05, iss
       )
       const store = status.stores['superindo']!
       expect(store.recall!.secondPasses).toBe(2)
+      // The record's RAW gap: 2 per page (visible 4 vs extracted 2).
       expect(store.recall!.tilesUnextracted).toBe(4)
-      // The reject class: 2 per page, in itemsRejected AND the histogram.
-      expect(store.itemsRejected).toBe(4)
-      expect(store.rejects!.tile_unextracted).toBe(4)
-      expect(store.rejectedItems![0]).toMatchObject({
-        name: '2 priced tile(s) visible in the OCR output but unextracted',
-        reason: 'tile_unextracted',
-      })
+      expect(store.recall!.pages[0]).toMatchObject({ tilesVisible: 4, tilesExtracted: 2 })
+      // The published residual is claimed-based: NO phantom reject anywhere.
+      expect(store.itemsRejected).toBe(0)
+      expect(store.rejects).toBeUndefined()
+      expect(store.rejectedItems).toBeUndefined()
       // The report still validates: itemsRejected is additive contract
       // surface, the histogram block stays status.json-only.
-      expect(reported[0]!.perStore['superindo']!.itemsRejected).toBe(4)
+      expect(reported[0]!.perStore['superindo']!.itemsRejected).toBe(0)
       expect(reported[0]!.perStore['superindo']).not.toHaveProperty('recall')
       expect(reported[0]!.perStore['superindo']).not.toHaveProperty('rejects')
     } finally {

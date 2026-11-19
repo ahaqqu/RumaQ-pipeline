@@ -369,9 +369,15 @@ const UNIT_TOKEN = new RegExp(
  * "Bango Kecap Manis Pouch 520ml, 2 pcs" (two parts) and "Beras Pandan Wangi,
  * Premium, 5 kg" (a pack note, no identity word in the last part) stay
  * eligible — the rule rejects only a list that is unambiguously alternate
- * variants.
+ * variants. The variant/selection markers ("all variants", "*selected item")
+ * are stripped before the split: they are a tile footnote, not an alternate,
+ * and their words would push the last part over the word cap — without the
+ * strip, the marker compound ("PediSure Coklat, Madu, Vanilla 380gr all
+ * variants", priced + unit token) escapes both this rule and the marker rule's
+ * priced-product rescue (OCR QA 2026-11-18 A3, PR #188 review).
  */
-function isRepeatedVariantList(name: string): boolean {
+function isRepeatedVariantList(rawName: string): boolean {
+  const name = rawName.replace(ALL_VARIANTS, ' ').replace(SELECTED_ITEM, ' ')
   const parts = name
     .split(/[,;]/)
     .map((part) => part.trim())
@@ -417,7 +423,11 @@ export function isBannerLike(raw: RawOcrItem): boolean {
   if (name.length === 0) return false
   if (ALL_VARIANTS.test(name) || SELECTED_ITEM.test(name)) {
     // F6a: the variant/selection markers are a banner signal, not a verdict —
-    // a row with the priced-product shape underneath is a product.
+    // a row with the priced-product shape underneath is a product. A rescued
+    // row still falls through to the repeated-variant-list rule below (which
+    // strips the marker words before splitting): "PediSure Coklat, Madu,
+    // Vanilla 380gr all variants" has the priced-product shape AND is a
+    // variant list — the list wins (OCR QA 2026-11-18 A3, PR #188 review).
     if (!isPricedProductShape(name, raw)) return true
   }
   if (!hasRupiahPrice(raw.price) && PURE_PROMO_TILES.some((re) => re.test(tileText(name)))) {
