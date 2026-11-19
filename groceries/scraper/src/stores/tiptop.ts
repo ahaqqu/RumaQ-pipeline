@@ -65,7 +65,19 @@ const EMPTY_PROMO_TEXT = 'belum ada promo'
  */
 export const CARD_GRID_CAP = 12
 
-/** One parsed promo card — the normalization input. */
+/**
+ * One parsed promo card — the normalization input.
+ *
+ * QA-11(b) field discipline (2026-11-18 OCR QA, issue #160): the card DOM
+ * carries NO brand element — verified on the live page 2026-11-20 and in
+ * every saved fixture (the card is `product__name`, `product__price`, the
+ * unit line and promo text; the only "brand" on the site is a nav link to
+ * /news/brand). So `brand` is null in the mapping and the name string is
+ * never mined for one; the unit below IS the source's structured size line
+ * and rides exactly when the card prints it (the QA's 3/10 raw_unit-NULL
+ * tip-top rows are cards without the "Harga /x" line — nothing to populate
+ * from).
+ */
 export interface TipTopCard {
   name: string
   /** Discounted price in integer IDR, null when the card shows none. */

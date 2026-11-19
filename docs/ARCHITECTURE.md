@@ -200,7 +200,7 @@ updates rather than duplicates.
 | Hypermart    | Weekly brochure pages                        | Vision     | Plain   | —                                                                                                     |
 | Indomaret    | Weekly brochure PDFs                         | Vision     | Plain   | Pages are rendered from the PDF.                                                                      |
 | Yogya        | Digital catalogue pages                      | Vision     | Browser | Bot protection; residential egress may be required.                                                   |
-| Alfamart     | Promo product cards                          | Structured | Browser | Client fingerprinting; residential egress may be required.                                            |
+| Alfamart     | Promo product cards                          | Structured | Browser | Client fingerprinting; residential egress may be required. Campaign windows ride the items.           |
 | Astro        | Category pages                               | Structured | Plain   | No OCR.                                                                                               |
 | Tip Top      | Promo product cards                          | Structured | Plain   | No OCR; promo periods.                                                                                |
 | Hari-Hari    | Official X posts + page scans                | Hybrid     | Browser | One profile fetch per day; missed-window warnings.                                                    |
@@ -400,7 +400,13 @@ page whose scrolling is slow loses the warm-up, never every crop.
   by precedence (explicit pack identity, then the unit field, then the name); a
   listing carrying two different raw counts is not intersected — documented in
   `raw-size.ts`. The detector never changes `unitQty` / `unitPrice`: `parseUnit`
-  remains the canonical publisher. On the committed 82-pair variant sample this
+  remains the canonical publisher. The publisher itself rebases `unitQty` once,
+  at the payload seam (`src/publish/unit-total.ts`, C-3 of the 2026-11-18 OCR
+  QA): an `X+Y` bonus pack publishes the parsed total ("70+5g" → 75 g), a
+  counted karton publishes isi × per-pack, and a bulk-carton-priced row whose
+  total cannot be parsed confidently publishes NO unit_qty (a missing unit
+  price beats a corrupt one); the monitoring block carries the per-store audit
+  of those decisions. On the committed 82-pair variant sample this
   moves the survivors from 8 to 5, refusing `Hansaplast … 100 s` vs `10 s`,
   `Alfamart Tisu Wajah 400 s` vs `220 s`, and `Crystalin … Pack 24 x 330 ml` vs
   `24 x 600 ml`; the mutation check in `size-sample.test.ts` pins the pre-#119

@@ -22,6 +22,7 @@ import {
   DETAIL_ANCHOR_WAIT_MS,
   isAllowedAlfagiftUrl,
   isCampaignChurn,
+  parseCampaignWindow,
   parseProductCards,
   parsePromoCampaigns,
   PROMO_LISTING_URL,
@@ -455,6 +456,9 @@ describe('toCatalogItem', () => {
       imageUrl: 'https://c.alfagift.id/product/1/x.jpg',
     }
     const campaignUrl = 'https://alfagift.id/promo/Murah-Banget-30-Oktober---5-November-2026'
+    // QA-11(b): brand/unit stay null — the alfagift card renders neither as
+    // structured data (live probe 2026-11-20 + every fixture); the name
+    // string is never mined for a brand.
     expect(toCatalogItem(card, campaignUrl)).toEqual({
       name: 'FILMA Minyak Goreng Pouch 2 L',
       brand: null,
@@ -462,6 +466,7 @@ describe('toCatalogItem', () => {
       price: 43700,
       promoLabels: ['Diskon 5%'],
       pageUrl: campaignUrl,
+      period: null,
     })
   })
 
@@ -474,6 +479,138 @@ describe('toCatalogItem', () => {
       imageUrl: null,
     }
     expect(toCatalogItem(card, 'https://alfagift.id/promo/x').promoLabels).toBeNull()
+  })
+})
+
+describe('parseCampaignWindow — the campaign heading states its window (QA-11a)', () => {
+  // The real /promo listing and the trimmed campaign page, as the plugin
+  // flow tests serve them.
+  const listing = loadFixture('promo.html')
+  const detail = loadFixture('promo-detail.html')
+
+  it.each([
+    ['JSM 20-23 November 2026', '20-23 November 2026'],
+    ['Harga Super 1-30 November 2026', '1-30 November 2026'],
+    ['Murah Banget 13-19 November 2026', '13-19 November 2026'],
+    // The QA report's window: "1 November - 15 Desember 2026".
+    ['1 November - 15 Desember 2026', '1 November - 15 Desember 2026'],
+    ['Murah Banget 30 Oktober - 5 November 2026', '30 Oktober - 5 November 2026'],
+    // Live 2026-11-20 cross-year campaign: both dates carry their own year.
+    [
+      'Frestea Starfestival 16 November 2026 - 15 Februari 2027',
+      '16 November 2026 - 15 Februari 2027',
+    ],
+    ['Double Date 11.11 November 2026', '11 November 2026'],
+    // The year-less fixture heading: verbatim text, the payload's year-less
+    // anchoring (QA-03) supplies the observation year downstream.
+    ['Festival Segar Alfagift 1-30 November', '1-30 November'],
+    // No window in the heading — null, never a guessed period.
+    ['Promo Gajian', null],
+    ['Belanja Hemat Dapatkan Diskon 50%', null],
+    ['', null],
+  ])('%s → %s', (heading, expected) => {
+    expect(parseCampaignWindow(heading)).toBe(expected)
+  })
+
+  it('extracts the window from every fixture campaign heading that states one', () => {
+    expect(analyzeCampaignPage(loadFixture('promo-detail-healthy-50.html')).period).toBe(
+      '1-30 November 2026'
+    )
+    expect(analyzeCampaignPage(loadFixture('promo-detail-murah-banget-live.html')).period).toBe(
+      '13-19 November 2026'
+    )
+    expect(analyzeCampaignPage(loadFixture('promo-detail-doubledate.html')).period).toBe(
+      '11 November 2026'
+    )
+    expect(analyzeCampaignPage(loadFixture('promo-detail-festival-segar.html')).period).toBe(
+      '1-30 November'
+    )
+    expect(analyzeCampaignPage(loadFixture('promo-detail-all-out-of-area.html')).period).toBe(
+      '1-30 November 2026'
+    )
+    expect(analyzeCampaignPage(loadFixture('promo-detail-enfagrow.html')).period).toBe(
+      '1-30 November 2026'
+    )
+    expect(analyzeCampaignPage(loadFixture('promo-teaser.html')).period).toBe('11 November 2026')
+  })
+
+  it('a heading without a window yields null period — never a wrong one', () => {
+    // The trimmed campaign fixture carries no h1 at all; the bare shell
+    // carries nothing either. Both stay null.
+    expect(analyzeCampaignPage(loadFixture('promo-detail.html')).period).toBeNull()
+    expect(
+      analyzeCampaignPage('<html><body><div id="__nuxt"></div></body></html>').period
+    ).toBeNull()
+    // A heading that renders but states no window: the items keep null period.
+    const windowless =
+      '<html><body><h1>Promo Gajian</h1><div class="row list-product">' +
+      '<div class="list-product-items"><div class="card">' +
+      '<a href="/p/windowless-product-1"><p>Windowless Product</p><p>Rp 10.000</p></a>' +
+      '</div></div></div></body></html>'
+    const analysis = analyzeCampaignPage(windowless)
+    expect(analysis.hydrated).toBe(true)
+    expect(analysis.period).toBeNull()
+    expect(analysis.cards[0]).toMatchObject({ name: 'Windowless Product', price: 10000 })
+  })
+
+  it('rides the window on the catalog item from its own campaign page', () => {
+    const card = {
+      productHref: '/p/filma-minyak-goreng-pouch-2-l-15798',
+      name: 'FILMA Minyak Goreng Pouch 2 L',
+      price: 43700,
+      discountPct: 5,
+      imageUrl: null,
+    }
+    // The verbatim window text — parsePeriod turns it into
+    // validFrom/validUntil downstream, exactly like Tip Top's "Periode" header.
+    const item = toCatalogItem(
+      card,
+      'https://alfagift.id/promo/Harga-Super-1-30-November-2026',
+      '1-30 November 2026'
+    )
+    expect(item.period).toBe('1-30 November 2026')
+    // Each campaign page keeps its OWN window: two live campaigns do not mix.
+    const other = toCatalogItem(
+      card,
+      'https://alfagift.id/promo/JSM-20-23-November-2026',
+      '20-23 November 2026'
+    )
+    expect(other.period).toBe('20-23 November 2026')
+  })
+
+  it('plugin flow: items read from a windowed campaign carry that campaign window', async () => {
+    // One windowed campaign (h1 + one priced card) behind the listing: every
+    // item the plugin returns from THIS page carries the page's window.
+    const windowedHtml =
+      '<html><body><main><div class="container"><div class="content-wrapper">' +
+      '<h1>Harga Super 1-30 November 2026</h1></div></div>' +
+      '<div class="py-3 pb-4"><div class="row list-product">' +
+      '<div class="list-product-items"><div class="card">' +
+      '<a href="/p/windowed-product-1"><p>Windowed Product</p><p>Rp 43.700</p></a>' +
+      '</div></div></div></div></body></html>'
+    // The listing's first campaign (DOM order, pinned by the freshness test)
+    // is the one page maxPages 1 visits — its h1 states the Harga Super window.
+    const campaignUrl = 'https://alfagift.id/promo/Nestle-Super-Brand-Day-29-31-Oktober-2026'
+    const { plugin, ctx } = makeCtx({
+      fetchRendered: (url) => Effect.succeed(url === PROMO_LISTING_URL ? listing : windowedHtml),
+      maxPages: 1,
+    })
+    const items = await Effect.runPromise(plugin.listItems(ctx))
+    expect(items).toHaveLength(1)
+    expect(items[0]!.pageUrl).toBe(campaignUrl)
+    expect(items[0]!.period).toBe('1-30 November 2026')
+  })
+
+  it('plugin flow: a campaign page without a window leaves the period null', async () => {
+    // The shipped promo-detail fixture has no h1 — the items keep period
+    // null instead of inheriting a wrong window.
+    const { plugin, ctx } = makeCtx({
+      fetchRendered: (url) => Effect.succeed(url === PROMO_LISTING_URL ? listing : detail),
+      maxPages: 1,
+    })
+    const items = await Effect.runPromise(plugin.listItems(ctx))
+    expect(items.length).toBeGreaterThan(0)
+    for (const item of items) expect(item.period).toBeNull()
   })
 })
 

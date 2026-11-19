@@ -515,6 +515,14 @@ export interface CampaignPageAnalysis {
    * so `hydrated: false` with zero anchors is a bare shell, not a teaser.
    */
   hydrated: boolean
+  /**
+   * QA-11(a) (2026-11-18 OCR QA): the campaign page's own validity window,
+   * verbatim from the campaign heading ("JSM 20-23 November 2026"), or null
+   * when the page states none. Rides every card on THIS page — multiple
+   * live campaigns each keep their own window because the items are batched
+   * per campaign URL downstream.
+   */
+  period: string | null
 }
 
 /**
@@ -529,6 +537,89 @@ function hasPageHeading($: ReturnType<typeof cheerio.load>): boolean {
   return $('h1')
     .toArray()
     .some((element) => $(element).text().trim().length >= 3)
+}
+
+// QA-11(a) (2026-11-18 OCR QA, issue #160): the campaign page states its own
+// validity window in the campaign header h1 — verified live 2026-11-20
+// ("JSM 20-23 November 2026", "Frestea Starfestival 16 November 2026 - 15
+// Februari 2027") and pinned by the fixtures ("Harga Super 1-30 November
+// 2026", "Murah Banget 13-19 November 2026"). The window rides every item
+// from ITS OWN campaign page as CatalogItem.period, and the payload's
+// parsePeriod turns it into validFrom/validUntil — the same seam the OCR
+// path (and Tip Top's "Periode 01-15 November 2026" header) uses. Before
+// this, every Alfamart observation published valid_from/valid_until = NULL
+// although the page states the window.
+//
+// The extractor reads only strict date shapes, so a heading without a
+// window ("Promo Gajian") yields null — never a wrong period. Indonesian
+// month names only: the alfagift headers print them in full ("November",
+// "Februari"); an unknown month word cannot match, which keeps an English
+// or abbreviated false positive out.
+const CAMPAIGN_MONTHS = String.raw`januari|februari|maret|april|mei|juni|juli|agustus|september|oktober|november|desember`
+
+// Two full dates, each with its own year — the cross-year campaigns
+// ("16 November 2026 - 15 Februari 2027"). Before the single-year shapes so
+// the first date's year is never eaten by them.
+const WINDOW_TWO_DATES_RE = new RegExp(
+  String.raw`(\d{1,2}\s+(?:${CAMPAIGN_MONTHS})\s+\d{4})\s*[-–—]\s*(\d{1,2}\s+(?:${CAMPAIGN_MONTHS})\s+\d{4})`,
+  'i'
+)
+// Cross-month with one trailing year ("30 Oktober - 5 November 2026",
+// "1 November - 15 Desember 2026").
+const WINDOW_TWO_MONTHS_RE = new RegExp(
+  String.raw`(\d{1,2})\s+(${CAMPAIGN_MONTHS})\s*[-–—]\s*(\d{1,2})\s+(${CAMPAIGN_MONTHS})\s+(\d{4})`,
+  'i'
+)
+// Same-month range ("JSM 20-23 November 2026", "1-30 November 2026").
+const WINDOW_RANGE_RE = new RegExp(
+  String.raw`(\d{1,2})\s*[-–—]\s*(\d{1,2})\s+(${CAMPAIGN_MONTHS})\s+(\d{4})`,
+  'i'
+)
+// Year-less same-month range ("Festival Segar Alfagift 1-30 November"): the
+// printed text is verbatim and the payload's year-less anchoring (QA-03)
+// supplies the observation year — the same rule the OCR tile periods use.
+const WINDOW_RANGE_YEABLESS_RE = new RegExp(
+  String.raw`(\d{1,2})\s*[-–—]\s*(\d{1,2})\s+(${CAMPAIGN_MONTHS})\b`,
+  'i'
+)
+// Bare single date ("Double Date 11.11 November 2026" → "11 November 2026"):
+// a one-day event window. With a year only — a year-less single date is too
+// loose for a heading that may carry any words.
+const WINDOW_SINGLE_RE = new RegExp(String.raw`(\d{1,2})\s+(${CAMPAIGN_MONTHS})\s+(\d{4})`, 'i')
+
+const WINDOW_PATTERNS = [
+  WINDOW_TWO_DATES_RE,
+  WINDOW_TWO_MONTHS_RE,
+  WINDOW_RANGE_RE,
+  WINDOW_RANGE_YEABLESS_RE,
+  WINDOW_SINGLE_RE,
+]
+
+/**
+ * The validity window printed in one campaign heading, verbatim — or null
+ * when the text states no window. Pattern order is most-specific first: a
+ * two-date cross-year range must win before its halves parse alone.
+ */
+export function parseCampaignWindow(text: string): string | null {
+  for (const pattern of WINDOW_PATTERNS) {
+    const match = text.match(pattern)
+    if (match) return match[0].trim()
+  }
+  return null
+}
+
+/**
+ * The window of the first campaign heading that states one. Headings without
+ * a window are skipped (a page whose h1 is a slogan must not publish a null
+ * window as if it had one — the payload falls back to the observation date's
+ * own year rules, and null stays null).
+ */
+function campaignWindow($: ReturnType<typeof cheerio.load>): string | null {
+  for (const element of $('h1').toArray()) {
+    const window = parseCampaignWindow($(element).text())
+    if (window !== null) return window
+  }
+  return null
 }
 
 /**
@@ -549,11 +640,27 @@ export function analyzeCampaignPage(html: string): CampaignPageAnalysis {
     unscopedCards: parsed.unscopedCards,
     ambiguousCards: parsed.ambiguousCards,
     hydrated: productAnchors > 0 || hasPageHeading($),
+    period: campaignWindow($),
   }
 }
 
-/** AlfamartCard → the catalog item the pipeline validates (astro semantics). */
-export function toCatalogItem(card: AlfamartCard, campaignUrl: string): CatalogItem {
+/**
+ * AlfamartCard → the catalog item the pipeline validates (astro semantics).
+ *
+ * QA-11(b) field discipline (2026-11-18 OCR QA): the alfagift card renders
+ * NO brand and NO unit as structured data — verified live 2026-11-20 and in
+ * every saved fixture, the card is img alt + `product_name` + price + promo
+ * chip + shipping labels only (the product detail page would carry more, but
+ * the plugin visits campaign listings only). `brand`/`unit` therefore stay
+ * null: the name string is never mined for a brand (the matcher's brand
+ * gates need a field the SOURCE asserted, not one a parser guessed — and a
+ * name-borne size would contradict the sizeless product key, design §2.4).
+ */
+export function toCatalogItem(
+  card: AlfamartCard,
+  campaignUrl: string,
+  period: string | null = null
+): CatalogItem {
   return {
     name: card.name,
     brand: null,
@@ -562,6 +669,11 @@ export function toCatalogItem(card: AlfamartCard, campaignUrl: string): CatalogI
     // parsePromo's /diskon\s+(\d+)\s*%/ pattern claims discount_pct with
     // zero new parser code (design-arch §1.3).
     promoLabels: card.discountPct !== null ? [`Diskon ${card.discountPct}%`] : null,
+    // QA-11(a): the campaign page's own window ("1-30 November 2026"),
+    // verbatim from the h1 — validFrom/validUntil derive in the payload's
+    // parsePeriod, exactly like Tip Top's "Periode" header and the OCR path's
+    // tile periods. Null when the page states no window.
+    period,
     // The CAMPAIGN URL is the deep link: one campaign = one outbox batch
     // keyed by page; per-product /p/ deep links need a CatalogItem contract
     // extension — deferred (PM §6.4).
@@ -783,7 +895,10 @@ export function createAlfamartPlugin(config: StoreConfig): CatalogStorePlugin {
             // has no DOM equivalent; campaigns overlap on shared promos).
             if (seenHrefs.has(card.productHref)) continue
             seenHrefs.add(card.productHref)
-            const item = toCatalogItem(card, campaignUrl)
+            // QA-11(a): this campaign's own window rides its cards — the
+            // batch is keyed by campaign URL downstream, so multiple live
+            // campaigns never mix windows.
+            const item = toCatalogItem(card, campaignUrl, analysis.period)
             // The card's crop, keyed by the same /p/ pathname the parse
             // resolved — a skipped or oversize crop leaves no evidence, and
             // the item keeps today's campaign-URL evidence. The same-key

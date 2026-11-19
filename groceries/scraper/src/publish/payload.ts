@@ -30,7 +30,8 @@ import { membershipPairState, type ValidatedProduct } from '../ocr/parse.js'
 import { parsePeriod, parsePromo, selectDatedPrice } from '../match/promo.js'
 import { sizeForPayload } from '../match/normalize.js'
 import type { MatchOutcome } from '../match/matcher.js'
-import { computeUnitPrice, parseUnit } from '../units/parse.js'
+import { computeUnitPrice } from '../units/parse.js'
+import { unitTotalOf } from './unit-total.js'
 
 /**
  * The contract's per-item string caps (§4.2, `contract/src/index.ts:133-158`).
@@ -336,7 +337,17 @@ export function buildPayload(input: {
         })
       const promo = parsePromo(product.promo, price)
       const outcome = input.outcomes?.get(product)
-      const parsedUnit = parseUnit(product.unit, product.name)
+      // C-3 (2026-11-18 OCR QA, issue #160): unit_qty is the TOTAL quantity
+      // the price buys. The canonical parse alone reads the BONUS SLICE of an
+      // X+Y pack ("70+5g bag" → 5 g) and a per-pack size on a carton-priced
+      // row, so unit_price came out garbage for every such pack; the seam
+      // rebases it on the parsed total (or nulls it when none can be parsed
+      // confidently — a missing unit price beats a corrupt one). The
+      // single-quantity path is byte-identical: the seam returns the
+      // canonical parse untouched when no bonus/karton shape is present. The
+      // applied split rides the monitoring block (status-only), never the
+      // payload contract.
+      const { parsed: parsedUnit } = unitTotalOf(product.unit, product.name, product.promo)
       // pipeline #116: the structured unit's identity tuple for ingest's size
       // write. Same parser pair as the index item evidence; undefined when the
       // unit proves no size (the field is then omitted). A MATCHED key is the

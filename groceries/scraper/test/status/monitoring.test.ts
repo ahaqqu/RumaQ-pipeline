@@ -96,6 +96,65 @@ describe('reasonBucket (issue #373 review items 3 + 4)', () => {
   })
 })
 
+describe('storeQuality — unit-qty seam audit (C-3, 2026-11-18 OCR QA)', () => {
+  it('counts rebased bonus packs and keeps the split answerable in the sample', () => {
+    const quality = storeQuality([
+      product({
+        name: 'GLADE Air Freshener One For All 70+5g bag semua varian',
+        unit: '70+5g bag',
+        brand: 'GLADE',
+      }),
+      product({
+        name: 'STELLA Air Freshener Raja Ampat Lagoon 350+50ml klg',
+        unit: '350+50ml klg',
+      }),
+    ])
+    expect(quality.unitTotals.adjusted).toBe(2)
+    expect(quality.unitTotals.guardNulls).toBe(0)
+    expect(quality.unitTotals.sample[0]).toMatchObject({
+      name: 'GLADE Air Freshener One For All 70+5g bag semua varian',
+      rule: 'plus-split',
+      from: '70+5g',
+      canonicalQty: 5,
+      totalQty: 75,
+    })
+    expect(quality.unitTotals.sample[1]).toMatchObject({ totalQty: 400 })
+  })
+
+  it('counts the bulk-basis guard nulls separately, with the triggering label', () => {
+    const quality = storeQuality([
+      product({
+        name: 'INDOMIE MI INSTANT SOTO MIE, AYAM BAWANG PCK 69GR',
+        unit: '69 GR',
+        promo: ['SUPER PROMO!', 'HARGA SPESIAL', 'BELI 5 Rp 14.500', 'maks. 4 krt'],
+      }),
+    ])
+    expect(quality.unitTotals.adjusted).toBe(0)
+    expect(quality.unitTotals.guardNulls).toBe(1)
+    expect(quality.unitTotals.sample[0]).toMatchObject({
+      rule: 'bulk-basis-null',
+      from: 'maks. 4 krt',
+      canonicalQty: 69,
+      totalQty: null,
+    })
+  })
+
+  it('stays zeroed (but present) when no item touched the seam', () => {
+    const quality = storeQuality([product()])
+    expect(quality.unitTotals).toEqual({ adjusted: 0, guardNulls: 0, sample: [] })
+  })
+
+  it('caps the sample at 5 rows while the counts keep summing', () => {
+    const items = []
+    for (let i = 1; i <= 7; i++) {
+      items.push(product({ name: `GLADE Bonus Pack ${i} 70+5g bag`, unit: '70+5g bag' }))
+    }
+    const quality = storeQuality(items)
+    expect(quality.unitTotals.adjusted).toBe(7)
+    expect(quality.unitTotals.sample).toHaveLength(5)
+  })
+})
+
 describe('storeQuality (issue #373 review item 4)', () => {
   it('counts unit/brand/promo gaps over the accepted items only', () => {
     const quality = storeQuality([

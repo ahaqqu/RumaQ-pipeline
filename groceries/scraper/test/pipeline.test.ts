@@ -3363,6 +3363,7 @@ describe('status ai + monitoring block (issue #373 review items 1, 3 and 4)', ()
         other: 0,
       })
       // Both accepted rows are the same product → one normalized duplicate group.
+      // unitTotals is the C-3 seam audit — present (zeroed) on every store.
       expect(store.quality).toEqual({
         unitMissing: 0,
         brandMissing: 0,
@@ -3370,6 +3371,7 @@ describe('status ai + monitoring block (issue #373 review items 1, 3 and 4)', ()
         duplicateGroups: 1,
         duplicateEntries: 2,
         medianPrice: 17000,
+        unitTotals: { adjusted: 0, guardNulls: 0, sample: [] },
       })
       // --- item 3: audit health is counted, not swallowed -------------------
       // One diff per sampled page (the shadow's misread price) — 2 samples,
