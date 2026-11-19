@@ -302,6 +302,8 @@ describe('runVision failure accounting', () => {
         price_text_mismatch: 0,
         // Issue #25: the plugin-level bucket, 0-present on pre-#25 samples.
         bblm_tier_pricing: 0,
+        // QA-05 (2026-11-18): the recall-accounting bucket, 0 on bench pages.
+        tile_unextracted: 0,
         other: 0,
       })
       // The call was paid for, so its usage still counts.

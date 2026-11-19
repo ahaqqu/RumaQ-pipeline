@@ -94,6 +94,15 @@ import {
   type ValidatedProduct,
 } from './ocr/parse.js'
 import {
+  countPrintedPriceValues,
+  countValidated,
+  needsSecondPass,
+  reconcilePasses,
+  recordPageRecall,
+  shortfallTiles,
+  type StoreRecall,
+} from './ocr/recall.js'
+import {
   addAiUsage,
   aiUsageCalls,
   buildAiConfig,
@@ -463,6 +472,18 @@ export interface PipelineStatus {
        * into the monitoring block. status.json only — reportRun strips it.
        */
       auditHealth?: AuditHealth
+      /**
+       * OCR QA 2026-11-18 (QA-05): per-page recall accounting — tilesVisible
+       * (distinct printed Rupiah amounts in each page's OCR output) vs
+       * tilesExtracted (validated products), the shortfall that used to be
+       * silent, and how many pages spent their ONE enumeration second pass.
+       * The shortfall itself is also bumped into `rejects.tile_unextracted`
+       * and `itemsRejected` so the monitor sees it; this block keeps the
+       * per-page detail. status.json only — reportRun strips it (the strict
+       * report store schema has no field for it and must never grow one
+       * without a RumaQ contract PR).
+       */
+      recall?: StoreRecall
       /** Set when this store's run failed — the run still publishes the rest. */
       error?: string
       /**
@@ -954,7 +975,53 @@ function runBrochureFlow(input: BrochureFlowInput): Effect.Effect<ImageProducts[
       // page's object URL IS the observation's only evidence — so a dry run
       // falls back to where every pre-#293 run pointed, the source page.
       const evidenceUrl = options.dryRun ? image.brochureUrl : brochureObjectUrl(uploadTarget)
-      const { products } = yield* appendValidatedBatch(
+      // OCR QA 2026-11-18 (QA-05): per-page recall accounting. tilesVisible
+      // counts the distinct printed Rupiah amounts the OCR output reports; a
+      // shortfall (visible − extracted − rejected) at or above
+      // RECALL_SHORTFALL_TRIGGER buys this page's ONE enumeration second pass
+      // with the `enumerate` prompt variant, reconciled by normalized
+      // name+price so a tile can never double-count. The merged set feeds the
+      // SAME appendValidatedBatch below — the outbox line is still written
+      // once per page. Bounded spend by construction: at most one extra OCR
+      // call, and only when the first pass already shows a gap.
+      const tilesVisible = countPrintedPriceValues(rawItems)
+      const firstPass = countValidated(rawItems, image.filename)
+      let pageRawItems = rawItems
+      let secondPass = false
+      if (needsSecondPass(tilesVisible, firstPass.extracted, firstPass.rejected)) {
+        secondPass = true
+        log(
+          `[pipeline] ${store.slug}: recall second pass on ${image.filename} ` +
+            `(visible ${tilesVisible}, extracted ${firstPass.extracted}, rejected ${firstPass.rejected})`
+        )
+        clock.start('ocr')
+        // Best effort by design: the first pass already succeeded, so a failed
+        // recovery attempt costs a log line and nothing else — the store must
+        // not fail on it (the same swallow rule the shadow audit runs under).
+        const secondRaw = yield* ocr
+          .ocrImage(bytes, image.contentType, { variant: 'enumerate' })
+          .pipe(
+            Effect.catch((error) =>
+              Effect.sync(() => {
+                log(
+                  `[pipeline] ${store.slug}: second pass failed, first pass stands: ` +
+                    `${error instanceof Error ? error.message : String(error)}`
+                )
+                return null
+              })
+            )
+          )
+        clock.stop('ocr')
+        if (secondRaw) {
+          const merged = reconcilePasses(rawItems, secondRaw)
+          log(
+            `[pipeline] ${store.slug}: second pass added ` +
+              `${merged.length - rawItems.length} item(s) for ${image.filename}`
+          )
+          pageRawItems = merged
+        }
+      }
+      const { products, rejectedCount } = yield* appendValidatedBatch(
         options,
         store.slug,
         runItemsFile,
@@ -969,10 +1036,47 @@ function runBrochureFlow(input: BrochureFlowInput): Effect.Effect<ImageProducts[
           page: pageByImageUrl.get(image.imageUrl) ?? null,
           // The one configured model — the id that actually read this page.
           ocrModel: usedModel,
-          rawItems,
+          rawItems: pageRawItems,
         },
         scrapedAt
       )
+      // QA-05: the shortfall AFTER reconciliation is the `tile_unextracted`
+      // reject class (parse.ts REJECT_REASONS) — tiles the OCR output priced
+      // but no item claimed. Extracted-then-rejected tiles already surfaced
+      // under their own reason and are subtracted, so one tile is never
+      // reported twice; what remains is exactly the silent miss class the QA
+      // run found (13 tiles, `itemsRejected = 0`).
+      const tilesUnextracted = shortfallTiles(tilesVisible, products.length, rejectedCount)
+      if (tilesUnextracted > 0) {
+        entry.itemsRejected += tilesUnextracted
+        ;(entry.rejects ??= emptyRejectHistogram()).tile_unextracted += tilesUnextracted
+        const unextractedName = `${tilesUnextracted} priced tile(s) visible in the OCR output but unextracted`
+        if ((entry.rejectedItems?.length ?? 0) < REJECTED_ITEMS_CAP) {
+          ;(entry.rejectedItems ??= []).push({
+            source: image.filename.slice(0, REJECTED_ITEM_LIMITS.source),
+            name: unextractedName.slice(0, REJECTED_ITEM_LIMITS.name),
+            reason: 'tile_unextracted',
+          })
+        }
+        log(
+          `[pipeline] ${store.slug}: ${image.filename} shortfall ${tilesUnextracted} tile(s) counted as tile_unextracted`
+        )
+        yield* ioTry('append', path.join(options.stateDir, 'rejected-items.log'), () =>
+          logRejectedItem(options.stateDir, {
+            storeSlug: store.slug,
+            imageFilename: image.filename,
+            name: unextractedName,
+            reason: 'tile_unextracted',
+          })
+        )
+      }
+      entry.recall = recordPageRecall(entry.recall, {
+        image: image.filename,
+        tilesVisible,
+        tilesExtracted: products.length,
+        tilesUnextracted,
+        secondPass,
+      })
       // Shadow-OCR audit (issue #367): only fresh pages ever reach this loop
       // (MD5-cached images are existingImages), so the gate here can never
       // re-OCR a page that was already paid for. One shadow call with ONE
@@ -1166,6 +1270,9 @@ function appendValidatedBatch(
     // every downstream consumer (payload, match pairs, replay) relies on.
     const keptUrls: (string | null)[] = []
     let sawUrl = false
+    // The batch's reject tally (QA-05): every raw item lands in exactly one
+    // of the two buckets, so products.length + rejectedCount === rawItems.
+    let rejectedCount = 0
     for (const [index, raw] of batch.rawItems.entries()) {
       const [product, rejectReason] = validateProduct(raw, batch.imageFilename)
       if (product) {
@@ -1176,6 +1283,7 @@ function appendValidatedBatch(
           keptUrls.push(url)
         }
       } else {
+        rejectedCount += 1
         entry.itemsRejected++
         // Issue #373 review items 3 + 4: every reject lands in the FULL
         // histogram (banner_like included) — the 10-row sample below stays the
@@ -1233,7 +1341,7 @@ function appendValidatedBatch(
         'utf8'
       )
     )
-    return { products, itemBrochureUrls }
+    return { products, itemBrochureUrls, rejectedCount }
   })
 }
 
@@ -1246,6 +1354,13 @@ interface ValidatedBatch {
    * batch).
    */
   itemBrochureUrls?: (string | null)[]
+  /**
+   * How many raw items the batch rejected (OCR QA 2026-11-18, QA-05): the
+   * brochure flow subtracts it from the page's tilesVisible so the
+   * `tile_unextracted` class owns only tiles that left NEITHER a product NOR
+   * a reject — an extracted-then-rejected tile must not be counted twice.
+   */
+  rejectedCount: number
 }
 
 /**
@@ -3515,6 +3630,12 @@ export function runPipeline(
             pagesOcr: _pagesOcr,
             rejects: _rejects,
             auditHealth: _auditHealth,
+            // OCR QA 2026-11-18 (QA-05): status.json-only per-page recall
+            // accounting. The strict report store schema has no field for it
+            // (and must never grow one without a RumaQ contract PR); the
+            // shortfall itself already reaches the report through the
+            // additive itemsRejected/rejectedItems fields.
+            recall: _recall,
             // Issue #54: status.json-only failure class. The strict report
             // store schema has no such field, so it is stripped here and the
             // class reaches the report as the `error` prefix (and the run-level
