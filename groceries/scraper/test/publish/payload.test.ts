@@ -66,8 +66,11 @@ describe('parsePeriod', () => {
     expect(parsePeriod('29 Feb 2028')).toEqual([null, '2028-02-29']) // 2028 is
   })
 
-  it('nulls only the impossible end of a range', () => {
-    expect(parsePeriod('30 - 45 Mei 2026')).toEqual(['2026-05-30', null])
+  it('fails closed when an end of a range is an impossible day (#187 review A5)', () => {
+    // The impossible end used to half-publish (["2026-05-30", null] — an
+    // open-ended window); A5 decided fail-closed: a range publishes both
+    // bounds or nothing.
+    expect(parsePeriod('30 - 45 Mei 2026')).toEqual([null, null])
   })
 })
 

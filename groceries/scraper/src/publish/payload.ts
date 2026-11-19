@@ -59,8 +59,12 @@ export const INGEST_ITEM_CAPS = {
  * encoder (the POST body, the D1 write) replaces with U+FFFD. A 1-unit cap
  * that would fall inside an astral character keeps the unit rather than
  * emptying a required field — unreachable with the current caps (≥200).
+ *
+ * Exported for the producer-side clamps outside the payload proper (the
+ * pipeline's warning lines face the same strict schema and the same
+ * whole-report 400 on one over-cap string).
  */
-function clampToCodePoint(value: string, max: number): string {
+export function clampToCodePoint(value: string, max: number): string {
   const code = value.charCodeAt(max - 1)
   const endsMidPair = code >= 0xd800 && code <= 0xdbff
   const cut = endsMidPair && max > 1 ? max - 1 : max
