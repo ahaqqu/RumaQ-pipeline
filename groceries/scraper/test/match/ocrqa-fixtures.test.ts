@@ -37,6 +37,7 @@ import { buildIndexLookup } from '../../src/match/index-match.js'
 import {
   emptyCatalog,
   runMatch,
+  type CatalogEntry,
   type MatchDeps,
   type MatchInputItem,
 } from '../../src/match/matcher.js'
@@ -568,6 +569,52 @@ describe('QA-06 identity battery — conservatism (no fire on near-miss families
         unit: '63 g',
       },
     ],
+    // Review A2: the same flexible pack spelled `bks`/`PCK` vs `Refill` — a
+    // same-product packaging-word variance, not a pack contradiction (the
+    // refill class IS the bag class; pouch-vs-bag keeps gating, Proclin).
+    [
+      'refill spelled bks vs Refill',
+      { name: 'Sunlight Sabun Cuci Piring Jeruk Nipis 750ml bks', brand: null, unit: '750 ml' },
+      { name: 'Sunlight Sabun Cuci Piring Jeruk Nipis Refill 750 ml', brand: null, unit: '750 ml' },
+    ],
+    [
+      'refill spelled Refill vs PCK',
+      { name: 'Rinso Detergent Bubuk Refill 770g', brand: 'Rinso', unit: '770 g' },
+      { name: 'RINSO DETERGENT BUBUK PCK 770GR', brand: 'Rinso', unit: '770 g' },
+    ],
+    // Review A3a: a family raw name onto a canonical that is ITSELF a sized
+    // variant list is the CORRECT resolution for an all-variants row — the
+    // family rule is scoped to single-variant canonicals.
+    [
+      'family raw onto multi-variant-list canonical',
+      { name: 'ULTRA Teh Kotak 300ml semua varian', brand: 'Ultra', unit: '300ml' },
+      {
+        name: 'Ultra Teh Kotak Lemon 300ml, Ultra Teh Kotak Original 300ml',
+        brand: 'Ultra',
+        unit: null,
+      },
+    ],
+    // Review A3b: generic product words ("Mix", "all variant") are not family
+    // declarations — a one-sided fuller-name difference is the variant/lexicon
+    // rules' business, and `tanah` is not a variant word.
+    [
+      'generic mix marker, fuller canonical',
+      { name: 'Kacang Mix 250g', brand: null, unit: '250 g' },
+      { name: 'KACANG MIX KACANG TANAH 250g', brand: null, unit: '250 g' },
+    ],
+    [
+      'selected-item marker, fuller canonical',
+      { name: 'Zinc Shampoo 170ml', brand: 'Zinc', unit: '170 ml' },
+      { name: 'ZINC SHAMPOO 170ML ALL VARIANT', brand: 'Zinc', unit: '170 ml' },
+    ],
+    // Review A5: 'per' is a unit-pricing word, not an origin code — a name
+    // carrying it must not misfire the origin rule when the other side
+    // carries a real code; otherwise the pair is the plain no-fire shape.
+    [
+      'standalone per is not an origin code',
+      { name: 'ANGGUR Red Globe per kg', brand: null, unit: null },
+      { name: 'ANGGUR RED GLOBE USA', brand: null, unit: null },
+    ],
   ]
   for (const [label, raw, canonical] of noFire) {
     it(`does not fire: ${label}`, () => {
@@ -859,6 +906,155 @@ describe('QA-10 determinism — same raw name, different resolution than recent 
       entryProductKey: localKey,
     })
   })
+
+  it('review A1: a multi-owner raw name resolving onto an owner entry is NOT a flip', async () => {
+    // The pre-gate matcher routinely left the same terse raw name on several
+    // fuller entries ("Indomie Goreng" in both Spesial's and Kuah's
+    // nameVariants). Resolving it onto whichever entry wins the sweep is
+    // consistent with that history: keying the flip on productKey exclusion
+    // alone refused the CORRECT match nightly, re-founded a third entry and
+    // re-flagged determinism every run.
+    const spesialKey = makeProductKey('Indomie Goreng Spesial', 'Indomie', '85 g')
+    const kuahKey = makeProductKey('Indomie Goreng Kuah', 'Indomie', '85 g')
+    const catalog = emptyCatalog()
+    const ownerEntry = (key: string, name: string): CatalogEntry => ({
+      productKey: key,
+      name,
+      brand: 'Indomie',
+      unit: '85 g',
+      firstSeenAt: '2026-11-10T23:00:00Z',
+      lastSeenAt: '2026-11-10T23:00:00Z',
+      appearanceCount: 3,
+      storesFound: ['superindo'],
+      nameVariants: [name, 'Indomie Goreng'],
+      lastStoreSlug: 'superindo',
+      // Same price as the incoming item (qaProduct's 20000) so gate 5 stays
+      // out of the assertion — this test targets the determinism path only.
+      lastPrice: 20000,
+      lastEffectiveUnitPrice: 20000,
+    })
+    catalog.entries[spesialKey] = ownerEntry(spesialKey, 'Indomie Goreng Spesial')
+    catalog.entries[kuahKey] = ownerEntry(kuahKey, 'Indomie Goreng Kuah')
+    // Gate 4's best candidate IS the correct owner entry; the other owner is
+    // sub-floor, so nothing is held for the verifier.
+    const {
+      outcomes,
+      stats,
+      reviewItems,
+      catalog: after,
+    } = await run(
+      [
+        {
+          storeSlug: 'superindo',
+          product: qaProduct(
+            { name: 'Indomie Goreng', brand: 'Indomie', unit: '85 g' },
+            'superindo'
+          ),
+        },
+      ],
+      catalog,
+      {
+        cfg: CFG,
+        embeddingModel: 'test-embedding',
+        verifierModel: 'test-verifier',
+        verifierRetries: 2,
+        storeNames: STORE_NAMES,
+        embedClient: embedClient({
+          'Indomie Goreng': [1, 0],
+          'Indomie Goreng Spesial': [1, 0],
+          'Indomie Goreng Kuah': [0.4, 0.9165],
+        }),
+        log: () => {},
+      }
+    )
+    // The correct match stands: attached, no flip, no record, no third entry.
+    expect(outcomes[0]!.productKey).toBe(spesialKey)
+    expect(outcomes[0]!.matchMethod).toBe('embedding')
+    expect(outcomes[0]!.isNew).toBe(false)
+    expect(stats.determinismFlips).toBe(0)
+    expect(stats.identityGated).toBe(0)
+    expect(reviewItems).toHaveLength(0)
+    expect(Object.keys(after.entries)).toHaveLength(2)
+    expect(after.entries[spesialKey]!.appearanceCount).toBe(4)
+  })
+
+  it('review A1: the index path stops re-flagging once the canonical key owns the name', async () => {
+    // Day 2 of the twin-key flip: both keys now hold the raw name locally.
+    // The §6.2 resolution onto the canonical key is consistent with history —
+    // the old twin must not re-flag it nightly.
+    const indexKey = makeProductKey('Indomie Goreng', 'Indomie', '85 g')
+    const localKey = makeProductKey('Indomie Goreng', 'Indomie', '85g')
+    const seeded = emptyCatalog()
+    for (const [key, unit] of [
+      [indexKey, '85 g'],
+      [localKey, '85g'],
+    ] as const) {
+      seeded.entries[key] = {
+        productKey: key,
+        name: 'Indomie Goreng',
+        brand: 'Indomie',
+        unit,
+        firstSeenAt: '2026-11-16T23:00:00Z',
+        lastSeenAt: '2026-11-16T23:00:00Z',
+        appearanceCount: 1,
+        storesFound: ['indomaret'],
+        nameVariants: ['Indomie Goreng'],
+        lastStoreSlug: 'indomaret',
+        lastPrice: 3500,
+        lastEffectiveUnitPrice: 3500,
+      }
+    }
+    const index: CanonicalIndex = {
+      schemaVersion: 2,
+      indexVersion: 42,
+      generatedAt: '2026-11-05T22:55:00Z',
+      products: [
+        {
+          schemaVersion: 2,
+          productKey: indexKey,
+          canonicalName: 'Indomie Goreng',
+          brand: 'Indomie',
+          status: 'canonical',
+          aliases: [],
+          size: {
+            quantity: 85,
+            unit: 'g',
+            packCount: 1,
+            totalQuantity: 85,
+            packaging: null,
+            quantityMin: null,
+            quantityMax: null,
+          },
+        } as unknown as CanonicalProduct,
+      ],
+    }
+    const { outcomes, stats, reviewItems } = await run(
+      [
+        {
+          storeSlug: 'indomaret',
+          product: qaProduct(
+            { name: 'Indomie Goreng', brand: 'Indomie', unit: '85 g' },
+            'indomaret'
+          ),
+        },
+      ],
+      seeded,
+      {
+        cfg: CFG,
+        embeddingModel: 'test-embedding',
+        verifierModel: 'test-verifier',
+        verifierRetries: 2,
+        storeNames: STORE_NAMES,
+        indexLookup: buildIndexLookup(index),
+        embedClient: embedClient({}),
+        log: () => {},
+      }
+    )
+    expect(outcomes[0]!.indexMatch).toBe('canonical-name')
+    expect(outcomes[0]!.productKey).toBe(indexKey)
+    expect(stats.determinismFlips).toBe(0)
+    expect(reviewItems).toHaveLength(0)
+  })
 })
 
 // ---------------------------------------------------------------------------
@@ -868,13 +1064,14 @@ describe('QA-10 determinism — same raw name, different resolution than recent 
 function fakeIndexProduct(
   productKey: string,
   canonicalName: string,
-  status: 'canonical' | 'provisional'
+  status: 'canonical' | 'provisional',
+  brand: string | null = null
 ): CanonicalProduct {
   return {
     schemaVersion: 2,
     productKey,
     canonicalName,
-    brand: null,
+    brand,
     status,
     aliases: [],
     size: {

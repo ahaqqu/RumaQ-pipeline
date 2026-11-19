@@ -185,6 +185,13 @@ export interface MatchStats {
   exact: number
   embedding: number
   ai: number
+  /**
+   * Every self-key resolution: a no-candidate founding, a verifier-NO split,
+   * AND an identity-gate/determinism refusal (review B4 — the count's
+   * meaning widened with QA-06/QA-10). The refusal slice is reconstructible
+   * from the status-only `identityGated` + `determinismFlips` counters, so
+   * the report-level arithmetic stays checkable.
+   */
   solo: number
   reviewItems: number
   /**
@@ -705,25 +712,34 @@ export function runMatch(
       // the backend registry with local history) — but the flip must not be
       // silent. The record's B side is the PRIOR owner (what this exact raw
       // name last resolved to), so the reviewer sees both ends of the flip.
-      const priorOwners = nameHistoryOwners(item.product, target.productKey)
-      const priorOwner = priorOwners[0]
-      if (priorOwner) {
-        counters.determinismFlips++
-        reviewItems.push(
-          reviewRecord(
-            item,
-            parsePromo(item.product.promo, item.product.price).effectiveUnitPrice,
-            entryEvidenceFor(priorOwner, item.storeSlug),
-            'exact',
-            1.0,
-            'determinism',
-            isProvisionalKey(priorOwner.productKey)
+      // Ownership rule (review A1): once the canonical key's own local entry
+      // carries the raw name, the resolution is CONSISTENT with history —
+      // without this, the first attach re-flags the same name every night
+      // against the pre-gate era's twin entries.
+      const resolvedEntry = catalog.entries[target.productKey]
+      const resolvedEntryOwnsName =
+        resolvedEntry !== undefined && resolvedEntry.nameVariants.includes(item.product.name)
+      if (!resolvedEntryOwnsName) {
+        const priorOwners = nameHistoryOwners(item.product, target.productKey)
+        const priorOwner = priorOwners[0]
+        if (priorOwner) {
+          counters.determinismFlips++
+          reviewItems.push(
+            reviewRecord(
+              item,
+              parsePromo(item.product.promo, item.product.price).effectiveUnitPrice,
+              entryEvidenceFor(priorOwner, item.storeSlug),
+              'exact',
+              1.0,
+              'determinism',
+              isProvisionalKey(priorOwner.productKey)
+            )
           )
-        )
-        log(
-          `[match] determinism: "${item.product.name}" resolves to ${target.productKey} but ` +
-            `recently resolved to ${priorOwner.productKey}`
-        )
+          log(
+            `[match] determinism: "${item.product.name}" resolves to ${target.productKey} but ` +
+              `recently resolved to ${priorOwner.productKey}`
+          )
+        }
       }
       outcomes[index] = {
         productKey: target.productKey,
@@ -857,7 +873,17 @@ export function runMatch(
       // to review. Reason: the flip ('determinism') wins when both fire, it
       // is the more specific signal; the identity rule rides `gateRule` for
       // triage either way.
-      const flipOwners = nameHistoryOwners(product, best.entry.productKey)
+      //
+      // Ownership rule (review A1): a resolution onto an entry that ITSELF
+      // carries the raw name in its nameVariants is consistent with history,
+      // never a flip. Multi-owner names are the pre-gate matcher's normal
+      // state (terse raw names accumulated on several fuller entries), so
+      // keying the flip on productKey exclusion alone would refuse a CORRECT
+      // match and re-found a third entry nightly. The Karaboga→MILA fixture
+      // still fires: MILA never owned the Karaboga name.
+      const flipOwners = best.entry.nameVariants.includes(product.name)
+        ? []
+        : nameHistoryOwners(product, best.entry.productKey)
       const identityGate = identityGateVerdict(product, best.entry, deps.cfg, brandVocab)
       if (flipOwners.length > 0 || identityGate !== null) {
         const flip = flipOwners.length > 0

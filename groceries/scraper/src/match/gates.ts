@@ -287,6 +287,10 @@ export function buildBrandVocabulary(
 
 // "Semua varian" / "all variants" — the raw name declares a variant FAMILY.
 // A family name never auto-accepts onto a single-variant canonical (task req 2).
+// Deliberately only the words the corpus attests AS family list markers
+// (review A3): generic product words that merely happen to co-occur —
+// "Kacang Mix", "*selected item", "assorted" marketing — are not family
+// declarations, and a one-sided difference there belongs to the variant rule.
 const FAMILY_MARKERS: ReadonlySet<string> = new Set([
   'all',
   'semua',
@@ -294,16 +298,20 @@ const FAMILY_MARKERS: ReadonlySet<string> = new Set([
   'varian',
   'jenis',
   'tertentu',
-  'assorted',
-  'selected',
-  'item',
-  'pilihan',
-  'mix',
-  'macam',
 ])
 
-// Connector filler that is never identity-bearing.
-const STOPWORDS: ReadonlySet<string> = new Set(['dan', 'dengan', 'untuk', 'rasa', 'isi', 'promo'])
+// Connector filler that is never identity-bearing. 'per' is unit-pricing
+// wording ("per 500 g", "per pack"), not a variant word — and it must not
+// read as an origin code either (review A5).
+const STOPWORDS: ReadonlySet<string> = new Set([
+  'dan',
+  'dengan',
+  'untuk',
+  'rasa',
+  'isi',
+  'promo',
+  'per',
+])
 
 // Identity-bearing qualifiers: present on one side and absent on the other,
 // the pair is a different product line (Bimoli Special vs non-Special).
@@ -319,7 +327,10 @@ const QUALIFIER_WORDS: ReadonlySet<string> = new Set([
 ])
 
 // Origin codes seen on Indonesian produce (RRT/RRC = China, plus ISO-3-style
-// codes). Fired only when BOTH sides carry codes and they differ.
+// codes). Fired only when BOTH sides carry codes and they differ. No code
+// that doubles as a common standalone word ('per' — a unit-pricing word and
+// Peru's code, review A5) is listed: the rule keys on exact normalized
+// tokens, so a surviving per-unit wording would misfire as `origin`.
 const ORIGIN_CODES: ReadonlySet<string> = new Set([
   'rrt',
   'rrc',
@@ -337,7 +348,6 @@ const ORIGIN_CODES: ReadonlySet<string> = new Set([
   'tur',
   'irn',
   'chl',
-  'per',
   'zaf',
   'twn',
   'phl',
@@ -376,12 +386,6 @@ const VARIANT_LEXICON: ReadonlySet<string> = new Set([
   'original',
 ])
 
-// Carton/box words — a multipack container declared on exactly one side is a
-// price-basis mismatch (single 600 ml btl vs "KARTON ISI : 24 BTL", per-box vs
-// per-unit). 'pck'/'pack' are NOT here: they are symmetric across listings and
-// normalizeName strips the common spellings.
-const CARTON_RE = /\b(karton|ktn|dus|kotak|box|ctn|cse|case|carton)\b/i
-
 // Product-form words: a liquid is not a powder.
 const PRODUCT_FORM_CLASSES: Readonly<Record<string, string>> = {
   liquid: 'liquid',
@@ -390,8 +394,17 @@ const PRODUCT_FORM_CLASSES: Readonly<Record<string, string>> = {
   bubuk: 'powder',
 }
 
-// Packaging-form words: a pouch is not a refill, a bag is not a bottle. One
+// Packaging-form words: a pouch is not a bag, a bag is not a bottle. One
 // class per token; a pair whose classes are disjoint AND both non-empty fires.
+//
+// `refill` IS the bag class (review A2): Indonesian retail spells the same
+// flexible pack `bks`/`bungkus`/`pack`/`pck`/`kantung`/`Refill` depending on
+// the listing, and refusing bks-vs-Refill splits real same-product pairs.
+// The Proclin wrong-link class still fires — a `pch`/pouch listing vs a
+// refill/bag canonical is pouch-vs-bag, a genuinely different pack. Tetra
+// Pak singles (`tp`/`tpk`) are their own class, distinct from a `karton`
+// multipack: "115ml KTN" vs "115ml TP" is the carton-price-on-single-pack
+// wrong link (QA-06 c49cc4ef), not a spelling variance.
 const PACKAGING_CLASSES: Readonly<Record<string, string>> = {
   karton: 'carton',
   ktn: 'carton',
@@ -400,8 +413,10 @@ const PACKAGING_CLASSES: Readonly<Record<string, string>> = {
   box: 'carton',
   ctn: 'carton',
   carton: 'carton',
-  tpk: 'carton',
-  tp: 'carton',
+  cse: 'carton',
+  case: 'carton',
+  tpk: 'tetrapak',
+  tp: 'tetrapak',
   pch: 'pouch',
   pouch: 'pouch',
   sachet: 'sachet',
@@ -412,7 +427,7 @@ const PACKAGING_CLASSES: Readonly<Record<string, string>> = {
   can: 'can',
   tin: 'can',
   tub: 'tub',
-  refill: 'refill',
+  refill: 'bag',
   bag: 'bag',
   kantung: 'bag',
   kantong: 'bag',
@@ -421,6 +436,21 @@ const PACKAGING_CLASSES: Readonly<Record<string, string>> = {
   pack: 'bag',
   pck: 'bag',
 }
+
+// The pack rule's carton/box words, derived from the single source above
+// (review B1): a multipack container declared on exactly one side is a
+// price-basis mismatch (single 600 ml btl vs "KARTON ISI : 24 BTL", per-box
+// vs per-unit). The pack rule reads the RAW name — normalizeName strips some
+// spellings — while the form rule reads the normalized one; the VOCABULARY
+// is shared, never re-maintained. `pck`/`pack` are bag-class and excluded by
+// construction: they are symmetric across listings.
+const CARTON_RE = new RegExp(
+  `\\b(${Object.entries(PACKAGING_CLASSES)
+    .filter(([, cls]) => cls === 'carton')
+    .map(([token]) => token)
+    .join('|')})\\b`,
+  'i'
+)
 
 // The variant gate strips size tokens itself: normalizeName's UNIT_TOKEN_RE
 // misses real spellings the corpus carries ('gr' — "450GR", 'butir', 'dus').
@@ -438,6 +468,25 @@ const SIZE_NEAR_MISS_RATIO = 0.97
  * stop/family words and single letters are removed; what remains must agree
  * across a pair that claims to be the same product.
  */
+// Unit-grammar leftovers that survive as standalone tokens when their number
+// was stripped or OCR-mangled ("per kg", "600/600+50ml klg"): they are never
+// content words.
+const JUNK_UNIT_TOKENS: ReadonlySet<string> = new Set([
+  'kg',
+  'kgs',
+  'klg',
+  'gr',
+  'grs',
+  'grms',
+  'gram',
+  'ml',
+  'ltr',
+  'lt',
+  'liter',
+  'pcs',
+  'pc',
+])
+
 function variantTokens(name: string, brandTokens: ReadonlySet<string>): Set<string> {
   const stripped = normalizeName(name).replace(SIZE_TOKEN_RE, ' ')
   const tokens = new Set<string>()
@@ -448,6 +497,7 @@ function variantTokens(name: string, brandTokens: ReadonlySet<string>): Set<stri
     if (brandTokens.has(token)) continue
     if (STOPWORDS.has(token)) continue
     if (FAMILY_MARKERS.has(token)) continue
+    if (JUNK_UNIT_TOKENS.has(token)) continue
     tokens.add(token)
   }
   return tokens
@@ -538,7 +588,7 @@ export function identityGateVerdict(
   const canonical = entry.name ?? ''
   if (raw.length === 0 || canonical.length === 0) return null
 
-  // (e) cross-brand: the raw brand (field- or name-borne) vs the canonical
+  // Cross-brand: the raw brand (field- or name-borne) vs the canonical
   // brand. Both must be KNOWN — an unknown brand never gates.
   const rawBrand = brandIdentityOf(raw, item.brand, vocab)
   const canonicalBrand = brandIdentityOf(canonical, entry.brand, vocab)
@@ -546,7 +596,7 @@ export function identityGateVerdict(
     return { rule: 'brand', detail: `${rawBrand} != ${canonicalBrand}` }
   }
 
-  // (d) origin codes.
+  // Origin codes.
   const rawOrigins = tokensOf(raw, ORIGIN_CODES)
   const canonicalOrigins = tokensOf(canonical, ORIGIN_CODES)
   if (rawOrigins.size > 0 && canonicalOrigins.size > 0) {
@@ -559,7 +609,7 @@ export function identityGateVerdict(
     }
   }
 
-  // (a) pack format: a carton/box container on exactly one side — a single
+  // Pack format: a carton/box container on exactly one side — a single
   // pack must never absorb a multipack's price basis (or vice versa).
   const rawCarton = CARTON_RE.test(raw)
   const canonicalCarton = CARTON_RE.test(canonical)
@@ -570,10 +620,10 @@ export function identityGateVerdict(
     }
   }
 
-  // (b) form words: liquid vs powder; pouch vs refill/bag/bottle.
+  // Form words: liquid vs powder; pouch vs bag/bottle.
   const rawForm = classesOf(PRODUCT_FORM_CLASSES, raw)
   const canonicalForm = classesOf(PRODUCT_FORM_CLASSES, canonical)
-  if (rawForm.size > 0 && canonicalForm.size > 0 && !disjointFree(rawForm, canonicalForm)) {
+  if (rawForm.size > 0 && canonicalForm.size > 0 && !sharesAnyClass(rawForm, canonicalForm)) {
     return {
       rule: 'form',
       detail: `${[...rawForm].join('/')} vs ${[...canonicalForm].join('/')}`,
@@ -584,7 +634,7 @@ export function identityGateVerdict(
   if (
     rawPackaging.size > 0 &&
     canonicalPackaging.size > 0 &&
-    !disjointFree(rawPackaging, canonicalPackaging)
+    !sharesAnyClass(rawPackaging, canonicalPackaging)
   ) {
     return {
       rule: 'form',
@@ -598,7 +648,7 @@ export function identityGateVerdict(
     return { rule: 'bundle', detail: `${sizedSegments(raw)} sized segments on item` }
   }
 
-  // (c) variant tokens.
+  // Variant tokens.
   const brandTokens = new Set<string>()
   for (const brand of vocab) {
     for (const token of brand.split(' ')) {
@@ -612,19 +662,26 @@ export function identityGateVerdict(
   if (rawOnly.length > 0 && canonicalOnly.length > 0) {
     return { rule: 'variant', detail: `${rawOnly.join(',')} vs ${canonicalOnly.join(',')}` }
   }
-  // Multi-variant family ("semua varian") vs a specific variant: the raw name
+  // Multi-variant family ("semua varian") vs a SPECIFIC variant: the raw name
   // cannot pick ONE variant's identity (task req 2 — provisional, never
-  // auto-accept).
+  // auto-accept). Deliberately scoped to a single-variant canonical (review
+  // A3): a canonical that is itself a sized variant list ("… Lemon 300ml, …
+  // Original 300ml") IS the correct resolution for an all-variants row, and
+  // the list shape — not a bare comma — is what sizedSegments measures
+  // (fixture 77efe4b5's "Ultra Teh Kotak, Lemon 300ml" stays single-variant).
   const rawHasFamily = [...FAMILY_MARKERS].some((marker) =>
     normalizeName(raw).split(' ').includes(marker)
   )
-  if (rawHasFamily && canonicalOnly.length > 0) {
+  if (rawHasFamily && canonicalOnly.length > 0 && sizedSegments(canonical) <= 1) {
     return { rule: 'family', detail: `family name vs ${canonicalOnly.join(',')}` }
   }
   // One-sided canonical variant words from the bounded lexicon: the item's
   // name lacks a variant the canonical names (SOSRO Teh Celup vs … Hitam …).
+  // Same single-variant scope as the family rule (review A3): a canonical
+  // that is itself a sized variant list legitimately names every variant it
+  // lists, and a family raw name must resolve it, not gate on it.
   const lexiconOnly = canonicalOnly.filter((token) => VARIANT_LEXICON.has(token))
-  if (lexiconOnly.length > 0) {
+  if (lexiconOnly.length > 0 && sizedSegments(canonical) <= 1) {
     return { rule: 'lexicon', detail: `canonical variant ${lexiconOnly.join(',')}` }
   }
 
@@ -667,8 +724,8 @@ export function identityGateVerdict(
   return null
 }
 
-/** True when the two class sets share at least one class (no contradiction). */
-function disjointFree(a: Set<string>, b: Set<string>): boolean {
+/** True when the two class sets share at least one class — no contradiction. */
+function sharesAnyClass(a: Set<string>, b: Set<string>): boolean {
   for (const cls of a) if (b.has(cls)) return true
   return false
 }
