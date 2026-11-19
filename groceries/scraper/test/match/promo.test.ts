@@ -5,7 +5,7 @@
 
 import { describe, expect, it } from 'vite-plus/test'
 
-import { parsePeriod, parsePromo } from '../../src/match/promo.js'
+import { parsePeriod, parsePromo, selectDatedPrice } from '../../src/match/promo.js'
 
 // ---------------------------------------------------------------------------
 // parsePromo
@@ -281,5 +281,205 @@ describe('parsePeriod — observation anchoring', () => {
     expect(
       parsePeriod('s/d 19 NOV', { observedDate: OBS, campaignPeriod: 'Berlaku 16-19 NOV 2026' })
     ).toEqual([null, '2026-11-19'])
+  })
+})
+
+// ---------------------------------------------------------------------------
+// selectDatedPrice — QA-01 (2026-11-18 OCR QA, #160): a tile's text can carry
+// date-qualified price branches; the branch covering the run's observation
+// date is the price that publishes, never a wrong-day one-day price.
+// ---------------------------------------------------------------------------
+
+describe('selectDatedPrice — QA-01 date-qualified price selection', () => {
+  // The two QA-01 tiles verbatim (the model's promo entries from the run):
+  // the flash chip rides the promo array, the dated promo price is its own
+  // entry, and the emitted `price` is the visually dominant flash amount.
+  const SHANTANG = {
+    promo: [
+      'PROMO 1 HARI! 14 NOVEMBER',
+      'DISKON 45%',
+      'FRESH DEALS!',
+      'SUMATERA Rp 4.790',
+      'JATENG: JERUK SHANTANG PCK 24.500/pck',
+      'HARGA PROMO 13 & 15 NOV 3.990',
+      'SUMATERA Rp 4.990',
+      'JATENG: JERUK SHANTANG PCK 27.500/pck',
+    ],
+    period: null,
+    price: 3490,
+  }
+  const RENDANG = {
+    promo: [
+      'HARGA SPESIAL',
+      'PROMO 1 HARI! 17 NOVEMBER',
+      'HARGA PROMO 16, 18 & 19 NOV 15.990',
+      'SEGAR TIDAK BEKU',
+    ],
+    period: null,
+    price: 15590,
+  }
+
+  it('Shantang: the 13-Nov observation takes the 13 & 15 NOV branch price 3.990', () => {
+    const result = selectDatedPrice({ ...SHANTANG, observedDate: '2026-11-13' })
+    expect(result).toEqual({
+      price: 3990,
+      period: ['2026-11-13', '2026-11-15'],
+      offDay: false,
+    })
+  })
+
+  it('Rendang: the 16-Nov observation takes the 16/18/19 NOV branch price 15.990', () => {
+    const result = selectDatedPrice({ ...RENDANG, observedDate: '2026-11-16' })
+    expect(result).toEqual({
+      price: 15990,
+      period: ['2026-11-16', '2026-11-19'],
+      offDay: false,
+    })
+  })
+
+  it('the other branch days are covered too (15 and 18 Nov)', () => {
+    expect(selectDatedPrice({ ...SHANTANG, observedDate: '2026-11-15' }).price).toBe(3990)
+    expect(selectDatedPrice({ ...RENDANG, observedDate: '2026-11-18' }).price).toBe(15990)
+    expect(selectDatedPrice({ ...RENDANG, observedDate: '2026-11-19' }).price).toBe(15990)
+  })
+
+  it('keeps the flash price on the flash day itself', () => {
+    expect(selectDatedPrice({ ...SHANTANG, observedDate: '2026-11-14' })).toEqual({
+      price: 3490,
+      period: null,
+      offDay: false,
+    })
+    expect(selectDatedPrice({ ...RENDANG, observedDate: '2026-11-17' })).toEqual({
+      price: 15590,
+      period: null,
+      offDay: false,
+    })
+  })
+
+  it('no branch covers the observation: falls back to the campaign price with its period', () => {
+    // Observed after both branches: the flash price must not publish under a
+    // 20-Nov observation; the campaign branch price does, with its own window
+    // attached so the row discloses that it does not cover today.
+    expect(selectDatedPrice({ ...RENDANG, observedDate: '2026-11-20' })).toEqual({
+      price: 15990,
+      period: ['2026-11-16', '2026-11-19'],
+      offDay: false,
+    })
+    expect(selectDatedPrice({ ...SHANTANG, observedDate: '2026-11-13' }).offDay).toBe(false)
+  })
+
+  it('a covering branch whose price equals the emitted one changes nothing', () => {
+    // The QA-03 shape: the promo price IS the emitted price (no flash chip);
+    // the covering branch agrees, so the row keeps its own period parsing.
+    expect(
+      selectDatedPrice({
+        promo: ['HARGA PROMO 16, 18,19 NOV 44.900'],
+        period: null,
+        price: 44900,
+        observedDate: '2026-11-18',
+      })
+    ).toEqual({ price: 44900, period: null, offDay: false })
+  })
+
+  it('offDay: only a one-day price for a different day publishes nothing', () => {
+    // A flash chip with no campaign branch: the emitted price belongs to the
+    // flash day, so a 13-Nov observation has no price to publish.
+    expect(
+      selectDatedPrice({
+        promo: ['PROMO 1 HARI! 14 NOVEMBER'],
+        period: null,
+        price: 3490,
+        observedDate: '2026-11-13',
+      })
+    ).toEqual({ price: 3490, period: null, offDay: true })
+  })
+
+  it('a price printed inside the flash sentence is never a campaign fallback', () => {
+    expect(
+      selectDatedPrice({
+        promo: ['PROMO 1 HARI! 14 NOVEMBER Rp 3.490'],
+        period: null,
+        price: 3490,
+        observedDate: '2026-11-13',
+      })
+    ).toEqual({ price: 3490, period: null, offDay: true })
+  })
+
+  it('tiles without date-qualified branches are untouched', () => {
+    // The Superindo DISKON-chip shape: no dates anywhere, the emitted price
+    // stands, no period override.
+    expect(
+      selectDatedPrice({
+        promo: ['SEMUA JENIS', 'DISKON 25%', 'UKURAN BESAR', 'maks. 6 pck'],
+        period: 'Berlaku 16-19 NOV 2026',
+        price: 25900,
+        observedDate: '2026-11-16',
+      })
+    ).toEqual({ price: 25900, period: null, offDay: false })
+    expect(
+      selectDatedPrice({ promo: null, period: null, price: 25900, observedDate: '2026-11-16' })
+    ).toEqual({
+      price: 25900,
+      period: null,
+      offDay: false,
+    })
+  })
+
+  it('the branch date rides the observation anchor (QA-02/QA-03 seam, not ad-hoc parsing)', () => {
+    // A printed year in the branch text is bounded against the observation
+    // year exactly like a period: the misread-2020 shape takes the
+    // observation year and still selects.
+    expect(
+      selectDatedPrice({
+        promo: ['PROMO 1 HARI! 14 NOVEMBER', 'HARGA PROMO 13 & 15 NOV 3.990'],
+        period: null,
+        price: 3490,
+        observedDate: '2026-11-13',
+      }).price
+    ).toBe(3990)
+    expect(
+      selectDatedPrice({
+        promo: ['HARGA PROMO 13 & 15 NOVEMBER 2026 3.990'],
+        period: null,
+        price: 3490,
+        observedDate: '2026-11-13',
+      })
+    ).toEqual({ price: 3990, period: ['2026-11-13', '2026-11-15'], offDay: false })
+  })
+
+  it('the period text can carry the branch too (the QA-03 inconsistent-field shape)', () => {
+    expect(
+      selectDatedPrice({
+        promo: ['PROMO 1 HARI! 17 NOVEMBER'],
+        period: 'HARGA PROMO 16, 18 & 19 NOV 15.990',
+        price: 15590,
+        observedDate: '2026-11-16',
+      })
+    ).toEqual({ price: 15990, period: ['2026-11-16', '2026-11-19'], offDay: false })
+  })
+
+  it('regional price chips without dates are never branches', () => {
+    // The Shantang tile's real chips: "SUMATERA Rp 4.790" has a price but no
+    // dates, "… PCK 24.500/pck" hides its number behind a unit suffix.
+    const result = selectDatedPrice({
+      promo: ['SUMATERA Rp 4.790', 'JATENG: JERUK SHANTANG PCK 24.500/pck'],
+      period: null,
+      price: 3490,
+      observedDate: '2026-11-13',
+    })
+    expect(result).toEqual({ price: 3490, period: null, offDay: false })
+  })
+
+  it('without an observation anchor the year-less branches yield nothing', () => {
+    // A malformed observedDate disables the anchoring (the parsePeriod rule):
+    // no branches parse, the emitted price stands.
+    expect(
+      selectDatedPrice({
+        promo: ['PROMO 1 HARI! 14 NOVEMBER', 'HARGA PROMO 13 & 15 NOV 3.990'],
+        period: null,
+        price: 3490,
+        observedDate: 'not-a-date',
+      })
+    ).toEqual({ price: 3490, period: null, offDay: false })
   })
 })

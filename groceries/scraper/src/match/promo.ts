@@ -440,3 +440,186 @@ export function parsePeriod(
   }
   return [null, null]
 }
+
+// ---------------------------------------------------------------------------
+// Date-qualified price selection (QA-01 of the 2026-11-18 OCR QA, issue #160)
+// ---------------------------------------------------------------------------
+
+/**
+ * The one-day promo marker ("PROMO 1 HARI! 14 NOVEMBER"): the tile's flash
+ * price is valid on its printed day ONLY. The marker is deliberately the full
+ * phrase — a bare "1 hari" could ride unrelated chips ("beli 2 dalam 1 hari").
+ */
+const ONE_DAY_PROMO = /promo\s*1\s*hari/i
+
+/**
+ * One date-qualified price branch printed on the tile: the dates the branch
+ * covers (parsed through the same seam `parsePeriod` uses — year bound,
+ * year-less anchoring, trailing-price strip) and the Rupiah amount printed
+ * with it ("HARGA PROMO 13 & 15 NOV 3.990").
+ */
+export interface DatedPriceBranch {
+  from: string | null
+  until: string | null
+  price: number
+}
+
+/**
+ * The date-qualified price decision for one tile under one observation date.
+ */
+export interface DatedPriceSelection {
+  /**
+   * The price that publishes for this observation date: the emitted price
+   * when the tile's dominant price stands, or the covering branch's price
+   * when a date-qualified branch takes over.
+   */
+  price: number
+  /**
+   * The branch's own period, set ONLY when a branch price replaces the
+   * emitted one (the published price must carry the window it applies to).
+   * Null keeps the caller's own period parsing untouched.
+   */
+  period: [string | null, string | null] | null
+  /**
+   * True when the tile's only price is a one-day ("PROMO 1 HARI") price for a
+   * DIFFERENT day: there is no price to publish under this observation date —
+   * the caller rejects/excludes the row instead of publishing a past/future
+   * flash price as today's price (the QA-01 defect: 3.490 published under a
+   * 13-Nov observation whose price was 3.990).
+   */
+  offDay: boolean
+}
+
+/**
+ * Take a trailing Rupiah amount off a promo sentence — the same two printed
+ * shapes `stripTrailingPrice` removes (an explicit Rp-prefixed number, a
+ * thousands-separated number), kept here as a PARSER (the value matters for a
+ * price branch, not just its removal). A bare digit run is never taken (that
+ * is how years print). Null when the text does not end in a price.
+ */
+function takeTrailingPrice(text: string): { rest: string; price: number } | null {
+  const rp = /\s+rp\.?\s*([\d.,]+)\s*$/i.exec(text)
+  if (rp) {
+    const price = Number.parseInt(rp[1]!.replace(/\./g, '').replace(/,/g, ''), 10)
+    return Number.isFinite(price) ? { rest: text.slice(0, rp.index).trim(), price } : null
+  }
+  const separated = /\s+(\d{1,3}(?:[.,]\d{3})+)\s*$/.exec(text)
+  if (separated) {
+    const price = Number.parseInt(separated[1]!.replace(/\./g, '').replace(/,/g, ''), 10)
+    return Number.isFinite(price) ? { rest: text.slice(0, separated.index).trim(), price } : null
+  }
+  return null
+}
+
+function isoDay(from: string | null, until: string | null): [string, string] | null {
+  const lo = from ?? until
+  const hi = until ?? from
+  if (!lo || !hi) return null
+  return lo <= hi ? [lo, hi] : [hi, lo]
+}
+
+/**
+ * Select the price a tile publishes for the run's observation date (QA-01).
+ *
+ * The tile's text can carry date-qualified price branches: the one-day flash
+ * price ("PROMO 1 HARI! 14 NOVEMBER" — the visually dominant price the model
+ * emits as `price`) and dated promo prices ("HARGA PROMO 13 & 15 NOV 3.990" —
+ * the amount printed inside the sentence). Branch dates are parsed through
+ * the SAME seam as periods (see ParsePeriodOptions — the observation-anchored
+ * year bound and year-less rules), never re-parsed ad hoc.
+ *
+ * Selection:
+ *   1. the flash day itself → the emitted price stands (it IS the flash
+ *      price — both QA-01 tiles emitted their flash amount);
+ *   2. a dated branch covering the observation → that branch's price, with
+ *      the branch's own period attached;
+ *   3. no covering branch but dated branches printed → the first branch's
+ *      price (the campaign price) with its period attached — an honest row
+ *      whose period discloses the window, never a wrong-day flash price;
+ *   4. only a flash price for another day → `offDay` (nothing to publish);
+ *   5. no date-qualified branches at all → the emitted price stands.
+ *
+ * A branch derived from a flash-marked text ("PROMO 1 HARI! … Rp 3.490")
+ * never serves as the campaign fallback: a one-day price stays a one-day
+ * price regardless of where its amount was printed. The emitted price is
+ * assumed to be the flash price whenever a flash chip is present and the
+ * observation misses its day — that is the model behaviour the QA run
+ * measured (both defect tiles emitted the flash amount), and the fallback in
+ * rule 3 covers the tiles that also print a campaign price.
+ *
+ * One printed clause per promo entry is assumed (the model's array shape:
+ * "HARGA PROMO 13 & 15 NOV 3.990" is its own entry, as on every QA-01/QA-03
+ * tile); a branch is a trailing price whose remainder parses to dates, so a
+ * clause without dates (a regional chip "SUMATERA Rp 4.790") is never one.
+ * When several dated branches print, the first in text order wins the
+ * fallback — deterministic.
+ */
+export function selectDatedPrice(input: {
+  promo: readonly string[] | null
+  period: string | null
+  price: number
+  observedDate: string
+}): DatedPriceSelection {
+  const { promo, period, price, observedDate } = input
+  const texts = [...(promo ?? []), ...(period ? [period] : [])]
+  if (texts.length === 0) return { price, period: null, offDay: false }
+  const obs = obsAnchor(observedDate)
+
+  // One-day flash branches: marker + the date(s) printed with it. A malformed
+  // observation date disables the whole selection (the parsePeriod rule: no
+  // anchor, no year-less parsing, no coverage comparison against garbage).
+  let flash: [string, string] | null = null
+  const branches: DatedPriceBranch[] = []
+  if (obs) {
+    for (const text of texts) {
+      const [from, until] = parsePeriodText(text, obs)
+      if (ONE_DAY_PROMO.test(text)) {
+        const range = isoDay(from, until)
+        if (range) flash = range
+        // A price printed inside the flash sentence is the flash price —
+        // never a campaign fallback branch (the rule-4 guard).
+        continue
+      }
+      const taken = takeTrailingPrice(text)
+      if (!taken) continue
+      const [branchFrom, branchUntil] = parsePeriodText(taken.rest, obs)
+      if (!branchFrom && !branchUntil) continue
+      branches.push({ from: branchFrom, until: branchUntil, price: taken.price })
+    }
+  }
+
+  if (flash && observedDate >= flash[0] && observedDate <= flash[1]) {
+    // Rule 1: the flash day — the emitted price is today's price.
+    return { price, period: null, offDay: false }
+  }
+
+  const covering = branches.find((branch) => {
+    const range = isoDay(branch.from, branch.until)
+    return range !== null && observedDate >= range[0] && observedDate <= range[1]
+  })
+  if (covering) {
+    // Rule 2: the covering branch. An equal price changes nothing (the
+    // QA-03 tiles already publish exactly this way); a different one
+    // substitutes with the branch's own period attached.
+    if (covering.price === price) return { price, period: null, offDay: false }
+    return { price: covering.price, period: [covering.from, covering.until], offDay: false }
+  }
+
+  if (branches.length > 0) {
+    // Rule 3: no branch covers the observation — the campaign price with its
+    // period attached, so the row discloses the window it belongs to (an
+    // observation outside every branch must never read as "today's price").
+    // The branch period overrides the caller's parse on purpose: it is the
+    // window the published price actually applies to.
+    const fallback = branches[0]!
+    return { price: fallback.price, period: [fallback.from, fallback.until], offDay: false }
+  }
+
+  if (flash) {
+    // Rule 4: the only date-qualified price is a flash price for another day.
+    return { price, period: null, offDay: true }
+  }
+
+  // Rule 5: no date-qualified branches — the emitted price stands.
+  return { price, period: null, offDay: false }
+}

@@ -87,6 +87,7 @@ import { TAXO_VERSION } from './categorize/taxonomy.js'
 import {
   bumpReject,
   emptyRejectHistogram,
+  membershipPairState,
   reasonBucket,
   validateProduct,
   type RawOcrItem,
@@ -431,6 +432,17 @@ export interface PipelineStatus {
       skipped: number
       itemsExtracted: number
       itemsRejected: number
+      /**
+       * QA-04 (2026-11-18 OCR QA, pipeline issue #160): rows that published
+       * under the contract's explicit member-only rule — a membership badge on
+       * the tile, a lone price that is the member price, `memberPrice` null.
+       * The FLAG the QA report asks for: the row publishes (the contract maps
+       * member-only tiles deliberately), but the count makes the substitution
+       * visible instead of silent. status.json only — reportRun strips it (the
+       * strict report schema has no field, and the published payload cannot
+       * carry one without a contract change).
+       */
+      memberOnlyFlagged?: number
       /**
        * Issue #373 review item 4: fresh pages whose OCR call raised. A page
        * failure fails the whole store today (the error rides `error`), so this
@@ -1167,8 +1179,24 @@ function appendValidatedBatch(
     const keptUrls: (string | null)[] = []
     let sawUrl = false
     for (const [index, raw] of batch.rawItems.entries()) {
-      const [product, rejectReason] = validateProduct(raw, batch.imageFilename)
+      // QA-01: the validation-time date checks need the run's observation date
+      // — the same date the staged line carries (`scrapedAt`) and the date the
+      // payload will publish under, so the off-day reject here and the
+      // payload-time selection can never disagree.
+      const [product, rejectReason] = validateProduct(raw, batch.imageFilename, {
+        observedDate: scrapedAt.slice(0, 10),
+      })
       if (product) {
+        // QA-04 (2026-11-18 OCR QA): a membership badge with a lone price
+        // publishes the contract's explicit member-only representation
+        // (price = the member price, memberPrice null) — and is FLAGGED so
+        // the substitution is never silent. The pair-missing shape never
+        // reaches this branch (validateProduct rejects it); the flag rides
+        // status.json only (the published payload cannot carry it — the
+        // contract surface is unchanged).
+        if (membershipPairState(product) === 'member_only') {
+          entry.memberOnlyFlagged = (entry.memberOnlyFlagged ?? 0) + 1
+        }
         products.push(product)
         if (batch.itemBrochureUrls) {
           const url = batch.itemBrochureUrls[index] ?? null

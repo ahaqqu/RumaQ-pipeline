@@ -544,6 +544,10 @@ const rejectsSchema = object({
   // (rawReply's precedent below): old samples parse with the bucket present
   // at 0, the OUTPUT type stays a full `RejectHistogram`.
   bblm_tier_pricing: optional(number(), 0),
+  // QA-04/QA-01 (2026-11-18 OCR QA, pipeline #160): the price-semantics
+  // buckets. Same optional-with-0 treatment — frozen run files predate them.
+  member_pair_missing: optional(number(), 0),
+  price_date_mismatch: optional(number(), 0),
   other: number(),
 })
 

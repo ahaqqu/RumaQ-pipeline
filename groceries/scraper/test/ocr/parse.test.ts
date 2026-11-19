@@ -6,6 +6,7 @@ import {
   bumpReject,
   cleanUnit,
   emptyRejectHistogram,
+  membershipPairState,
   normalizePromo,
   parseIdrValue,
   parseOcrJson,
@@ -622,5 +623,248 @@ describe('banner_like guard (issue #373 review item 3)', () => {
     )
     expect(reason).toBeNull()
     expect(product!.price).toBe(8000)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Membership badge pair rule (QA-04/C-1, 2026-11-18 OCR QA, #160)
+// ---------------------------------------------------------------------------
+//
+// C-1: the member-price substitution is badge-specific — every OVO tile got
+// the shelf/member pair, every HiCard tile (FRENZY 71.900/127.990, KAPAL API
+// 20.490/22.290, KANZLER SINGLES 6.750/8.790) replaced the shelf price with
+// the member price and left memberPrice null. The pipeline requires the pair
+// when a badge prints and flags the member-only representation explicitly.
+
+describe('membershipPairState (QA-04/C-1)', () => {
+  it.each([
+    [
+      'pair: the badge printed and both prices arrived',
+      { promo: ['HiCard Special Price'], price: 127990, memberPrice: 71900, originalPrice: 127990 },
+      'pair',
+    ],
+    [
+      'pair: OVO badge with the pair',
+      { promo: ['OVO Special Price'], price: 18200, memberPrice: 15200, originalPrice: null },
+      'pair',
+    ],
+    [
+      'pair_missing: two printed prices, no member price classified',
+      { promo: ['HiCard Special Price'], price: 71900, memberPrice: null, originalPrice: 127990 },
+      'pair_missing',
+    ],
+    [
+      'pair_missing: harga member chip, struck shelf beside the active price',
+      { promo: ['Harga Member'], price: 20490, memberPrice: null, originalPrice: 22290 },
+      'pair_missing',
+    ],
+    [
+      'member_only: a lone price under a badge',
+      { promo: ['HiCard Special Price'], price: 20490, memberPrice: null, originalPrice: null },
+      'member_only',
+    ],
+    [
+      'member_only: the struck price equals the active one (one distinct price)',
+      { promo: ['OVO'], price: 20490, memberPrice: null, originalPrice: 20490 },
+      'member_only',
+    ],
+    [
+      'none: struck original + promo price without any badge (the DISKON shape)',
+      { promo: ['Diskon 17%'], price: 5000, memberPrice: null, originalPrice: 6000 },
+      'none',
+    ],
+    [
+      'none: no promo text at all',
+      { promo: null, price: 5000, memberPrice: null, originalPrice: 6000 },
+      'none',
+    ],
+  ])('%s', (_label, item, expected) => {
+    expect(membershipPairState(item)).toBe(expected)
+  })
+
+  it.each([
+    ['HiCard', ['hicard special price']],
+    ['HiCard spaced', ['hi card special price']],
+    ['HiCard hyphenated', ['hi-card price']],
+    ['member', ['Harga Member']],
+    ['OVO', ['OVO Special Price']],
+    ['app-only', ['app only price']],
+  ])('binds the badge text %s (the prompt vocabulary)', (_label, promo) => {
+    expect(
+      membershipPairState({ promo, price: 71900, memberPrice: null, originalPrice: 127990 })
+    ).toBe('pair_missing')
+  })
+
+  it.each([
+    ['apple inside a word', ['Fresh Apple Juice']],
+    ['apply inside a word', ['Diskon via aplikasi']],
+    ['approval inside a word', ['Approved Quality']],
+    ['november containing no marker', ['PROMO 1 HARI! 14 NOVEMBER']],
+    ['a struck price with no badge', ['Diskon 45%']],
+  ])('never matches marker fragments: %s', (_label, promo) => {
+    expect(
+      membershipPairState({ promo, price: 71900, memberPrice: null, originalPrice: 127990 })
+    ).toBe('none')
+  })
+})
+
+describe('validateProduct — membership pair rule (QA-04/C-1)', () => {
+  it('rejects the QA-04 substitution shape as member_pair_missing', () => {
+    // The Frenzy tile: two distinct prices printed, the badge unbound,
+    // memberPrice null — publishing it would replace the shelf price with
+    // the member number, undetectably.
+    const [product, reason] = validateProduct(
+      {
+        name: 'FRENZY Kotak makan 12 set MT-7603',
+        price: 71900,
+        memberPrice: null,
+        originalPrice: 127990,
+        promo: ['HiCard Special Price'],
+      },
+      'JAWA-1.jpg'
+    )
+    expect(product).toBeNull()
+    expect(reason).toBe('member_pair_missing')
+  })
+
+  it('keeps the correct pairs — the same-page tiles that already bound them', () => {
+    const [product, reason] = validateProduct(
+      {
+        name: 'AJINOMOTO Chicken gyoza 600gr',
+        price: 99900,
+        memberPrice: 97900,
+        promo: ['HiCard Special Price'],
+      },
+      'JAWA-1.jpg'
+    )
+    expect(reason).toBeNull()
+    expect(product!.price).toBe(99900)
+    expect(product!.memberPrice).toBe(97900)
+  })
+
+  it('publishes the explicit member-only representation (a lone price under a badge)', () => {
+    const [product, reason] = validateProduct(
+      {
+        name: 'KAPAL API Coffee special bubuk 160gr',
+        price: 20490,
+        memberPrice: null,
+        promo: ['HiCard Special Price'],
+      },
+      'JAWA-1.jpg'
+    )
+    expect(reason).toBeNull()
+    expect(product!.price).toBe(20490)
+    expect(product!.memberPrice).toBeNull()
+  })
+
+  it('the ordinary struck-original DISKON tile without a badge still validates', () => {
+    const [product, reason] = validateProduct(
+      {
+        name: 'Teh Botol Sosro 450 ml',
+        price: 5000,
+        originalPrice: 6000,
+        promo: ['Diskon 17%'],
+      },
+      'page.jpg'
+    )
+    expect(reason).toBeNull()
+    expect(product!.price).toBe(5000)
+  })
+
+  it('the pair check runs after the member sanitize — a junk member price cannot reject', () => {
+    // A badge with a two-price print AND an unusable memberPrice: the
+    // sanitize nulls it, and the row then reads as pair_missing (the model
+    // demonstrably dropped one of two printed prices), not as a junk-value
+    // reject.
+    const [, reason] = validateProduct(
+      {
+        name: 'FRENZY Kotak makan 12 set MT-7603',
+        price: 71900,
+        memberPrice: '???',
+        originalPrice: 127990,
+        promo: ['HiCard Special Price'],
+      },
+      'JAWA-1.jpg'
+    )
+    expect(reason).toBe('member_pair_missing')
+  })
+})
+
+describe('validateProduct — date-qualified price reject (QA-01, 2026-11-18 OCR QA)', () => {
+  it('rejects a tile whose only price is a one-day price for another day', () => {
+    // Observed 2026-11-13; the tile only prices the 14-Nov flash.
+    const [product, reason] = validateProduct(
+      {
+        name: 'Jeruk Shantang',
+        price: 3490,
+        promo: ['PROMO 1 HARI! 14 NOVEMBER'],
+      },
+      'promo.jpg',
+      { observedDate: '2026-11-13' }
+    )
+    expect(product).toBeNull()
+    expect(reason).toBe('price_date_mismatch')
+  })
+
+  it('keeps the flash tile on the flash day itself', () => {
+    const [product, reason] = validateProduct(
+      {
+        name: 'Jeruk Shantang',
+        price: 3490,
+        promo: ['PROMO 1 HARI! 14 NOVEMBER'],
+      },
+      'promo.jpg',
+      { observedDate: '2026-11-14' }
+    )
+    expect(reason).toBeNull()
+    expect(product!.price).toBe(3490)
+  })
+
+  it('keeps a tile with a covering branch (the QA-01 rows validate; selection is payload-side)', () => {
+    const [product, reason] = validateProduct(
+      {
+        name: 'Jeruk Shantang',
+        price: 3490,
+        promo: ['PROMO 1 HARI! 14 NOVEMBER', 'HARGA PROMO 13 & 15 NOV 3.990'],
+      },
+      'promo.jpg',
+      { observedDate: '2026-11-13' }
+    )
+    expect(reason).toBeNull()
+    // Validation passes the OCR emission through untouched — the payload
+    // substitutes the covering branch's price.
+    expect(product!.price).toBe(3490)
+  })
+
+  it('the date gate is inert without an observedDate (legacy call sites, catalog items)', () => {
+    const [product, reason] = validateProduct(
+      { name: 'Jeruk Shantang', price: 3490, promo: ['PROMO 1 HARI! 14 NOVEMBER'] },
+      'promo.jpg'
+    )
+    expect(reason).toBeNull()
+    expect(product!.price).toBe(3490)
+  })
+})
+
+describe('reject vocabulary (QA-01/QA-04 additions)', () => {
+  it('buckets the new reasons into the shared histogram list', () => {
+    expect(REJECT_REASONS).toContain('member_pair_missing')
+    expect(REJECT_REASONS).toContain('price_date_mismatch')
+    expect(reasonBucket('member_pair_missing')).toBe('member_pair_missing')
+    expect(reasonBucket('price_date_mismatch')).toBe('price_date_mismatch')
+  })
+
+  it('starts a full histogram at zero with the new buckets present', () => {
+    expect(emptyRejectHistogram().member_pair_missing).toBe(0)
+    expect(emptyRejectHistogram().price_date_mismatch).toBe(0)
+  })
+
+  it('bumpReject counts the new buckets', () => {
+    const histogram = emptyRejectHistogram()
+    bumpReject(histogram, 'member_pair_missing')
+    bumpReject(histogram, 'price_date_mismatch')
+    bumpReject(histogram, 'price_date_mismatch')
+    expect(histogram.member_pair_missing).toBe(1)
+    expect(histogram.price_date_mismatch).toBe(2)
   })
 })
