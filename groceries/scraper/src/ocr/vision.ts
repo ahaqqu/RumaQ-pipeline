@@ -58,6 +58,13 @@ import { classifyQuotaError, QuotaExhausted, withQuotaPolicy } from '../util/ret
 //     member price is printed `price` holds it (the contract still requires
 //     `price`) with `memberPrice` null — a member-only representation is a
 //     later part.
+//   - OCR QA 2026-11-18 rec 2 / C-1 (issue #160): `hicard` joins the badge
+//     vocabulary. The QA run proved the member-price substitution is
+//     badge-specific: every OVO-badged tile emitted the correct shelf/member
+//     pair while every HiCard tile (FRENZY, KAPAL API, KANZLER SINGLES)
+//     published the member price as the shelf price with memberPrice null.
+//     The pipeline side pairs this with the validation/payload pair rules
+//     (src/ocr/parse.ts membershipPairState).
 const PROMPT_BODY = `Return ONLY a valid JSON array. No explanation. No markdown. Start with [ and end with ].
 
 Each item must follow this exact structure:
@@ -83,7 +90,7 @@ Rules:
 - Field "price" MUST be an integer. Indonesian '.' separator: "Rp 8.500" → 8500. Exactly as shown in brochure, do not convert to per-unit price or apply any discount calculation.
 - "priceText" MUST quote the printed Rupiah string, digits and separators unchanged. "price" MUST equal that string parsed as Indonesian rupiah (8.500 → 8500). If they disagree, the extraction is wrong: omit the item.
 - When a tile prints both a shelf price and a member/app price, "priceText" MUST quote the shelf price string — never the member/app price.
-- The shelf price is the NON-member price. A loyalty, app or membership badge (e.g. OVO, "harga member", "harga khusus", app-only price) is NOT the shelf price. When a tile prints both a shelf price and a member/app price, "price" is the shelf price and "memberPrice" is the member/app price (integer in IDR, same rule as "price"); do NOT put the member/app price in "promo", "originalPrice" or "price". When only a member/app price is printed, put it in "price" and set "memberPrice" to null — do not invent a shelf price.
+- The shelf price is the NON-member price. A loyalty, app or membership badge (e.g. OVO, HiCard, "harga member", "harga khusus", app-only price) is NOT the shelf price. When a tile prints both a shelf price and a member/app price, "price" is the shelf price and "memberPrice" is the member/app price (integer in IDR, same rule as "price"); do NOT put the member/app price in "promo", "originalPrice" or "price". When only a member/app price is printed, put it in "price" and set "memberPrice" to null — do not invent a shelf price.
 - "memberPrice" is only a price actually printed on the tile: never calculate it from a percentage, a bundle or a discount.
 - Extract EVERY product visible, including small items.`
 

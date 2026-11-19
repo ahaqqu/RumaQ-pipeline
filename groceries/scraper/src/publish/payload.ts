@@ -26,8 +26,8 @@ import {
   validateIngestV2,
 } from '@rumaq/contract'
 import type { StoreConfig } from '../config.js'
-import type { ValidatedProduct } from '../ocr/parse.js'
-import { parsePeriod, parsePromo } from '../match/promo.js'
+import { membershipPairState, type ValidatedProduct } from '../ocr/parse.js'
+import { parsePeriod, parsePromo, selectDatedPrice } from '../match/promo.js'
 import { sizeForPayload } from '../match/normalize.js'
 import type { MatchOutcome } from '../match/matcher.js'
 import { computeUnitPrice, parseUnit } from '../units/parse.js'
@@ -304,11 +304,37 @@ export function buildPayload(input: {
     // is unchanged.
     const campaignPeriod = deriveCampaignPeriod(image.products, observedDate)
     for (const [index, product] of image.products.entries()) {
-      const [validFrom, validUntil] = parsePeriod(product.period, {
+      // QA-01 (2026-11-18 OCR QA, issue #160): select the tile's price by the
+      // observation date. A tile whose text carries date-qualified price
+      // branches (a "PROMO 1 HARI" flash price, dated "HARGA PROMO …" prices)
+      // publishes the branch covering `observedDate`; when none covers it
+      // publishes the campaign branch price WITH its period attached — never
+      // a past/future one-day price under today's date. Branch dates parse
+      // through the same period seam as everything else (match/promo.ts).
+      // The off-day shape was already rejected at validation; this guard is
+      // the payload-level assertion for rows that bypass it (outbox lines
+      // staged by older runs replay without re-validation).
+      const selection = selectDatedPrice({
+        promo: product.promo,
+        period: product.period,
+        price: product.price,
         observedDate,
-        campaignPeriod,
       })
-      const promo = parsePromo(product.promo, product.price)
+      // QA-04 payload assertion: a membership badge on the tile requires the
+      // shelf/member pair — a row that printed two prices (shelf + member) and
+      // left memberPrice null fails the assertion instead of publishing the
+      // member number as the shelf price. Fresh rows never reach here (the
+      // validation reject `member_pair_missing` drops them before staging);
+      // this is the same replay guard as above.
+      if (selection.offDay || membershipPairState(product) === 'pair_missing') continue
+      const price = selection.price
+      const [validFrom, validUntil] =
+        selection.period ??
+        parsePeriod(product.period, {
+          observedDate,
+          campaignPeriod,
+        })
+      const promo = parsePromo(product.promo, price)
       const outcome = input.outcomes?.get(product)
       const parsedUnit = parseUnit(product.unit, product.name)
       // pipeline #116: the structured unit's identity tuple for ingest's size
@@ -343,7 +369,9 @@ export function buildPayload(input: {
         category: taxonomy?.category ?? null,
         taxoVersion: taxonomy?.taxoVersion ?? null,
         storeSlug: image.storeSlug,
-        price: product.price,
+        // QA-01: the observation-selected price (the emitted price, or the
+        // date-qualified branch's price when one covers the observation day).
+        price,
         // Issue #627 (part 2): the printed member/app price rides the payload
         // additively (null when the tile printed none). `price` stays the
         // shelf price; the backend compares on the lower of the two, so this
@@ -358,7 +386,7 @@ export function buildPayload(input: {
         effectiveUnitPrice: promo.promoType === 'single' ? null : promo.effectiveUnitPrice,
         unitQty: parsedUnit?.qty ?? null,
         unitQtyUnit: parsedUnit?.unit ?? null,
-        unitPrice: parsedUnit ? computeUnitPrice(product.price, parsedUnit) : null,
+        unitPrice: parsedUnit ? computeUnitPrice(price, parsedUnit) : null,
         // pipeline #116 (contract §4.2): the identity slice of the product's
         // size, so ingest can write `price_products.size_*` on creation or
         // first sight. Sent only when the structured unit proves a tuple that

@@ -1,5 +1,9 @@
 // Pure OCR-output processing — port of haqita scripts/ocr/ocr_processor.py.
-// No transport imports here so parsing/validation is testable without network.
+// No transport imports here so parsing/validation is testable without network
+// (the one import is match/promo.js, equally pure: QA-01's date-qualified
+// price selection reuses the period parsing seam instead of re-parsing dates).
+
+import { selectDatedPrice } from '../match/promo.js'
 
 export interface RawOcrItem {
   name?: string | null
@@ -156,6 +160,13 @@ export type ValidatedProduct = OcrItem & { imageSource: string }
  * vocabulary; the run report's rejectedItems is a capped free-text array and
  * the warning channel carries the human sentence).
  *
+ * `member_pair_missing` and `price_date_mismatch` (QA-04/C-1 and QA-01 of the
+ * 2026-11-18 OCR QA, pipeline issue #160) are price-semantics rejects: a tile
+ * whose membership badge went unpaired (the shelf price replaced by the
+ * member price, no way to tell) and a tile whose only price is a one-day
+ * price for a different observation date both fail closed here instead of
+ * publishing a wrong number.
+ *
  * `tile_unextracted` (OCR QA 2026-11-18, QA-05) is the second such entry: the
  * per-page recall accounting counts printed price strings in a page's OCR
  * output, and every tile that leaves neither a validated product nor a reject
@@ -170,6 +181,8 @@ export const REJECT_REASONS = [
   'banner_like',
   'price_text_mismatch',
   'bblm_tier_pricing',
+  'member_pair_missing',
+  'price_date_mismatch',
   'tile_unextracted',
 ] as const
 
@@ -186,6 +199,8 @@ export function emptyRejectHistogram(): RejectHistogram {
     banner_like: 0,
     price_text_mismatch: 0,
     bblm_tier_pricing: 0,
+    member_pair_missing: 0,
+    price_date_mismatch: 0,
     tile_unextracted: 0,
     other: 0,
   }
@@ -436,13 +451,78 @@ export function isBannerLike(raw: RawOcrItem): boolean {
   return isRepeatedVariantList(name)
 }
 
+// ---------------------------------------------------------------------------
+// Membership badge pair rule (QA-04 / C-1 of the 2026-11-18 OCR QA, #160)
+// ---------------------------------------------------------------------------
+//
+// The extraction prompt names the loyalty/app/membership badges whose price is
+// NOT the shelf price (OVO, HiCard, "harga member", "harga khusus", app-only).
+// The QA run found the failure badge-specific (C-1): every OVO tile got the
+// shelf/member pair right, every HiCard tile had its shelf price REPLACED by
+// the member price with memberPrice left null — the shelf price a non-member
+// pays was published as the member number, undetectably. `hicard` joins the
+// prompt vocabulary so the model binds the pair at the source; this side
+// reads the badge text the model transcribes into `promo` and requires the
+// pair to survive validation.
+
+/**
+ * The membership-badge vocabulary, mirroring the OCR prompt's badge examples
+ * (member/HiCard/OVO/app families). Word-bounded and case-insensitive: a
+ * product name or promo chip merely CONTAINING the letters never matches
+ * ("Apple" is not "app"). This is the same list the payload assertion and the
+ * member-only flag read — one vocabulary, three consumers.
+ */
+export const MEMBERSHIP_BADGE_RE = /\bmember\b|\bhicard\b|\bhi[\s-]?card\b|\bovo\b|\bapp\b/i
+
+/**
+ * The membership-price state of one tile:
+ *   - `pair` — the badge printed AND the shelf/member pair arrived
+ *     (memberPrice beside the shelf price): the correct representation.
+ *   - `pair_missing` — the badge printed, TWO distinct prices arrived (the
+ *     shelf price as the struck `originalPrice` beside the active one) and
+ *     neither was classified as the member price: the QA-04 substitution
+ *     shape (71.900 HiCard published as the shelf price, memberPrice null,
+ *     127.990 nowhere). The row rejects — publishing it would substitute
+ *     silently, exactly what the QA report forbids.
+ *   - `member_only` — the badge printed and a LONE price arrived: the
+ *     contract's explicit member-only representation (price = the member
+ *     price, memberPrice null — the contract maps it deliberately). The row
+ *     publishes, and the pipeline flags it (status-only counter) so the
+ *     substitution is never silent.
+ *   - `none` — no badge in the tile's text.
+ */
+export type MembershipPairState = 'pair' | 'pair_missing' | 'member_only' | 'none'
+
+/**
+ * Classify one validated item's membership-price state. Reads the tile's
+ * PROMO text (where the model transcribes badges) and the two-price evidence:
+ * a distinct struck `originalPrice` beside the active price is the second
+ * printed price. The three Hypermart QA-04 rows are `pair_missing`-shaped;
+ * the correct pairs on the same page (Ajinomoto 99.900/97.900, Mama Lemon
+ * 18.200/15.200, Rinso 15.490/13.490, …) are `pair` and pass untouched.
+ */
+export function membershipPairState(item: {
+  promo: readonly string[] | null
+  price: number
+  memberPrice: number | null
+  originalPrice: number | null
+}): MembershipPairState {
+  const text = (item.promo ?? []).join('; ')
+  if (!MEMBERSHIP_BADGE_RE.test(text)) return 'none'
+  if (item.memberPrice !== null) return 'pair'
+  if (item.originalPrice !== null && item.originalPrice !== item.price) return 'pair_missing'
+  return 'member_only'
+}
+
 /**
  * Validate one raw OCR item. Returns [null, reason] when the item must be
- * rejected (short name, banner row, missing price, unusable price).
+ * rejected (short name, banner row, missing price, unusable price, unpaired
+ * membership badge, one-day price for another observation date).
  */
 export function validateProduct(
   raw: RawOcrItem,
-  imageSource: string
+  imageSource: string,
+  options: { observedDate?: string | null } = {}
 ): [ValidatedProduct, null] | [null, string] {
   const name = String(raw.name ?? '').trim()
   if (name.length < 3) return [null, 'name_too_short']
@@ -507,6 +587,36 @@ export function validateProduct(
   const memberValue = parseIdrValue(raw.memberPrice ?? null)
   const memberPrice = memberValue !== null && memberValue >= MIN_PRICE ? memberValue : null
 
+  const promo = normalizePromo(raw.promo)
+  const period = raw.period ? String(raw.period).trim() : null
+
+  // QA-04/C-1 (2026-11-18 OCR QA): a membership badge on the tile makes the
+  // shelf/member pair the required representation. The QA-04 failure shape —
+  // two distinct prices printed, the badge unbound, memberPrice null — rejects
+  // here instead of publishing the member number as the shelf price. The
+  // member-only shape (a lone price under a badge) passes: the contract maps
+  // it deliberately (price = member price, memberPrice null), and the pipeline
+  // flags it (the memberOnlyFlagged counter) rather than substituting silently.
+  const pairState = membershipPairState({ promo, price, memberPrice, originalPrice })
+  if (pairState === 'pair_missing') return [null, 'member_pair_missing']
+
+  // QA-01 (2026-11-18 OCR QA): a tile whose only price is a one-day
+  // ("PROMO 1 HARI") price for a different day has no price for this
+  // observation — it rejects instead of publishing the past/future flash
+  // amount under today's date. Branch selection reuses the period parsing
+  // seam (match/promo.ts); tiles with a covering branch or a campaign price
+  // pass here and are re-selected at payload time (the substitution needs the
+  // published row's period, which is assembled there).
+  if (options.observedDate) {
+    const { offDay } = selectDatedPrice({
+      promo,
+      period,
+      price,
+      observedDate: options.observedDate,
+    })
+    if (offDay) return [null, 'price_date_mismatch']
+  }
+
   const brand = raw.brand ? String(raw.brand).trim() : null
   return [
     {
@@ -516,8 +626,8 @@ export function validateProduct(
       price,
       memberPrice,
       originalPrice,
-      promo: normalizePromo(raw.promo),
-      period: raw.period ? String(raw.period).trim() : null,
+      promo,
+      period,
       ocrRawPrice: String(raw.price ?? ''),
       imageSource,
     },

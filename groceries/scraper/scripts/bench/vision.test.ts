@@ -176,10 +176,12 @@ describe('runVision request shape', () => {
       // Pinned from the bench's request BEFORE reasoning existed: the prompt is
       // IMPORTED, never retyped, so this digest covers prompt + data URL +
       // temperature + seed in one assertion. A deliberate prompt edit (issue
-      // #627 part 2: the memberPrice field) moves the digest with it — the
-      // same tripwire role as OCR_PROMPT_HASH's literal in the scraper suite.
+      // #627 part 2: the memberPrice field; OCR QA 2026-11-18 rec 2 / C-1:
+      // HiCard joins the badge vocabulary, issue #160) moves the digest with
+      // it — the same tripwire role as OCR_PROMPT_HASH's literal in the
+      // scraper suite.
       expect(createHash('sha256').update(raws[0]!).digest('hex')).toBe(
-        'c30a98cf4f8af960eac8189030fffa69c1b67e5417f9a4c639b2baf515e1ed53'
+        '20aaf4f42af44ac0b4b4543cdaf132200030e6958579273901ecc73ac852acdb'
       )
     } finally {
       repo.cleanup()
@@ -302,7 +304,12 @@ describe('runVision failure accounting', () => {
         price_text_mismatch: 0,
         // Issue #25: the plugin-level bucket, 0-present on pre-#25 samples.
         bblm_tier_pricing: 0,
-        // QA-05 (2026-11-18): the recall-accounting bucket, 0 on bench pages.
+        // QA-04/QA-01 price-semantics buckets (2026-11-18 OCR QA, #160),
+        // 0-present on pre-QA samples like the plugin bucket above.
+        member_pair_missing: 0,
+        price_date_mismatch: 0,
+        // QA-05 (2026-11-18, #188): the recall-accounting bucket, 0 on bench
+        // pages.
         tile_unextracted: 0,
         other: 0,
       })

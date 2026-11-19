@@ -10,7 +10,8 @@ test: any edit moves `OCR_PROMPT_HASH` and must update that literal in
 `groceries/scraper/test/ocr/vision.test.ts`, in a PR that names the lab run or
 verdict that cleared it. This document records the contract shipped after the
 OCR prompt lab verdict (`docs/OCR-LAB-VERDICT.md`), plus the deliberate
-issue-#627 (part 2) member-price field. The current prompt identity is
+issue-#627 (part 2) member-price field and the OCR QA 2026-11-18 price
+semantics (rec 2, issue #160). The current prompt identity is
 `ocr-brochure-v2`.
 
 ## Item fields
@@ -65,12 +66,25 @@ every row extracted before this field existed omits it.
 ### 2. The member / app price is `memberPrice`, not the shelf price
 
 > The shelf price is the NON-member price. A loyalty, app or membership badge
-> (e.g. OVO, "harga member", "harga khusus", app-only price) is NOT the shelf
-> price. When a tile prints both a shelf price and a member/app price, `price`
-> is the shelf price and `memberPrice` is the member/app price (integer IDR,
-> same parsing rule); the member/app price never goes in `promo`,
+> (e.g. OVO, HiCard, "harga member", "harga khusus", app-only price) is NOT the
+> shelf price. When a tile prints both a shelf price and a member/app price,
+> `price` is the shelf price and `memberPrice` is the member/app price (integer
+> IDR, same parsing rule); the member/app price never goes in `promo`,
 > `originalPrice` or `price`. When only a member/app price is printed, `price`
 > is that price and `memberPrice` is null — do not invent a shelf price.
+
+**HiCard (OCR QA 2026-11-18, C-1):** the QA run proved the shelf-price
+substitution is badge-specific — every OVO-badged tile emitted the correct
+shelf/member pair while every HiCard tile (FRENZY 71.900/127.990, KAPAL API
+20.490/22.290, KANZLER SINGLES 6.750/8.790) published the member price as the
+shelf price with `memberPrice` null. `HiCard` joins the badge vocabulary so
+the model binds the pair at the source. The pipeline enforces the same rule on
+its side: `membershipPairState` (`src/ocr/parse.ts`) reads the badge text the
+model transcribes into `promo` — a badge with two printed prices and no
+member price rejects (`member_pair_missing`), a badge with a lone price
+publishes the member-only representation and is flagged
+(`memberOnlyFlagged`, status.json-only), and the payload re-asserts both
+(`src/publish/payload.ts`).
 
 This is the one confirmed wrong price in the lab run: a red `Rp 34.900` shelf
 price beside a blue `OVO Rp 32.900` badge was stored as `32900` by one arm. The
@@ -138,6 +152,19 @@ adopted.
    printed-price floor becomes `null`; never rejects the row, and no upper bound
    is needed (a value above the shelf price can never win the backend's lower-of
    comparison)
+8. `member_pair_missing` (OCR QA 2026-11-18, QA-04/C-1) — a membership badge in
+   the promo text with TWO distinct printed prices and `memberPrice` null: the
+   model failed to bind the shelf/member pair, so the row refuses instead of
+   publishing the member number as the shelf price. A lone price under a badge
+   passes as the contract's member-only representation and is flagged by the
+   caller (`memberOnlyFlagged`).
+9. `price_date_mismatch` (OCR QA 2026-11-18, QA-01) — the tile's only price is
+   a one-day ("PROMO 1 HARI") price for a different observation date; the
+   selection runs through `selectDatedPrice` (`src/match/promo.ts`), which
+   needs the run's `observedDate` (passed by `appendValidatedBatch`). Tiles
+   with a covering branch or a campaign branch pass here and are re-selected
+   at payload time, where the branch price substitution and its period are
+   applied.
 
 Only `ValidatedProduct` fields (`name`, `brand`, `unit`, `price`,
 `memberPrice`, `originalPrice`, `promo`, `period`, `ocrRawPrice`) leave this

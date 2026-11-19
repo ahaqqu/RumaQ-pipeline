@@ -3239,6 +3239,8 @@ describe('status ai + monitoring block (issue #373 review items 1, 3 and 4)', ()
         banner_like: 4,
         price_text_mismatch: 0,
         bblm_tier_pricing: 0,
+        member_pair_missing: 0,
+        price_date_mismatch: 0,
         tile_unextracted: 0,
         other: 0,
       })
@@ -3273,6 +3275,139 @@ describe('status ai + monitoring block (issue #373 review items 1, 3 and 4)', ()
       expect(posted[0]!.items.map((item) => item.rawName)).toEqual(['Gula Pasir', 'Gula Pasir'])
     } finally {
       restoreEnv()
+    }
+  })
+})
+
+// QA-01/QA-04 (2026-11-18 OCR QA, #160): the price-semantics gates wired into
+// the run — the validation-time rejects (price_date_mismatch,
+// member_pair_missing), the member-only flag counter, and the payload-side
+// branch substitution, over the same injected flow as the banner test above.
+describe('price semantics gates (QA-01/QA-04, 2026-11-18 OCR QA)', () => {
+  it('rejects the off-day flash tile and the unpaired badge tile, flags the member-only one, substitutes the covering branch', async () => {
+    const stateDir = await tempStateDir('rumaq-pipeline')
+    const katalogHtml = await readFile(
+      path.join(__dirname, 'fixtures/superindo/katalog-super-hemat.html'),
+      'utf8'
+    )
+    const koranHtml = await readFile(
+      path.join(__dirname, 'fixtures/superindo/promo-koran.html'),
+      'utf8'
+    )
+    const jpegA = fakeJpegBytes()
+    const jpegB = (() => {
+      const bytes = fakeJpegBytes()
+      bytes.fill(0xdd, 29) // Distinct bytes: two fresh pages, not one in-run duplicate.
+      return bytes
+    })()
+    const seen = new Map<string, Uint8Array<ArrayBuffer>>()
+    const fetchMock = async (url: string): Promise<Response> => {
+      if (url.includes('katalog-super-hemat')) return new Response(katalogHtml, { status: 200 })
+      if (url.includes('promo-koran')) return new Response(koranHtml, { status: 200 })
+      if (!seen.has(url)) seen.set(url, seen.size === 0 ? jpegA : jpegB)
+      return new Response(seen.get(url)!, {
+        status: 200,
+        headers: { 'content-type': 'image/jpeg' },
+      })
+    }
+    // The run's observation date is 2026-10-24 (scopedOptions' clock): the
+    // flash tile prices 25 OKT only — an off day for this run; the Rendang
+    // tile's dated branch covers 24 OKT and takes over in the payload.
+    const pageItems = [
+      // QA-01 reject: the only price is a one-day price for another day.
+      { name: 'Jeruk Shantang', price: 3490, promo: ['PROMO 1 HARI! 25 OKTOBER'] },
+      // QA-04 reject: two printed prices, badge unbound, memberPrice null.
+      {
+        name: 'FRENZY Kotak makan 12 set',
+        price: 71900,
+        originalPrice: 127990,
+        memberPrice: null,
+        promo: ['HiCard Special Price'],
+      },
+      // QA-04 flag: a lone member price under the badge — publishes as the
+      // contract's member-only representation and is counted.
+      {
+        name: 'KAPAL API Coffee special bubuk',
+        price: 20490,
+        memberPrice: null,
+        promo: ['HiCard Special Price'],
+      },
+      // QA-04 pair: the correct shelf/member pair rides untouched.
+      { name: 'AJINOMOTO Chicken gyoza 600gr', price: 99900, memberPrice: 97900 },
+      // QA-01 substitution: the flash chip misses the observation day, the
+      // dated branch covers it → the payload publishes 15.990.
+      {
+        name: 'Daging Rendang Spesial',
+        price: 15590,
+        promo: ['PROMO 1 HARI! 25 OKTOBER', 'HARGA PROMO 24, 26 & 27 OKT 15.990'],
+      },
+    ]
+    const ocrClient = fakeChatClient(() => JSON.stringify(pageItems))
+    const { posted, reported, publishFetch } = makeReportCapture()
+    const status = await Effect.runPromise(
+      runPipeline(
+        scopedOptions(stateDir, ['superindo'], {
+          dryRun: false,
+          fetch: fetchMock,
+          ocrClient,
+          publishFetch,
+          ingestUrl: 'https://api.example.com/api/internal/ingest/prices',
+          ingestSecret: 's3cret',
+        })
+      )
+    )
+    const store = status.stores['superindo']!
+    // Two fresh pages × the five items: 6 accepted, 4 rejected.
+    expect(store.itemsExtracted).toBe(6)
+    expect(store.itemsRejected).toBe(4)
+    expect(store.rejects).toMatchObject({
+      price_date_mismatch: 2,
+      member_pair_missing: 2,
+    })
+    // The member-only rows published under the explicit representation AND
+    // were flagged (one per page) — the substitution is not silent.
+    expect(store.memberOnlyFlagged).toBe(2)
+    // A1 (thermos review on this PR): the flag counter is status.json-only.
+    // The strict run-report store schema is a strictObject without it, so the
+    // report copy MUST have it stripped — otherwise the ingest 400s the
+    // ENTIRE run report on the first flagged night and Effect.ignore swallows
+    // the loss. The capture parses the report with the shared strict schema,
+    // so a posted report here is itself the no-drift proof, and the per-store
+    // entry must not carry the field.
+    expect(reported).toHaveLength(1)
+    const reportedStore = reported[0]!.perStore['superindo']!
+    expect(reportedStore).not.toHaveProperty('memberOnlyFlagged')
+    // The reject sample names the new reasons.
+    const reasons = store.rejectedItems!.map((reject) => reject.reason)
+    expect(reasons).toContain('price_date_mismatch')
+    expect(reasons).toContain('member_pair_missing')
+    // The payload carries only the healthy rows, with the covering branch's
+    // price substituted in.
+    expect(posted).toHaveLength(1)
+    const items = posted[0]!.items
+    expect(items.map((item) => item.rawName).sort()).toEqual([
+      'AJINOMOTO Chicken gyoza 600gr',
+      'AJINOMOTO Chicken gyoza 600gr',
+      'Daging Rendang Spesial',
+      'Daging Rendang Spesial',
+      'KAPAL API Coffee special bubuk',
+      'KAPAL API Coffee special bubuk',
+    ])
+    for (const item of items) {
+      if (item.rawName === 'Daging Rendang Spesial') {
+        expect(item.price).toBe(15990)
+        expect(item.validFrom).toBe('2026-10-24')
+        expect(item.validUntil).toBe('2026-10-27')
+        expect(item.observedDate).toBe('2026-10-24')
+      }
+      if (item.rawName === 'KAPAL API Coffee special bubuk') {
+        expect(item.price).toBe(20490)
+        expect(item.memberPrice).toBeNull()
+      }
+      if (item.rawName === 'AJINOMOTO Chicken gyoza 600gr') {
+        expect(item.price).toBe(99900)
+        expect(item.memberPrice).toBe(97900)
+      }
     }
   })
 })

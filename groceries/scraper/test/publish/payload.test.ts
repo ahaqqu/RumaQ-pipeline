@@ -815,6 +815,324 @@ describe('buildPayload — memberPrice (issue #627 part 2)', () => {
   })
 })
 
+// ---------------------------------------------------------------------------
+// QA-01 (2026-11-18 OCR QA, #160): date-qualified price selection by the
+// observation date. The two defect rows verbatim: a "PROMO 1 HARI" flash
+// price published under an observation date whose printed price was the
+// dated "HARGA PROMO" branch instead.
+// ---------------------------------------------------------------------------
+
+describe('buildPayload — date-qualified price selection (QA-01, 2026-11-18 OCR QA)', () => {
+  const config = loadConfig()
+  const superindo = storeBySlug(config, 'superindo')!
+
+  const build = (raw: RawOcrItem, scrapedAt = '2026-11-13T23:00:05Z') => {
+    const [product] = validateProduct(raw, 'promo.jpg', { observedDate: scrapedAt.slice(0, 10) })
+    if (!product) throw new Error('fixture product failed validation')
+    return buildPayload({
+      stores: [superindo],
+      images: [
+        {
+          storeSlug: 'superindo',
+          brochureUrl: null,
+          products: [product],
+        },
+      ],
+      scrapedAt,
+    })
+  }
+
+  it('Jeruk Shantang: the 13-Nov observation publishes 3.990 (the 13 & 15 NOV branch)', () => {
+    // The QA-01 defect row cb829fc3 published 3.490 — the one-day 14-Nov
+    // flash price — under observed_date 2026-11-13, where the tile's own
+    // text prices 3.990.
+    const payload = build({
+      name: 'Jeruk Shantang',
+      price: 3490,
+      priceText: 'Rp 3.490',
+      promo: [
+        'PROMO 1 HARI! 14 NOVEMBER',
+        'DISKON 45%',
+        'FRESH DEALS!',
+        'SUMATERA Rp 4.790',
+        'JATENG: JERUK SHANTANG PCK 24.500/pck',
+        'HARGA PROMO 13 & 15 NOV 3.990',
+        'SUMATERA Rp 4.990',
+        'JATENG: JERUK SHANTANG PCK 27.500/pck',
+      ],
+    })
+    const item = payload.items[0]!
+    expect(item.price).toBe(3990)
+    // The branch's own window rides the substituted price.
+    expect(item.validFrom).toBe('2026-11-13')
+    expect(item.validUntil).toBe('2026-11-15')
+    expect(item.observedDate).toBe('2026-11-13')
+    // The promo label stays the measurement trail (the flash chip included).
+    expect(item.promoLabel).toContain('PROMO 1 HARI! 14 NOVEMBER')
+    // The unit math recomputes on the published price: the DISKON 45% chip
+    // classifies as discount_pct against 3.990 now, not 3.490.
+    expect(item.promoType).toBe('discount_pct')
+    expect(item.effectiveUnitPrice).toBe(3990)
+    expect(() => assertPayloadValid(payload)).not.toThrow()
+  })
+
+  it('Daging Rendang: the 16-Nov observation publishes 15.990 (the 16/18/19 branch)', () => {
+    // The QA-01 defect row aa357cc1 published 15.590 — the 17-Nov flash price
+    // — under observed_date 2026-11-16, where 15.990 applied.
+    const payload = build(
+      {
+        name: 'Daging Rendang Spesial',
+        price: 15590,
+        priceText: 'Rp 15.590',
+        promo: [
+          'HARGA SPESIAL',
+          'PROMO 1 HARI! 17 NOVEMBER',
+          'HARGA PROMO 16, 18 & 19 NOV 15.990',
+          'SEGAR TIDAK BEKU',
+        ],
+      },
+      '2026-11-16T23:00:05Z'
+    )
+    const item = payload.items[0]!
+    expect(item.price).toBe(15990)
+    expect(item.validFrom).toBe('2026-11-16')
+    expect(item.validUntil).toBe('2026-11-19')
+    expect(item.observedDate).toBe('2026-11-16')
+    expect(() => assertPayloadValid(payload)).not.toThrow()
+  })
+
+  it('the flash day itself keeps the flash price and its own period parsing', () => {
+    const payload = build(
+      {
+        name: 'Daging Rendang Spesial',
+        price: 15590,
+        promo: ['HARGA SPESIAL', 'PROMO 1 HARI! 17 NOVEMBER', 'HARGA PROMO 16, 18 & 19 NOV 15.990'],
+      },
+      '2026-11-17T23:00:05Z'
+    )
+    expect(payload.items[0]!.price).toBe(15590)
+  })
+
+  it('no branch covers the observation: the campaign price publishes with its period', () => {
+    // Observed after the campaign: the flash price must not publish as
+    // today's price; the campaign branch price does, with the window it
+    // applies to attached, so the row discloses its own validity.
+    const payload = build(
+      {
+        name: 'Daging Rendang Spesial',
+        price: 15590,
+        promo: ['HARGA SPESIAL', 'PROMO 1 HARI! 17 NOVEMBER', 'HARGA PROMO 16, 18 & 19 NOV 15.990'],
+      },
+      '2026-11-20T23:00:05Z'
+    )
+    const item = payload.items[0]!
+    expect(item.price).toBe(15990)
+    expect(item.validFrom).toBe('2026-11-16')
+    expect(item.validUntil).toBe('2026-11-19')
+    expect(item.observedDate).toBe('2026-11-20')
+    expect(() => assertPayloadValid(payload)).not.toThrow()
+  })
+
+  it('a legacy replayed line with only an off-day flash price is excluded, not published', () => {
+    // Outbox lines staged by older runs replay without re-validation, so the
+    // payload carries the same off-day guard the validation reject enforces
+    // on fresh rows: a past/future one-day price never publishes under
+    // today's observation. Hand-built product = the replay shape.
+    const product: ValidatedProduct = {
+      name: 'Jeruk Shantang',
+      brand: null,
+      unit: null,
+      price: 3490,
+      memberPrice: null,
+      originalPrice: null,
+      promo: ['PROMO 1 HARI! 14 NOVEMBER'],
+      period: null,
+      ocrRawPrice: '3490',
+      imageSource: 'promo.jpg',
+    }
+    const payload = buildPayload({
+      stores: [superindo],
+      images: [{ storeSlug: 'superindo', brochureUrl: null, products: [product] }],
+      scrapedAt: '2026-11-13T23:00:05Z',
+    })
+    expect(payload.items).toHaveLength(0)
+  })
+
+  it('tiles without date-qualified branches publish exactly as before', () => {
+    const payload = build({
+      name: 'Rinso Detergent 700 g',
+      price: 19900,
+      promo: ['DISKON 25%'],
+      period: 'Berlaku 16-19 NOV 2026',
+    })
+    const item = payload.items[0]!
+    expect(item.price).toBe(19900)
+    // The period comes from the QA-02/QA-03 pipeline, not from a price branch.
+    expect(item.validFrom).toBe('2026-11-16')
+    expect(item.validUntil).toBe('2026-11-19')
+  })
+})
+
+// ---------------------------------------------------------------------------
+// QA-04 / C-1 (2026-11-18 OCR QA, #160): membership price pairs. The three
+// Hypermart HiCard rows published the member price AS the shelf price with
+// memberPrice null; the prompt vocabulary now binds the pair at the source
+// and the payload asserts it.
+// ---------------------------------------------------------------------------
+
+describe('buildPayload — membership price pairs (QA-04/C-1, 2026-11-18 OCR QA)', () => {
+  const config = loadConfig()
+  const hypermart = storeBySlug(config, 'hypermart')!
+
+  it('the three QA-04 tiles publish the shelf/member pair when the model emits it', () => {
+    // The corrected emission the HiCard prompt vocabulary buys: the shelf
+    // price in `price`, the HiCard price in `memberPrice`, the struck shelf
+    // price in `originalPrice`.
+    const tiles: { name: string; price: number; memberPrice: number }[] = [
+      { name: 'FRENZY Kotak makan 12 set MT-7603', price: 127990, memberPrice: 71900 },
+      { name: 'KAPAL API Coffee special bubuk 160gr', price: 22290, memberPrice: 20490 },
+      { name: 'KANZLER SINGLES Sosis 60/65gr, bakso 48/55gr', price: 8790, memberPrice: 6750 },
+    ]
+    for (const tile of tiles) {
+      const [product, reason] = validateProduct(
+        {
+          name: tile.name,
+          price: tile.price,
+          memberPrice: tile.memberPrice,
+          originalPrice: tile.price,
+          promo: ['HiCard Special Price'],
+        },
+        'JAWA-1.jpg'
+      )
+      expect(reason).toBeNull()
+      const payload = buildPayload({
+        stores: [hypermart],
+        images: [{ storeSlug: 'hypermart', brochureUrl: null, products: [product!] }],
+        scrapedAt: '2026-11-13T23:00:05Z',
+      })
+      const item = payload.items[0]!
+      expect(item.price).toBe(tile.price)
+      expect(item.memberPrice).toBe(tile.memberPrice)
+      expect(() => assertPayloadValid(payload)).not.toThrow()
+    }
+  })
+
+  it('two printed prices + a membership badge + memberPrice null fails the assertion', () => {
+    // The QA-04 defect emission: the HiCard price as `price`, the struck
+    // shelf price in originalPrice, no pair. Fresh rows reject at validation
+    // (member_pair_missing); the payload-level assertion drops the row from
+    // a replayed legacy line instead of publishing the substitution.
+    const [, reason] = validateProduct(
+      {
+        name: 'FRENZY Kotak makan 12 set MT-7603',
+        price: 71900,
+        memberPrice: null,
+        originalPrice: 127990,
+        promo: ['HiCard Special Price'],
+      },
+      'JAWA-1.jpg'
+    )
+    expect(reason).toBe('member_pair_missing')
+    // The replay guard: the same shape, staged as a legacy line.
+    const legacy: ValidatedProduct = {
+      name: 'FRENZY Kotak makan 12 set MT-7603',
+      brand: null,
+      unit: null,
+      price: 71900,
+      memberPrice: null,
+      originalPrice: 127990,
+      promo: ['HiCard Special Price'],
+      period: null,
+      ocrRawPrice: '71900',
+      imageSource: 'JAWA-1.jpg',
+    }
+    const payload = buildPayload({
+      stores: [hypermart],
+      images: [{ storeSlug: 'hypermart', brochureUrl: null, products: [legacy] }],
+      scrapedAt: '2026-11-13T23:00:05Z',
+    })
+    expect(payload.items).toHaveLength(0)
+  })
+
+  it('a lone member price under a badge publishes the member-only representation', () => {
+    // The contract's explicit member-only rule: price = the member price,
+    // memberPrice null. The row publishes; the pipeline flags it (the
+    // memberOnlyFlagged counter, tested in the pipeline suite).
+    const [product, reason] = validateProduct(
+      {
+        name: 'KAPAL API Coffee special bubuk 160gr',
+        price: 20490,
+        memberPrice: null,
+        promo: ['HiCard Special Price'],
+      },
+      'JAWA-1.jpg'
+    )
+    expect(reason).toBeNull()
+    const payload = buildPayload({
+      stores: [hypermart],
+      images: [{ storeSlug: 'hypermart', brochureUrl: null, products: [product!] }],
+      scrapedAt: '2026-11-13T23:00:05Z',
+    })
+    const item = payload.items[0]!
+    expect(item.price).toBe(20490)
+    expect(item.memberPrice).toBeNull()
+    expect(() => assertPayloadValid(payload)).not.toThrow()
+  })
+
+  it('the correct member pairs on the same page are untouched', () => {
+    // Ajinomoto 99.900/97.900, Mama Lemon 18.200/15.200, Rinso 15.490/13.490
+    // — every OVO-badged tile already bound the pair (Pass C) and must not
+    // change.
+    const pairs: { name: string; price: number; memberPrice: number; promo: string[] | null }[] = [
+      { name: 'AJINOMOTO Chicken gyoza 600gr', price: 99900, memberPrice: 97900, promo: null },
+      {
+        name: 'MAMA LEMON Jeruk nipis & lime pch 1500gr',
+        price: 18200,
+        memberPrice: 15200,
+        promo: ['OVO Special Price'],
+      },
+      { name: 'RINSO Liq pouch 700gr', price: 15490, memberPrice: 13490, promo: ['OVO'] },
+    ]
+    for (const tile of pairs) {
+      const [product, reason] = validateProduct(
+        {
+          name: tile.name,
+          price: tile.price,
+          memberPrice: tile.memberPrice,
+          promo: tile.promo,
+        },
+        'JAWA-1.jpg'
+      )
+      expect(reason).toBeNull()
+      const payload = buildPayload({
+        stores: [hypermart],
+        images: [{ storeSlug: 'hypermart', brochureUrl: null, products: [product!] }],
+        scrapedAt: '2026-11-13T23:00:05Z',
+      })
+      const item = payload.items[0]!
+      expect(item.price).toBe(tile.price)
+      expect(item.memberPrice).toBe(tile.memberPrice)
+    }
+  })
+
+  it('a struck original beside the promo price without a badge is untouched', () => {
+    // The ordinary DISKON shape: struck original + promo price, no badge —
+    // never a pair violation.
+    const [product, reason] = validateProduct(
+      {
+        name: 'Teh Botol Sosro 450 ml',
+        price: 5000,
+        originalPrice: 6000,
+        promo: ['Diskon 17%'],
+      },
+      'page.jpg'
+    )
+    expect(reason).toBeNull()
+    expect(product!.price).toBe(5000)
+    expect(product!.memberPrice).toBeNull()
+  })
+})
+
 describe('buildPayload — taxonomy (issue #373)', () => {
   const config = loadConfig()
   const superindo = storeBySlug(config, 'superindo')!

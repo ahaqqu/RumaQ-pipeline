@@ -471,7 +471,20 @@ describe('createOcr — deterministic generation config (issue #373 review item 
     // Issue #627 (part 2) replaces that no-field rule with memberPrice; its
     // live lab run is pending — no lab key or copied page plan exists on the
     // implementation host, and the owner verifies live per #627.
-    expect(OCR_PROMPT_HASH).toBe('sha256:8f6aaeb92e772099')
+    // OCR QA 2026-11-18 rec 2 / C-1 (issue #160): `HiCard` joins the badge
+    // examples — the QA run proved the shelf-price substitution is specific
+    // to the HiCard badge (every OVO tile emitted the pair, every HiCard tile
+    // did not); the extraction-side fix is exactly this vocabulary addition.
+    expect(OCR_PROMPT_HASH).toBe('sha256:049eeb997b55ba53')
+  })
+
+  it('names the HiCard badge beside OVO in the member-price rule (QA-04/C-1)', () => {
+    // The one-word extraction-side fix the QA run asked for: the model bound
+    // OVO badges correctly and substituted HiCard badges, because only OVO
+    // was in the vocabulary. Every store shares the body.
+    expect(getPrompt('hypermart')).toContain(
+      '(e.g. OVO, HiCard, "harga member", "harga khusus", app-only price)'
+    )
   })
 })
 
