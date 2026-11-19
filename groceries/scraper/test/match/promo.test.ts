@@ -405,6 +405,42 @@ describe('selectDatedPrice — QA-01 date-qualified price selection', () => {
     ).toEqual({ price: 3490, period: null, offDay: true })
   })
 
+  it('a one-day marker inside a multi-day sentence is ambiguous — fail closed', () => {
+    // "PROMO 1 HARI" spanning several printed days: the flash price applies
+    // to ONE unknowable day, so the marker can never cover the observation —
+    // the row suppresses (offDay) instead of publishing the flash amount on
+    // any of the listed days (the B3 negative case, thermos review on this
+    // PR), on the listed days and off them alike.
+    for (const observedDate of ['2026-10-25', '2026-10-26', '2026-10-27', '2026-10-30']) {
+      expect(
+        selectDatedPrice({
+          promo: ['PROMO 1 HARI! 25, 26 & 27 OKTOBER'],
+          period: null,
+          price: 3490,
+          observedDate,
+        })
+      ).toEqual({ price: 3490, period: null, offDay: true })
+    }
+    expect(
+      selectDatedPrice({
+        promo: ['PROMO 1 HARI! 25-27 OKT'],
+        period: null,
+        price: 3490,
+        observedDate: '2026-10-26',
+      })
+    ).toEqual({ price: 3490, period: null, offDay: true })
+    // The ambiguity is fail-closed, not deaf: a dated branch still takes
+    // over on an ambiguous-flash tile.
+    expect(
+      selectDatedPrice({
+        promo: ['PROMO 1 HARI! 25, 26 & 27 OKTOBER', 'HARGA PROMO 25, 26 & 27 OKT 3.990'],
+        period: null,
+        price: 3490,
+        observedDate: '2026-10-26',
+      })
+    ).toEqual({ price: 3990, period: ['2026-10-25', '2026-10-27'], offDay: false })
+  })
+
   it('tiles without date-qualified branches are untouched', () => {
     // The Superindo DISKON-chip shape: no dates anywhere, the emitted price
     // stands, no period override.

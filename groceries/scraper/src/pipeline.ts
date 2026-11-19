@@ -440,7 +440,10 @@ export interface PipelineStatus {
        * member-only tiles deliberately), but the count makes the substitution
        * visible instead of silent. status.json only — reportRun strips it (the
        * strict report schema has no field, and the published payload cannot
-       * carry one without a contract change).
+       * carry one without a contract change); the strip is pinned by the
+       * price-semantics test's `reported` assertion, because a leaked field
+       * would 400 the WHOLE report at the strict ingest (the A1 finding on
+       * this PR).
        */
       memberOnlyFlagged?: number
       /**
@@ -3543,6 +3546,13 @@ export function runPipeline(
             pagesOcr: _pagesOcr,
             rejects: _rejects,
             auditHealth: _auditHealth,
+            // QA-04 (2026-11-18 OCR QA, #160): the member-only flag counter.
+            // status.json-only exactly like the counters above — the strict
+            // report store schema is a strictObject without it, so leaving it
+            // in would 400 the WHOLE report on the first flagged night (the
+            // A1 finding on this PR: the field's own doc claimed the strip
+            // the list did not do).
+            memberOnlyFlagged: _memberOnlyFlagged,
             // Issue #54: status.json-only failure class. The strict report
             // store schema has no such field, so it is stripped here and the
             // class reaches the report as the `error` prefix (and the run-level

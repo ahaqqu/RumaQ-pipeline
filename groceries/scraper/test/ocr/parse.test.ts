@@ -806,6 +806,24 @@ describe('validateProduct — date-qualified price reject (QA-01, 2026-11-18 OCR
     expect(reason).toBe('price_date_mismatch')
   })
 
+  it('rejects a one-day marker inside a multi-day sentence as price_date_mismatch', () => {
+    // The B3 negative row (thermos review on this PR): "PROMO 1 HARI" over a
+    // multi-day list is a contradiction — the flash price applies to one
+    // unknowable day, so fail closed even when the observation sits INSIDE
+    // the printed range. The row never stages, hence never publishes.
+    const [product, reason] = validateProduct(
+      {
+        name: 'Jeruk Shantang',
+        price: 3490,
+        promo: ['PROMO 1 HARI! 25, 26 & 27 OKTOBER'],
+      },
+      'promo.jpg',
+      { observedDate: '2026-10-26' }
+    )
+    expect(product).toBeNull()
+    expect(reason).toBe('price_date_mismatch')
+  })
+
   it('keeps the flash tile on the flash day itself', () => {
     const [product, reason] = validateProduct(
       {

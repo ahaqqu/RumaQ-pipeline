@@ -536,7 +536,9 @@ function isoDay(from: string | null, until: string | null): [string, string] | n
  *   3. no covering branch but dated branches printed → the first branch's
  *      price (the campaign price) with its period attached — an honest row
  *      whose period discloses the window, never a wrong-day flash price;
- *   4. only a flash price for another day → `offDay` (nothing to publish);
+ *   4. only a flash price the observation cannot be proven to hit — a
+ *      single-day flash for another day, or the ambiguous multi-day range a
+ *      "1 HARI" marker can carry → `offDay` (nothing to publish);
  *   5. no date-qualified branches at all → the emitted price stands.
  *
  * A branch derived from a flash-marked text ("PROMO 1 HARI! … Rp 3.490")
@@ -569,13 +571,24 @@ export function selectDatedPrice(input: {
   // observation date disables the whole selection (the parsePeriod rule: no
   // anchor, no year-less parsing, no coverage comparison against garbage).
   let flash: [string, string] | null = null
+  // A flash-marked text that parsed ANY date — including an ambiguous
+  // multi-day range (see below). Rule 4's off-day suppression keys on it.
+  let flashSeen = false
   const branches: DatedPriceBranch[] = []
   if (obs) {
     for (const text of texts) {
       const [from, until] = parsePeriodText(text, obs)
       if (ONE_DAY_PROMO.test(text)) {
         const range = isoDay(from, until)
-        if (range) flash = range
+        if (range && range[0] === range[1]) flash = range
+        // A multi-day range inside a "PROMO 1 HARI" sentence is a
+        // contradiction the pipeline cannot resolve — the marker says the
+        // price is valid on ONE day, the dates list several, and nothing on
+        // the tile says which. Fail closed (the B3 note on this PR): the
+        // flash never covers, so the row suppresses (rule 4) unless a dated
+        // branch takes over — never publishes the flash amount on ANY of the
+        // listed days.
+        if (range) flashSeen = true
         // A price printed inside the flash sentence is the flash price —
         // never a campaign fallback branch (the rule-4 guard).
         continue
@@ -615,8 +628,10 @@ export function selectDatedPrice(input: {
     return { price: fallback.price, period: [fallback.from, fallback.until], offDay: false }
   }
 
-  if (flash) {
-    // Rule 4: the only date-qualified price is a flash price for another day.
+  if (flash || flashSeen) {
+    // Rule 4: the only date-qualified price is a flash price the observation
+    // cannot be proven to hit — a single-day flash for another day, or the
+    // ambiguous multi-day "1 HARI" sentence above.
     return { price, period: null, offDay: true }
   }
 

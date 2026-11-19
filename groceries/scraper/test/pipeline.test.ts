@@ -3097,7 +3097,7 @@ describe('price semantics gates (QA-01/QA-04, 2026-11-18 OCR QA)', () => {
       },
     ]
     const ocrClient = fakeChatClient(() => JSON.stringify(pageItems))
-    const { posted, publishFetch } = makeReportCapture()
+    const { posted, reported, publishFetch } = makeReportCapture()
     const status = await Effect.runPromise(
       runPipeline(
         scopedOptions(stateDir, ['superindo'], {
@@ -3121,6 +3121,16 @@ describe('price semantics gates (QA-01/QA-04, 2026-11-18 OCR QA)', () => {
     // The member-only rows published under the explicit representation AND
     // were flagged (one per page) — the substitution is not silent.
     expect(store.memberOnlyFlagged).toBe(2)
+    // A1 (thermos review on this PR): the flag counter is status.json-only.
+    // The strict run-report store schema is a strictObject without it, so the
+    // report copy MUST have it stripped — otherwise the ingest 400s the
+    // ENTIRE run report on the first flagged night and Effect.ignore swallows
+    // the loss. The capture parses the report with the shared strict schema,
+    // so a posted report here is itself the no-drift proof, and the per-store
+    // entry must not carry the field.
+    expect(reported).toHaveLength(1)
+    const reportedStore = reported[0]!.perStore['superindo']!
+    expect(reportedStore).not.toHaveProperty('memberOnlyFlagged')
     // The reject sample names the new reasons.
     const reasons = store.rejectedItems!.map((reject) => reject.reason)
     expect(reasons).toContain('price_date_mismatch')
