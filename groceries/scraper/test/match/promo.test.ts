@@ -345,6 +345,30 @@ describe('parsePeriod — range fail-closed (#187 review A4/A5)', () => {
     expect(parsePeriod('29 FEB - 2 MAR', { observedDate: OBS })).toEqual([null, null])
     expect(parsePeriod('16 & 29 FEB', { observedDate: OBS })).toEqual([null, null])
   })
+
+  it('leap-year Februari keeps parsing — closedPair only closes dead bounds (#194 review B1)', () => {
+    // 2028 is a leap year: Feb 29 exists, so a range ending on it publishes
+    // both bounds. Guard against over-tightening closedPair into dropping
+    // live bounds too.
+    expect(parsePeriod('27 - 29 Februari 2028', { observedDate: '2027-11-12' })).toEqual([
+      '2028-02-27',
+      '2028-02-29',
+    ])
+    // The year-less roll onto a leap February ("… FEB" observed late 2027
+    // rolls forward to 2028).
+    expect(parsePeriod('27-29 FEB', { observedDate: '2027-11-12' })).toEqual([
+      '2028-02-27',
+      '2028-02-29',
+    ])
+    expect(parsePeriod('29 FEB - 2 MAR', { observedDate: '2027-11-12' })).toEqual([
+      '2028-02-29',
+      '2028-03-02',
+    ])
+    expect(parsePeriod('16 & 29 FEB', { observedDate: '2027-11-12' })).toEqual([
+      '2028-02-16',
+      '2028-02-29',
+    ])
+  })
 })
 
 // ---------------------------------------------------------------------------
@@ -502,6 +526,23 @@ describe('selectDatedPrice — QA-01 date-qualified price selection', () => {
         observedDate: '2026-10-26',
       })
     ).toEqual({ price: 3990, period: ['2026-10-25', '2026-10-27'], offDay: false })
+  })
+
+  it('a flash tile whose malformed range fails closed still suppresses (#194 review A1)', () => {
+    // closedPair collapses these ranges to [null, null] BEFORE the flash
+    // branch sees them — but the raw text still printed SEVERAL days, so the
+    // marker's contradiction stands and rule 4 keeps suppressing: the flash
+    // amount must never publish under today's date (the QA-01 defect shape;
+    // pre-#194 the half-window/inverted pair kept flashSeen lit).
+    for (const promo of [
+      'PROMO 1 HARI! 20 - 3 Mei 2026',
+      'PROMO 1 HARI! 27 - 29 Februari 2024',
+      'PROMO 1 HARI! 27-29 FEB',
+    ]) {
+      expect(
+        selectDatedPrice({ promo: [promo], period: null, price: 3490, observedDate: '2026-11-12' })
+      ).toEqual({ price: 3490, period: null, offDay: true })
+    }
   })
 
   it('tiles without date-qualified branches are untouched', () => {
