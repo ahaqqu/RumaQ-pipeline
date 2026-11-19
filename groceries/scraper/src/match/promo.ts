@@ -1,7 +1,14 @@
 // Port of haqita scripts/matching/promo_parser.py — Indonesian promo text
 // parsing (effective unit price math) and OCR period parsing. Ported
-// faithfully; the only deliberate change is in toIsoDate (RumaQ rejects
-// impossible OCR dates like "45 Mei").
+// faithfully; deliberate divergences from the port:
+//   - toIsoDate rejects impossible OCR dates ("45 Mei");
+//   - parsePeriod optionally anchors on the run's observation date
+//     (QA-02/QA-03 of the 2026-11-18 OCR QA, pipeline issue #160): a printed
+//     year further than one year from the observation is a misread and snaps
+//     to the observation year, year-less ranges ("16, 18,19 NOV") use the
+//     observation year, a trailing Rupiah amount is stripped before matching,
+//     and the page-level campaign period can be passed in as the fallback for
+//     tiles whose own text yields no date.
 //
 // Trimmed vs haqita: the display-layer helpers (title-casing,
 // normalization, categorization — promo_parser's `__main__` block) are NOT
@@ -152,33 +159,284 @@ function toIsoDate(day: number, monthStr: string, year: string): string | null {
 }
 
 /**
+ * QA-02/QA-03 observation anchor (2026-11-18 OCR QA, pipeline issue #160):
+ * the run's observation date, parsed to the (year, month) pair the year bound
+ * and the year-less anchoring need. Unparseable/absent → null, which turns
+ * BOTH guards off (the legacy parse — no bound, no year-less matching).
+ */
+interface ObsAnchor {
+  year: number
+  /** 1-12. */
+  month: number
+}
+
+function obsAnchor(observedDate: string | null | undefined): ObsAnchor | null {
+  const m = /^(\d{4})-(\d{2})/.exec(observedDate ?? '')
+  if (!m) return null
+  return { year: Number(m[1]), month: Number(m[2]) }
+}
+
+export interface ParsePeriodOptions {
+  /**
+   * The run's observation date ("2026-11-12"). Anchors the two guards that
+   * need a "today" (QA-02/QA-03): the printed-year plausibility bound and the
+   * year a year-less date range uses. Absent → the legacy behaviour: an
+   * unbounded parse of the printed text, no year-less matching.
+   */
+  observedDate?: string | null
+  /**
+   * The page-level campaign period text (the brochure header, e.g.
+   * "Berlaku 16-19 NOV 2026" — buildPayload derives it per page from the
+   * tiles that carry it). Used ONLY when the tile's own text yields no date
+   * at all: a tile that parsed a (partial) period keeps it, and the campaign
+   * text faces the same plausibility bound as tile text.
+   */
+  campaignPeriod?: string | null
+}
+
+/**
+ * A printed year further than one year from the observation year is a misread
+ * (the 28 JAWA-7 rows that said 2020 under a "… November 2026" header). The
+ * ±1 window keeps the legitimate Dec→Jan cross-year ranges; beyond it the
+ * observation year wins, keeping the printed month/day.
+ */
+function boundYear(year: number, obs: ObsAnchor): number {
+  return Math.abs(year - obs.year) <= 1 ? year : obs.year
+}
+
+/**
+ * A year-less date uses the observation year — unless the calendar distance
+ * says otherwise: a candidate more than half a year after the observation is
+ * LAST year's repeat (a "27-31 DES" tile observed in early January), one more
+ * than half a year before is NEXT year's pre-print ("2-5 JAN" observed in
+ * December). Both shifts move the date closer to the observation, so the rule
+ * is deterministic and can never loop. Month-index distance only — a day or
+ * two on either side of the boundary is inside the promo-period noise.
+ */
+const ROLL_MONTHS = 6
+
+function yearlessAnchorYear(month: number, obs: ObsAnchor): number {
+  const monthDiff = month - obs.month
+  if (monthDiff > ROLL_MONTHS) return obs.year - 1
+  if (monthDiff < -ROLL_MONTHS) return obs.year + 1
+  return obs.year
+}
+
+/**
+ * One printed date with an explicit year: the year is bounded against the
+ * observation (QA-02), the month/day survive as printed.
+ */
+function datedDay(
+  day: number,
+  monthStr: string,
+  year: string,
+  obs: ObsAnchor | null
+): string | null {
+  const printed = Number(year)
+  return toIsoDate(day, monthStr, String(obs ? boundYear(printed, obs) : printed))
+}
+
+/**
+ * One year-less printed date: the observation year (possibly rolled per
+ * `yearlessAnchorYear`) supplies the year. Requires an anchor — without one
+ * there is no year to use and the date yields nothing.
+ */
+function yearlessDay(day: number, monthStr: string, obs: ObsAnchor): string | null {
+  const month = MONTHS[monthStr.toLowerCase().slice(0, 3)]
+  if (!month) return null
+  return toIsoDate(day, monthStr, String(yearlessAnchorYear(Number(month), obs)))
+}
+
+/**
+ * Two date bounds from one printed day list ("16, 18,19 NOV"): the list is a
+ * SET of printed dates, so the range covers it from the smallest to the
+ * largest day regardless of print order.
+ */
+function dayListBounds(list: string): [number, number] | null {
+  const days = list
+    .split(/[,;&]/)
+    .map((day) => Number(day.trim()))
+    .filter((day) => Number.isInteger(day) && day > 0)
+  if (days.length === 0) return null
+  return [Math.min(...days), Math.max(...days)]
+}
+
+/**
+ * QA-03: a Rupiah amount trailing the dates ("… NOV 44.900") is the promo
+ * price, not part of the period — strip it before matching. Two printed
+ * forms: an explicit Rp-prefixed number and a thousands-separated number
+ * ("44.900", "3.990", "1.299.000"). A bare digit run is NEVER stripped — that
+ * is how years print ("13-19 November 2026"), and the year-bearing patterns
+ * below need it.
+ */
+function stripTrailingPrice(text: string): string {
+  return text
+    .replace(/\s+rp\.?\s*[\d.,]+\s*$/i, '')
+    .replace(/\s+\d{1,3}(?:[.,]\d{3})+\s*$/, '')
+    .trim()
+}
+
+/**
  * Parse an OCR'd period string into (validFrom, validUntil) ISO dates.
  * Port of haqita promo_parser.parse_period (canonical home; the pipeline
- * re-exports this).
+ * re-exports this), extended with the observation-anchored guards of
+ * QA-02/QA-03 (see ParsePeriodOptions).
+ *
+ * Year-bearing patterns run BEFORE the year-less ones so an explicit year is
+ * never ignored (a year-less match would silently re-anchor the date to the
+ * observation year even where the text says otherwise). Inside each half the
+ * more specific shape wins: a two-date range before a single-month range
+ * (otherwise "… 2026 - 3 Jan 2027" would parse as "26 - 3 Jan 2027"), a day
+ * list before a bare single date (otherwise "16, 18,19 NOV" would parse as
+ * "19 NOV").
  */
-export function parsePeriod(period: string | null | undefined): [string | null, string | null] {
-  if (!period) return [null, null]
+function parsePeriodText(period: string, obs: ObsAnchor | null): [string | null, string | null] {
+  const text = stripTrailingPrice(period)
 
-  // Range: "7 - 20 Mei 2026", "14-17 Mei 2026", "Berlaku 1-15 Mei 2026"
-  const range = /(\d{1,2})\s*[-–—]\s*(\d{1,2})\s+(\w+)\s+(\d{4})/.exec(period)
+  // Two-date range with years: "28 Des 2026 - 3 Jan 2027" — the Dec→Jan
+  // cross-year range prints each date with its own month and year.
+  const range2 = /(\d{1,2})\s+(\w+)\s+(\d{4})\s*[-–—]\s*(\d{1,2})\s+(\w+)\s+(\d{4})/.exec(text)
+  if (range2) {
+    const pair: [string | null, string | null] = [
+      datedDay(Number(range2[1]), range2[2]!, range2[3]!, obs),
+      datedDay(Number(range2[4]), range2[5]!, range2[6]!, obs),
+    ]
+    return pair[0] && pair[1] && pair[0] > pair[1] ? [null, null] : pair
+  }
+
+  // Same-month range with a year: "7 - 20 Mei 2026", "14-17 Mei 2026",
+  // "Berlaku 1-15 Mei 2026" — and QA-02's shape, "Promo periode 13-19
+  // November 2020", whose misread year must face the plausibility bound.
+  const range = /(\d{1,2})\s*[-–—]\s*(\d{1,2})\s+(\w+)\s+(\d{4})/.exec(text)
   if (range) {
     return [
-      toIsoDate(Number(range[1]), range[3]!, range[4]!),
-      toIsoDate(Number(range[2]), range[3]!, range[4]!),
+      datedDay(Number(range[1]), range[3]!, range[4]!, obs),
+      datedDay(Number(range[2]), range[3]!, range[4]!, obs),
     ]
   }
 
-  // Single end date: "s/d 20 Mei 2026", "sd. 20 Mei 2026", "sampai/until ..."
-  const until = /(?:s[/.]?d|sampai|until)\s+(\d{1,2})\s+(\w+)\s+(\d{4})/i.exec(period)
+  // Day list with a year: "16, 18,19 NOV 2026", "13 & 15 Mei 2026"
+  const dayListY = /(\d{1,2}(?:\s*[,;&]\s*\d{1,2})+)\s+(\w+)\s+(\d{4})/.exec(text)
+  if (dayListY) {
+    const bounds = dayListBounds(dayListY[1]!)
+    if (bounds) {
+      return [
+        datedDay(bounds[0], dayListY[2]!, dayListY[3]!, obs),
+        datedDay(bounds[1], dayListY[2]!, dayListY[3]!, obs),
+      ]
+    }
+  }
+
+  // Single end date with a year: "s/d 20 Mei 2026", "sd. 20 Mei 2026",
+  // "sampai/until ..."
+  const until = /(?:s[/.]?d|sampai|until)\s+(\d{1,2})\s+(\w+)\s+(\d{4})/i.exec(text)
   if (until) {
-    return [null, toIsoDate(Number(until[1]), until[2]!, until[3]!)]
+    return [null, datedDay(Number(until[1]), until[2]!, until[3]!, obs)]
   }
 
-  // Bare single date: "20 Mei 2026"
-  const single = /(\d{1,2})\s+(\w+)\s+(\d{4})/.exec(period)
+  // Bare single date with a year: "20 Mei 2026"
+  const single = /(\d{1,2})\s+(\w+)\s+(\d{4})/.exec(text)
   if (single) {
-    return [null, toIsoDate(Number(single[1]), single[2]!, single[3]!)]
+    return [null, datedDay(Number(single[1]), single[2]!, single[3]!, obs)]
   }
 
+  // ---- Year-less forms: only with an observation anchor to take the year
+  // from (QA-03). Without one there is nothing to parse a date out of.
+  if (!obs) return [null, null]
+
+  // Year-less single end date: "s/d 19 NOV". The match scans past numbers
+  // followed by non-month words ("s/d 2 UNIT") — the month word is the gate,
+  // and the first month word wins.
+  const untilL = firstMonthMatch(text, /(?:s[/.]?d|sampai|until)\s+(\d{1,2})\s+(\w+)/i)
+  if (untilL) {
+    return [null, yearlessDay(Number(untilL[1]), untilL[2]!, obs)]
+  }
+
+  // Year-less two-date range across months: "28 DES - 3 JAN" — each end
+  // anchors independently, so the December end stays in the observation
+  // year while the January end rolls to the next.
+  const range2L = /(\d{1,2})\s+(\w+)\s*[-–—]\s*(\d{1,2})\s+(\w+)/.exec(text)
+  if (range2L) {
+    const pair: [string | null, string | null] = [
+      yearlessDay(Number(range2L[1]), range2L[2]!, obs),
+      yearlessDay(Number(range2L[3]), range2L[4]!, obs),
+    ]
+    return pair[0] && pair[1] && pair[0] > pair[1] ? [null, null] : pair
+  }
+
+  // Year-less same-month range: "16-19 NOV", "13 - 19 November"
+  const rangeL = /(\d{1,2})\s*[-–—]\s*(\d{1,2})\s+(\w+)/.exec(text)
+  if (rangeL) {
+    const pair: [string | null, string | null] = [
+      yearlessDay(Number(rangeL[1]), rangeL[3]!, obs),
+      yearlessDay(Number(rangeL[2]), rangeL[3]!, obs),
+    ]
+    return pair[0] && pair[1] && pair[0] > pair[1] ? [null, null] : pair
+  }
+
+  // Year-less day list: "16, 18,19 NOV", "13 & 15 NOV", "16, 18 & 19 NOV" —
+  // the Superindo promo-sentence shape ("HARGA PROMO 16, 18,19 NOV 44.900"
+  // after the trailing price is stripped).
+  const dayListL = /(\d{1,2}(?:\s*[,;&]\s*\d{1,2})+)\s+(\w+)/.exec(text)
+  if (dayListL) {
+    const bounds = dayListBounds(dayListL[1]!)
+    if (bounds) {
+      return [yearlessDay(bounds[0], dayListL[2]!, obs), yearlessDay(bounds[1], dayListL[2]!, obs)]
+    }
+  }
+
+  // Year-less bare single date: "14 NOVEMBER" (the one-day price shape). The
+  // match scans past numbers followed by non-month words — "PROMO 1 HARI!
+  // 14 NOVEMBER" must reach its real date, not die on the "1 HARI" prefix.
+  const singleL = firstMonthMatch(text, /(\d{1,2})\s+(\w+)/)
+  if (singleL) {
+    return [null, yearlessDay(Number(singleL[1]), singleL[2]!, obs)]
+  }
+
+  return [null, null]
+}
+
+/**
+ * First regex match whose trailing word is a month — the year-less patterns
+ * use the month word as their gate, so a candidate that names no month ("1
+ * HARI", "MAX 2 UNIT") is skipped and the scan continues. No candidate names
+ * a month → null.
+ */
+function firstMonthMatch(text: string, pattern: RegExp): RegExpExecArray | null {
+  const re = new RegExp(
+    pattern.source,
+    pattern.flags.includes('g') ? pattern.flags : `${pattern.flags}g`
+  )
+  let m: RegExpExecArray | null
+  while ((m = re.exec(text)) !== null) {
+    if (MONTHS[m[2]!.toLowerCase().slice(0, 3)]) return m
+  }
+  return null
+}
+
+/**
+ * Parse an OCR'd period string into (validFrom, validUntil) ISO dates,
+ * optionally anchored on the run's observation date and backed by the
+ * page-level campaign period (QA-02/QA-03 — see ParsePeriodOptions).
+ */
+export function parsePeriod(
+  period: string | null | undefined,
+  options: ParsePeriodOptions = {}
+): [string | null, string | null] {
+  if (!period) {
+    // No text of its own: the campaign period is the whole story (QA-03).
+    if (options.campaignPeriod) {
+      return parsePeriodText(options.campaignPeriod, obsAnchor(options.observedDate))
+    }
+    return [null, null]
+  }
+
+  const own = parsePeriodText(period, obsAnchor(options.observedDate))
+  // A tile that parsed ANY date keeps it — the campaign fallback exists only
+  // for the tiles whose own promo text yields nothing.
+  if (own[0] || own[1]) return own
+  if (options.campaignPeriod) {
+    return parsePeriodText(options.campaignPeriod, obsAnchor(options.observedDate))
+  }
   return [null, null]
 }

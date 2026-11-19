@@ -135,4 +135,151 @@ describe('parsePeriod', () => {
   it('parses a bare single date as end date', () => {
     expect(parsePeriod('20 Mei 2026')).toEqual([null, '2026-05-20'])
   })
+
+  it('parses a cross-year Dec→Jan two-date range', () => {
+    expect(parsePeriod('28 Des 2026 - 3 Jan 2027')).toEqual(['2026-12-28', '2027-01-03'])
+  })
+})
+
+// ---------------------------------------------------------------------------
+// parsePeriod — observation anchoring (QA-02/QA-03, 2026-11-18 OCR QA, #160)
+// ---------------------------------------------------------------------------
+
+describe('parsePeriod — observation anchoring', () => {
+  const OBS = '2026-11-12'
+
+  it('corrects a printed year far from the observation year to the observation year (QA-02)', () => {
+    // The Hypermart JAWA-7 shape: the header prints "Promo periode 13-19
+    // November 2026"; the OCR emitted 2020 and it used to publish as-is.
+    expect(parsePeriod('Promo periode 13-19 November 2020', { observedDate: OBS })).toEqual([
+      '2026-11-13',
+      '2026-11-19',
+    ])
+  })
+
+  it('keeps an explicit year within ±1 of the observation year', () => {
+    expect(parsePeriod('27-31 Des 2026', { observedDate: '2027-01-03' })).toEqual([
+      '2026-12-27',
+      '2026-12-31',
+    ])
+    expect(parsePeriod('13-19 November 2026', { observedDate: OBS })).toEqual([
+      '2026-11-13',
+      '2026-11-19',
+    ])
+  })
+
+  it('keeps a Dec→Jan cross-year range correct under the bound', () => {
+    expect(parsePeriod('28 Des 2026 - 3 Jan 2027', { observedDate: '2027-01-02' })).toEqual([
+      '2026-12-28',
+      '2027-01-03',
+    ])
+  })
+
+  it('already-correct periods pass through unmodified', () => {
+    expect(parsePeriod('22 - 28 Okt 2026', { observedDate: '2026-10-24' })).toEqual([
+      '2026-10-22',
+      '2026-10-28',
+    ])
+    // A legacy replay keeps its own era: observed in 2020, the 2020 period
+    // is correct and must not be "corrected" to today's year.
+    expect(parsePeriod('13-19 November 2020', { observedDate: '2020-11-12' })).toEqual([
+      '2020-11-13',
+      '2020-11-19',
+    ])
+  })
+
+  it('parses the year-less promo-sentence shape with the observation year (QA-03)', () => {
+    expect(parsePeriod('HARGA PROMO 16, 18,19 NOV 44.900', { observedDate: OBS })).toEqual([
+      '2026-11-16',
+      '2026-11-19',
+    ])
+    expect(parsePeriod('HARGA PROMO 13 & 15 NOV 3.990', { observedDate: OBS })).toEqual([
+      '2026-11-13',
+      '2026-11-15',
+    ])
+    expect(parsePeriod('HARGA PROMO 16, 18 & 19 NOV 15.990', { observedDate: OBS })).toEqual([
+      '2026-11-16',
+      '2026-11-19',
+    ])
+  })
+
+  it('strips the trailing Rupiah amount but never a printed year', () => {
+    expect(parsePeriod('Berlaku 13-19 NOV Rp 44.900', { observedDate: OBS })).toEqual([
+      '2026-11-13',
+      '2026-11-19',
+    ])
+    // "2026" is a year: the range with the year must survive the strip.
+    expect(parsePeriod('13-19 November 2026', { observedDate: OBS })).toEqual([
+      '2026-11-13',
+      '2026-11-19',
+    ])
+  })
+
+  it('parses a year-less range and single date with the observation year', () => {
+    expect(parsePeriod('Berlaku 16-19 NOV', { observedDate: OBS })).toEqual([
+      '2026-11-16',
+      '2026-11-19',
+    ])
+    expect(parsePeriod('PROMO 1 HARI! 14 NOVEMBER', { observedDate: OBS })).toEqual([
+      null,
+      '2026-11-14',
+    ])
+  })
+
+  it('a year-less December range observed in January is the December just passed', () => {
+    expect(parsePeriod('27-31 DES', { observedDate: '2027-01-03' })).toEqual([
+      '2026-12-27',
+      '2026-12-31',
+    ])
+  })
+
+  it('a year-less January range observed in December wraps to the next year', () => {
+    expect(parsePeriod('2-5 JAN', { observedDate: '2026-12-28' })).toEqual([
+      '2027-01-02',
+      '2027-01-05',
+    ])
+  })
+
+  it('a year-less cross-month Dec→Jan range anchors each end independently', () => {
+    expect(parsePeriod('28 DES - 3 JAN', { observedDate: '2026-12-28' })).toEqual([
+      '2026-12-28',
+      '2027-01-03',
+    ])
+  })
+
+  it('without an observation context the year-less shapes still yield nothing', () => {
+    expect(parsePeriod('HARGA PROMO 16, 18,19 NOV 44.900')).toEqual([null, null])
+    expect(parsePeriod('Berlaku 16-19 NOV')).toEqual([null, null])
+  })
+
+  it('a tile with no period of its own inherits the campaign period', () => {
+    expect(
+      parsePeriod(null, { observedDate: OBS, campaignPeriod: 'Berlaku 16-19 NOV 2026' })
+    ).toEqual(['2026-11-16', '2026-11-19'])
+    expect(
+      parsePeriod('Promo minggu ini', {
+        observedDate: OBS,
+        campaignPeriod: 'Berlaku 16-19 NOV 2026',
+      })
+    ).toEqual(['2026-11-16', '2026-11-19'])
+  })
+
+  it('the campaign period faces the same plausibility bound as tile text', () => {
+    expect(
+      parsePeriod(null, {
+        observedDate: OBS,
+        campaignPeriod: 'Promo periode 13-19 November 2020',
+      })
+    ).toEqual(['2026-11-13', '2026-11-19'])
+  })
+
+  it('a tile with its own date never inherits the campaign period', () => {
+    expect(
+      parsePeriod('20 NOV 2026', { observedDate: OBS, campaignPeriod: 'Berlaku 16-19 NOV 2026' })
+    ).toEqual([null, '2026-11-20'])
+    // Even a partial own parse (end only) wins over the fallback.
+    expect(
+      parsePeriod('s/d 19 NOV', { observedDate: OBS, campaignPeriod: 'Berlaku 16-19 NOV 2026' })
+    ).toEqual([null, '2026-11-19'])
+  })
 })

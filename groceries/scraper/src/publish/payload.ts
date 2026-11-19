@@ -161,6 +161,46 @@ function keyedSizeMatches(productKey: string, size: IngestSize): boolean {
 
 export { parsePeriod }
 
+/**
+ * The page-level campaign period (QA-03 of the 2026-11-18 OCR QA, issue
+ * #160): the validity window the brochure page prints in its header ("Promo
+ * periode 13-19 November 2026", "Berlaku 16-19 NOV 2026") and the OCR model
+ * copies onto most of the page's tiles. The header is inside the page image —
+ * there is no DOM text to read — so the campaign period is derived per page
+ * as the window the page's own tiles agree on: every tile whose period text
+ * parses (with the same observation-anchored rules the payload applies) votes
+ * for its corrected (from, until) pair, and the pair repeated on at least two
+ * tiles wins. A single occurrence is one tile's own window, not a page-level
+ * fact — no fallback comes from it.
+ *
+ * The returned string is the winning tile's RAW period text, so the fallback
+ * goes through parsePeriod exactly like tile text (same bound, same strip).
+ * A tie keeps the first-encountered text (Map insertion order) —
+ * deterministic. Tiles whose period yields nothing inherit the winner in
+ * buildPayload; tiles that parsed a date keep their own.
+ */
+export function deriveCampaignPeriod(
+  products: readonly ValidatedProduct[],
+  observedDate: string
+): string | null {
+  const tally = new Map<string, { count: number; raw: string }>()
+  for (const product of products) {
+    if (!product.period) continue
+    const [from, until] = parsePeriod(product.period, { observedDate })
+    if (!from && !until) continue
+    const key = `${from ?? ''}..${until ?? ''}`
+    const seen = tally.get(key)
+    if (seen) seen.count += 1
+    else tally.set(key, { count: 1, raw: product.period })
+  }
+  let winner: { count: number; raw: string } | null = null
+  for (const candidate of tally.values()) {
+    if (candidate.count < 2) continue
+    if (winner === null || candidate.count > winner.count) winner = candidate
+  }
+  return winner?.raw ?? null
+}
+
 export interface ImageProducts {
   storeSlug: string
   /**
@@ -253,8 +293,21 @@ export function buildPayload(input: {
     // that OCR'd them (the upsert conflict key includes observed_date), so
     // a cross-day replay hits the same row instead of inserting duplicates.
     const observedDate = (image.scrapedAt ?? input.scrapedAt).slice(0, 10)
+    // QA-02/QA-03 (2026-11-18 OCR QA): the page-level campaign period rides
+    // down as the explicit fallback for EVERY tile on this page — a tile
+    // whose own promo text yields no period inherits it, and every tile's
+    // printed year faces the observation-anchored plausibility bound (the 28
+    // Hypermart rows that published a 2020 period under a 2026 header never
+    // publish again). The page's raw period text is retained for debugging on
+    // the outbox line (this same product list is serialized verbatim into
+    // run-<scrapedAt>.jsonl), pipeline-internal only — the publish contract
+    // is unchanged.
+    const campaignPeriod = deriveCampaignPeriod(image.products, observedDate)
     for (const [index, product] of image.products.entries()) {
-      const [validFrom, validUntil] = parsePeriod(product.period)
+      const [validFrom, validUntil] = parsePeriod(product.period, {
+        observedDate,
+        campaignPeriod,
+      })
       const promo = parsePromo(product.promo, product.price)
       const outcome = input.outcomes?.get(product)
       const parsedUnit = parseUnit(product.unit, product.name)

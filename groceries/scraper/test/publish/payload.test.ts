@@ -573,6 +573,178 @@ describe('buildPayload — sourceUrl (issue #380)', () => {
   })
 })
 
+describe('buildPayload — period correctness (QA-02/QA-03, 2026-11-18 OCR QA)', () => {
+  const config = loadConfig()
+  const superindo = storeBySlug(config, 'superindo')!
+
+  const build = (images: { products: RawOcrItem[]; scrapedAt?: string }[]) =>
+    buildPayload({
+      stores: [superindo],
+      images: images.map((image) => ({
+        storeSlug: 'superindo',
+        brochureUrl: null,
+        ...image,
+        products: image.products
+          .map((raw) => validateProduct(raw, 'promo.jpg')[0])
+          .filter((p) => p != null),
+      })),
+      scrapedAt: '2026-11-12T23:00:05Z',
+    })
+
+  it('corrects a misread OCR year to the observation year (the 28 JAWA-7 rows)', () => {
+    // QA-02: every tile on the page carried "Promo periode 13-19 November
+    // 2020" while the header printed 2026; the 2020 dates used to publish.
+    const payload = build([
+      {
+        products: [
+          { name: 'Susu UHT Ultra 1 L', price: 19900, period: 'Promo periode 13-19 November 2020' },
+          { name: 'Beras Ramos 5 kg', price: 89000, period: 'Promo periode 13-19 November 2020' },
+        ],
+      },
+    ])
+    for (const item of payload.items) {
+      expect(item.validFrom).toBe('2026-11-13')
+      expect(item.validUntil).toBe('2026-11-19')
+      expect(item.observedDate).toBe('2026-11-12')
+    }
+  })
+
+  it('parses the validity window printed only inside the promo text (QA-03)', () => {
+    // The Superindo shape: the promo sentence carries the dates and a
+    // trailing price; the tile's period field carries the same sentence.
+    const payload = build([
+      {
+        products: [
+          {
+            name: '365 Spicy Wings 450 g',
+            price: 44900,
+            promo: ['HARGA PROMO 16, 18,19 NOV 44.900'],
+            period: 'HARGA PROMO 16, 18,19 NOV 44.900',
+          },
+        ],
+      },
+    ])
+    expect(payload.items[0]!.validFrom).toBe('2026-11-16')
+    expect(payload.items[0]!.validUntil).toBe('2026-11-19')
+    // The promo label itself is untouched — measurement data.
+    expect(payload.items[0]!.promoLabel).toBe('HARGA PROMO 16, 18,19 NOV 44.900')
+  })
+
+  it('a tile with no period inherits the page campaign period (sibling majority)', () => {
+    // Three tiles carry the header, one carries nothing: the fourth inherits.
+    const payload = build([
+      {
+        products: [
+          { name: 'Teh Gelas 350 ml', price: 5000, period: 'Berlaku 16-19 NOV 2026' },
+          { name: 'Rinso Detergent 700 g', price: 19900, period: 'Berlaku 16-19 NOV 2026' },
+          { name: 'Minyak Goreng 2 L', price: 39900, period: 'Berlaku 16-19 NOV 2026' },
+          { name: 'Kopi Sachet', price: 1500, period: null },
+        ],
+      },
+    ])
+    expect(payload.items[3]!.validFrom).toBe('2026-11-16')
+    expect(payload.items[3]!.validUntil).toBe('2026-11-19')
+    // The tiles that parsed their own header keep exactly the same window.
+    for (const item of payload.items.slice(0, 3)) {
+      expect(item.validFrom).toBe('2026-11-16')
+      expect(item.validUntil).toBe('2026-11-19')
+    }
+  })
+
+  it('a window printed once is one tile’s own — no campaign fallback from it', () => {
+    const payload = build([
+      {
+        products: [
+          { name: 'Teh Gelas 350 ml', price: 5000, period: 'Berlaku 16-19 NOV 2026' },
+          { name: 'Kopi Sachet', price: 1500, period: null },
+        ],
+      },
+    ])
+    expect(payload.items[1]!.validFrom).toBeNull()
+    expect(payload.items[1]!.validUntil).toBeNull()
+  })
+
+  it('the campaign fallback is per page, never across batches', () => {
+    const payload = build([
+      {
+        products: [
+          { name: 'Teh Gelas 350 ml', price: 5000, period: 'Berlaku 16-19 NOV 2026' },
+          { name: 'Rinso Detergent 700 g', price: 19900, period: 'Berlaku 16-19 NOV 2026' },
+        ],
+      },
+      { products: [{ name: 'Kopi Sachet', price: 1500, period: null }] },
+    ])
+    // The second batch has no parseable sibling — its tile stays null even
+    // though the first batch on the same run derived a campaign period.
+    expect(payload.items[2]!.validFrom).toBeNull()
+    expect(payload.items[2]!.validUntil).toBeNull()
+  })
+
+  it('already-correct periods are not modified', () => {
+    const payload = build([
+      {
+        products: [
+          { name: 'Minyak Goreng 2 L', price: 39900, period: '22 - 28 Okt 2026' },
+          { name: 'Beras Ramos 5 kg', price: 89000, period: '13-19 November 2026' },
+        ],
+      },
+    ])
+    expect(payload.items[0]!.validFrom).toBe('2026-10-22')
+    expect(payload.items[0]!.validUntil).toBe('2026-10-28')
+    expect(payload.items[1]!.validFrom).toBe('2026-11-13')
+    expect(payload.items[1]!.validUntil).toBe('2026-11-19')
+  })
+
+  it('a replayed legacy batch is bounded against ITS OWN observation date', () => {
+    // A 2020-era outbox line replayed today keeps the 2020 observed date and
+    // its 2020 period — the bound anchors on the batch's scrapedAt, not on
+    // the replaying run's clock.
+    const payload = build([
+      {
+        scrapedAt: '2020-11-12T23:00:05Z',
+        products: [{ name: 'Beras Ramos 5 kg', price: 89000, period: '13-19 November 2020' }],
+      },
+    ])
+    expect(payload.items[0]!.observedDate).toBe('2020-11-12')
+    expect(payload.items[0]!.validFrom).toBe('2020-11-13')
+    expect(payload.items[0]!.validUntil).toBe('2020-11-19')
+  })
+
+  it('the raw period text rides the outbox product untouched for debugging', () => {
+    // The outbox line serializes the validated products verbatim
+    // (run-<scrapedAt>.jsonl), so the raw OCR period — corrected or not —
+    // stays readable in the run artifact while the payload carries the
+    // corrected dates.
+    const raw: RawOcrItem = {
+      name: 'Susu UHT Ultra 1 L',
+      price: 19900,
+      period: 'Promo periode 13-19 November 2020',
+    }
+    const [product] = validateProduct(raw, 'promo.jpg')
+    const payload = build([{ products: [raw] }])
+    expect(product!.period).toBe('Promo periode 13-19 November 2020')
+    expect(JSON.stringify(payload.items[0])).not.toContain('13-19 November 2020')
+    expect(payload.items[0]!.validFrom).toBe('2026-11-13')
+  })
+
+  it('the corrected items still validate against the shared contract', () => {
+    const payload = build([
+      {
+        products: [
+          { name: 'Susu UHT Ultra 1 L', price: 19900, period: 'Promo periode 13-19 November 2020' },
+          {
+            name: '365 Spicy Wings 450 g',
+            price: 44900,
+            period: 'HARGA PROMO 16, 18,19 NOV 44.900',
+          },
+        ],
+      },
+    ])
+    expect(() => assertPayloadValid(payload)).not.toThrow()
+    expect(v.safeParse(ingestPayloadV2Schema, payload).success).toBe(true)
+  })
+})
+
 describe('buildPayload — memberPrice (issue #627 part 2)', () => {
   const config = loadConfig()
   const superindo = storeBySlug(config, 'superindo')!
