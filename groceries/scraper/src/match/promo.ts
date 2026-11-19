@@ -262,6 +262,21 @@ function dayListBounds(list: string): [number, number] | null {
 }
 
 /**
+ * A multi-bound range publishes BOTH bounds or nothing (the #187-review A4
+ * fail-closed rule, extended by A5 to nonexistent bounds): an inverted pair
+ * ("20 - 3 Mei 2026") is a misread, and a bound that died on the
+ * existence round-trip (a "29 Februari" whose ±1-year snap landed on a
+ * non-leap year) would otherwise degrade to a half-window that reads as an
+ * open-ended period. A complete, ordered pair passes through. (The
+ * flash-suppression signal reads the raw multi-day shape separately —
+ * `printsMultipleDays` — so this collapse never silences it.)
+ */
+function closedPair(pair: [string | null, string | null]): [string | null, string | null] {
+  if (!pair[0] || !pair[1]) return [null, null]
+  return pair[0] > pair[1] ? [null, null] : pair
+}
+
+/**
  * QA-03: a Rupiah amount trailing the dates ("… NOV 44.900") is the promo
  * price, not part of the period — strip it before matching. Two printed
  * forms: an explicit Rp-prefixed number and a thousands-separated number
@@ -297,11 +312,10 @@ function parsePeriodText(period: string, obs: ObsAnchor | null): [string | null,
   // cross-year range prints each date with its own month and year.
   const range2 = /(\d{1,2})\s+(\w+)\s+(\d{4})\s*[-–—]\s*(\d{1,2})\s+(\w+)\s+(\d{4})/.exec(text)
   if (range2) {
-    const pair: [string | null, string | null] = [
+    return closedPair([
       datedDay(Number(range2[1]), range2[2]!, range2[3]!, obs),
       datedDay(Number(range2[4]), range2[5]!, range2[6]!, obs),
-    ]
-    return pair[0] && pair[1] && pair[0] > pair[1] ? [null, null] : pair
+    ])
   }
 
   // Same-month range with a year: "7 - 20 Mei 2026", "14-17 Mei 2026",
@@ -309,10 +323,13 @@ function parsePeriodText(period: string, obs: ObsAnchor | null): [string | null,
   // November 2020", whose misread year must face the plausibility bound.
   const range = /(\d{1,2})\s*[-–—]\s*(\d{1,2})\s+(\w+)\s+(\d{4})/.exec(text)
   if (range) {
-    return [
+    // The #187-review A4 shape: a printed-backwards day pair ("20 - 3 Mei")
+    // must fail closed like the two-date path above, never publish the
+    // inverted window.
+    return closedPair([
       datedDay(Number(range[1]), range[3]!, range[4]!, obs),
       datedDay(Number(range[2]), range[3]!, range[4]!, obs),
-    ]
+    ])
   }
 
   // Day list with a year: "16, 18,19 NOV 2026", "13 & 15 Mei 2026"
@@ -320,10 +337,10 @@ function parsePeriodText(period: string, obs: ObsAnchor | null): [string | null,
   if (dayListY) {
     const bounds = dayListBounds(dayListY[1]!)
     if (bounds) {
-      return [
+      return closedPair([
         datedDay(bounds[0], dayListY[2]!, dayListY[3]!, obs),
         datedDay(bounds[1], dayListY[2]!, dayListY[3]!, obs),
-      ]
+      ])
     }
   }
 
@@ -357,21 +374,19 @@ function parsePeriodText(period: string, obs: ObsAnchor | null): [string | null,
   // year while the January end rolls to the next.
   const range2L = /(\d{1,2})\s+(\w+)\s*[-–—]\s*(\d{1,2})\s+(\w+)/.exec(text)
   if (range2L) {
-    const pair: [string | null, string | null] = [
+    return closedPair([
       yearlessDay(Number(range2L[1]), range2L[2]!, obs),
       yearlessDay(Number(range2L[3]), range2L[4]!, obs),
-    ]
-    return pair[0] && pair[1] && pair[0] > pair[1] ? [null, null] : pair
+    ])
   }
 
   // Year-less same-month range: "16-19 NOV", "13 - 19 November"
   const rangeL = /(\d{1,2})\s*[-–—]\s*(\d{1,2})\s+(\w+)/.exec(text)
   if (rangeL) {
-    const pair: [string | null, string | null] = [
+    return closedPair([
       yearlessDay(Number(rangeL[1]), rangeL[3]!, obs),
       yearlessDay(Number(rangeL[2]), rangeL[3]!, obs),
-    ]
-    return pair[0] && pair[1] && pair[0] > pair[1] ? [null, null] : pair
+    ])
   }
 
   // Year-less day list: "16, 18,19 NOV", "13 & 15 NOV", "16, 18 & 19 NOV" —
@@ -381,7 +396,10 @@ function parsePeriodText(period: string, obs: ObsAnchor | null): [string | null,
   if (dayListL) {
     const bounds = dayListBounds(dayListL[1]!)
     if (bounds) {
-      return [yearlessDay(bounds[0], dayListL[2]!, obs), yearlessDay(bounds[1], dayListL[2]!, obs)]
+      return closedPair([
+        yearlessDay(bounds[0], dayListL[2]!, obs),
+        yearlessDay(bounds[1], dayListL[2]!, obs),
+      ])
     }
   }
 
@@ -519,6 +537,46 @@ function isoDay(from: string | null, until: string | null): [string, string] | n
 }
 
 /**
+ * Does the (trailing-price-stripped) text print MORE THAN ONE day — a range
+ * or a day list, month-gated like the parser (a shape whose bound words name
+ * no month yields no dates and never set the signal either) — regardless of
+ * whether those days survive parsing? The #194-review A1 backstop:
+ * `closedPair` collapses a malformed range to [null, null], and without this
+ * raw-text check a "PROMO 1 HARI" tile whose dates fail closed ("20 - 3 Mei
+ * 2026", a "29 Februari" snapped onto a non-leap year) would read as
+ * dateless — silently disabling rule 4's off-day suppression so the flash
+ * amount publishes under today's date (the QA-01 defect shape). The marker
+ * says ONE day; several printed days stay a contradiction the pipeline
+ * cannot resolve.
+ */
+const MULTI_DAY_SHAPES: RegExp[] = [
+  // Same-month range: "20 - 3 Mei 2026", "25-27 OKT" — the month word trails
+  // the second bound.
+  /(\d{1,2})\s*[-–—]\s*(\d{1,2})\s+(\w+)/,
+  // Cross-month range: "28 DES - 3 JAN" — a month word may sit on either
+  // side of the dash.
+  /(\d{1,2})\s+(\w+)\s*[-–—]\s*(\d{1,2})\s+(\w+)/,
+  // Day list: "25, 26 & 27 OKTOBER", "16, 18,19 NOV".
+  /(\d{1,2}(?:\s*[,;&]\s*\d{1,2})+)\s+(\w+)/,
+]
+
+function printsMultipleDays(text: string): boolean {
+  const stripped = stripTrailingPrice(text)
+  return MULTI_DAY_SHAPES.some((shape) => {
+    const re = new RegExp(shape.source, shape.flags.includes('g') ? shape.flags : `${shape.flags}g`)
+    let m: RegExpExecArray | null
+    while ((m = re.exec(stripped)) !== null) {
+      // Any month word inside the matched span lights the signal — digits
+      // cannot be months, so scanning the whole capture list is safe.
+      if (m.slice(1).some((word) => word !== undefined && MONTHS[word.toLowerCase().slice(0, 3)])) {
+        return true
+      }
+    }
+    return false
+  })
+}
+
+/**
  * Select the price a tile publishes for the run's observation date (QA-01).
  *
  * The tile's text can carry date-qualified price branches: the one-day flash
@@ -587,8 +645,11 @@ export function selectDatedPrice(input: {
         // the tile says which. Fail closed (the B3 note on this PR): the
         // flash never covers, so the row suppresses (rule 4) unless a dated
         // branch takes over — never publishes the flash amount on ANY of the
-        // listed days.
-        if (range) flashSeen = true
+        // listed days. The signal reads the RAW text too (#194-review A1):
+        // closedPair fails a malformed range closed to [null, null], but the
+        // tile still printed several days, so the ambiguity survives the
+        // collapse and the row must still suppress.
+        if (range || printsMultipleDays(text)) flashSeen = true
         // A price printed inside the flash sentence is the flash price —
         // never a campaign fallback branch (the rule-4 guard).
         continue

@@ -15,7 +15,12 @@ import { Effect } from 'effect'
 
 import { tempStateDir } from './support/temp-dir.js'
 import type { DecisionClient } from '../src/categorize/decision.js'
-import { runPipeline, type PipelineOptions, type PipelineStatus } from '../src/pipeline.js'
+import {
+  perceptualSkipWarning,
+  runPipeline,
+  type PipelineOptions,
+  type PipelineStatus,
+} from '../src/pipeline.js'
 import {
   challengeHtml,
   exitError,
@@ -3234,6 +3239,70 @@ describe('perceptual novelty fallback (F8)', () => {
     expect(phashWarning).toContain('2 page(s) skipped')
     expect(phashWarning).toContain('7-day window')
     expect(phashWarning!.length).toBeLessThanOrEqual(500) // contract warning cap
+  })
+})
+
+// #192 review residual: the warning line embeds up to three URL basenames —
+// the line's only unbounded part. An over-cap warning would 400 the run
+// report at the strict ingest (the POST failure disappears into
+// Effect.ignore — a silently lost report), so every basename is clamped to
+// the line's measured name budget and the composed line can never exceed the
+// contract's 500-char warning cap regardless of name length.
+describe('perceptual skip warning line — basename clamp (#192 review residual)', () => {
+  const matchedReason =
+    'perceptual_duplication: same picture as processed deadbeefdeadbeefdeadbeefdeadbeef ' +
+    '(hamming 2/8, new phash aa…, stored bb…)'
+
+  it('keeps normal basenames byte-identical to the pre-clamp line', () => {
+    expect(
+      perceptualSkipWarning(
+        [
+          {
+            imageUrl: 'https://www.superindo.co.id/images/katalog/HEMAT_E_20_DKI.jpg',
+            reason: matchedReason,
+          },
+        ],
+        7
+      )
+    ).toBe(
+      'perceptual_duplication: 1 page(s) skipped — same picture as an image processed within ' +
+        'the 7-day window (first match: processed md5 deadbeef…; files: HEMAT_E_20_DKI.jpg). ' +
+        'A price-text-only refresh is perceptually identical and is NOT re-OCR’d during the ' +
+        'window (owner-accepted trade-off).'
+    )
+  })
+
+  it('clamps pathologically long basenames so the composed line never exceeds the cap', () => {
+    const long = 'x'.repeat(2000)
+    const skips = [0, 1, 2].map((i) => ({
+      imageUrl: `https://www.superindo.co.id/images/katalog/${long}-${i}.jpg`,
+      reason: matchedReason,
+    }))
+    const line = perceptualSkipWarning(skips, 7)
+    // The contract caps each warning at 500 chars — an over-cap line 400s
+    // the whole report.
+    expect(line.length).toBeLessThanOrEqual(500)
+    expect(line).toContain('3 page(s) skipped')
+    expect(line).toContain('7-day window')
+    expect(line).toContain('processed md5 deadbeef…')
+    // Each name rides as its clamped prefix — recognizable, never the full
+    // 2000-char basename.
+    expect(line).toContain('x'.repeat(50))
+    expect(line).not.toContain('x'.repeat(76))
+    expect(line).not.toContain(long)
+  })
+
+  it('a reason without a matched md5 renders no names at all', () => {
+    const line = perceptualSkipWarning(
+      [{ imageUrl: `https://host/${'y'.repeat(2000)}.jpg`, reason: 'perceptual_duplication' }],
+      7
+    )
+    expect(line.length).toBeLessThanOrEqual(500)
+    expect(line).toContain('1 page(s) skipped')
+    // No matched md5 → no "files:" part and no basename anywhere.
+    expect(line).not.toContain('files:')
+    expect(line).not.toContain('y'.repeat(50))
+    expect(line).toContain('7-day window. A price-text-only refresh')
   })
 })
 

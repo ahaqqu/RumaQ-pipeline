@@ -130,6 +130,7 @@ import { preflightOpenRouter } from './preflight.js'
 import {
   assertPayloadValid,
   buildPayload,
+  clampToCodePoint,
   makeProductKey,
   type ImageProducts,
 } from './publish/payload.js'
@@ -1017,25 +1018,15 @@ function runBrochureFlow(input: BrochureFlowInput): Effect.Effect<ImageProducts[
     // unpublished. The skip reason (both hashes, the matched md5) stays in
     // the journal and the run's skip records; this warning is the
     // status.json/report surface the monitor watches. One bounded line per
-    // store run (the contract caps each warning at 500 chars), naming the
-    // count and the first matched pair; the audit detail stays in the logs.
+    // store run, naming the count and the first matched pair; the audit
+    // detail stays in the logs.
     const perceptualSkips = classified.skipped.filter((skip) =>
       skip.reason.startsWith('perceptual_duplication')
     )
     if (perceptualSkips.length > 0) {
-      const firstMatch = /processed (\S{8})/.exec(perceptualSkips[0]!.reason)?.[1]
-      const names = perceptualSkips
-        .slice(0, 3)
-        .map((skip) => skip.imageUrl.slice(skip.imageUrl.lastIndexOf('/') + 1))
       entry.warnings = [
         ...(entry.warnings ?? []),
-        `perceptual_duplication: ${perceptualSkips.length} page(s) skipped — same picture as ` +
-          `an image processed within the ${PHASH_WINDOW_DAYS}-day window` +
-          (firstMatch
-            ? ` (first match: processed md5 ${firstMatch}…; files: ${names.join(', ')})`
-            : '') +
-          '. A price-text-only refresh is perceptually identical and is NOT ' +
-          're-OCR’d during the window (owner-accepted trade-off).',
+        perceptualSkipWarning(perceptualSkips, PHASH_WINDOW_DAYS),
       ]
     }
     // Issue #64: the fetch leg is over — listing parsed, candidate images
@@ -1378,6 +1369,60 @@ export function unsettledEvidenceWarning(
     'dropped and their items keep the page URL' +
     (pages.length > 0 ? ` (pages: ${pages.join(', ')})` : '')
   )
+}
+
+/**
+ * The contract's per-entry warning cap (`contract/src/index.ts` warnings:
+ * `maxLength(500)`) — the strict run-report schema refuses ANY over-cap
+ * warning whole (HTTP 400), so every producer-side warning line must respect
+ * it (see perceptualSkipWarning).
+ */
+const WARNING_CAP = 500
+
+/**
+ * The one bounded perceptual-skip warning line (B2, thermos review on F8).
+ * The skip reason (both hashes, the matched md5) stays in the journal and
+ * the run's skip records; this line is the status.json/report surface the
+ * monitor watches — naming the count and the first matched pair, the audit
+ * detail stays in the logs.
+ *
+ * The embedded basenames are the line's only unbounded part (#192 review
+ * residual): a pathologically long object name would push the line past the
+ * contract's per-warning 500-char cap (`contract/src/index.ts` warnings —
+ * `maxLength(500)`, no exported constant yet, same as INGEST_ITEM_CAPS) and
+ * 400 the WHOLE run report at publish — a failure the report POST swallows
+ * (Effect.ignore), so one long name would lose every store's report
+ * silently. The fixed text is measured, the remainder is the names' budget
+ * split evenly across the (at most three) shown names with their ', ' joins
+ * accounted for, and every basename is clamped capPairUrl-style
+ * (`clampToCodePoint`, payload.ts) — so the composed line can never exceed
+ * the cap regardless of name length.
+ */
+export function perceptualSkipWarning(
+  skips: ReadonlyArray<{ imageUrl: string; reason: string }>,
+  windowDays: number
+): string {
+  const firstMatch = /processed (\S{8})/.exec(skips[0]?.reason ?? '')?.[1]
+  const head =
+    `perceptual_duplication: ${skips.length} page(s) skipped — same picture as ` +
+    `an image processed within the ${windowDays}-day window` +
+    (firstMatch ? ` (first match: processed md5 ${firstMatch}…; files: ` : '')
+  const tail =
+    (firstMatch ? ')' : '') +
+    '. A price-text-only refresh is perceptually identical and is NOT ' +
+    're-OCR’d during the window (owner-accepted trade-off).'
+  const shown = skips.slice(0, 3)
+  // names only render when firstMatch does (the caller never passes an empty
+  // list); the budget math keys on the shown count so even three
+  // pathological names together stay inside the cap.
+  const nameCap = Math.max(
+    1,
+    Math.floor((WARNING_CAP - head.length - tail.length - 2 * (shown.length - 1)) / shown.length)
+  )
+  const names = shown.map((skip) =>
+    clampToCodePoint(skip.imageUrl.slice(skip.imageUrl.lastIndexOf('/') + 1), nameCap)
+  )
+  return head + (firstMatch ? names.join(', ') : '') + tail
 }
 
 /**

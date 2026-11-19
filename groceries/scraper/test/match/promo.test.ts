@@ -285,6 +285,93 @@ describe('parsePeriod — observation anchoring', () => {
 })
 
 // ---------------------------------------------------------------------------
+// parsePeriod — range fail-closed (#187 review A4/A5): a multi-bound range
+// publishes BOTH bounds or nothing — an inverted pair is a misread, and a
+// bound whose ±1-year snap landed on a nonexistent calendar day must not
+// degrade to a half-window.
+// ---------------------------------------------------------------------------
+
+describe('parsePeriod — range fail-closed (#187 review A4/A5)', () => {
+  const OBS = '2026-11-12'
+
+  it('an inverted year-bearing range fails closed instead of publishing the backwards window (A4)', () => {
+    // Pre-#187 byte-identical: "20 - 3 Mei 2026" published
+    // ["2026-05-20", "2026-05-03"] — #187 guarded only the NEW two-date
+    // path; the pre-existing year-bearing range path publishes the same
+    // inverted window without this rule.
+    expect(parsePeriod('20 - 3 Mei 2026')).toEqual([null, null])
+    expect(parsePeriod('Promo periode 20 - 3 Mei 2026', { observedDate: OBS })).toEqual([
+      null,
+      null,
+    ])
+  })
+
+  it('a normal year-bearing range still parses under the fail-closed rule (A4)', () => {
+    expect(parsePeriod('7 - 20 Mei 2026')).toEqual(['2026-05-07', '2026-05-20'])
+    expect(parsePeriod('14-17 Mei 2026', { observedDate: OBS })).toEqual([
+      '2026-05-14',
+      '2026-05-17',
+    ])
+  })
+
+  it('a year snap onto a nonexistent day fails closed instead of a half-window (A5: fail-closed)', () => {
+    // "29 Februari 2024" observed in 2026: the printed year sits outside the
+    // ±1 window, so the date snaps to 2026 — where Feb 29 does not exist.
+    // FAIL-CLOSED was chosen over clamp-to-Feb-28: a clamped window would
+    // publish an approximated period for text the parser did not actually
+    // understand (a failed night is retried; wrong rows are harder to
+    // repair).
+    expect(parsePeriod('27 - 29 Februari 2024', { observedDate: OBS })).toEqual([null, null])
+    // The two-date shape: the snapped bound dies, the other end survives —
+    // still nothing, never the half-window [null, until].
+    expect(parsePeriod('29 Februari 2024 - 2 Maret 2024', { observedDate: OBS })).toEqual([
+      null,
+      null,
+    ])
+    // The day-list shape: the bounds span the nonexistent day.
+    expect(parsePeriod('16, 29 Februari 2024', { observedDate: OBS })).toEqual([null, null])
+    // A lone snapped date already yielded nothing — pinned so the rule stays
+    // total.
+    expect(parsePeriod('29 Februari 2024', { observedDate: OBS })).toEqual([null, null])
+    // Without an anchor (the legacy path) the same nonexistent day fails
+    // closed.
+    expect(parsePeriod('27 - 29 Februari 2026')).toEqual([null, null])
+  })
+
+  it('a year-less roll onto a nonexistent day fails closed under the same rule', () => {
+    // "27-29 FEB" observed in November rolls forward to 2027 — not a leap
+    // year — so the 29 dies; the range closes instead of half-publishing.
+    expect(parsePeriod('27-29 FEB', { observedDate: OBS })).toEqual([null, null])
+    expect(parsePeriod('29 FEB - 2 MAR', { observedDate: OBS })).toEqual([null, null])
+    expect(parsePeriod('16 & 29 FEB', { observedDate: OBS })).toEqual([null, null])
+  })
+
+  it('leap-year Februari keeps parsing — closedPair only closes dead bounds (#194 review B1)', () => {
+    // 2028 is a leap year: Feb 29 exists, so a range ending on it publishes
+    // both bounds. Guard against over-tightening closedPair into dropping
+    // live bounds too.
+    expect(parsePeriod('27 - 29 Februari 2028', { observedDate: '2027-11-12' })).toEqual([
+      '2028-02-27',
+      '2028-02-29',
+    ])
+    // The year-less roll onto a leap February ("… FEB" observed late 2027
+    // rolls forward to 2028).
+    expect(parsePeriod('27-29 FEB', { observedDate: '2027-11-12' })).toEqual([
+      '2028-02-27',
+      '2028-02-29',
+    ])
+    expect(parsePeriod('29 FEB - 2 MAR', { observedDate: '2027-11-12' })).toEqual([
+      '2028-02-29',
+      '2028-03-02',
+    ])
+    expect(parsePeriod('16 & 29 FEB', { observedDate: '2027-11-12' })).toEqual([
+      '2028-02-16',
+      '2028-02-29',
+    ])
+  })
+})
+
+// ---------------------------------------------------------------------------
 // selectDatedPrice — QA-01 (2026-11-18 OCR QA, #160): a tile's text can carry
 // date-qualified price branches; the branch covering the run's observation
 // date is the price that publishes, never a wrong-day one-day price.
@@ -439,6 +526,23 @@ describe('selectDatedPrice — QA-01 date-qualified price selection', () => {
         observedDate: '2026-10-26',
       })
     ).toEqual({ price: 3990, period: ['2026-10-25', '2026-10-27'], offDay: false })
+  })
+
+  it('a flash tile whose malformed range fails closed still suppresses (#194 review A1)', () => {
+    // closedPair collapses these ranges to [null, null] BEFORE the flash
+    // branch sees them — but the raw text still printed SEVERAL days, so the
+    // marker's contradiction stands and rule 4 keeps suppressing: the flash
+    // amount must never publish under today's date (the QA-01 defect shape;
+    // pre-#194 the half-window/inverted pair kept flashSeen lit).
+    for (const promo of [
+      'PROMO 1 HARI! 20 - 3 Mei 2026',
+      'PROMO 1 HARI! 27 - 29 Februari 2024',
+      'PROMO 1 HARI! 27-29 FEB',
+    ]) {
+      expect(
+        selectDatedPrice({ promo: [promo], period: null, price: 3490, observedDate: '2026-11-12' })
+      ).toEqual({ price: 3490, period: null, offDay: true })
+    }
   })
 
   it('tiles without date-qualified branches are untouched', () => {
