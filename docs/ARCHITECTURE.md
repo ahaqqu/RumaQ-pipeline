@@ -456,6 +456,31 @@ page whose scrolling is slow loses the warm-up, never every crop.
 - Ambiguous pairs go to the OpenRouter verifier. A YES keeps the match; a NO starts a
   new product entry; an unavailable or inconclusive verifier leaves the pair
   flagged for human review rather than silently guessed.
+- Before any attach or verifier call, the sweep's best candidate runs an
+  **identity-gate battery** (2026-11-18 OCR QA QA-06/QA-10, #160) over the two
+  names: pack format (a carton/box word on exactly one side — `btl` vs `karton
+  isi 24`), form words (liquid vs powder, pouch vs refill), variant tokens
+  (differing content words on both sides — Spicy Wings vs Nugget), a variant
+  family name (`semua varian`) onto a specific variant, multi-product bundles
+  vs a single canonical, origin codes (RRT vs RRC), a KNOWN cross-brand (brand
+  fields and store names the pipeline has seen — an unknown token never gates),
+  an item-side qualifier (Bimoli Special vs non-Special) and a size near-miss
+  band (inside the OCR tolerance but ≥3% apart — 160 g vs 150 g). The rules are
+  conservative by construction and calibrated on the committed embedding sample
+  (0 fires over the 82-pair floor); a gated pair never auto-accepts — the item
+  resolves onto its own key and the pair goes to review (reason
+  `identity_gate`, with the rule on `gateRule`, status.json-only).
+- **Determinism** (QA-10): the catalog's own `nameVariants` are the
+  recent-resolution history. The same raw name resolving to a different entry
+  than the one its history says it attached to (the Karaboga→MILA day flip) is
+  a review item, not an auto-match: a sweep-path flip is refused and the
+  sighting re-resolves onto the historical key, an index-path flip keeps the
+  §6.2-authoritative resolution and flags only (reason `determinism`).
+- **Provisional visibility** (F7): every sighting that resolved onto a
+  provisional canonical-index product emits a review-queue record (reason
+  `provisional`, status.json-only) and the run's monitoring block carries the
+  population (count + a bounded sample) — counting alone left correct items
+  stuck provisional invisible to monitor, catalog and publish.
 - Review pairs freeze the flag-time entry evidence (issue #142's RC3 rider,
   RumaQ #697): `entryBrochureUrl` / `entrySourceUrl` / `entryObservedAt` ride
   the pair blob — the sighting the frozen entry price came from, held pairs

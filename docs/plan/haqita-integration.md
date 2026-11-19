@@ -277,6 +277,8 @@ scraper/
   src/match/promo.ts      port matching/promo_parser.py (~584 lines)
   src/match/gates.ts      gates 0–5 as pure functions (unit_type, brand, token_jaccard [0.30],
                           exact, embedding [auto ≥0.85 / low <0.55], price plausibility [3.0×])
+                          + the QA-06 identity battery (pack/form/variant/origin/brand/
+                          bundle/qualifier/size-near-miss) over the sweep's best candidate
   src/match/embedding.ts  Gemini embedding API (replaces paraphrase-multilingual-MiniLM-L12-v2)
                           + on-disk embedding cache in state dir
   src/match/matcher.ts    ★ KEY CHANGE: match each store's items against the growing CANONICAL

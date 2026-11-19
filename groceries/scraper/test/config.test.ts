@@ -58,6 +58,8 @@ describe('loadConfig', () => {
         gate4Embedding: true,
         gate5PricePlausibility: true,
         gate6AiVerifier: true,
+        // QA-06/QA-10 (#160): the identity-gate battery ships enabled.
+        gate7Identity: true,
       },
     })
   })

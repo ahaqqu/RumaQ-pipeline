@@ -693,10 +693,26 @@ describe('runMatch — provisional visibility', () => {
       seededCatalog
     )
     expect(outcomes[0]!.provisional).toBe(true)
-    expect(reviewItems).toHaveLength(1)
+    // F7 (QA #160): the price_ratio flag AND a 'provisional' visibility
+    // record both ride the queue — counting alone left the population
+    // invisible (see the matcher's provisional-record loop).
+    expect(reviewItems).toHaveLength(2)
     expect(reviewItems[0]).toMatchObject({
       entryProductKey: key,
       reason: 'price_ratio',
+      provisional: true,
+    })
+    expect(reviewItems[1]).toMatchObject({
+      itemProductKey: key,
+      itemName: 'Indomie Goreng',
+      itemStore: 'superindo',
+      entryProductKey: key,
+      entryName: 'Indomie Goreng',
+      // The visibility row is emitted after the sighting attached, so the
+      // entry side already carries this sighting's price — the row's job is
+      // naming WHO went provisional on WHAT, not judging a pair.
+      entryPrice: 30000,
+      reason: 'provisional',
       provisional: true,
     })
   })
