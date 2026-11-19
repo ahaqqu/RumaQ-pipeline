@@ -15,6 +15,7 @@ import { Data, Effect } from 'effect'
 
 import {
   loadConfig,
+  dormantStoreSlugs,
   storeProxyEnvName,
   storeProxyUrl,
   type ScraperConfig,
@@ -53,6 +54,7 @@ import {
   loadState,
   loadXState,
   pruneImages,
+  rememberPerceptual,
   rememberProcessed,
   saveState,
   saveXState,
@@ -513,6 +515,17 @@ export interface PipelineStatus {
        */
       needsProxy?: boolean
       /**
+       * QA-08 (OCR QA 2026-11-18): the hybrid store's run this cycle was a
+       * SILENT skip — either the one-fetch/day policy skipped it (the day's
+       * spend already recorded in x-state.json) or the X fetch failed and the
+       * blocked-day rule skipped it. Without the marker such a run carries
+       * pagesFound 0, no items and NO error — indistinguishable from a quiet
+       * day (the exact hari-hari blind spot the finding names). The marker
+       * feeds the monitoring block's `runState: 'blocked_day'` classification.
+       * status.json only — reportRun strips it (the contract has no field).
+       */
+      blockedDay?: boolean
+      /**
        * Non-fatal anomalies the store rode through (issue #322, A4): e.g. a
        * zero-card teaser campaign, a brochure page without a usable pdfUrl.
        * Each carries the offending URL; the healthy items still publish.
@@ -903,6 +916,10 @@ function runBrochureFlow(input: BrochureFlowInput): Effect.Effect<ImageProducts[
       minDimensionPx: config.novelty.minDimensionPx,
       fetcher,
       log,
+      // F8: ONE clock for the perceptual window — the run's own `now` (the
+      // same clock the recorded `at` derives from), never the bare wall
+      // clock a test/embedded run may have frozen differently.
+      now: options.now,
     })
     clock.stop('fetch')
     entry.newImages = classified.newImages.length
@@ -1163,7 +1180,21 @@ function runBrochureFlow(input: BrochureFlowInput): Effect.Effect<ImageProducts[
       // same-UTC-day recovery dedupes through the (product_id, source_id,
       // observed_date) upsert; a cross-day recovery costs one extra
       // re-observation row — bounded, and preferable to stranding.
+      // The perceptual hash (F8) rides the SAME checkpoint for the same
+      // reason: recorded only once the image is genuinely processed, so the
+      // next run's perceptual fallback can never mask an image whose OCR
+      // never succeeded. An image without a hash (undecodable bytes) records
+      // nothing and simply never participates in the comparison.
       rememberProcessed(state, image.md5)
+      if (image.phash && image.dimensions) {
+        rememberPerceptual(state, {
+          md5: image.md5,
+          phash: image.phash,
+          width: image.dimensions.width,
+          height: image.dimensions.height,
+          at: scrapedAt,
+        })
+      }
       state.lastRun = scrapedAt
       yield* saveState(state, stateFile)
     }
@@ -1997,6 +2028,10 @@ function processHybridStore(
         `X profile already fetched today (${today}) — one fetch/day policy, ` +
         'this run skipped the store (issue #375)'
       warnChannel.warn(message)
+      // QA-08: the run must not read as a quiet day — the store never looked
+      // at the source this cycle (the x-state marker above is the skip
+      // record; this marker is its status.json surface).
+      entry.blockedDay = true
       // Issue #64: nothing was fetched this run, so the per-store fetch budget
       // has nothing to bound — disarm it before the immediate return.
       options.onFetchLegDone?.()
@@ -2084,6 +2119,12 @@ function processHybridStore(
       // The blocked/empty day above: no ids seen, no watermark update — the
       // NEXT successful window's gap check catches anything missed today.
       log(`[pipeline] ${store.slug}: no status window this run (blocked day) — watermark kept`)
+      // QA-08: the run must not read as a quiet day. A null window is the
+      // ONE shape both silent skips produce — the plugin's zero-status-ids
+      // verdict (the login wall / challenge the QA run saw) and the
+      // transport-failure catch above — so the marker classifies this store
+      // as `blocked_day` in the monitoring block.
+      entry.blockedDay = true
     } else if (result.window.length > 0) {
       const newest = result.window[0]!
       const oldest = result.window[result.window.length - 1]!
@@ -2739,6 +2780,10 @@ export function runPipeline(
   const config = loadConfig()
   const now = options.now ?? (() => new Date())
   const scrapedAt = now().toISOString()
+  // QA-08 (OCR QA 2026-11-18): the slugs the Lotte source switch configured
+  // out — dormant by design (issue #25). Read ONCE per run so the monitoring
+  // block's dormant rows key off the same env state the store list did.
+  const dormantSlugs = dormantStoreSlugs()
   // Issue #58: read the OpenRouter transport credential at run start, before
   // anything can fetch. Every stage resolves OPEN_ROUTER_KEY lazily, which is
   // how the 2026-11-09 02:14Z run spent a full fetch and two OCR calls before
@@ -3610,6 +3655,10 @@ export function runPipeline(
       exitCode,
       stores: status.stores,
       batches: allImageProducts,
+      // QA-08: the slugs configured out by design become explicit `dormant`
+      // rows in the monitoring block (status.json only — the report's perStore
+      // is built from status.stores below and never sees them).
+      dormantSlugs: dormantSlugs,
       ...(status.publish === undefined ? {} : { publish: status.publish }),
       ...(status.failure === undefined ? {} : { failure: status.failure }),
     })
@@ -3675,6 +3724,11 @@ export function runPipeline(
             // RumaQ contract PR), and the strict store schema is a
             // strictObject: leaving it in would 400 the whole report.
             scrapeSignal: _scrapeSignal,
+            // OCR QA 2026-11-18 (QA-08): status.json-only hybrid skip marker.
+            // The strict report store schema has no field for it; the
+            // classification it feeds (`runState`) lives in the monitoring
+            // block, which the report never carries.
+            blockedDay: _blockedDay,
             ...store
           },
         ]): [string, RunReport['perStore'][string]] => {

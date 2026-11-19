@@ -290,6 +290,85 @@ export function buildAiConfig(input: {
 // The monitoring block
 // ---------------------------------------------------------------------------
 
+/**
+ * QA-08 (OCR QA 2026-11-18, recommendation 7): what a store's run THIS cycle
+ * actually was. The finding: a store failing to discover looks identical to a
+ * quiet day — hari-hari's blocked day surfaced as pagesFound 0 / no error,
+ * lotte-mart's dormancy was only absence, and a typed store failure was the
+ * sole broken signal. The vocabulary:
+ *
+ * - `healthy` — the store contributed data (extracted items, or items staged
+ *   for publish this run, fresh or replayed).
+ * - `no_new_pages` — discovery ran green and produced nothing: no pages, or
+ *   only pages whose bytes were already processed. The quiet day.
+ * - `discovery_failed` — the store's run FAILED (error present): a typed
+ *   fetch status/transport error, a bot challenge with the proxy configured,
+ *   an OCR page failure, and the two budget classes (deadline skip, fetch
+ *   timeout). Presence of an error dominates the classification on purpose —
+ *   a store that extracted 30 items and then died mid-OCR must be visible as
+ *   failed, not green (its staged batches went to the outbox, not this run's
+ *   payload).
+ * - `dormant` — the store is configured out by design (issue #25's Lotte
+ *   source switch; `dormantStoreSlugs()`), synthesized as its own zeroed row.
+ * - `blocked_day` — the hybrid store's silent skip: the one-fetch/day policy
+ *   or the X-side failure path (the `blockedDay` marker).
+ * - `needs_proxy` — the by-design Tier-3 skip (proxy env var unset). Not in
+ *   the finding's list, but lumping it into `discovery_failed` would flip a
+ *   documented green-by-design skip into a failure count — it keeps its own
+ *   state instead of overloading a class with a different remedy.
+ *
+ * status.json only — the run-report contract is untouched (reportRun strips
+ * the marker input; the classification lives in this block alone).
+ */
+export type StoreRunState =
+  | 'healthy'
+  | 'no_new_pages'
+  | 'discovery_failed'
+  | 'dormant'
+  | 'blocked_day'
+  | 'needs_proxy'
+
+/** All run states, in the order the summary's counts object carries them. */
+export const STORE_RUN_STATES: readonly StoreRunState[] = [
+  'healthy',
+  'no_new_pages',
+  'discovery_failed',
+  'dormant',
+  'blocked_day',
+  'needs_proxy',
+]
+
+export function emptyRunStateCounts(): Record<StoreRunState, number> {
+  return Object.fromEntries(STORE_RUN_STATES.map((state) => [state, 0])) as Record<
+    StoreRunState,
+    number
+  >
+}
+
+/**
+ * Classify one store's monitoring input. `published` is the store's staged
+ * (publishable) item count for this run — fresh or replayed outbox items; a
+ * store whose pending lines published while it discovered nothing new still
+ * contributed, which is the "published" half of the healthy rule.
+ */
+export function classifyRunState(entry: MonitoringStoreInput, published: number): StoreRunState {
+  // Expected skips first: both carry an error-shaped surface (needs-proxy
+  // writes `error`; a blocked day does not) but neither is a failure.
+  if (entry.needsProxy === true) return 'needs_proxy'
+  if (entry.blockedDay === true) return 'blocked_day'
+  // Any real store failure: visible as failed, never as green — the task's
+  // own rule, and the reason this check precedes the healthy check (a store
+  // that extracted before dying is not a healthy store this run).
+  if (entry.error !== undefined) return 'discovery_failed'
+  // Healthy: contributed data — extracted anything (accepted OR rejected:
+  // 21 rejected tiles were still 21 extracted tiles), or had items staged for
+  // publish (a quiet discovery night whose pending outbox published).
+  if (entry.itemsExtracted > 0 || entry.itemsRejected > 0 || published > 0) return 'healthy'
+  // Green, ran, and produced nothing: discovery succeeded with no pages (or
+  // none the novelty gate had not already seen). The quiet day.
+  return 'no_new_pages'
+}
+
 export interface StoreMonitoring {
   pages: { found: number; ocr: number; failed: number }
   items: { extracted: number; accepted: number; rejected: number; rejectRate: number }
@@ -298,6 +377,11 @@ export interface StoreMonitoring {
   /** Items this run staged for publish from this store (fresh + replayed). */
   publishable: number
   audit: AuditHealth
+  /**
+   * QA-08: what this store's run was (see StoreRunState). Always present, so
+   * a monitor can distinguish dormant / quiet / failed without inference.
+   */
+  runState: StoreRunState
   /** The store's failure, when it had one (mirrors status.stores[slug].error). */
   error?: string
   /**
@@ -328,6 +412,13 @@ export interface RunMonitoring {
     perSuccess: number | null
   }
   stores: Record<string, StoreMonitoring>
+  /**
+   * QA-08: the run-level per-state summary — how many stores ended each run
+   * state, every key present (a zeroed key means "did not happen", not
+   * "not tracked"). A `discovery_failed` count above zero is the red flag
+   * that a quiet-zero rendering must never hide.
+   */
+  runStates: Record<StoreRunState, number>
 }
 
 /** The status-only counters a store entry carries into the monitoring block. */
@@ -347,6 +438,17 @@ export interface MonitoringStoreInput {
   error?: string
   /** Issue #54: the deadline failure class, when one applies. */
   failureClass?: string
+  /**
+   * QA-08: the hybrid store's silent skip marker (one-fetch/day policy skip
+   * or blocked-day fetch failure) — see PipelineStatus's `blockedDay`.
+   */
+  blockedDay?: boolean
+  /**
+   * QA-08: the by-design Tier-3 skip (proxy env var unset). Mirrors the
+   * top-level store entry; the classifier needs it to keep the skip out of
+   * `discovery_failed`.
+   */
+  needsProxy?: boolean
 }
 
 export interface MonitoringInput {
@@ -358,6 +460,16 @@ export interface MonitoringInput {
   batches: readonly Pick<ImageProducts, 'storeSlug' | 'products'>[]
   publish?: { accepted?: number }
   failure?: { code?: string; message: string }
+  /**
+   * QA-08: slugs configured out of the run by design (`dormantStoreSlugs()`,
+   * the issue #25 Lotte source switch). Each becomes an explicit zeroed
+   * `dormant` row — absent from the run itself (no fetch attempts, no status
+   * store entry), present in the monitoring block so the monitor can tell a
+   * configured-out store from one that quietly did nothing. Skipped for a
+   * slug that ran (site mode runs the mart while grosir is dormant, and vice
+   * versa).
+   */
+  dormantSlugs?: readonly string[]
 }
 
 const ZERO_AUDIT: AuditHealth = { sampled: 0, failed: 0, diffs: 0 }
@@ -372,7 +484,9 @@ function rejectRate(rejected: number, extracted: number): number {
  * Build the run's monitoring block. Pure from the status entries, the staged
  * batches and the publish outcome — every store in scope appears, with zeroed
  * counters when it did nothing, so a missing store is a bug and not an
- * ambiguous "no data" (the #42 review could not tell the two apart).
+ * ambiguous "no data" (the #42 review could not tell the two apart). QA-08
+ * extends the same rule to stores configured out by design: each dormant slug
+ * becomes an explicit zeroed `dormant` row instead of an ambiguous absence.
  */
 export function buildMonitoring(input: MonitoringInput): RunMonitoring {
   const productsByStore = new Map<string, ValidatedProduct[]>()
@@ -412,8 +526,26 @@ export function buildMonitoring(input: MonitoringInput): RunMonitoring {
       quality: storeQuality(products),
       publishable: products.length,
       audit,
+      // QA-08: what the store's run WAS — quiet day, dormant, blocked, failed
+      // or contributing (see StoreRunState).
+      runState: classifyRunState(entry, products.length),
       ...(entry.error === undefined ? {} : { error: entry.error }),
       ...(entry.failureClass === undefined ? {} : { failureClass: entry.failureClass }),
+    }
+  }
+  // QA-08: the dormant rows. Zeroed counters plus the `dormant` state — the
+  // store genuinely did nothing this run BY CONFIGURATION, and the monitor
+  // must see that as its own outcome, not infer it from an absence.
+  for (const slug of input.dormantSlugs ?? []) {
+    if (stores[slug] !== undefined) continue
+    stores[slug] = {
+      pages: { found: 0, ocr: 0, failed: 0 },
+      items: { extracted: 0, accepted: 0, rejected: 0, rejectRate: 0 },
+      rejects: emptyRejectHistogram(),
+      quality: storeQuality([]),
+      publishable: 0,
+      audit: { ...ZERO_AUDIT },
+      runState: 'dormant',
     }
   }
   const accepted = input.publish?.accepted ?? null
@@ -433,5 +565,11 @@ export function buildMonitoring(input: MonitoringInput): RunMonitoring {
       perSuccess: input.exitCode === 0 && accepted !== null ? accepted : null,
     },
     stores,
+    // QA-08: the run-level per-state summary, computed from the FINAL rows so
+    // the counts and the rows cannot disagree.
+    runStates: Object.values(stores).reduce((counts, store) => {
+      counts[store.runState] += 1
+      return counts
+    }, emptyRunStateCounts()),
   }
 }

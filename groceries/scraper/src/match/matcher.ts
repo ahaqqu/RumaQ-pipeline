@@ -94,6 +94,37 @@ export interface CatalogEntry {
   lastSightingBrochureUrl?: string | null
   lastSightingSourceUrl?: string | null
   lastSightingObservedAt?: string | null
+  /**
+   * F9 (OCR QA 2026-11-18): the LAST SIGHTING PER STORE — one entry per slug
+   * in `storesFound`, each carrying that store's own price and evidence. The
+   * scalar `lastPrice` above stays the latest sighting OVERALL (the matcher's
+   * gate-5 anchor and the verifier prompt read it, and cross-store is their
+   * existing semantics); its overwrite is what blurred a yogya leaflet's
+   * 18.600 into another store's later 18.900 and misled catalog-vs-image QA.
+   * The map never blurs: `attach()` writes only the sighting's own store, so
+   * every store's last price survives beside the others. The review record's
+   * entry side reads the SAME-STORE sighting when present (`entryEvidenceFor`)
+   * — a review pair compares the item against its own store's price, not
+   * whichever store attached last. Optional because pre-F9 catalogs on disk
+   * lack the field; foundEntry and attach always maintain it from then on,
+   * and the readers fall back to the latest-overall fields for entries the
+   * map does not cover yet.
+   */
+  lastPriceByStore?: Record<string, StoreSighting>
+}
+
+/** One store's last sighting of a catalog entry (the per-store price record). */
+export interface StoreSighting {
+  /** The shelf price the store printed for this entry. */
+  price: number
+  /** The effective (promo-resolved) unit price at that sighting. */
+  effectiveUnitPrice: number
+  /** ISO time of the attach that recorded the sighting (the run clock). */
+  seenAt: string
+  /** The sighting's evidence, the RC3 triple scoped to THIS store. */
+  brochureUrl: string | null
+  sourceUrl: string | null
+  observedAt: string | null
 }
 
 export interface Catalog {
@@ -375,6 +406,59 @@ function sightingEvidence(
   }
 }
 
+/** The per-store record one attach writes into `lastPriceByStore` (F9). */
+function storeSighting(item: MatchInputItem, now: string): StoreSighting {
+  return {
+    price: item.product.price,
+    effectiveUnitPrice: parsePromo(item.product.promo, item.product.price).effectiveUnitPrice,
+    seenAt: now,
+    brochureUrl: item.itemBrochureUrl ?? null,
+    sourceUrl: item.itemSourceUrl ?? null,
+    observedAt: now.slice(0, 10),
+  }
+}
+
+/**
+ * F9: the review record's B-side evidence for an item against an entry — the
+ * entry's LAST SIGHTING FOR THE ITEM'S OWN STORE when the per-store map has
+ * one, otherwise the latest sighting overall (a pre-F9 entry the map does not
+ * cover yet). The store-scoped read is the whole point: a review pair must
+ * compare the item against its own store's price — the latest-overall scalar
+ * is whichever store attached last, which is exactly the cross-store blur the
+ * QA finding named (a yogya leaflet's 18.600 read as another store's 18.900).
+ * Identity fields (key/name/brand/unit) are the entry's own — only the price
+ * and its sighting evidence are store-scoped.
+ */
+export function entryEvidenceFor(entry: CatalogEntry, storeSlug: string): ReviewEntryEvidence {
+  const sameStore = entry.lastPriceByStore?.[storeSlug]
+  if (sameStore === undefined) {
+    return {
+      productKey: entry.productKey,
+      name: entry.name,
+      brand: entry.brand,
+      unit: entry.unit,
+      lastPrice: entry.lastPrice,
+      lastEffectiveUnitPrice: entry.lastEffectiveUnitPrice,
+      lastStoreSlug: entry.lastStoreSlug,
+      lastSightingBrochureUrl: entry.lastSightingBrochureUrl,
+      lastSightingSourceUrl: entry.lastSightingSourceUrl,
+      lastSightingObservedAt: entry.lastSightingObservedAt,
+    }
+  }
+  return {
+    productKey: entry.productKey,
+    name: entry.name,
+    brand: entry.brand,
+    unit: entry.unit,
+    lastPrice: sameStore.price,
+    lastEffectiveUnitPrice: sameStore.effectiveUnitPrice,
+    lastStoreSlug: storeSlug,
+    lastSightingBrochureUrl: sameStore.brochureUrl,
+    lastSightingSourceUrl: sameStore.sourceUrl,
+    lastSightingObservedAt: sameStore.observedAt,
+  }
+}
+
 function foundEntry(
   item: MatchInputItem,
   now: string,
@@ -402,6 +486,8 @@ function foundEntry(
     lastPrice: product.price,
     lastEffectiveUnitPrice: parsePromo(product.promo, product.price).effectiveUnitPrice,
     ...sightingEvidence(item, now),
+    // F9: the founding sighting is the entry's first per-store record.
+    lastPriceByStore: { [item.storeSlug]: storeSighting(item, now) },
   }
 }
 
@@ -420,6 +506,10 @@ function attach(entry: CatalogEntry, item: MatchInputItem, now: string): void {
   // The evidence moves WITH the price: the three fields always describe the
   // same sighting as lastPrice/lastStoreSlug, never a stale one.
   Object.assign(entry, sightingEvidence(item, now))
+  // F9: the per-store record writes ONLY the sighting's own store — the
+  // latest-overall scalars above may cross stores (their readers' existing
+  // semantics), but one store's price never overwrites another's here.
+  ;(entry.lastPriceByStore ??= {})[item.storeSlug] = storeSighting(item, now)
 }
 
 /**
@@ -648,22 +738,13 @@ export function runMatch(
           candidate: { entry: best.entry, method: 'ai', score: best.score },
           outcomeIndex,
           itemEffective,
-          entrySnapshot: {
-            productKey: best.entry.productKey,
-            name: best.entry.name,
-            brand: best.entry.brand,
-            unit: best.entry.unit,
-            lastPrice: best.entry.lastPrice,
-            lastEffectiveUnitPrice: best.entry.lastEffectiveUnitPrice,
-            lastStoreSlug: best.entry.lastStoreSlug,
-            // RC3: the sighting evidence freezes at HOLD time with the rest
-            // of the snapshot — other sightings may attach before the
-            // verifier answers, and the pair must judge (and later render)
-            // what the flag actually saw (issue #294 honesty rule).
-            lastSightingBrochureUrl: best.entry.lastSightingBrochureUrl,
-            lastSightingSourceUrl: best.entry.lastSightingSourceUrl,
-            lastSightingObservedAt: best.entry.lastSightingObservedAt,
-          },
+          // RC3: the entry evidence freezes at HOLD time with the rest of the
+          // snapshot — other sightings may attach before the verifier answers,
+          // and the pair must judge (and later render) what the flag actually
+          // saw (issue #294 honesty rule). F9: the snapshot is the item's own
+          // store's sighting when the per-store map has one, so a held pair's
+          // entryPrice is store-scoped like the exact/embedding records.
+          entrySnapshot: entryEvidenceFor(best.entry, item.storeSlug),
           gate5Flagged,
         })
         return {
@@ -679,7 +760,10 @@ export function runMatch(
           reviewRecord(
             item,
             itemEffective,
-            best.entry,
+            // F9: same-store sighting when the map has one — the record's
+            // entryPrice/entryStore/evidence describe THIS store's last price,
+            // never another store's later attach.
+            entryEvidenceFor(best.entry, item.storeSlug),
             best.method,
             best.score,
             'price_ratio',

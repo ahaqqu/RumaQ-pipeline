@@ -296,6 +296,20 @@ export function lotteSourceFromEnv(): LotteSource {
 }
 
 /**
+ * QA-08 (OCR QA 2026-11-18): the slugs the Lotte source switch configured
+ * OUT — dormant by design (issue #25). This is the existing dormancy surface,
+ * read as data: 'order' runs the grosir catalog and benches the mart, 'site'
+ * is the revert lever and benches grosir instead. The RUN-level representation
+ * is still absence (zero fetch attempts, no status store entry, no run-report
+ * entry); the monitoring block alone synthesizes an explicit `dormant` row
+ * from this list so the monitor can tell a configured-out store from one that
+ * quietly did nothing — the distinction the finding says the monitor lacks.
+ */
+export function dormantStoreSlugs(): string[] {
+  return lotteSourceFromEnv() === 'order' ? ['lotte-mart'] : ['lotte-grosir']
+}
+
+/**
  * The dormant mart entry, VERBATIM (browser/brochure/en-US override/
  * LOTTE_PROXY_URL) so `LOTTE_SOURCE=site` is the exact pre-#25 behavior —
  * with ONE intentional delta binding per owner X4: `family: 'lotte'` (both

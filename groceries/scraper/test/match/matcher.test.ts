@@ -12,7 +12,9 @@ import { cosineSimilarity, EmbeddingError } from '../../src/match/embedding.js'
 import { emptyCache } from '../../src/match/embedding-cache.js'
 import {
   emptyCatalog,
+  entryEvidenceFor,
   runMatch,
+  type CatalogEntry,
   type MatchDeps,
   type MatchInputItem,
 } from '../../src/match/matcher.js'
@@ -1185,5 +1187,177 @@ describe('runMatch — flag-time entry evidence (RC3)', () => {
     expect(reviewItems[0]!.entryBrochureUrl).toBeNull()
     expect(reviewItems[0]!.entrySourceUrl).toBeNull()
     expect(reviewItems[0]!.entryObservedAt).toBeNull()
+  })
+})
+
+// F9 (OCR QA 2026-11-18): catalog.json's lastPrice is a cross-store blur —
+// a yogya leaflet's 18.600 was overwritten by another store's later 18.900,
+// so a review pair (and any catalog-vs-image QA) read the WRONG store's
+// price. The per-store map never blurs; the review record reads the item's
+// OWN store's sighting. The scalar lastPrice stays the latest sighting
+// overall (gate 5's anchor and the verifier prompt keep their existing
+// cross-store semantics — those tests above pin them unchanged).
+describe('runMatch — store-scoped last price (F9)', () => {
+  const yogyaSighting = (): MatchInputItem => ({
+    storeSlug: 'yogya',
+    product: product({
+      name: 'Sarden Susu 155g',
+      brand: 'Shelf',
+      unit: '155 g',
+      price: 18600,
+    }),
+    itemBrochureUrl: 'https://r2.example.com/yogya-page-01.jpg',
+    itemSourceUrl: 'https://www.yogyagroup.com/promo?id=1',
+  })
+
+  it('keeps one price per store beside the others — no cross-store overwrite', async () => {
+    const matched = await run(
+      [
+        yogyaSighting(),
+        {
+          storeSlug: 'superindo',
+          product: product({
+            name: 'Sarden Susu 155g',
+            brand: 'Shelf',
+            unit: '155 g',
+            price: 18900,
+          }),
+          itemBrochureUrl: 'https://r2.example.com/superindo-page-01.jpg',
+          itemSourceUrl: 'https://www.superindo.co.id/promo-koran',
+        },
+      ],
+      deps()
+    )
+    const entry = matched.catalog.entries[Object.keys(matched.catalog.entries)[0]!]!
+    // The latest-overall scalars keep their existing semantics (the later
+    // sighting won), and that overwrite is exactly what F9 stops hiding.
+    expect(entry.lastPrice).toBe(18900)
+    expect(entry.lastStoreSlug).toBe('superindo')
+    // The map carries BOTH stores' sightings, each with its own evidence.
+    expect(entry.lastPriceByStore!['yogya']).toMatchObject({
+      price: 18600,
+      seenAt: now,
+      observedAt: '2026-10-25',
+      brochureUrl: 'https://r2.example.com/yogya-page-01.jpg',
+    })
+    expect(entry.lastPriceByStore!['superindo']).toMatchObject({
+      price: 18900,
+      brochureUrl: 'https://r2.example.com/superindo-page-01.jpg',
+    })
+  })
+
+  it("a store re-sighting updates its own record and nobody else's", async () => {
+    const matched = await run(
+      [
+        yogyaSighting(),
+        {
+          storeSlug: 'superindo',
+          product: product({
+            name: 'Sarden Susu 155g',
+            brand: 'Shelf',
+            unit: '155 g',
+            price: 18900,
+          }),
+        },
+        {
+          storeSlug: 'yogya',
+          product: product({
+            name: 'Sarden Susu 155g',
+            brand: 'Shelf',
+            unit: '155 g',
+            price: 18800,
+          }),
+        },
+      ],
+      deps()
+    )
+    const entry = matched.catalog.entries[Object.keys(matched.catalog.entries)[0]!]!
+    expect(entry.lastPriceByStore!['yogya']!.price).toBe(18800)
+    expect(entry.lastPriceByStore!['superindo']!.price).toBe(18900)
+  })
+
+  it('a review pair reads the SAME-STORE sighting — the yogya blur scenario end to end', async () => {
+    // yogya sights 18.600, another store's later attach overwrites the
+    // scalar, then a yogya item prices wildly off its own store's record:
+    // the price_ratio pair must compare against YOGYA's 18.600, not the
+    // other store's 18.900.
+    const matched = await run(
+      [
+        yogyaSighting(),
+        {
+          storeSlug: 'superindo',
+          product: product({
+            name: 'Sarden Susu 155g',
+            brand: 'Shelf',
+            unit: '155 g',
+            price: 18900,
+          }),
+        },
+        {
+          storeSlug: 'yogya',
+          product: product({
+            name: 'Sarden Susu 155g',
+            brand: 'Shelf',
+            unit: '155 g',
+            price: 60000, // > 3× the same-store effective price → gate 5 flags
+          }),
+        },
+      ],
+      deps()
+    )
+    const flagged = matched.reviewItems.filter((record) => record.reason === 'price_ratio')
+    expect(flagged).toHaveLength(1)
+    expect(flagged[0]).toMatchObject({
+      itemStore: 'yogya',
+      itemPrice: 60000,
+      entryPrice: 18600, // the F9 fix: the same-store price, not 18.900
+      entryStore: 'yogya',
+      entryBrochureUrl: 'https://r2.example.com/yogya-page-01.jpg',
+      entryObservedAt: '2026-10-25',
+    })
+  })
+
+  it('entryEvidenceFor falls back to the latest-overall sighting for a pre-F9 entry', () => {
+    const entry: CatalogEntry = {
+      productKey: 'sarden-susu--155g',
+      name: 'Sarden Susu 155g',
+      brand: 'Shelf',
+      unit: '155 g',
+      firstSeenAt: now,
+      lastSeenAt: now,
+      appearanceCount: 2,
+      storesFound: ['yogya', 'superindo'],
+      nameVariants: ['Sarden Susu 155g'],
+      lastStoreSlug: 'superindo',
+      lastPrice: 18900,
+      lastEffectiveUnitPrice: 18900,
+      lastSightingBrochureUrl: 'https://r2.example.com/superindo-page-01.jpg',
+      lastSightingSourceUrl: 'https://www.superindo.co.id/promo-koran',
+      lastSightingObservedAt: '2026-10-25',
+      // no lastPriceByStore — a catalog.json written before F9
+    }
+    const evidence = entryEvidenceFor(entry, 'yogya')
+    expect(evidence.lastPrice).toBe(18900)
+    expect(evidence.lastStoreSlug).toBe('superindo')
+    expect(evidence.lastSightingBrochureUrl).toBe('https://r2.example.com/superindo-page-01.jpg')
+    // And a store the map DOES cover reads its own sighting.
+    const withMap: CatalogEntry = {
+      ...entry,
+      lastPriceByStore: {
+        yogya: {
+          price: 18600,
+          effectiveUnitPrice: 18600,
+          seenAt: now,
+          brochureUrl: 'https://r2.example.com/yogya-page-01.jpg',
+          sourceUrl: 'https://www.yogyagroup.com/promo?id=1',
+          observedAt: '2026-10-24',
+        },
+      },
+    }
+    expect(entryEvidenceFor(withMap, 'yogya')).toMatchObject({
+      lastPrice: 18600,
+      lastStoreSlug: 'yogya',
+      lastSightingObservedAt: '2026-10-24',
+    })
   })
 })

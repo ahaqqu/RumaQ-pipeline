@@ -9,18 +9,24 @@ import { describe, expect, it } from 'vite-plus/test'
 import { Data, Effect } from 'effect'
 
 import { tempStateDir } from '../support/temp-dir.js'
+import { leafletJpeg } from '../support/phash-images.js'
 import { FetchTransport } from '../../src/fetch/errors.js'
+import type { DownloadedImage } from '../../src/fetch/strategy.js'
 import {
   classifyImages,
   filenameFromUrl,
+  findPerceptualDuplicate,
   imageMimeType,
   loadState,
   MAX_PROCESSED_HASHES,
   md5Hash,
   pruneImages,
   probeImageDimensions,
+  rememberPerceptual,
   rememberProcessed,
   saveState,
+  type ClassifiedImage,
+  type ScraperState,
 } from '../../src/fetch/state.js'
 
 class Boom extends Data.TaggedError('Boom')<{ message: string }> {}
@@ -647,5 +653,389 @@ describe('pruneImages', () => {
       })
     )
     expect(pruned).toEqual([])
+  })
+})
+
+describe('perceptual novelty fallback (F8)', () => {
+  // Real decodable pages: the fake JPEGs above only carry SOF headers, so
+  // every fixture in this block is a deterministic leaflet-shaped JPEG from
+  // the shared generator — the same encoders the pipeline decodes with.
+  const page = { seed: 42, quality: 90 as const }
+  const opts = { minImageSizeKb: 50, minDimensionPx: 300 }
+
+  function fetcherFor(bytes: Uint8Array): {
+    fetchBytes: (url: string) => Effect.Effect<DownloadedImage>
+  } {
+    return { fetchBytes: () => Effect.succeed({ bytes, contentType: 'image/jpeg' }) }
+  }
+
+  /**
+   * Simulate a completed run-1 processing: the image was OCR'd and uploaded,
+   * so the md5 AND the perceptual hash are remembered (the checkpoint the
+   * pipeline performs after a successful OCR — rememberProcessed +
+   * rememberPerceptual). The at-least-once ordering matters: a hash recorded
+   * BEFORE the OCR outcome would mask a failed image's retry, which is why
+   * classifyImages attaches the hash and the pipeline records it.
+   */
+  function processImage(state: ScraperState, image: ClassifiedImage, at: string): void {
+    rememberProcessed(state, image.md5)
+    if (image.phash && image.dimensions) {
+      rememberPerceptual(state, {
+        md5: image.md5,
+        phash: image.phash,
+        width: image.dimensions.width,
+        height: image.dimensions.height,
+        at,
+      })
+    }
+  }
+
+  it('skips a re-encoded same-picture download as perceptual_duplication', async () => {
+    const imagesDir = await tempStateDir('rumaq-scraper')
+    const original = leafletJpeg(page)
+    const reencoded = leafletJpeg({ seed: 42, quality: 60 })
+    expect(md5Hash(original)).not.toBe(md5Hash(reencoded)) // the F8 premise
+
+    const state: ScraperState = { lastRun: null, processed: [] }
+    const first = await Effect.runPromise(
+      classifyImages(
+        [{ imageUrl: 'https://example.com/JAWA-1.jpg', brochureUrl: 'https://example.com/k' }],
+        state,
+        {
+          ...opts,
+          imagesDir,
+          fetcher: fetcherFor(original),
+        }
+      )
+    )
+    expect(first.newImages).toHaveLength(1)
+    // The hash was computed at download/persist time and rides the entry.
+    expect(first.newImages[0]!.phash).not.toBeUndefined()
+    expect(first.newImages[0]!.dimensions).toEqual({ width: 1080, height: 1527 })
+    // Yesterday: the recorded `at` must be inside the window relative to
+    // the classify-time clock (classifyImages uses the wall clock, so the
+    // fixture dates are relative to real now).
+    processImage(
+      state,
+      first.newImages[0]!,
+      new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString()
+    )
+
+    // Run 2, next day: the store re-served the same picture re-encoded.
+    const second = await Effect.runPromise(
+      classifyImages(
+        [{ imageUrl: 'https://example.com/JAWA-1.jpg', brochureUrl: 'https://example.com/k' }],
+        state,
+        {
+          ...opts,
+          imagesDir: await tempStateDir('rumaq-scraper'),
+          fetcher: fetcherFor(reencoded),
+        }
+      )
+    )
+    expect(second.newImages).toHaveLength(0)
+    expect(second.existingImages).toHaveLength(0) // NOT an md5 match
+    expect(second.skipped).toHaveLength(1)
+    const reason = second.skipped[0]!.reason
+    expect(reason).toContain('perceptual_duplication')
+    // Both hashes recorded — QA can audit the skip from the reason alone.
+    expect(reason).toContain(first.newImages[0]!.phash!)
+    expect(reason).toContain(second.skipped[0]!.reason.match(/new phash (\S+)/)?.[1] ?? '')
+    expect(reason).toContain(first.newImages[0]!.md5)
+  })
+
+  it('processes a genuinely different page — same template, different content', async () => {
+    const imagesDir = await tempStateDir('rumaq-scraper')
+    const original = leafletJpeg(page)
+    const otherPage = leafletJpeg({ seed: 42, quality: 90, tweakTiles: 4 })
+    expect(md5Hash(original)).not.toBe(md5Hash(otherPage))
+
+    const state: ScraperState = { lastRun: null, processed: [] }
+    const first = await Effect.runPromise(
+      classifyImages(
+        [{ imageUrl: 'https://example.com/JAWA-1.jpg', brochureUrl: 'https://example.com/k' }],
+        state,
+        {
+          ...opts,
+          imagesDir,
+          fetcher: fetcherFor(original),
+        }
+      )
+    )
+    processImage(state, first.newImages[0]!, '2026-11-12T00:00:00.000Z')
+
+    const second = await Effect.runPromise(
+      classifyImages(
+        [{ imageUrl: 'https://example.com/JAWA-2.jpg', brochureUrl: 'https://example.com/k' }],
+        state,
+        {
+          ...opts,
+          imagesDir,
+          fetcher: fetcherFor(otherPage),
+        }
+      )
+    )
+    // A different leaflet page is processed, never skipped.
+    expect(second.newImages).toHaveLength(1)
+    expect(second.skipped).toHaveLength(0)
+  })
+
+  it('does not look past the window: a page re-encountered 8 days later is processed', async () => {
+    const imagesDir = await tempStateDir('rumaq-scraper')
+    const original = leafletJpeg(page)
+    const reencoded = leafletJpeg({ seed: 42, quality: 60 })
+    const state: ScraperState = { lastRun: null, processed: [] }
+    const first = await Effect.runPromise(
+      classifyImages(
+        [{ imageUrl: 'https://example.com/JAWA-1.jpg', brochureUrl: 'https://example.com/k' }],
+        state,
+        {
+          ...opts,
+          imagesDir,
+          fetcher: fetcherFor(original),
+        }
+      )
+    )
+    // Processed 8 days ago — outside the window relative to the classify
+    // clock (which is the wall clock here), so the lookup cannot see it.
+    processImage(
+      state,
+      first.newImages[0]!,
+      new Date(Date.now() - 8 * 24 * 60 * 60 * 1000).toISOString()
+    )
+
+    const second = await Effect.runPromise(
+      classifyImages(
+        [{ imageUrl: 'https://example.com/JAWA-1.jpg', brochureUrl: 'https://example.com/k' }],
+        state,
+        {
+          ...opts,
+          imagesDir,
+          fetcher: fetcherFor(reencoded),
+          log: () => {},
+        }
+      )
+    )
+    expect(second.newImages).toHaveLength(1)
+  })
+
+  it('never compares across shapes: a same-hash hash on a different aspect ratio cannot skip', () => {
+    const state: ScraperState = {
+      lastRun: null,
+      processed: [],
+      perceptual: [
+        {
+          md5: 'stored',
+          phash: 'a'.repeat(64),
+          width: 1080,
+          height: 1527,
+          at: '2026-11-12T00:00:00.000Z',
+        },
+      ],
+    }
+    // Same 64-char hash, but a wide banner shape — the shape bound refuses
+    // the comparison even though every bit matches.
+    expect(
+      findPerceptualDuplicate(
+        state,
+        'a'.repeat(64),
+        { width: 1600, height: 400 },
+        '2026-11-13T00:00:00.000Z'
+      )
+    ).toBeNull()
+    // Same shape, distance 0 → the duplicate.
+    expect(
+      findPerceptualDuplicate(
+        state,
+        'a'.repeat(64),
+        { width: 1080, height: 1527 },
+        '2026-11-13T00:00:00.000Z'
+      )?.entry.md5
+    ).toBe('stored')
+  })
+
+  it('refuses distances above the Hamming bound and unequal hash lengths', () => {
+    const state: ScraperState = {
+      lastRun: null,
+      processed: [],
+      perceptual: [
+        {
+          md5: 'stored',
+          phash: 'a'.repeat(64),
+          width: 1080,
+          height: 1527,
+          at: '2026-11-12T00:00:00.000Z',
+        },
+      ],
+    }
+    const far = state.perceptual![0]!.phash.slice(0, -4) + 'ffff' // 16 bits away
+    expect(
+      findPerceptualDuplicate(state, far, { width: 1080, height: 1527 }, '2026-11-13T00:00:00.000Z')
+    ).toBeNull()
+    expect(
+      findPerceptualDuplicate(
+        state,
+        'a'.repeat(16), // wrong vocabulary entirely
+        { width: 1080, height: 1527 },
+        '2026-11-13T00:00:00.000Z'
+      )
+    ).toBeNull()
+  })
+
+  it('an undecodable image records no hash and is never blocked by one', async () => {
+    const imagesDir = await tempStateDir('rumaq-scraper')
+    const state: ScraperState = {
+      lastRun: null,
+      processed: [],
+      perceptual: [
+        {
+          md5: 'stored',
+          phash: 'a'.repeat(64),
+          width: 1080,
+          height: 1527,
+          at: '2026-11-12T00:00:00.000Z',
+        },
+      ],
+    }
+    // A fake JPEG (SOF header only) decodes for the dimension probe but not
+    // for the perceptual hash: no phash on the entry, and processing happens.
+    const result = await Effect.runPromise(
+      classifyImages(
+        [{ imageUrl: 'https://example.com/fake.jpg', brochureUrl: 'https://example.com/k' }],
+        state,
+        {
+          ...opts,
+          imagesDir,
+          fetcher: fetcherFor(fakeJpeg(640, 480, 60 * 1024)),
+        }
+      )
+    )
+    expect(result.newImages).toHaveLength(1)
+    expect(result.newImages[0]!.phash).toBeUndefined()
+    expect(result.skipped).toHaveLength(0)
+  })
+
+  it('a perceptual skip is not remembered — the next run re-judges, never masks', async () => {
+    const imagesDir = await tempStateDir('rumaq-scraper')
+    const original = leafletJpeg(page)
+    const reencoded = leafletJpeg({ seed: 42, quality: 60 })
+    const state: ScraperState = { lastRun: null, processed: [] }
+    const first = await Effect.runPromise(
+      classifyImages(
+        [{ imageUrl: 'https://example.com/JAWA-1.jpg', brochureUrl: 'https://example.com/k' }],
+        state,
+        {
+          ...opts,
+          imagesDir,
+          fetcher: fetcherFor(original),
+        }
+      )
+    )
+    processImage(state, first.newImages[0]!, '2026-11-12T00:00:00.000Z')
+    const before = state.processed.length
+
+    await Effect.runPromise(
+      classifyImages(
+        [{ imageUrl: 'https://example.com/JAWA-1.jpg', brochureUrl: 'https://example.com/k' }],
+        state,
+        {
+          ...opts,
+          imagesDir: await tempStateDir('rumaq-scraper'),
+          fetcher: fetcherFor(reencoded),
+        }
+      )
+    )
+    // `processed` grew by exactly the ORIGINAL image's md5 — the skipped
+    // duplicate never entered the novelty state, so the skip reason stays
+    // visible every run and no unprocessed content is ever masked.
+    expect(state.processed).toHaveLength(before)
+    expect(state.processed).not.toContain(md5Hash(reencoded))
+  })
+
+  it('loads a legacy state without the perceptual field unchanged', async () => {
+    const dir = await tempStateDir('rumaq-scraper')
+    const stateFile = path.join(dir, 'state.json')
+    await writeFile(
+      stateFile,
+      JSON.stringify({ lastRun: '2026-05-14T12:00:00', processed: ['abc123'] }),
+      'utf8'
+    )
+    const loaded = await Effect.runPromise(loadState(stateFile))
+    expect(loaded).toEqual({ lastRun: '2026-05-14T12:00:00', processed: ['abc123'] })
+    expect(loaded.perceptual).toBeUndefined()
+  })
+
+  it('drops junk perceptual entries on load instead of crashing', async () => {
+    const dir = await tempStateDir('rumaq-scraper')
+    const stateFile = path.join(dir, 'state.json')
+    await writeFile(
+      stateFile,
+      JSON.stringify({
+        lastRun: null,
+        processed: ['abc123'],
+        perceptual: [
+          {
+            md5: 'ok1',
+            phash: 'a'.repeat(64),
+            width: 10,
+            height: 20,
+            at: '2026-11-01T00:00:00.000Z',
+          },
+          { md5: 42, phash: 'zzz' },
+          null,
+          { md5: 'ok2', phash: 'b'.repeat(64), width: 30, height: 40, at: 'not-a-date' },
+          {
+            md5: 'ok3',
+            phash: 'c'.repeat(64),
+            width: 30,
+            height: 40,
+            at: '2026-11-02T00:00:00.000Z',
+          },
+        ],
+      }),
+      'utf8'
+    )
+    const loaded = await Effect.runPromise(loadState(stateFile))
+    // 'ok2' carries an unparseable date, so it is junk too.
+    expect(loaded.perceptual).toEqual([
+      { md5: 'ok1', phash: 'a'.repeat(64), width: 10, height: 20, at: '2026-11-01T00:00:00.000Z' },
+      { md5: 'ok3', phash: 'c'.repeat(64), width: 30, height: 40, at: '2026-11-02T00:00:00.000Z' },
+    ])
+  })
+
+  it('round-trips perceptual entries through saveState', async () => {
+    const dir = await tempStateDir('rumaq-scraper')
+    const stateFile = path.join(dir, 'state.json')
+    const state: ScraperState = { lastRun: null, processed: ['abc123'] }
+    rememberPerceptual(state, {
+      md5: 'img1',
+      phash: 'a'.repeat(64),
+      width: 1080,
+      height: 1527,
+      at: '2026-11-12T00:00:00.000Z',
+    })
+    await Effect.runPromise(saveState(state, stateFile))
+    const loaded = await Effect.runPromise(loadState(stateFile))
+    expect(loaded.perceptual).toEqual(state.perceptual)
+  })
+
+  it('prunes perceptual entries outside the window on remember', () => {
+    const state: ScraperState = { lastRun: null, processed: [] }
+    rememberPerceptual(state, {
+      md5: 'old',
+      phash: 'a'.repeat(64),
+      width: 100,
+      height: 100,
+      at: '2026-11-01T00:00:00.000Z',
+    })
+    rememberPerceptual(state, {
+      md5: 'fresh',
+      phash: 'b'.repeat(64),
+      width: 100,
+      height: 100,
+      at: '2026-11-12T00:00:00.000Z',
+    })
+    // 2026-11-01 is 11 days before the new entry's day — outside the window.
+    expect(state.perceptual!.map((entry) => entry.md5)).toEqual(['fresh'])
   })
 })

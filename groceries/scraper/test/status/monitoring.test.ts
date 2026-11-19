@@ -22,6 +22,7 @@ import {
   aiUsageCalls,
   buildAiConfig,
   buildMonitoring,
+  classifyRunState,
   emptyAiUsage,
   formatAiUsage,
   storeQuality,
@@ -481,5 +482,221 @@ describe('AI usage accounting (owner decision 2026-11-08)', () => {
     })
     addAiUsage(config.usage.verifier, usage(5, 1, 0.00001))
     expect(JSON.parse(JSON.stringify(config)).usage.verifier.calls).toBe(1)
+  })
+})
+
+// QA-08 (OCR QA 2026-11-18): the per-store run-state classification. The
+// finding: hari-hari's blocked day read as pagesFound 0 / no error —
+// indistinguishable from a quiet day — while lotte-mart's dormancy was only
+// an absence. The matrix pins every state from the store shapes the QA run
+// actually saw (the fixtures carry the live evidence's counter shapes).
+describe('classifyRunState (QA-08 run-state matrix)', () => {
+  function entry(over: Partial<MonitoringStoreInput> = {}): MonitoringStoreInput {
+    return { pagesFound: 0, newImages: 0, itemsExtracted: 0, itemsRejected: 0, ...over }
+  }
+
+  // name → { entry, published, expected } — one row per outcome class the
+  // monitor must distinguish, with the live shape each row encodes.
+  const matrix: {
+    name: string
+    entry: MonitoringStoreInput
+    published?: number
+    expected: 'healthy' | 'no_new_pages' | 'discovery_failed' | 'blocked_day' | 'needs_proxy'
+  }[] = [
+    {
+      name: 'healthy — a normal published night (superindo shape)',
+      entry: entry({ pagesFound: 18, newImages: 18, itemsExtracted: 30 }),
+      expected: 'healthy',
+    },
+    {
+      name: 'healthy — extracted items that were all rejected still contributed',
+      entry: entry({ pagesFound: 6, newImages: 6, itemsRejected: 21 }),
+      expected: 'healthy',
+    },
+    {
+      name: 'healthy — nothing fresh tonight but the pending outbox published',
+      entry: entry({ pagesFound: 0, newImages: 0 }),
+      published: 12,
+      expected: 'healthy',
+    },
+    {
+      name: 'no_new_pages — the hari-hari shape: pagesFound 0, no error, only a warning',
+      entry: entry({ pagesFound: 0, newImages: 0 }),
+      expected: 'no_new_pages',
+    },
+    {
+      name: 'no_new_pages — discovery succeeded, every page already processed (all existing)',
+      entry: entry({ pagesFound: 11, newImages: 0 }),
+      expected: 'no_new_pages',
+    },
+    {
+      name: 'discovery_failed — the lotte-grosir 503 shape: typed fetch status error',
+      entry: entry({
+        pagesFound: 0,
+        newImages: 0,
+        error: 'FetchHttpStatus: 503 Service Unavailable — order.lottemart.co.id',
+      }),
+      expected: 'discovery_failed',
+    },
+    {
+      name: 'discovery_failed — a fetch transport error (discovery never answered)',
+      entry: entry({ pagesFound: 0, newImages: 0, error: 'FetchTransport: socket hang up' }),
+      expected: 'discovery_failed',
+    },
+    {
+      name: 'discovery_failed — a deadline skip is failed, never quiet (issue #54 shape)',
+      entry: entry({
+        pagesFound: 0,
+        newImages: 0,
+        error: 'deadline: the run fetch deadline was reached before yogya started',
+        failureClass: 'deadline',
+      }),
+      expected: 'discovery_failed',
+    },
+    {
+      name: 'discovery_failed — a fetch timeout is failed, never quiet (issue #64 shape)',
+      entry: entry({
+        pagesFound: 0,
+        newImages: 0,
+        error: 'fetch timed out: the store fetch budget was exceeded',
+        failureClass: 'fetch timed out',
+      }),
+      expected: 'discovery_failed',
+    },
+    {
+      name: 'discovery_failed — a store that extracted 30 items then died mid-OCR is failed, not green',
+      entry: entry({
+        pagesFound: 9,
+        newImages: 6,
+        pagesOcr: 2,
+        itemsExtracted: 30,
+        itemsRejected: 4,
+        error: 'VisionModelError: the retry ladder was spent',
+      }),
+      expected: 'discovery_failed',
+    },
+    {
+      name: 'blocked_day — the hybrid skip marker (x-state spent, fetch failed)',
+      entry: entry({ pagesFound: 0, newImages: 0, blockedDay: true }),
+      expected: 'blocked_day',
+    },
+    {
+      name: 'blocked_day — the one-fetch/day policy skip is a blocked day too',
+      entry: entry({ pagesFound: 0, newImages: 0, blockedDay: true }),
+      expected: 'blocked_day',
+    },
+    {
+      name: 'needs_proxy — the by-design Tier-3 skip keeps its own state (not a failure)',
+      entry: entry({
+        pagesFound: 0,
+        newImages: 0,
+        needsProxy: true,
+        error: 'Tier-3 proxy required but YOGYA_PROXY_URL is not configured — skipped by design',
+      }),
+      expected: 'needs_proxy',
+    },
+    {
+      name: 'needs_proxy wins over blocked_day markers (an access verdict, not a source failure)',
+      entry: entry({
+        pagesFound: 0,
+        newImages: 0,
+        needsProxy: true,
+        blockedDay: true,
+        error: 'blocked',
+      }),
+      expected: 'needs_proxy',
+    },
+    {
+      name: 'an error dominates a published count — visible as failed, never green',
+      entry: entry({ pagesFound: 5, newImages: 5, itemsExtracted: 30, error: 'publish exploded' }),
+      published: 30,
+      expected: 'discovery_failed',
+    },
+  ]
+
+  for (const row of matrix) {
+    it(row.name, () => {
+      expect(classifyRunState(row.entry, row.published ?? 0)).toBe(row.expected)
+    })
+  }
+})
+
+describe('buildMonitoring run states (QA-08)', () => {
+  it('carries runState on every store row and the per-state summary', () => {
+    const monitoring = buildMonitoring({
+      ai: AI,
+      exitCode: 1,
+      stores: {
+        superindo: store({ pagesFound: 18, newImages: 18, itemsExtracted: 3 }),
+        yogya: store({ pagesFound: 0, newImages: 0, error: 'FetchHttpStatus: 503' }),
+        'hari-hari': store({ pagesFound: 0, newImages: 0, blockedDay: true }),
+        astro: store({ pagesFound: 0, newImages: 0, needsProxy: true }),
+      },
+      batches: [{ storeSlug: 'superindo', products: [product()] }],
+    })
+    expect(monitoring.stores['superindo']!.runState).toBe('healthy')
+    // The 503 store is FAILED in the summary — not a green zero row.
+    expect(monitoring.stores['yogya']!.runState).toBe('discovery_failed')
+    expect(monitoring.stores['hari-hari']!.runState).toBe('blocked_day')
+    expect(monitoring.stores['astro']!.runState).toBe('needs_proxy')
+    expect(monitoring.runStates).toEqual({
+      healthy: 1,
+      no_new_pages: 0,
+      discovery_failed: 1,
+      dormant: 0,
+      blocked_day: 1,
+      needs_proxy: 1,
+    })
+  })
+
+  it('synthesizes an explicit dormant row for a configured-out store (issue #25 surface)', () => {
+    const monitoring = buildMonitoring({
+      ai: AI,
+      exitCode: 0,
+      stores: { superindo: store() },
+      batches: [{ storeSlug: 'superindo', products: [product()] }],
+      dormantSlugs: ['lotte-mart'],
+    })
+    const dormant = monitoring.stores['lotte-mart']!
+    expect(dormant.runState).toBe('dormant')
+    // Zeroed, honest counters — the store genuinely did nothing BY DESIGN.
+    expect(dormant.pages).toEqual({ found: 0, ocr: 0, failed: 0 })
+    expect(dormant.items).toEqual({ extracted: 0, accepted: 0, rejected: 0, rejectRate: 0 })
+    expect(dormant.publishable).toBe(0)
+    expect(dormant.rejects).toEqual(emptyRejectHistogram())
+    expect(dormant.quality.medianPrice).toBeNull()
+    // The summary counts it, and staged totals are not inflated by it.
+    expect(monitoring.runStates.dormant).toBe(1)
+    expect(monitoring.publish.staged).toBe(1)
+  })
+
+  it('a dormant slug that somehow ran is never overwritten by the synthesized row', () => {
+    const monitoring = buildMonitoring({
+      ai: AI,
+      exitCode: 0,
+      stores: {
+        'lotte-mart': store({ pagesFound: 4, newImages: 4, itemsExtracted: 9, error: 'x' }),
+      },
+      batches: [],
+      dormantSlugs: ['lotte-mart'],
+    })
+    expect(monitoring.stores['lotte-mart']!.runState).toBe('discovery_failed')
+    expect(monitoring.stores['lotte-mart']!.pages.found).toBe(4)
+    expect(monitoring.runStates.dormant).toBe(0)
+  })
+
+  it('a quiet green night classifies as no_new_pages — the shape that used to read as healthy', () => {
+    const monitoring = buildMonitoring({
+      ai: AI,
+      exitCode: 0,
+      stores: {
+        // 11 pages discovered, all already processed — nothing new this period.
+        hypermart: store({ pagesFound: 11, newImages: 0, itemsExtracted: 0, itemsRejected: 0 }),
+      },
+      batches: [],
+    })
+    expect(monitoring.stores['hypermart']!.runState).toBe('no_new_pages')
+    expect(monitoring.runStates.no_new_pages).toBe(1)
+    expect(monitoring.runStates.healthy).toBe(0)
   })
 })

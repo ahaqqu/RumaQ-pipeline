@@ -377,6 +377,11 @@ describe('hari-hari hybrid E2E (issue #375)', () => {
         'proxy=none (HARIHARI_APIFY_KEY or HARIHARI_PROXY_URL unset)'
       )
       expect(entry.warnings![0]).toContain('body="Log in Sign in to X')
+      // QA-08: the silent skip carries the blocked-day marker, so the
+      // monitoring block classifies the run as `blocked_day` — the 403/login
+      // wall is no longer indistinguishable from a quiet day.
+      expect(entry.blockedDay).toBe(true)
+      expect(status.monitoring?.stores['hari-hari']?.runState).toBe('blocked_day')
       // The day is spent and the watermark untouched.
       const xState = await readXState(stateDir)
       expect(xState.lastFetchDate).toBe('2026-11-02')
