@@ -115,6 +115,7 @@ import {
   formatAiUsage,
   type AiConfig,
   type AiUsageRecorder,
+  type ProvisionalSampleRow,
   type RunMonitoring,
 } from './status/monitoring.js'
 import {
@@ -307,6 +308,73 @@ export interface RunDeadlineStatus {
  * the ingest side's per-report pair upsert budget (a db.batch chunk).
  */
 const REVIEW_ITEM_PAIRS_CAP = 200
+
+/**
+ * The review-pair reasons the strict run-report schema accepts (the contract's
+ * picklist). QA-06/QA-10/F7 (2026-11-18 OCR QA, #160) added pipeline-only
+ * reasons — 'identity_gate', 'determinism', 'provisional' — which stay
+ * status.json/review-side only: a reason outside this list (or the
+ * status-only `provisional`/`gateRule` fields) would 400 the WHOLE report on
+ * the strict schema.
+ */
+const CONTRACT_REVIEW_REASONS: ReadonlySet<ReviewItemRecord['reason']> = new Set([
+  'price_ratio',
+  'verifier_unresolved',
+  'taxonomy',
+])
+
+/** A report-eligible pair: a contract reason, no status-only fields. */
+type ReportReviewPair = Omit<ReviewItemRecord, 'provisional' | 'gateRule' | 'reason'> & {
+  reason: 'price_ratio' | 'verifier_unresolved' | 'taxonomy'
+}
+
+/**
+ * Shape one run's review items for the report: keep the contract reasons,
+ * strip the status-only fields, cap at REVIEW_ITEM_PAIRS_CAP. Pure and
+ * exported for tests — reportRun's queue composition must never drift from
+ * what the strict schema accepts. `total` counts every input record (the
+ * monitor number stays the pre-slice, pre-filter total); `truncated` is true
+ * when anything did not ride the report, whether the cap or the reason
+ * filter dropped it.
+ */
+export function reviewPairsForReport(pairs: readonly ReviewItemRecord[]): {
+  pairs: ReportReviewPair[]
+  total: number
+  truncated: boolean
+} {
+  const reportPairs = pairs
+    .filter((record): record is ReviewItemRecord & { reason: ReportReviewPair['reason'] } =>
+      CONTRACT_REVIEW_REASONS.has(record.reason)
+    )
+    .map(({ provisional: _provisional, gateRule: _gateRule, ...pair }) => pair)
+    .slice(0, REVIEW_ITEM_PAIRS_CAP)
+  return { pairs: reportPairs, total: pairs.length, truncated: reportPairs.length < pairs.length }
+}
+
+/**
+ * F7 (2026-11-18 OCR QA, #160): the provisional monitoring block, built from
+ * the run's own state — the count is the match accumulator's
+ * provisionalMatches, the bounded sample the first ≤5 'provisional' review
+ * records (each carries the item, its store and the resolved target).
+ * Undefined when the run had no provisional sightings, so the block is never
+ * an empty zero and older runs keep their shape.
+ */
+function provisionalMonitoring(
+  status: PipelineStatus
+): { provisional: { count: number; sample: ProvisionalSampleRow[] } } | {} {
+  const records = (status.reviewItems ?? []).filter((record) => record.reason === 'provisional')
+  const count = status.match?.provisionalMatches ?? 0
+  if (records.length === 0 && count === 0) return {}
+  const sample: ProvisionalSampleRow[] = records.slice(0, 5).map((record) => ({
+    store: record.itemStore,
+    name: record.itemName,
+    brand: record.itemBrand,
+    unit: record.itemUnit,
+    productKey: record.itemProductKey,
+    canonicalName: record.entryName,
+  }))
+  return { provisional: { count, sample } }
+}
 
 /**
  * Issue #362: at most this many per-item reject reasons ride one store's run
@@ -3050,6 +3118,8 @@ export function runPipeline(
     indexMatches: 0,
     aliasMatches: 0,
     provisionalMatches: 0,
+    identityGated: 0,
+    determinismFlips: 0,
     verifierPairs: 0,
     verifierCalls: 0,
     verifierMs: 0,
@@ -3482,6 +3552,10 @@ export function runPipeline(
                 matchAcc.indexMatches += stats.indexMatches
                 matchAcc.aliasMatches += stats.aliasMatches
                 matchAcc.provisionalMatches += stats.provisionalMatches
+                // QA-06/QA-10 (#160): the gate/flip counters, status.json-only
+                // like the provisional count.
+                matchAcc.identityGated += stats.identityGated
+                matchAcc.determinismFlips += stats.determinismFlips
                 matchAcc.verifierPairs += stats.verifierPairs
                 matchAcc.verifierCalls += stats.verifierCalls
                 matchAcc.verifierMs = (matchAcc.verifierMs ?? 0) + (stats.verifierMs ?? 0)
@@ -3722,6 +3796,10 @@ export function runPipeline(
       dormantSlugs: dormantSlugs,
       ...(status.publish === undefined ? {} : { publish: status.publish }),
       ...(status.failure === undefined ? {} : { failure: status.failure }),
+      // F7 (2026-11-18 OCR QA, #160): the provisional population's monitor
+      // block — count from the match accumulator, the bounded sample from the
+      // matcher's 'provisional' review records. Absent when the run had none.
+      ...provisionalMonitoring(status),
     })
     // Owner decision 2026-11-08: the cost question must be answerable from
     // one run. status.json carries the numbers per stage; this line puts the
@@ -3736,14 +3814,13 @@ export function runPipeline(
     // and the cap bounds both the ingest payload and D1 growth per run.
     // reviewItems (the monitor count) stays the pre-slice total; the
     // truncation itself is visible data, never silent.
-    const reviewPairs = status.reviewItems ?? []
-    // The strict review-pair schema has no `provisional` field yet (a
-    // RumaQ-first contract change owns that); the flag stays in status.json
-    // and the per-store provisionalMatches count (issue #463) is the report's
-    // visible surface.
-    const reviewItemPairs = reviewPairs
-      .slice(0, REVIEW_ITEM_PAIRS_CAP)
-      .map(({ provisional: _provisional, ...pair }) => pair)
+    // QA-06/QA-10/F7 (#160): the queue also carries pipeline-only reasons now
+    // ('identity_gate'/'determinism'/'provisional') with the status-only
+    // `provisional`/`gateRule` fields — reviewPairsForReport keeps the strict
+    // schema's reasons, strips the status-only fields, and reports the truth
+    // about what did not ride.
+    const reviewReport = reviewPairsForReport(status.reviewItems ?? [])
+    const reviewItemPairs = reviewReport.pairs
     // The store entries carry status.json-only fields (brochuresUploaded,
     // issue #293) that the strict run-report schema must never see — strip
     // them here so whichever side deploys second stays compatible.
@@ -3867,8 +3944,8 @@ export function runPipeline(
             verifierBreakerTripped: match.verifierBreakerTripped,
             verifierBudgetExhausted: match.verifierBudgetExhausted,
             reviewItemPairs,
-            reviewItemsTotal: reviewPairs.length,
-            reviewItemsTruncated: reviewPairs.length > reviewItemPairs.length,
+            reviewItemsTotal: reviewReport.total,
+            reviewItemsTruncated: reviewReport.truncated,
           }
         : null,
       // The strict run-report publish block carries only mode/accepted/

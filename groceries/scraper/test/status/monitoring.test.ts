@@ -395,6 +395,54 @@ describe('buildMonitoring (issue #373 review items 3 + 4)', () => {
     })
     expect(monitoring.stores['astro']!.pages).toEqual({ found: 10, ocr: 0, failed: 0 })
   })
+
+  it('carries the F7 provisional block (count + bounded sample) when the caller passes one', () => {
+    // F7 (2026-11-18 OCR QA, #160): counting alone left the stalled
+    // provisional population invisible — the block names WHICH items went
+    // provisional, on WHICH store, onto WHAT.
+    const monitoring = buildMonitoring({
+      ai: AI,
+      exitCode: 0,
+      stores: { yogya: store({ itemsExtracted: 1, itemsRejected: 0 }) },
+      batches: [{ storeSlug: 'yogya', products: [product({ name: 'MERAH PUTIH Pouch 1.8Lt' })] }],
+      publish: { accepted: 1 },
+      provisional: {
+        count: 2,
+        sample: [
+          {
+            store: 'yogya',
+            name: 'MERAH PUTIH Pouch 1.8Lt',
+            brand: null,
+            unit: '1.8 L',
+            productKey: 'merah-putih-pouch-1-8lt----1-8-l',
+            canonicalName: 'MERAH PUTIH Pouch 1.8Lt',
+          },
+        ],
+      },
+    })
+    expect(monitoring.provisional).toEqual({
+      count: 2,
+      sample: [
+        {
+          store: 'yogya',
+          name: 'MERAH PUTIH Pouch 1.8Lt',
+          brand: null,
+          unit: '1.8 L',
+          productKey: 'merah-putih-pouch-1-8lt----1-8-l',
+          canonicalName: 'MERAH PUTIH Pouch 1.8Lt',
+        },
+      ],
+    })
+
+    // No provisional sightings: the block is absent, never a fabricated zero.
+    const none = buildMonitoring({
+      ai: AI,
+      exitCode: 0,
+      stores: { yogya: store() },
+      batches: [],
+    })
+    expect(none.provisional).toBeUndefined()
+  })
 })
 
 // Owner decision 2026-11-08: the run's AI spend is metered from the provider's

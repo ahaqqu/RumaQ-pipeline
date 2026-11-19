@@ -6,6 +6,8 @@ import { describe, expect, it } from 'vite-plus/test'
 import { EMBEDDING_AMBIGUOUS_LOW, EMBEDDING_AUTO_MATCH } from '../../src/config.js'
 import {
   allGates,
+  buildBrandVocabulary,
+  identityGateVerdict,
   gate0UnitType,
   gate1Brand,
   gate2TokenJaccard,
@@ -521,5 +523,228 @@ describe('gate5PricePlausibility', () => {
   it('passes everything when disabled', () => {
     const c = gatesOff('gate5PricePlausibility')
     expect(gate5PricePlausibility(c, 10000, 50000)).toBe('pass')
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Identity gates (QA-06/QA-10, 2026-11-18 OCR QA, #160) — rule-level edges.
+// The 32 reported wrong links and the conservatism floor live in
+// test/match/ocrqa-fixtures.test.ts; these pin each rule's boundary behavior.
+// ---------------------------------------------------------------------------
+
+const QA_VOCAB = buildBrandVocabulary(['Indomaret', 'Alfamart', 'Mamy Poko', '365'])
+
+describe('identityGateVerdict', () => {
+  it('gates a KNOWN cross-store brand both from the field and from the name', () => {
+    expect(
+      identityGateVerdict(
+        { name: 'INDOMARET Air Mineral 600ml btl', brand: 'INDOMARET', unit: '600ml btl' },
+        { name: 'Alfamart Air Mineral Botol 600 ml', brand: null, unit: null },
+        cfg(),
+        QA_VOCAB
+      )
+    ).toMatchObject({ rule: 'brand' })
+  })
+
+  it('never gates on an UNKNOWN brand (no vocab membership, no signal)', () => {
+    // Neither side's brand is in the vocabulary, so the brand rule stays out
+    // — the identical rest of the name passes (a wholly different pair is
+    // the two-sided variant rule's business, not the brand rule's).
+    expect(
+      identityGateVerdict(
+        { name: 'Zebra Susu UHT 1L', brand: null, unit: '1L' },
+        { name: 'ZEBRA SUSU UHT 1 L', brand: null, unit: null },
+        cfg(),
+        QA_VOCAB
+      )
+    ).toBeNull()
+    // Two unknown leading tokens that DIFFER are the variant rule's catch,
+    // not the brand rule's.
+    expect(
+      identityGateVerdict(
+        { name: 'Zebra Susu UHT 1L', brand: null, unit: '1L' },
+        { name: 'Yakata Susu UHT 1L', brand: null, unit: null },
+        cfg(),
+        QA_VOCAB
+      )
+    ).toMatchObject({ rule: 'variant' })
+  })
+
+  it('passes same origin codes, gates differing ones', () => {
+    expect(
+      identityGateVerdict(
+        { name: 'Anggur Red Globe RRT', brand: null, unit: null },
+        { name: 'ANGGUR RED GLOBE RRT', brand: null, unit: null },
+        cfg(),
+        QA_VOCAB
+      )
+    ).toBeNull()
+    expect(
+      identityGateVerdict(
+        { name: 'Anggur Red Globe RRT', brand: null, unit: null },
+        { name: 'ANGGUR RED GLOBE RRC', brand: null, unit: null },
+        cfg(),
+        QA_VOCAB
+      )
+    ).toMatchObject({ rule: 'origin' })
+  })
+
+  it('gates carton asymmetry only, not a symmetric kotak product name', () => {
+    expect(
+      identityGateVerdict(
+        { name: 'Ultra Teh Kotak 300ml', brand: null, unit: '300ml' },
+        { name: 'Ultra Teh Kotak 300ml', brand: null, unit: '300ml' },
+        cfg(),
+        QA_VOCAB
+      )
+    ).toBeNull()
+    expect(
+      identityGateVerdict(
+        { name: 'Crystalin 600ml btl', brand: null, unit: '600ml' },
+        { name: 'CRYSTALIN 600ML KARTON ISI 24 BTL', brand: null, unit: '600 ML' },
+        cfg(),
+        QA_VOCAB
+      )
+    ).toMatchObject({ rule: 'pack' })
+  })
+
+  it('gates liquid vs powder (form)', () => {
+    expect(
+      identityGateVerdict(
+        { name: 'Rinso Detergent Liquid 700g', brand: 'Rinso', unit: '700 g' },
+        { name: 'Rinso Detergent Powder 700g', brand: 'Rinso', unit: '700 g' },
+        cfg(),
+        QA_VOCAB
+      )
+    ).toMatchObject({ rule: 'form' })
+  })
+
+  it('gates a sized multi-product list vs a single canonical (bundle)', () => {
+    expect(
+      identityGateVerdict(
+        {
+          name: '365 Egg Roll 350GR, Animal Nugget 400GR, Karaage 450GR',
+          brand: '365',
+          unit: null,
+        },
+        { name: '365 CHICKEN EGG ROLL 350GR', brand: '365', unit: '350 g' },
+        cfg(),
+        QA_VOCAB
+      )
+    ).toMatchObject({ rule: 'bundle' })
+  })
+
+  it('does not gate a single item vs a comma-list canonical (the reverse direction)', () => {
+    expect(
+      identityGateVerdict(
+        { name: '365 CHICKEN EGG ROLL 350GR', brand: '365', unit: '350 g' },
+        { name: '365 CHICKEN EGG ROLL 350GR, ANIMAL NUGGET 400GR', brand: '365', unit: null },
+        cfg(),
+        QA_VOCAB
+      )
+    ).toBeNull()
+  })
+
+  it('gates a variant family name onto a specific variant (multi-variant→single)', () => {
+    expect(
+      identityGateVerdict(
+        { name: 'ULTRA Teh Kotak 300ml semua varian', brand: 'Ultra', unit: '300ml' },
+        { name: 'Ultra Teh Kotak, Lemon 300ml', brand: 'Ultra', unit: '300ml' },
+        cfg(),
+        QA_VOCAB
+      )
+    ).toMatchObject({ rule: 'family' })
+  })
+
+  it('gates a two-sided variant disagreement, not a one-sided one', () => {
+    expect(
+      identityGateVerdict(
+        { name: '365 Bawang Bombay 500g', brand: '365', unit: '500 g' },
+        { name: '365 Bawang Putih 500g', brand: '365', unit: '500 g' },
+        cfg(),
+        QA_VOCAB
+      )
+    ).toMatchObject({ rule: 'variant' })
+    expect(
+      identityGateVerdict(
+        { name: '365 Bawang Bombay Merah 500g', brand: '365', unit: '500 g' },
+        { name: '365 Bawang Bombay 500g', brand: '365', unit: '500 g' },
+        cfg(),
+        QA_VOCAB
+      )
+    ).toBeNull()
+  })
+
+  it('gates a one-sided canonical variant word only from the bounded lexicon', () => {
+    expect(
+      identityGateVerdict(
+        { name: "SOSRO Teh celup 30's", brand: 'SOSRO', unit: null },
+        { name: 'SOSRO Teh Celup Hitam 50 Kantung', brand: null, unit: null },
+        cfg(),
+        QA_VOCAB
+      )
+    ).toMatchObject({ rule: 'lexicon' })
+    // 'jugnu' is not a variant word — a one-sided unknown token never gates.
+    expect(
+      identityGateVerdict(
+        { name: 'SOSRO Teh celup', brand: 'SOSRO', unit: null },
+        { name: 'SOSRO Teh Celup Jugnu 50 Kantung', brand: null, unit: null },
+        cfg(),
+        QA_VOCAB
+      )
+    ).toBeNull()
+  })
+
+  it('gates an item-side qualifier only (Bimoli Special vs non-Special)', () => {
+    expect(
+      identityGateVerdict(
+        { name: 'Bimoli Special Minyak Goreng Pouch', brand: null, unit: '2liter' },
+        { name: 'Bimoli Minyak Goreng Pouch', brand: null, unit: '2liter' },
+        cfg(),
+        QA_VOCAB
+      )
+    ).toMatchObject({ rule: 'qualifier' })
+    // The reverse direction is deliberately open: the entry name is the
+    // fuller founding name ("Indomie Goreng" → "Indomie Goreng Spesial").
+    expect(
+      identityGateVerdict(
+        { name: 'Bimoli Minyak Goreng Pouch', brand: null, unit: '2liter' },
+        { name: 'Bimoli Special Minyak Goreng Pouch', brand: null, unit: '2liter' },
+        cfg(),
+        QA_VOCAB
+      )
+    ).toBeNull()
+  })
+
+  it('gates the size near-miss band, not sub-3% noise', () => {
+    // 3.3% apart: inside the 15% tolerance, above the near-miss floor.
+    expect(
+      identityGateVerdict(
+        { name: 'Kapal Api Kopi Bubuk', brand: 'Kapal Api', unit: '160 g' },
+        { name: 'KAPAL API KOPI BUBUK', brand: 'Kapal Api', unit: '155 g' },
+        cfg(),
+        QA_VOCAB
+      )
+    ).toMatchObject({ rule: 'size' })
+    // 1.6% apart: OCR rounding noise, stays accepted.
+    expect(
+      identityGateVerdict(
+        { name: 'Kapal Api Kopi Bubuk', brand: 'Kapal Api', unit: '160 g' },
+        { name: 'KAPAL API KOPI BUBUK', brand: 'Kapal Api', unit: '158 g' },
+        cfg(),
+        QA_VOCAB
+      )
+    ).toBeNull()
+  })
+
+  it('orders the rules: brand wins over variant when both would fire', () => {
+    expect(
+      identityGateVerdict(
+        { name: 'INDOMARET Jeruk Navel', brand: 'INDOMARET', unit: null },
+        { name: 'Alfamart Jeruk Lemon', brand: null, unit: null },
+        cfg(),
+        QA_VOCAB
+      )
+    ).toMatchObject({ rule: 'brand' })
   })
 })

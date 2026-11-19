@@ -419,6 +419,37 @@ export interface RunMonitoring {
    * that a quiet-zero rendering must never hide.
    */
   runStates: Record<StoreRunState, number>
+  /**
+   * F7 (2026-11-18 OCR QA, #160): the run's provisional population — items
+   * that resolved onto a canonical-index product the backend still holds
+   * provisionally. Counting alone (the per-store provisionalMatches of
+   * issue #463) proved invisible: correct items stuck `provisional`
+   * surfaced NOWHERE. This block makes the population monitorable — the
+   * count for the trend, plus a bounded per-item sample (status-only rows,
+   * never the publish payload) so a stalled population is answerable from
+   * one status.json: WHICH items, on WHICH store, resolving to WHAT.
+   * Absent on a run with no provisional sightings.
+   */
+  provisional?: {
+    /** Provisional sightings this run (the per-store counts summed). */
+    count: number
+    /** Bounded sample (≤5) of the sightings, in queue order. */
+    sample: ProvisionalSampleRow[]
+  }
+}
+
+/** One bounded F7 sample row: the item, its store, the provisional target. */
+export interface ProvisionalSampleRow {
+  /** Store the sighting came from. */
+  store: string
+  /** Raw item name as extracted. */
+  name: string
+  brand: string | null
+  unit: string | null
+  /** The provisional canonical product the item resolved to. */
+  productKey: string
+  /** The target product's canonical name (the catalog entry's own). */
+  canonicalName: string
 }
 
 /** The status-only counters a store entry carries into the monitoring block. */
@@ -470,6 +501,8 @@ export interface MonitoringInput {
    * versa).
    */
   dormantSlugs?: readonly string[]
+  /** F7: the run's provisional population (count + bounded sample). */
+  provisional?: { count: number; sample: ProvisionalSampleRow[] }
 }
 
 const ZERO_AUDIT: AuditHealth = { sampled: 0, failed: 0, diffs: 0 }
@@ -571,5 +604,8 @@ export function buildMonitoring(input: MonitoringInput): RunMonitoring {
       counts[store.runState] += 1
       return counts
     }, emptyRunStateCounts()),
+    // F7: pass through the caller's provisional block — absent when the run
+    // had no provisional sightings, never fabricated as an empty zero.
+    ...(input.provisional ? { provisional: input.provisional } : {}),
   }
 }

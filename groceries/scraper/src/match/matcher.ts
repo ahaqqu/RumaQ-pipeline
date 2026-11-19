@@ -41,16 +41,21 @@ import {
 } from './embedding.js'
 import { keyedAsSized, matchIndexProduct, type IndexLookup } from './index-match.js'
 import {
+  buildBrandVocabulary,
   gate0UnitType,
   gate1Brand,
   gate2TokenJaccard,
   gate3ExactMatch,
   gate4Embedding,
   gate5PricePlausibility,
+  identityGateVerdict,
+  type BrandVocabulary,
   type GateResult,
+  type IdentityGateRule,
   type MatchGateConfig,
 } from './gates.js'
 import { parsePromo } from './promo.js'
+import { sizeEvidenceCompatible } from './normalize.js'
 
 const MAX_NAME_VARIANTS = 10
 
@@ -180,6 +185,13 @@ export interface MatchStats {
   exact: number
   embedding: number
   ai: number
+  /**
+   * Every self-key resolution: a no-candidate founding, a verifier-NO split,
+   * AND an identity-gate/determinism refusal (review B4 — the count's
+   * meaning widened with QA-06/QA-10). The refusal slice is reconstructible
+   * from the status-only `identityGated` + `determinismFlips` counters, so
+   * the report-level arithmetic stays checkable.
+   */
   solo: number
   reviewItems: number
   /**
@@ -191,6 +203,21 @@ export interface MatchStats {
   aliasMatches: number
   /** Items whose resolved product is provisional in the canonical index. */
   provisionalMatches: number
+  /**
+   * QA-06 (2026-11-18 OCR QA, #160): pairs the identity-gate battery refused
+   * before attach — the item resolved onto its own key and the pair went to
+   * review (reason 'identity_gate'). status.json-only: the strict run-report
+   * match block has no field for it, so reportRun never copies it.
+   */
+  identityGated: number
+  /**
+   * QA-10 (same QA): same-raw-name resolutions that differ from the raw
+   * name's recent prior owner in the catalog (the flip check). Each flip
+   * emits a review record (reason 'determinism'); a sweep-path flip also
+   * re-resolves onto the historical entry, an index-path flip keeps the
+   * index resolution and flags only. status.json-only, like identityGated.
+   */
+  determinismFlips: number
   verifierPairs: number
   /** Issue #418: generateContent calls the verifier actually made. */
   verifierCalls: number
@@ -266,9 +293,29 @@ export interface ReviewItemRecord {
    * per-store warning instead.
    */
   provisional?: boolean
+  /**
+   * QA-06 (2026-11-18 OCR QA, #160): which identity rule refused the pair —
+   * present only on reason 'identity_gate' records. status.json-only triage;
+   * stripped from the run report like `provisional`.
+   */
+  gateRule?: IdentityGateRule
   // Issue #373: 'taxonomy' rides the same record/queue — a classification
   // flag (low confidence / rules↔model disagreement) frozen as a self-pair.
-  reason: 'price_ratio' | 'verifier_unresolved' | 'taxonomy'
+  // QA-06/QA-10/F7 (2026-11-18 OCR QA, #160) add the pipeline-only reasons:
+  // 'identity_gate' (the identity battery refused the pair — the item
+  // resolved onto its own key), 'determinism' (same raw name, different
+  // resolution than the catalog's recent history) and 'provisional' (the
+  // resolved product is provisional in the canonical index — visibility only,
+  // the match stands). The strict run-report pair schema pins the original
+  // three (contract picklist), so reportRun filters the new reasons out and
+  // they stay status.json/review-side only.
+  reason:
+    | 'price_ratio'
+    | 'verifier_unresolved'
+    | 'taxonomy'
+    | 'identity_gate'
+    | 'determinism'
+    | 'provisional'
 }
 
 /** The B-side evidence fields a review record needs — CatalogEntry and the
@@ -294,7 +341,8 @@ function reviewRecord(
   matchMethod: ReviewItemRecord['matchMethod'],
   confidence: number,
   reason: ReviewItemRecord['reason'],
-  provisional: boolean
+  provisional: boolean,
+  gateRule?: IdentityGateRule
 ): ReviewItemRecord {
   const { product } = item
   return {
@@ -324,6 +372,10 @@ function reviewRecord(
     confidence: round4(confidence),
     reason,
     ...(provisional ? { provisional: true } : {}),
+    // QA-06: which identity rule refused the pair ('identity_gate' records
+    // only). status.json-only triage — the strict report pair schema has no
+    // such field, so the report helper strips it like `provisional`.
+    ...(gateRule ? { gateRule } : {}),
   }
 }
 
@@ -550,6 +602,8 @@ export function runMatch(
     indexMatches: 0,
     aliasMatches: 0,
     provisionalMatches: 0,
+    identityGated: 0,
+    determinismFlips: 0,
     verifierPairs: 0,
     verifierCalls: 0,
     verifierSaturationErrors: 0,
@@ -560,6 +614,68 @@ export function runMatch(
   const reviewItems: ReviewItemRecord[] = []
 
   return Effect.gen(function* () {
+    // QA-06/QA-10 identity work happens against ONE brand vocabulary built
+    // once per sweep: the brand fields the catalog entries and this run's
+    // items actually carry, plus the configured store display names (the
+    // cross-store brand class — "Indomaret Air Mineral …" resolving onto an
+    // "Alfamart …" product — is a store-name family). A brand gates only
+    // when it is KNOWN here; unknown tokens never act as brands.
+    const brandVocab: BrandVocabulary = buildBrandVocabulary(
+      Object.values(catalog.entries).map((entry) => entry.brand),
+      items.map(({ product }) => product.brand),
+      Object.values(deps.storeNames)
+    )
+    // QA-10 determinism check: the catalog's own nameVariants ARE the
+    // recent-resolution history the pipeline keeps (attach() records every
+    // raw name on the entry that absorbed it, bounded at the last
+    // MAX_NAME_VARIANTS per entry). A raw name whose EXACT string already
+    // lives on another entry's history is a prior resolution — resolving it
+    // onto a different entry today is the Karaboga→MILA flip shape from the
+    // QA report, and a flip is a review item, not an auto-match.
+    //
+    // The raw NAME alone is not the identity (Astro's "Fitmee Beras Porang"
+    // is both the 1 kg and the 280 g item): an entry owns a sighting's name
+    // for determinism purposes only when the size evidence does not
+    // contradict — the gates' own one-sided rule, so a sizeless owner cannot
+    // claim a sized item's name either. Both-sizeless pairs (Tip Top's
+    // unit-less cards) stay name-identity, which is exactly the QA-10 case.
+    const nameHistoryOwners = (
+      itemProduct: ValidatedProduct,
+      excludeProductKey: string | null
+    ): CatalogEntry[] => {
+      const owners: CatalogEntry[] = []
+      for (const entry of Object.values(catalog.entries)) {
+        if (entry.productKey === excludeProductKey) continue
+        if (!entry.nameVariants.includes(itemProduct.name)) continue
+        if (!sizeEvidenceCompatible(itemProduct, entry, deps.cfg.unitTolerancePct / 100)) continue
+        owners.push(entry)
+      }
+      return owners
+    }
+    // One F7 visibility row per provisional sighting. The B side is the
+    // resolved catalog entry (real last-sighting evidence — the pre-pass and
+    // the sweep have both attached by the time this runs). The record's
+    // matchMethod has no 'solo' (the strict report pair enum), and these
+    // records never ride the report anyway: a solo outcome's flag maps to
+    // 'exact', which is what a self-key resolution is.
+    const emitProvisionalRecord = (outcome: MatchOutcome, item: MatchInputItem): void => {
+      const entry = catalog.entries[outcome.productKey]
+      if (!entry) return
+      reviewItems.push(
+        reviewRecord(
+          item,
+          parsePromo(item.product.promo, item.product.price).effectiveUnitPrice,
+          // F9 semantics like every record: the item's OWN store's last
+          // sighting when the per-store map has one.
+          entryEvidenceFor(entry, item.storeSlug),
+          outcome.matchMethod === 'solo' ? 'exact' : outcome.matchMethod,
+          outcome.matchConfidence,
+          'provisional',
+          true
+        )
+      )
+    }
+
     // --- Canonical-index pre-pass ------------------------------------------
     // §6.2/§6.4 resolution order: the exact normalized name + size key on the
     // canonical registry wins before any local matcher work, then a unique
@@ -590,6 +706,40 @@ export function runMatch(
       if (!target) {
         unresolved.push({ item, index })
         return
+      }
+      // QA-10 determinism on the index tier: the index is §6.2-authoritative,
+      // so a flip does NOT revoke its resolution (refusing it would override
+      // the backend registry with local history) — but the flip must not be
+      // silent. The record's B side is the PRIOR owner (what this exact raw
+      // name last resolved to), so the reviewer sees both ends of the flip.
+      // Ownership rule (review A1): once the canonical key's own local entry
+      // carries the raw name, the resolution is CONSISTENT with history —
+      // without this, the first attach re-flags the same name every night
+      // against the pre-gate era's twin entries.
+      const resolvedEntry = catalog.entries[target.productKey]
+      const resolvedEntryOwnsName =
+        resolvedEntry !== undefined && resolvedEntry.nameVariants.includes(item.product.name)
+      if (!resolvedEntryOwnsName) {
+        const priorOwners = nameHistoryOwners(item.product, target.productKey)
+        const priorOwner = priorOwners[0]
+        if (priorOwner) {
+          counters.determinismFlips++
+          reviewItems.push(
+            reviewRecord(
+              item,
+              parsePromo(item.product.promo, item.product.price).effectiveUnitPrice,
+              entryEvidenceFor(priorOwner, item.storeSlug),
+              'exact',
+              1.0,
+              'determinism',
+              isProvisionalKey(priorOwner.productKey)
+            )
+          )
+          log(
+            `[match] determinism: "${item.product.name}" resolves to ${target.productKey} but ` +
+              `recently resolved to ${priorOwner.productKey}`
+          )
+        }
       }
       outcomes[index] = {
         productKey: target.productKey,
@@ -704,6 +854,57 @@ export function runMatch(
         // No candidate: this sighting founds a new canonical entry, visible
         // to later items in the same run (that is how first-day cross-store
         // matching happens — mirrors haqita's single pairwise pass).
+        const founded = foundOrAttach(item)
+        counters.solo++
+        return {
+          productKey: founded.productKey,
+          matchMethod: 'solo',
+          matchConfidence: 1.0,
+          isNew: founded.isNew,
+        }
+      }
+
+      // QA-10 determinism, then the QA-06 identity gates — both refuse the
+      // candidate BEFORE any attach or verifier hold: a refused pair never
+      // auto-accepts (the gates run before gate 5 and gate 6, so a CLEAR
+      // mismatch costs no verifier call). The item re-resolves onto its own
+      // key — which lands back on the historical entry when the flip's prior
+      // owner was founded by the same raw name — and the refused pair goes
+      // to review. Reason: the flip ('determinism') wins when both fire, it
+      // is the more specific signal; the identity rule rides `gateRule` for
+      // triage either way.
+      //
+      // Ownership rule (review A1): a resolution onto an entry that ITSELF
+      // carries the raw name in its nameVariants is consistent with history,
+      // never a flip. Multi-owner names are the pre-gate matcher's normal
+      // state (terse raw names accumulated on several fuller entries), so
+      // keying the flip on productKey exclusion alone would refuse a CORRECT
+      // match and re-found a third entry nightly. The Karaboga→MILA fixture
+      // still fires: MILA never owned the Karaboga name.
+      const flipOwners = best.entry.nameVariants.includes(product.name)
+        ? []
+        : nameHistoryOwners(product, best.entry.productKey)
+      const identityGate = identityGateVerdict(product, best.entry, deps.cfg, brandVocab)
+      if (flipOwners.length > 0 || identityGate !== null) {
+        const flip = flipOwners.length > 0
+        if (flip) counters.determinismFlips++
+        else counters.identityGated++
+        reviewItems.push(
+          reviewRecord(
+            item,
+            itemEffective,
+            entryEvidenceFor(best.entry, item.storeSlug),
+            best.method,
+            best.score,
+            flip ? 'determinism' : 'identity_gate',
+            isProvisionalKey(best.entry.productKey),
+            identityGate?.rule
+          )
+        )
+        log(
+          `[match] ${flip ? 'determinism flip' : `identity gate (${identityGate!.rule}: ${identityGate!.detail})`}: ` +
+            `"${product.name}" refused against "${best.entry.name}" (score ${best.score.toFixed(4)})`
+        )
         const founded = foundOrAttach(item)
         counters.solo++
         return {
@@ -911,11 +1112,26 @@ export function runMatch(
     // Provisional flag for local matches: a productKey the index knows as
     // provisional is the same backend product — visible, never silent.
     // Index-resolved items were already counted in the pre-pass.
-    for (const outcome of outcomes) {
-      if (outcome.indexMatch !== undefined) continue
+    //
+    // F7 (2026-11-18 OCR QA, #160): counting was not enough — correct items
+    // stuck `provisional` surfaced NOWHERE (not published as canonical, not
+    // rejected, invisible to monitor/catalog/review). Every provisional
+    // sighting therefore emits a review-queue record (reason 'provisional',
+    // status.json-only): the population gets a per-item surface, and the
+    // monitor's provisional block (pipeline reportRun → buildMonitoring)
+    // derives its count + bounded sample from the same records.
+    for (let index = 0; index < outcomes.length; index++) {
+      const outcome = outcomes[index]
+      if (!outcome) continue
+      if (outcome.indexMatch !== undefined) {
+        // The pre-pass flagged index-resolved provisional targets already.
+        if (outcome.provisional === true) emitProvisionalRecord(outcome, items[index]!)
+        continue
+      }
       if (!isProvisionalKey(outcome.productKey)) continue
       outcome.provisional = true
       counters.provisionalMatches++
+      emitProvisionalRecord(outcome, items[index]!)
     }
 
     return {
