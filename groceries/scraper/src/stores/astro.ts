@@ -123,6 +123,16 @@ export interface AstroProduct {
   product_discount_price?: string | number
   product_discount_percentage?: string
   product_grammation_label?: string
+  /**
+   * QA-11(b) (2026-11-18 OCR QA, issue #160): the listing's only brand datum
+   * — verified on the live flight 2026-11-20 (30/30 products carry a numeric
+   * brandId and NO brand-name key exists anywhere in the product objects).
+   * An opaque id is not a brand field: it is never published as rawBrand, and
+   * the name string is never mined for one (the matcher's brand gates need a
+   * brand the SOURCE asserted). Acknowledged here so the next probe starts
+   * from this fact instead of re-deriving it.
+   */
+  brandId?: number
   variantIds?: number[]
   masterVariantVariants?: AstroVariantGroup[]
   inventory_discount_tier_label?: AstroTierLabel[]
@@ -377,7 +387,13 @@ export function toCatalogItem(product: AstroProduct, pageUrl: string): CatalogIt
 
   return {
     name,
-    brand: null, // the listing carries only a brandId, no brand name
+    // QA-11(b): null is the honest population — the source provides a
+    // numeric brandId only (see AstroProduct), never a brand name.
+    brand: null,
+    // The structured unit rides whenever the source states one: the
+    // grammation label verbatim, or the selected variant's size name
+    // (issue #108). This is the QA-11(b) "populate unit where the source
+    // provides it" path for astro.
     unit: resolveUnit(product),
     price,
     promoLabels: promoParts.length > 0 ? promoParts : null,

@@ -452,3 +452,28 @@ describe('astro plugin', () => {
     expect(items).toEqual([])
   })
 })
+
+describe('toCatalogItem — brand/unit provenance (QA-11b)', () => {
+  it('brand stays null even when the flight carries a brandId — an id is not a name', () => {
+    // Live flight 2026-11-20: 30/30 products carry brandId (numeric) and NO
+    // brand-name key anywhere. Publishing the id as rawBrand would feed the
+    // matcher's brand gate a value the source never asserted as a name, and
+    // mining the name string is forbidden by the QA discipline.
+    const item = toCatalogItem(
+      { ...fixtureProducts()[0]!, brandId: 1345 },
+      'https://www.astronauts.id/c/x'
+    )
+    expect(item).not.toBeNull()
+    expect(item!.brand).toBeNull()
+    expect(item!.unit).toBe('5kg')
+  })
+
+  it('unit rides exactly when the source provides one (grammation label verbatim)', () => {
+    const blankLabel = variantProduct(42889) // blank grammation, variant-sized
+    expect(blankLabel.product_grammation_label ?? '').toBe('')
+    const item = toCatalogItem(blankLabel, 'u')
+    expect(item).not.toBeNull()
+    expect(item!.unit).not.toBeNull()
+    expect(item!.unit).not.toContain(' ')
+  })
+})

@@ -320,6 +320,113 @@ describe('buildPayload — unit normalization (issue #368 phase A)', () => {
   })
 })
 
+describe('buildPayload — bonus-pack unit totals (C-3, 2026-11-18 OCR QA)', () => {
+  const config = loadConfig()
+
+  const build = (storeSlug: string, products: RawOcrItem[]) =>
+    buildPayload({
+      stores: [storeBySlug(config, storeSlug)!],
+      images: [
+        {
+          storeSlug,
+          brochureUrl: null,
+          products: products
+            .map((raw) => validateProduct(raw, 'promo.jpg')[0])
+            .filter((p) => p != null),
+        },
+      ],
+      scrapedAt: '2026-11-12T13:00:07Z',
+    })
+
+  it.each([
+    [
+      'GLADE 70+5g bag — the total is 75 g, unit_price 133.333/kg',
+      'indomaret',
+      {
+        name: 'GLADE Air Freshener One For All 70+5g bag semua varian',
+        brand: 'GLADE',
+        unit: '70+5g bag',
+        price: 10000,
+      },
+      { unitQty: 75, unitQtyUnit: 'g', unitPrice: 133333 },
+    ],
+    [
+      'HIT 600/600+50ml — the X+Y form inside the slash-variant prefix totals 650 ml',
+      'indomaret',
+      {
+        name: 'HIT Insektisida Spray 600/600+50ml klg semua varian',
+        brand: 'HIT',
+        unit: '600/600+50ml klg',
+        price: 37900,
+      },
+      { unitQty: 650, unitQtyUnit: 'ml', unitPrice: 58308 },
+    ],
+    [
+      'STELLA 350+50ml — the total is 400 ml, unit_price 67.250/l',
+      'indomaret',
+      {
+        name: 'STELLA Air Freshener Raja Ampat Lagoon 350+50ml klg',
+        brand: 'STELLA',
+        unit: '350+50ml klg',
+        price: 26900,
+      },
+      { unitQty: 400, unitQtyUnit: 'ml', unitPrice: 67250 },
+    ],
+  ])('%s', (_label, store, raw, expected) => {
+    const payload = build(store, [raw])
+    expect(payload.items[0]).toMatchObject(expected)
+    expect(() => assertPayloadValid(payload)).not.toThrow()
+  })
+
+  it('the QA INDOMIE karton: per-pack size on a karton price publishes NO unit_price', () => {
+    // Price 111.900 is the karton price (the promo ladder is "maks. 4 krt");
+    // no field says how much one karton holds, so a wrong 1.621.739/kg
+    // (price / 69 g) is replaced by nothing — missing beats corrupt.
+    const payload = build('superindo', [
+      {
+        name: 'INDOMIE MI INSTANT SOTO MIE, AYAM BAWANG PCK 69GR',
+        brand: 'Indomie',
+        unit: '69 GR',
+        price: 111900,
+        promo: ['SUPER PROMO!', 'HARGA SPESIAL', 'BELI 5 Rp 14.500', 'maks. 4 krt'],
+      },
+    ])
+    const item = payload.items[0]!
+    expect(item.unitQty).toBeNull()
+    expect(item.unitQtyUnit).toBeNull()
+    expect(item.unitPrice).toBeNull()
+    // The size identity is NOT the price basis — the key stays the per-pack
+    // tuple, so ingest's size write is untouched by the guard.
+    expect(item.size).toMatchObject({ quantity: 69, unit: 'g' })
+    expect(() => assertPayloadValid(payload)).not.toThrow()
+  })
+
+  it('a karton whose fields carry the isi count publishes the multiplied total', () => {
+    const payload = build('indomaret', [
+      {
+        name: 'MINYAK GORENG KARTON ISI : 24 BTL',
+        brand: null,
+        unit: '330ML',
+        price: 190000,
+      },
+    ])
+    expect(payload.items[0]).toMatchObject({ unitQty: 7920, unitQtyUnit: 'ml', unitPrice: 23990 })
+  })
+
+  it('the correct single-quantity path is byte-identical', () => {
+    const payload = build('indomaret', [
+      { name: 'ANCHOR Whip cream 200ml', brand: 'ANCHOR', unit: '200ml', price: 45500 },
+      { name: 'HIT Insektisida Spray 600/650ml klg', brand: 'HIT', unit: null, price: 37900 },
+      { name: 'Pampers 6 x 200 ml', brand: null, unit: '6 x 200 ml', price: 60000 },
+    ])
+    expect(payload.items[0]).toMatchObject({ unitQty: 200, unitQtyUnit: 'ml', unitPrice: 227500 })
+    // A slash-size range already totals via the canonical scan — no seam.
+    expect(payload.items[1]).toMatchObject({ unitQty: 650, unitQtyUnit: 'ml', unitPrice: 58308 })
+    // The multipack total stays the canonical listed total.
+    expect(payload.items[2]).toMatchObject({ unitQty: 1200, unitQtyUnit: 'ml', unitPrice: 50000 })
+  })
+})
+
 describe('buildPayload — size tuple (pipeline #116)', () => {
   const config = loadConfig()
   const superindo = storeBySlug(config, 'superindo')!
@@ -631,6 +738,65 @@ describe('buildPayload — period correctness (QA-02/QA-03, 2026-11-18 OCR QA)',
     expect(payload.items[0]!.validUntil).toBe('2026-11-19')
     // The promo label itself is untouched — measurement data.
     expect(payload.items[0]!.promoLabel).toBe('HARGA PROMO 16, 18,19 NOV 44.900')
+  })
+
+  it('QA-11(a): an Alfamart campaign window parses into the validity pair', () => {
+    // The campaign page's own h1 window rides the catalog items verbatim
+    // (stores/alfamart.ts); the payload turns it into validFrom/validUntil
+    // through the same parsePeriod seam the OCR tile periods take. Before
+    // this, every Alfamart observation published NULL/NULL although the page
+    // states its window.
+    const payload = build([
+      {
+        products: [
+          {
+            name: 'FILMA Minyak Goreng Pouch 2 L',
+            price: 43700,
+            period: 'JSM 20-23 November 2026',
+          },
+          {
+            name: 'OATSIDE Susu Oat Cair Barista 1 L',
+            price: 26900,
+            period: 'JSM 20-23 November 2026',
+          },
+        ],
+      },
+    ])
+    for (const item of payload.items) {
+      expect(item.validFrom).toBe('2026-11-20')
+      expect(item.validUntil).toBe('2026-11-23')
+    }
+  })
+
+  it('QA-11(a): the live cross-year campaign window keeps its two years (C1)', () => {
+    // The Frestea h1 (live-verified 2026-11-20): range2 in match/promo.ts
+    // parses each dated half independently and boundYear keeps 2027 (|2027 −
+    // 2026| = 1 is inside the plausibility window), so the cross-year pair
+    // publishes. A regression in the range2/boundYear ordering is caught
+    // here, not only by a live probe.
+    const payload = build([
+      {
+        products: [
+          {
+            name: 'Frestea Starfestival 350 ml',
+            price: 7500,
+            period: 'Frestea Starfestival 16 November 2026 - 15 Februari 2027',
+          },
+        ],
+      },
+    ])
+    expect(payload.items[0]!.validFrom).toBe('2026-11-16')
+    expect(payload.items[0]!.validUntil).toBe('2027-02-15')
+  })
+
+  it('QA-11(a): a campaign page without a window keeps the period null', () => {
+    // "no window → null period, never a wrong one": a heading that states no
+    // window yields no CatalogItem.period, so nothing is inferred.
+    const payload = build([
+      { products: [{ name: 'FILMA Minyak Goreng Pouch 2 L', price: 43700, period: null }] },
+    ])
+    expect(payload.items[0]!.validFrom).toBeNull()
+    expect(payload.items[0]!.validUntil).toBeNull()
   })
 
   it('a tile with no period inherits the page campaign period (sibling majority)', () => {

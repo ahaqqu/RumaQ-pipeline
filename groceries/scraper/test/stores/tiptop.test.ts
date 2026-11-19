@@ -270,3 +270,33 @@ describe('tip-top config entry', () => {
     expect(store.website).toBe('https://www.tiptop.co.id/')
   })
 })
+
+describe('toCatalogItem — brand/unit provenance (QA-11b)', () => {
+  it('brand stays null — the card DOM has no brand element (live probe 2026-11-20)', () => {
+    // The card is product__name + product__price + the "Harga /x" line and
+    // promo text; the only "brand" on the site is a nav link. The name
+    // string is never mined for a brand.
+    const card = parsePromoCards(loadFixture('katalog.html')).cards[0]!
+    const item = toCatalogItem(card, KATALOG_URL, null)
+    expect(item).not.toBeNull()
+    expect(item!.brand).toBeNull()
+    expect(item!.unit).toBe('toples')
+  })
+
+  it('unit stays null for a priced card without the "Harga /x" line', () => {
+    // The QA's 3/10 raw_unit-NULL tip-top rows are exactly this shape: the
+    // card prints a price but no unit line — nothing to populate from, and
+    // the name is never mined for a size.
+    const html =
+      '<a class="pop-link product katalog" href="x">' +
+      '<span class="product__name">Molto Pembersih Professional</span>' +
+      '<span class="product__price">Rp. 21.900</span>' +
+      '</a>'
+    const card = parsePromoCards(html).cards[0]!
+    expect(card.price).toBe(21900)
+    expect(card.unit).toBeNull()
+    const item = toCatalogItem(card, KATALOG_URL, null)
+    expect(item).not.toBeNull()
+    expect(item!.unit).toBeNull()
+  })
+})

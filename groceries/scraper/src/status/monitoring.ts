@@ -22,6 +22,7 @@ import { deterministicConfig, RESPONSE_SCHEMA_USED } from '../ocr/generation.js'
 import { emptyRejectHistogram, type RejectHistogram, type ValidatedProduct } from '../ocr/parse.js'
 import type { OpenRouterUsage } from '../util/openrouter.js'
 import type { ImageProducts } from '../publish/payload.js'
+import { unitTotalOf, type UnitTotalRule } from '../publish/unit-total.js'
 
 // ---------------------------------------------------------------------------
 // Per-store quality
@@ -40,7 +41,44 @@ export interface StoreQuality {
   duplicateEntries: number
   /** Median of the accepted prices, integer IDR; null with no items. */
   medianPrice: number | null
+  /**
+   * C-3 (2026-11-18 OCR QA, #160): what the unit-qty totalization seam did
+   * to this store's staged items — every X+Y bonus pack whose unit_qty was
+   * rebased on the parsed total, and every bulk-carton-priced row whose
+   * unit_qty was nulled because no total could be parsed confidently. The
+   * split a run applied stays discoverable here (status-only, never the
+   * publish payload) so a future QA can verify the totals without a re-run.
+   * Derived from the same staged products with the SAME pure function the
+   * payload builds from — one rule, two readers. Zeroed when the store
+   * staged no such item (presence is the "the seam could see this store"
+   * signal, like the reject histogram).
+   */
+  unitTotals: StoreUnitTotalAudit
 }
+
+/** One bounded seam decision sample row (≤5 per store). */
+export interface UnitTotalAuditRow {
+  /** Raw item name as staged. */
+  name: string
+  rule: UnitTotalRule
+  /** The raw token (or promo label) the decision came from. */
+  from: string
+  /** The canonical parse the seam replaced — what the old code published. */
+  canonicalQty: number | null
+  /** The published total, null when the guard nulled the unit_qty. */
+  totalQty: number | null
+}
+
+export interface StoreUnitTotalAudit {
+  /** Items whose unit_qty was rebased on a parsed total (plus-split/isi-karton). */
+  adjusted: number
+  /** Items whose unit_qty was nulled by the bulk-basis guard. */
+  guardNulls: number
+  sample: UnitTotalAuditRow[]
+}
+
+/** Sample cap for the per-store seam audit — bounded like the reject samples. */
+const UNIT_TOTAL_SAMPLE_CAP = 5
 
 function median(values: readonly number[]): number | null {
   if (values.length === 0) return null
@@ -63,6 +101,7 @@ export function storeQuality(products: readonly ValidatedProduct[]): StoreQualit
   let promoMissing = 0
   const nameGroups = new Map<string, number>()
   const prices: number[] = []
+  const unitTotals: StoreUnitTotalAudit = { adjusted: 0, guardNulls: 0, sample: [] }
   for (const product of products) {
     if (product.unit === null) unitMissing += 1
     if (product.brand === null) brandMissing += 1
@@ -70,6 +109,23 @@ export function storeQuality(products: readonly ValidatedProduct[]): StoreQualit
     const key = normalizeName(product.name)
     nameGroups.set(key, (nameGroups.get(key) ?? 0) + 1)
     prices.push(product.price)
+    // C-3: the seam audit rides the same walk — zero extra parsing passes
+    // beyond the pure function, and the sample keeps the split answerable
+    // from status.json without re-running anything.
+    const { audit } = unitTotalOf(product.unit, product.name, product.promo)
+    if (audit !== null) {
+      if (audit.rule === 'bulk-basis-null') unitTotals.guardNulls += 1
+      else unitTotals.adjusted += 1
+      if (unitTotals.sample.length < UNIT_TOTAL_SAMPLE_CAP) {
+        unitTotals.sample.push({
+          name: product.name,
+          rule: audit.rule,
+          from: audit.from,
+          canonicalQty: audit.canonicalQty,
+          totalQty: audit.qty,
+        })
+      }
+    }
   }
   let duplicateGroups = 0
   let duplicateEntries = 0
@@ -86,6 +142,7 @@ export function storeQuality(products: readonly ValidatedProduct[]): StoreQualit
     duplicateGroups,
     duplicateEntries,
     medianPrice: median(prices),
+    unitTotals,
   }
 }
 
