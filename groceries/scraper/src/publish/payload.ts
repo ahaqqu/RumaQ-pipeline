@@ -72,6 +72,30 @@ export function clampToCodePoint(value: string, max: number): string {
   return value.slice(0, cut)
 }
 
+/**
+ * The contract's per-entry warning cap (`contract/src/index.ts` warnings:
+ * `maxLength(500)`) — the strict run-report schema refuses ANY over-cap
+ * warning whole (HTTP 400), so every producer-side warning line must respect
+ * it (see perceptualSkipWarning, boundedWarningLine). One definition: the
+ * contract does not export the constant yet, same as INGEST_ITEM_CAPS.
+ */
+export const WARNING_CAP = 500
+
+/**
+ * One bounded warning line composed of a FIXED head, the unbounded middle
+ * (typically `String(error)`), and a FIXED tail within WARNING_CAP — the
+ * #192 producer-side clamp generalized (issue #130): the tail carries the
+ * egress attribution (` [proxy=…]`), so clamping the middle is what keeps
+ * the attribution survivable — a whole-line clamp would cut the label off
+ * exactly on the nights it matters. The head/tail must be bounded by
+ * construction (env-var NAMES, fixed text); the middle absorbs the budget.
+ */
+export function boundedWarningLine(head: string, middle: string, tail: string): string {
+  return (
+    head + clampToCodePoint(middle, Math.max(1, WARNING_CAP - head.length - tail.length)) + tail
+  )
+}
+
 function clamp(value: string, max: number): string {
   return value.length > max ? clampToCodePoint(value, max) : value
 }
