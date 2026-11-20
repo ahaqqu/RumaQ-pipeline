@@ -288,6 +288,39 @@ describe('hari-hari plugin', () => {
     expect(result.pages[0]!.filename).toBe('tweet-2116689427107811554-p1.jpg')
   })
 
+  it('does not double the proxy fragment when the embed failure already carries one (thermos C1 on #202)', async () => {
+    const plugin = createHariHariPlugin(storeBySlug(loadConfig(), 'hari-hari')!)
+    const context = fullFetchContext({
+      runStartedAt: '2026-11-03T00:00:00Z',
+      // The profile fetch SUCCEEDS (the window has ids), so the embed loop
+      // runs; every embed fetch fails with the ESCALATION'S failure shape —
+      // a typed transport error whose message already ends with the
+      // ` [proxy=…]` fragment the escalation composes (thermos B1 shape).
+      fetchRendered: () => Effect.sync(() => loadFixture('profile.html')),
+      fetchHtml: (url) =>
+        Effect.fail(
+          new FetchTransport({
+            url,
+            cause: 'cause',
+            message:
+              'Navigation failed for x — the Tier-3 escalation navigation also failed ' +
+              '[proxy=per-store (HARIHARI_APIFY_KEY)]',
+          })
+        ),
+    })
+    await Effect.runPromise(plugin.listHybrid(context))
+    const embedWarnings = context.warnings.filter((warning) =>
+      warning.includes('embed fetch failed')
+    )
+    expect(embedWarnings.length).toBeGreaterThan(0)
+    for (const warning of embedWarnings) {
+      // One fragment, not two: the failure's own fragment is stripped and the
+      // canonical label appended exactly once — the escalated night carries
+      // one attribution, and the tail-carrying clamp keeps it last.
+      expect((warning.match(/\[proxy=/g) ?? []).length).toBe(1)
+    }
+  })
+
   it('treats a zero-id profile as a blocked day (window null, nothing fetched further)', async () => {
     const plugin = createHariHariPlugin(storeBySlug(loadConfig(), 'hari-hari')!)
     let embedFetches = 0

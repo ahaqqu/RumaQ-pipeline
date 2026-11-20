@@ -8,7 +8,8 @@
 import { Effect } from 'effect'
 
 import type { StoreConfig } from '../config.js'
-import { storeProxyUrl } from '../config.js'
+import { proxyEvidenceLabel, storeEscalationProxyUrl, storeProxyUrl } from '../config.js'
+import { WARNING_CAP, clampToCodePoint } from '../publish/payload.js'
 import { isPermanentClientStatus, withRetries } from '../util/retry.js'
 import { BrowserTierRequired, FetchError, FetchHttpStatus, FetchTransport } from './errors.js'
 import {
@@ -134,6 +135,16 @@ export interface BrowserFetcherOptions {
    */
   challengeSettleMs?: number
   launcher?: BrowserLauncher
+  /**
+   * The Tier-3 ESCALATION session's launcher (issue #179 follow-up): the
+   * fresh-session transport a timed-out navigation may re-attempt through
+   * the store's Tier-3 source. Default: when the caller PINNED a `launcher`
+   * (the pipeline test harness — test hermeticity), the escalation rides the
+   * same pinned transport; otherwise a real Playwright launch on
+   * `storeEscalationProxyUrl(store)`, built only when a Tier-3 source is
+   * configured (no source = nothing to engage = no escalation).
+   */
+  escalationLauncher?: BrowserLauncher
   sleep?: (ms: number) => Promise<void>
   log?: (message: string) => void
   /**
@@ -230,6 +241,57 @@ const INCAPSULA_ARTICLE = 'an'
  */
 function kindArticle(kind: ChallengeKind): string {
   return kind === 'Incapsula' ? INCAPSULA_ARTICLE : challengeServedArticle(kind)
+}
+
+/**
+ * The escalation trigger class (issue #179 follow-up): a NAVIGATION-phase
+ * transport failure whose cause is a navigation timeout — Playwright's
+ * TimeoutError family (`goto: Timeout 30000ms exceeded`, the two consecutive
+ * yogya nightly failures). The phase marker keeps every other transport
+ * shape out: anchor-wait and content-read failures carry no `phase`, and a
+ * non-timeout navigation failure (a reset connection) is not a timeout —
+ * none of them escalate, so the trigger stays exactly the class the two
+ * nightlies died of.
+ */
+function isNavigationTimeout(error: FetchError): error is FetchTransport {
+  return (
+    error instanceof FetchTransport &&
+    error.phase === 'navigation' &&
+    error.cause instanceof Error &&
+    error.cause.name === 'TimeoutError'
+  )
+}
+
+/**
+ * The typed-failure evidence line's budget (thermos B1 on #202):
+ * `String(TaggedError)` prefixes the tag — `FetchTransport: `, 16 chars —
+ * and the run report's copy is `truncateFailureMessage(String(error))`: a
+ * head-kept cut at the contract's 500 cap. A line composed to the full
+ * `WARNING_CAP` therefore loses its last 17 chars in the report — exactly
+ * the `proxy=` attribution tail the line exists to carry. Every typed
+ * failure line the escalation composes budgets against the cap MINUS the tag
+ * prefix, and the (unbounded, Playwright-call-log-shaped) head is clamped
+ * FIRST, so note and tail survive `String(error)` on the worst-case night.
+ * Priority under the budget: tail (attribution) > note (the escalation
+ * outcome) > head (the original failure's own words) — the inverse of
+ * `boundedWarningLine`, whose head is bounded by construction.
+ */
+const FAILURE_TAG_PREFIX = 'FetchTransport: '
+const FAILURE_LINE_CAP = WARNING_CAP - FAILURE_TAG_PREFIX.length
+/** Room reserved for the escalation's own error text when the head runs long. */
+const FAILURE_DETAIL_RESERVE = 120
+
+function boundedFailureLine(head: string, note: string, detail: string, tail: string): string {
+  const headRoom = Math.max(
+    1,
+    FAILURE_LINE_CAP - tail.length - note.length - FAILURE_DETAIL_RESERVE
+  )
+  const headLine = clampToCodePoint(head, headRoom)
+  // ' (' + ')' wrap the detail; the room check keeps both brackets attachable.
+  const detailRoom = FAILURE_LINE_CAP - tail.length - note.length - headLine.length - 4
+  const detailLine =
+    detail.length > 0 && detailRoom > 0 ? ` (${clampToCodePoint(detail, detailRoom)})` : ''
+  return `${headLine}${note}${detailLine}${tail}`
 }
 
 /**
@@ -488,23 +550,60 @@ export function createBrowserFetcher(
   const sleep = options.sleep ?? ((ms: number) => new Promise((resolve) => setTimeout(resolve, ms)))
   const log = options.log ?? (() => {})
   const launcher = options.launcher ?? playwrightLauncher({ proxyUrl: storeProxyUrl(store) })
+  /**
+   * The escalation egress (issue #179 follow-up): the store's Tier-3 source
+   * composed on the ESCALATION session id (a fresh residential IP vs the
+   * primary's, config.ts) — the transport a timed-out navigation re-attempts
+   * through. A caller that pinned `launcher` owns the whole transport choice
+   * (the pipeline test harness must never boot real chromium from an
+   * escalation), so the pinned launcher rides for the escalation too;
+   * otherwise the default is a real launch on the escalation source — built
+   * only when a source is configured; with no source there is nothing to
+   * engage and the escalation never runs.
+   */
+  const escalationProxyUrl = storeEscalationProxyUrl(store)
+  const escalationLauncher =
+    options.escalationLauncher ??
+    (options.launcher !== undefined
+      ? options.launcher
+      : escalationProxyUrl !== undefined
+        ? playwrightLauncher({ proxyUrl: escalationProxyUrl })
+        : undefined)
+  /**
+   * The escalation engages only when BOTH exist: a Tier-3 source (the
+   * egress to engage) and a launcher for it. The env evidence lines still
+   * name the unengaged state (`proxy=none (YOGYA_APIFY_KEY or
+   * YOGYA_PROXY_URL unset)`) — env NAMES only, never values.
+   */
+  const canEscalate = escalationProxyUrl !== undefined && escalationLauncher !== undefined
 
   let session: BrowserSession | undefined
+  let escalationSession: BrowserSession | undefined
   let closing: Promise<void> | undefined
   /**
    * Idempotent session close (issue #54): the deadline abort handler, the
    * page finalizer and the store finalizer can all race to close one session.
-   * The first call owns the close; later calls await the same promise.
+   * The first call owns the close; later calls await the same promise. The
+   * escalation session closes with the same discipline (issue #179
+   * follow-up): whichever exit the store takes, neither session outlives the
+   * fetcher.
    */
   const close = async (): Promise<void> => {
     if (closing) return closing
     const current = session
+    const currentEscalation = escalationSession
     session = undefined
+    escalationSession = undefined
     closing = (async () => {
       try {
         await current?.close()
       } catch {
         // A close failure must never fail an already-completed store run.
+      }
+      try {
+        await currentEscalation?.close()
+      } catch {
+        // Same discipline for the escalation session.
       }
     })()
     try {
@@ -528,6 +627,21 @@ export function createBrowserFetcher(
     }
     return session
   }
+  /**
+   * The escalation session (issue #179 follow-up): lazily launched on the
+   * first escalated navigation, ONE per store run (every escalated page
+   * shares it — bounded launches), closed by the fetcher's close() backstop.
+   */
+  const ensureEscalationSession = async (): Promise<BrowserSession> => {
+    if (!escalationSession) {
+      log(
+        `[browser] launching the Tier-3 escalation session for ${store.slug} ` +
+          `[proxy=${proxyEvidenceLabel(store)}]`
+      )
+      escalationSession = await escalationLauncher!.launch()
+    }
+    return escalationSession
+  }
 
   const readPage = (
     url: string,
@@ -542,6 +656,273 @@ export function createBrowserFetcher(
     // overwrites it, so the value that survives is the one matching the
     // returned DOM. Undefined when the page cannot observe one.
     let navMeta: NavigationResponse | undefined
+    // The Tier-3 escalation state (issue #179 follow-up): the escalation
+    // runs at most ONCE per page fetch (the trigger below is the
+    // navigation-timeout class, and this flag can never re-arm), its tab is
+    // closed with this request's exit, and its success hands the escalated
+    // DOM to the capture leg below.
+    let escalated = false
+    let escalationPage: BrowserPage | undefined
+    /**
+     * The per-navigation read shared by the primary session and the
+     * escalation session (issue #179 follow-up): goto → anchor wait →
+     * content → challenge settle → typed verdict. ONE definition — the
+     * escalation re-runs the exact primary semantics (same timeout, same
+     * settle window, same verdict shapes) rather than a drifted copy; the
+     * only caller-side difference is the number of attempts (the primary
+     * rides `withRetries`, the escalation is one shot).
+     */
+    const navigateAndRead = (
+      target: BrowserPage,
+      navUrl: string,
+      readOpts?: RenderedFetchOptions
+    ): Effect.Effect<string, FetchError> =>
+      Effect.gen(function* () {
+        const readContent = (): Effect.Effect<string, FetchTransport> =>
+          Effect.tryPromise({
+            try: () => target.content(),
+            catch: (cause: unknown) =>
+              new FetchTransport({
+                url: navUrl,
+                cause,
+                message: `Content read failed for ${navUrl}: ${String(cause)}`,
+              }),
+          })
+        // Wait out an interstitial that is still resolving (Incapsula, or
+        // Trend Micro TSP — issue #417): the challenge's own JS sets its
+        // cookies and triggers a reload AFTER domcontentloaded, so the first
+        // content() read can race it. Poll until the challenge clears or the
+        // settle window closes — the caller then re-checks and escalates to
+        // Tier 3 only if the challenge persists.
+        const settleChallenge = (initial: string): Effect.Effect<string, FetchTransport> =>
+          Effect.gen(function* () {
+            let html = initial
+            for (let waited = 0; waited < challengeSettleMs; waited += CHALLENGE_POLL_INTERVAL_MS) {
+              yield* Effect.promise(() => sleep(CHALLENGE_POLL_INTERVAL_MS))
+              html = yield* readContent()
+              if (challengeKind(html) === null) return html
+            }
+            return html
+          })
+        const nav = yield* Effect.tryPromise({
+          try: async () => (await target.goto(navUrl, timeoutMs)) ?? null,
+          catch: (cause: unknown) =>
+            new FetchTransport({
+              url: navUrl,
+              cause,
+              // The navigation phase marker (issue #179 follow-up): what the
+              // transport-timeout escalation keys on. Anchor waits and
+              // content reads below stay unmarked — they are not
+              // navigations.
+              phase: 'navigation',
+              message: `Navigation failed for ${navUrl}: ${String(cause)}`,
+            }),
+        })
+        if (nav !== null) navMeta = nav
+        const waitForSelector = readOpts?.waitForSelector
+        if (waitForSelector) {
+          // Issue #114: a caller may cap the anchor wait below the
+          // navigation timeout (an anchor a page legitimately never renders).
+          const waitTimeoutMs = readOpts?.waitForSelectorTimeoutMs ?? timeoutMs
+          // Issue #114 review A2: the caller observes the wait outcome, so a
+          // capped read can be recorded as "the DOM may be incomplete"
+          // instead of a site verdict. One report per attempt.
+          const waitStartedAt = Date.now()
+          const reportWait = (timedOut: boolean) =>
+            Effect.sync(() =>
+              readOpts?.onWait?.({
+                selector: waitForSelector,
+                timedOut,
+                waitedMs: Date.now() - waitStartedAt,
+              })
+            )
+          const anchoredWait = Effect.tryPromise({
+            try: () => target.waitFor(waitForSelector, waitTimeoutMs),
+            catch: (cause: unknown) =>
+              new FetchTransport({
+                url: navUrl,
+                cause,
+                message:
+                  `Rendered anchor "${waitForSelector}" never appeared for ${navUrl} ` +
+                  `within ${waitTimeoutMs}ms: ${String(cause)}`,
+              }),
+          })
+          // An optional wait (issue #360) swallows the anchor timeout per
+          // attempt — log and read the DOM as-is so the caller's zero-card
+          // machinery decides the page's fate; a swallowed wait never
+          // re-enters the retry ladder, while the navigation failures
+          // above still retry as today. The log names the underlying
+          // failure, not just the window: a mid-wait navigation or closed
+          // target must not read as a full-window timeout.
+          yield* readOpts?.waitForSelectorOptional
+            ? anchoredWait.pipe(
+                Effect.tap(() => reportWait(false)),
+                Effect.catchIf(
+                  () => true,
+                  (error) =>
+                    reportWait(true).pipe(
+                      Effect.andThen(
+                        Effect.sync(() =>
+                          log(
+                            `[browser ${navUrl}] anchor "${waitForSelector}" did not appear ` +
+                              `within ${waitTimeoutMs}ms — reading the DOM as-is ` +
+                              `(optional wait): ${String(error.cause)}`
+                          )
+                        )
+                      )
+                    )
+                )
+              )
+            : anchoredWait.pipe(Effect.tap(() => reportWait(false)))
+        }
+        let response = yield* readContent()
+        const firstKind = challengeKind(response)
+        // Issue #15 A1: whether the settle window RAN is captured from
+        // the FIRST read's kind, never re-derived from the persisted one
+        // — a mid-settle TSP→F5 swap (the challenge's own reload lands
+        // on the policy block) DID burn the window, and the escalation
+        // must not claim otherwise.
+        const settleRan = firstKind !== null && challengeSelfResolves(firstKind)
+        if (settleRan) {
+          log(
+            `[browser ${navUrl}] ${firstKind} interstitial — waiting up to ` +
+              `${challengeSettleMs}ms for the challenge to self-resolve`
+          )
+          response = yield* settleChallenge(response)
+        }
+        const persisted = challengeKind(response)
+        if (persisted !== null) {
+          // Keyed on settleRan (issue #15 A1): a self-resolving
+          // challenge that persisted says "still" (the settle window
+          // ran); a kind that opted out of self-resolution (issue #15
+          // C1) was escalated on the first read — the message must not
+          // claim a settle wait that never happened.
+          const settleNote = settleRan
+            ? `still served ${kindArticle(persisted)} ${persisted} challenge ` +
+              `(waited ${challengeSettleMs}ms for self-resolution)`
+            : `served ${kindArticle(persisted)} ${persisted} (this verdict never ` +
+              'self-resolves — no settle window burned)'
+          return yield* new BrowserTierRequired({
+            url: navUrl,
+            message:
+              `Browser tier ${settleNote} for ${navUrl} — ` +
+              'Tier 3 (per-store proxy) is required for this egress IP',
+          })
+        }
+        return response
+      })
+    /**
+     * The bounded Tier-3 escalation (issue #179 follow-up): the
+     * navigation-timeout class above never produced HTML, so the challenge
+     * ladder's verdict — the only trigger the Tier-3 decision had — could
+     * not fire on it, and a hub whose egress wedges fails as a plain
+     * transport error forever. When the retry ladder spends itself on a
+     * navigation timeout, this re-attempts the page ONCE on the escalation
+     * session (the store's Tier-3 source, a fresh per-run session id — a
+     * genuinely different egress, not a third identical retry). Evidence
+     * lines carry the env-NAME-only `proxy=` label (proxyEvidenceLabel — the
+     * #133 discipline; the composed URL and the key never appear); a
+     * still-failing escalation re-fails TODAY'S typed transport error
+     * (fail-loud, no new swallowing), enriched with the escalation outcome;
+     * a persisting-challenge verdict from the escalation session propagates
+     * typed as-is (the store loop's blocked mapping names the env var). The
+     * escalation itself never loops: one navigation, one page, this flag.
+     */
+    const escalateNavigation = (original: FetchTransport): Effect.Effect<string, FetchError> =>
+      Effect.gen(function* () {
+        // Env NAMES only — the label the escalation's evidence lines carry,
+        // read through the same precedence the fetch tiers compose from
+        // (#199's hoisted seam).
+        const label = `proxy=${proxyEvidenceLabel(store)}`
+        if (!canEscalate) {
+          // No Tier-3 source to engage: today's typed transport failure with
+          // the evidence line naming WHY nothing escalated. The composition
+          // budgets for the String() tag prefix (thermos B1 on #202), so the
+          // report copy keeps the attribution tail on the worst-case night.
+          return yield* new FetchTransport({
+            url,
+            cause: original.cause,
+            phase: 'navigation',
+            message:
+              clampToCodePoint(
+                original.message,
+                Math.max(1, FAILURE_LINE_CAP - ` [${label}]`.length)
+              ) + ` [${label}]`,
+          })
+        }
+        log(
+          `[browser ${url}] navigation timed out after the retry ladder — one bounded ` +
+            `Tier-3 escalation attempt follows [${label}]`
+        )
+        const attempt = Effect.gen(function* () {
+          const session = yield* Effect.tryPromise({
+            try: () => ensureEscalationSession(),
+            catch: (cause: unknown) =>
+              new FetchTransport({
+                url,
+                cause,
+                message: `Escalation browser launch failed for ${store.slug}: ${String(cause)}`,
+              }),
+          })
+          const opened = yield* Effect.tryPromise({
+            try: () => session.newPage(),
+            catch: (cause: unknown) =>
+              new FetchTransport({
+                url,
+                cause,
+                message: `Escalation new page failed for ${url}: ${String(cause)}`,
+              }),
+          })
+          escalationPage = opened
+          return yield* navigateAndRead(opened, url, opts)
+        })
+        const html = yield* attempt.pipe(
+          // A persisting challenge ON the escalation egress re-fails here
+          // UNCAUGHT (the predicate excludes it): it stays the Tier-3 verdict
+          // the store loop maps to `blocked` (the proxy could not clear it) —
+          // typed, never swallowed. Everything else the escalation failed
+          // with maps to TODAY'S typed failure (same tag, same original
+          // cause), enriched with the escalation outcome and the env-name
+          // attribution. The tail-carrying clamp keeps the label on the line
+          // whatever the escalation's own message did.
+          Effect.catchIf(
+            (escError): escError is Exclude<FetchError, BrowserTierRequired> =>
+              !(escError instanceof BrowserTierRequired),
+            (escError) =>
+              Effect.fail(
+                new FetchTransport({
+                  url,
+                  cause: original.cause,
+                  phase: 'navigation',
+                  // The tail-carrying budget (thermos B1 on #202): the line
+                  // fits `String(error)` — tag prefix included — so the run
+                  // report's head-kept truncation never cuts the attribution.
+                  message: boundedFailureLine(
+                    original.message,
+                    ' — the Tier-3 escalation navigation also failed',
+                    escError.message,
+                    ` [${label}]`
+                  ),
+                })
+              )
+          ),
+          // Success marks the escalation before the exit hook runs, so the
+          // escalation tab survives for the capture leg below (it reads the
+          // DOM the fetch actually returned) and closes with this read's
+          // onExit; on failure the tab closes right here.
+          Effect.tap(() => Effect.sync(() => (escalated = true))),
+          Effect.onExit(() =>
+            Effect.promise(async () => {
+              if (!escalated) {
+                await escalationPage?.close().catch(() => undefined)
+                escalationPage = undefined
+              }
+            })
+          )
+        )
+        log(`[browser ${url}] Tier-3 escalation navigation succeeded [${label}]`)
+        return html
+      })
     return Effect.gen(function* () {
       const active = yield* Effect.tryPromise({
         try: () => ensureSession(),
@@ -561,155 +942,36 @@ export function createBrowserFetcher(
             message: `New page failed for ${url}: ${String(cause)}`,
           }),
       })
-      const readContent = (): Effect.Effect<string, FetchTransport> =>
-        Effect.tryPromise({
-          try: () => page!.content(),
-          catch: (cause: unknown) =>
-            new FetchTransport({
-              url,
-              cause,
-              message: `Content read failed for ${url}: ${String(cause)}`,
-            }),
-        })
-      // Wait out an interstitial that is still resolving (Incapsula, or
-      // Trend Micro TSP — issue #417): the challenge's own JS sets its
-      // cookies and triggers a reload AFTER domcontentloaded, so the first
-      // content() read can race it. Poll until the challenge clears or the
-      // settle window closes — the caller then re-checks and escalates to
-      // Tier 3 only if the challenge persists.
-      const settleChallenge = (initial: string): Effect.Effect<string, FetchTransport> =>
-        Effect.gen(function* () {
-          let html = initial
-          for (let waited = 0; waited < challengeSettleMs; waited += CHALLENGE_POLL_INTERVAL_MS) {
-            yield* Effect.promise(() => sleep(CHALLENGE_POLL_INTERVAL_MS))
-            html = yield* readContent()
-            if (challengeKind(html) === null) return html
-          }
-          return html
-        })
-      const html = yield* withRetries(
-        Effect.gen(function* () {
-          const nav = yield* Effect.tryPromise({
-            try: async () => (await page!.goto(url, timeoutMs)) ?? null,
-            catch: (cause: unknown) =>
-              new FetchTransport({
-                url,
-                cause,
-                message: `Navigation failed for ${url}: ${String(cause)}`,
-              }),
-          })
-          if (nav !== null) navMeta = nav
-          const waitForSelector = opts?.waitForSelector
-          if (waitForSelector) {
-            // Issue #114: a caller may cap the anchor wait below the
-            // navigation timeout (an anchor a page legitimately never renders).
-            const waitTimeoutMs = opts?.waitForSelectorTimeoutMs ?? timeoutMs
-            // Issue #114 review A2: the caller observes the wait outcome, so a
-            // capped read can be recorded as "the DOM may be incomplete"
-            // instead of a site verdict. One report per attempt.
-            const waitStartedAt = Date.now()
-            const reportWait = (timedOut: boolean) =>
-              Effect.sync(() =>
-                opts?.onWait?.({
-                  selector: waitForSelector,
-                  timedOut,
-                  waitedMs: Date.now() - waitStartedAt,
-                })
-              )
-            const anchoredWait = Effect.tryPromise({
-              try: () => page!.waitFor(waitForSelector, waitTimeoutMs),
-              catch: (cause: unknown) =>
-                new FetchTransport({
-                  url,
-                  cause,
-                  message:
-                    `Rendered anchor "${waitForSelector}" never appeared for ${url} ` +
-                    `within ${waitTimeoutMs}ms: ${String(cause)}`,
-                }),
-            })
-            // An optional wait (issue #360) swallows the anchor timeout per
-            // attempt — log and read the DOM as-is so the caller's zero-card
-            // machinery decides the page's fate; a swallowed wait never
-            // re-enters the retry ladder, while the navigation failures
-            // above still retry as today. The log names the underlying
-            // failure, not just the window: a mid-wait navigation or closed
-            // target must not read as a full-window timeout.
-            yield* opts?.waitForSelectorOptional
-              ? anchoredWait.pipe(
-                  Effect.tap(() => reportWait(false)),
-                  Effect.catchIf(
-                    () => true,
-                    (error) =>
-                      reportWait(true).pipe(
-                        Effect.andThen(
-                          Effect.sync(() =>
-                            log(
-                              `[browser ${url}] anchor "${waitForSelector}" did not appear ` +
-                                `within ${waitTimeoutMs}ms — reading the DOM as-is ` +
-                                `(optional wait): ${String(error.cause)}`
-                            )
-                          )
-                        )
-                      )
-                  )
-                )
-              : anchoredWait.pipe(Effect.tap(() => reportWait(false)))
-          }
-          let response = yield* readContent()
-          const firstKind = challengeKind(response)
-          // Issue #15 A1: whether the settle window RAN is captured from
-          // the FIRST read's kind, never re-derived from the persisted one
-          // — a mid-settle TSP→F5 swap (the challenge's own reload lands
-          // on the policy block) DID burn the window, and the escalation
-          // must not claim otherwise.
-          const settleRan = firstKind !== null && challengeSelfResolves(firstKind)
-          if (settleRan) {
-            log(
-              `[browser ${url}] ${firstKind} interstitial — waiting up to ` +
-                `${challengeSettleMs}ms for the challenge to self-resolve`
-            )
-            response = yield* settleChallenge(response)
-          }
-          const persisted = challengeKind(response)
-          if (persisted !== null) {
-            // Keyed on settleRan (issue #15 A1): a self-resolving
-            // challenge that persisted says "still" (the settle window
-            // ran); a kind that opted out of self-resolution (issue #15
-            // C1) was escalated on the first read — the message must not
-            // claim a settle wait that never happened.
-            const settleNote = settleRan
-              ? `still served ${kindArticle(persisted)} ${persisted} challenge ` +
-                `(waited ${challengeSettleMs}ms for self-resolution)`
-              : `served ${kindArticle(persisted)} ${persisted} (this verdict never ` +
-                'self-resolves — no settle window burned)'
-            return yield* new BrowserTierRequired({
-              url,
-              message:
-                `Browser tier ${settleNote} for ${url} — ` +
-                'Tier 3 (per-store proxy) is required for this egress IP',
-            })
-          }
-          return response
-        }),
-        {
-          retries,
-          backoffMs,
-          sleep,
-          log,
-          context: `browser ${url}`,
-          isFatal: (error) =>
-            error instanceof BrowserTierRequired ||
-            (error instanceof FetchHttpStatus && isPermanentClientStatus(error.status)),
-        }
+      const html = yield* withRetries(navigateAndRead(page!, url, opts), {
+        retries,
+        backoffMs,
+        sleep,
+        log,
+        context: `browser ${url}`,
+        isFatal: (error) =>
+          error instanceof BrowserTierRequired ||
+          (error instanceof FetchHttpStatus && isPermanentClientStatus(error.status)),
+      }).pipe(
+        // Issue #179 follow-up: when the retry ladder spends itself on a
+        // navigation TIMEOUT (the class whose failures never reach the
+        // challenge-verdict trigger below — no HTML, no verdict, no Tier-3
+        // turn), the page gets ONE bounded escalation attempt on the Tier-3
+        // session before the typed failure surfaces.
+        Effect.catchIf(isNavigationTimeout, (error) => escalateNavigation(error))
       )
       // Card capture (issue #29) is BEST-EFFORT and runs after the retried
-      // navigation+wait+challenge block, on this request's still-live page: the
-      // crops are evidence, so a capture failure must never fail an otherwise
-      // healthy fetch — it becomes a note and the plugin keeps today's page-URL
-      // evidence for that page. A page implementation without capture support
-      // (test fakes, a plain path) simply reports no cards.
+      // navigation+wait+challenge block, on the page the returned DOM came
+      // from — the primary tab normally, the escalation tab when the
+      // Tier-3 escalation saved the fetch (issue #179 follow-up; that tab
+      // stays open until this read's exit below, exactly so the crops match
+      // the escalated DOM): the crops are evidence, so a capture failure
+      // must never fail an otherwise healthy fetch — it becomes a note and
+      // the plugin keeps today's page-URL evidence for that page. A page
+      // implementation without capture support (test fakes, a plain path)
+      // simply reports no cards.
       const capture = opts?.capture
-      const captureFn = capture ? page.captureCards?.bind(page) : undefined
+      const domPage = escalated && escalationPage !== undefined ? escalationPage : page!
+      const captureFn = capture ? domPage.captureCards?.bind(domPage) : undefined
       if (!capture || !captureFn) {
         return { html, cards: [] as CardCapture[], ...(navMeta ? { nav: navMeta } : {}) }
       }
@@ -754,6 +1016,10 @@ export function createBrowserFetcher(
       Effect.onExit(() =>
         Effect.promise(async () => {
           await page?.close().catch(() => undefined)
+          // The escalation tab (issue #179 follow-up): still open when the
+          // escalation succeeded (the capture leg read it), never left
+          // behind on any exit.
+          await escalationPage?.close().catch(() => undefined)
         })
       )
     )

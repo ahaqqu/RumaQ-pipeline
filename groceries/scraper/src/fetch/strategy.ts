@@ -444,6 +444,14 @@ export function createFetcher(
 export interface CreateStoreFetcherOptions extends CreateFetcherOptions {
   /** Tier-2 launcher; defaults to real Playwright (lazy import inside). */
   launcher?: BrowserLauncher
+  /**
+   * The Tier-3 ESCALATION session's launcher (issue #179 follow-up): the
+   * fresh-session transport a timed-out browser navigation may re-attempt
+   * through. Defaults (inside createBrowserFetcher) to a real Playwright
+   * launch on `storeEscalationProxyUrl(store)` — built only when the store
+   * has a Tier-3 source. Injectable for tests, like `launcher`.
+   */
+  escalationLauncher?: BrowserLauncher
 }
 
 /**
@@ -463,6 +471,7 @@ export function createStoreFetcher(
       backoffMs: options.backoffMs,
       timeoutMs: options.timeoutMs,
       launcher: options.launcher,
+      escalationLauncher: options.escalationLauncher,
       sleep: options.sleep,
       log: options.log,
       signal: options.signal,

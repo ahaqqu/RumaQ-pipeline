@@ -654,14 +654,22 @@ export function apifyProxyUrl(options: { key: string; group?: string; session?: 
  * the next night starts fresh (no run inherits the last one's IP reputation).
  * Slugs are host-grammar (`hari-hari`); Apify session ids admit
  * [0-9a-zA-Z._~] only, 50 chars max — non-conforming characters fold to '_'.
+ *
+ * The `escalation` kind (issue #179 follow-up: transport-timeout escalation)
+ * memoizes under a DISTINCT per-slug key, so the browser tier's escalation
+ * session composes a session id that differs from the primary's — a fresh
+ * residential IP for the same key, which is the whole point of an escalation
+ * that re-attempts a page whose primary-session navigation timed out. Still
+ * one id per run (every escalated page shares it), still fresh next run.
  */
 const apifySessions = new Map<string, string>()
 
-function apifySessionId(slug: string): string {
-  const existing = apifySessions.get(slug)
+function apifySessionId(slug: string, kind: 'primary' | 'escalation' = 'primary'): string {
+  const memoKey = kind === 'escalation' ? `${slug}:escalation` : slug
+  const existing = apifySessions.get(memoKey)
   if (existing) return existing
-  const id = `${slug.replace(/[^0-9a-zA-Z._~]/g, '_')}_${randomBytes(8).toString('hex')}`
-  apifySessions.set(slug, id)
+  const id = `${memoKey.replace(/[^0-9a-zA-Z._~]/g, '_')}_${randomBytes(8).toString('hex')}`
+  apifySessions.set(memoKey, id)
   return id
 }
 
@@ -671,14 +679,20 @@ function apifySessionId(slug: string): string {
  * URL env var when set, direct egress otherwise. `storeProxyUrl` (the URL the
  * fetch tiers ride) and `storeProxyEnvName` (the env NAME the evidence
  * labels carry) are projections of this one resolution, so the transport and
- * its logs cannot disagree about which credential is in effect.
+ * its logs cannot disagree about which credential is in effect. The `session`
+ * kind only reshapes the APIFY composition's session id (primary vs
+ * escalation, above) — the env precedence and the legacy URL are identical
+ * for both.
  */
-function resolveStoreProxy(store: StoreConfig): { url: string; envName: string } | undefined {
+function resolveStoreProxy(
+  store: StoreConfig,
+  session: 'primary' | 'escalation' = 'primary'
+): { url: string; envName: string } | undefined {
   if (store.apifyKeyEnv) {
     const key = process.env[store.apifyKeyEnv]?.trim()
     if (key) {
       return {
-        url: apifyProxyUrl({ key, session: apifySessionId(store.slug) }),
+        url: apifyProxyUrl({ key, session: apifySessionId(store.slug, session) }),
         envName: store.apifyKeyEnv,
       }
     }
@@ -711,6 +725,24 @@ export function storeProxyEnvName(store: StoreConfig): string | undefined {
 }
 
 /**
+ * The store's Tier-3 source composed for the browser tier's ESCALATION
+ * session (issue #179 follow-up: the transport-timeout escalation). Same
+ * precedence, same env var, same credential discipline as `storeProxyUrl` —
+ * the ONLY difference is the Apify session id: a distinct per-run escalation
+ * session (apifySessionId's `escalation` kind), so the escalation navigates
+ * from a fresh residential IP instead of re-riding the exact session whose
+ * navigations timed out. A legacy `proxyEnv` source composes identically to
+ * the primary (a fixed credential has no session axis; the escalation there
+ * is still a fresh browser transport). Undefined when no source is
+ * configured — the escalation has nothing to engage and never runs. The URL
+ * is transport-internal: never logged, never labeled (the evidence lines
+ * carry `proxyEvidenceLabel`'s env NAME only).
+ */
+export function storeEscalationProxyUrl(store: StoreConfig): string | undefined {
+  return resolveStoreProxy(store, 'escalation')?.url
+}
+
+/**
  * The Tier-3 proxy's effect for the evidence lines, by ENV VAR NAME only
  * (issue #133): `per-store (<name>)` naming the env var actually in effect —
  * the Apify key when it wins the precedence (issue #130), the legacy URL
@@ -738,4 +770,20 @@ export function proxyEvidenceLabel(store: StoreConfig): string {
   return candidates.length > 0
     ? `none (${candidates.join(' or ')} unset)`
     : 'none (per-store proxy unset)'
+}
+
+/**
+ * The error line a ` [proxy=…]` warning composes from, with any trailing
+ * proxy attribution fragment REMOVED (thermos C1 on #202): the
+ * transport-timeout escalation's typed failure composes its own fragment,
+ * and appending the label to it unconditionally would double the fragment on
+ * exactly the escalated night the label matters most. The caller strips
+ * here and appends the canonical label UNCONDITIONALLY — a bare skip would
+ * leave the error's own fragment exposed to the warning's middle clamp,
+ * which cuts exactly the tail the line exists to carry, while the appended
+ * tail is the one `boundedWarningLine` guarantees to survive. One shape
+ * definition, beside the label that defines it.
+ */
+export function stripTrailingProxyFragment(line: string): string {
+  return line.replace(/ \[proxy=[^\]]*\]$/, '')
 }

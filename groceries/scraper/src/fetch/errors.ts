@@ -15,6 +15,15 @@ export class FetchTransport extends Data.TaggedError('FetchTransport')<{
   url: string
   cause: unknown
   message: string
+  /**
+   * Which step of the browser tier produced the failure, when the tier can
+   * say so (issue #179 follow-up): `'navigation'` marks a `goto` failure —
+   * the step the Tier-3 transport-timeout escalation keys on. Absent for
+   * every other construction (anchor waits, body reads, the plain tier), so
+   * the escalation's trigger stays exactly the navigation class and no other
+   * failure can masquerade into it.
+   */
+  phase?: 'navigation'
 }> {}
 
 export class FetchHttpStatus extends Data.TaggedError('FetchHttpStatus')<{
