@@ -43,7 +43,8 @@
 import { Effect } from 'effect'
 
 import { parseIdrValue } from '../ocr/parse.js'
-import { storeProxyEnvName, type StoreConfig } from '../config.js'
+import { proxyEvidenceLabel, type StoreConfig } from '../config.js'
+import { boundedWarningLine } from '../publish/payload.js'
 import {
   incapsulaChallengeKind,
   type NavigationResponse,
@@ -369,24 +370,10 @@ function excerptOf(text: string): string {
     : `${text.slice(0, BLOCKED_DAY_EXCERPT_CHARS)}…`
 }
 
-/**
- * The Tier-3 proxy's effect for the evidence block, by ENV VAR NAME only
- * (issue #133): `per-store (<name>)` naming the env var actually in effect —
- * the Apify key when it wins the precedence (issue #130), the legacy URL
- * otherwise — read through the same resolution the fetch ladder composes
- * from, so the label cannot disagree with the transport. Unset names every
- * candidate: `none (HARIHARI_APIFY_KEY or HARIHARI_PROXY_URL unset)`.
- */
-export function proxyEvidenceLabel(store: StoreConfig): string {
-  const name = storeProxyEnvName(store)
-  if (name !== undefined) return `per-store (${name})`
-  const candidates = [store.apifyKeyEnv, store.proxyEnv].filter(
-    (envName): envName is string => envName !== undefined
-  )
-  return candidates.length > 0
-    ? `none (${candidates.join(' or ')} unset)`
-    : 'none (per-store proxy unset)'
-}
+// The proxy evidence label (`proxy=per-store (HARIHARI_APIFY_KEY)` …) moved to
+// config.ts with issue #130's follow-up: the blocked-day evidence block AND
+// the transport-failure warnings compose the SAME env-name-only label from
+// the SAME resolution — one definition cannot drift between the two surfaces.
 
 /** One blocked-day evidence block: the transport's view plus the body's markers. */
 export interface BlockedDayEvidence {
@@ -517,10 +504,25 @@ export function createHariHariPlugin(config: StoreConfig): HybridStorePlugin {
           // bounded excerpt), which branch fired, proxy in effect or not.
           // Blocked-day semantics are unchanged: window stays null, the
           // watermark is kept, the day is spent.
+          //
+          // Thermos A1 on #199: the block's own per-field bounds (excerpt
+          // 400, title 120, redirect tail 240) sum past the contract's
+          // per-warning cap on realistic pages (measured 590-868 units), and
+          // ONE over-cap warning 400s the WHOLE run report at ingest — that
+          // night's monitor row lost for every store. The line rides the
+          // same clamp as every other producer warning; the evidence fields
+          // compose in order status → ct → redirect → proxy → branch →
+          // title → markers → body, so the end-cut always sacrifices
+          // title/markers/body detail while status= and the proxy=
+          // attribution ALWAYS survive. Sub-cap lines are byte-identical to
+          // the unclamped composition (the #133 shapes).
           ctx.warn(
-            `X profile rendered 0 status ids — treated as a blocked day (login wall or ` +
-              `interstitial): ${PROFILE_URL} ` +
-              formatBlockedDayEvidence(blockedDayEvidence(config, profile.html, profile.nav))
+            boundedWarningLine(
+              `X profile rendered 0 status ids — treated as a blocked day (login wall or ` +
+                `interstitial): ${PROFILE_URL} `,
+              formatBlockedDayEvidence(blockedDayEvidence(config, profile.html, profile.nav)),
+              ''
+            )
           )
           return { items: [], pages: [], window: null, failedEmbedIds: [] }
         }
@@ -544,8 +546,19 @@ export function createHariHariPlugin(config: StoreConfig): HybridStorePlugin {
             Effect.catchIf(
               () => true,
               (error: FetchError) => {
+                // The embeds ride the SAME egress as the profile fetch (the
+                // browser tier, storeProxyUrl — issue #130), so this X-fetch
+                // failure names it too: the SAME env-name-only label the
+                // blocked-day evidence block carries (proxyEvidenceLabel),
+                // clamped #192-style (boundedWarningLine) so a pathological
+                // error can neither break the 500-char contract cap nor cut
+                // the attribution off.
                 ctx.warn(
-                  `Hari-Hari embed fetch failed for status ${id} — skipped: ${String(error)}`
+                  boundedWarningLine(
+                    `Hari-Hari embed fetch failed for status ${id} — skipped: `,
+                    String(error),
+                    ` [proxy=${proxyEvidenceLabel(config)}]`
+                  )
                 )
                 return Effect.succeed<string | null>(null)
               }

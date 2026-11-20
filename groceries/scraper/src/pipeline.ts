@@ -16,6 +16,7 @@ import { Data, Effect } from 'effect'
 import {
   loadConfig,
   dormantStoreSlugs,
+  proxyEvidenceLabel,
   storeProxyEnvName,
   storeProxyUrl,
   type ScraperConfig,
@@ -129,9 +130,11 @@ import { type ChatClient, type OpenRouterError } from './util/openrouter.js'
 import { preflightOpenRouter } from './preflight.js'
 import {
   assertPayloadValid,
+  boundedWarningLine,
   buildPayload,
   clampToCodePoint,
   makeProductKey,
+  WARNING_CAP,
   type ImageProducts,
 } from './publish/payload.js'
 import { loadCanonicalIndex, type CanonicalIndexError } from './publish/canonical-index.js'
@@ -1372,14 +1375,6 @@ export function unsettledEvidenceWarning(
 }
 
 /**
- * The contract's per-entry warning cap (`contract/src/index.ts` warnings:
- * `maxLength(500)`) — the strict run-report schema refuses ANY over-cap
- * warning whole (HTTP 400), so every producer-side warning line must respect
- * it (see perceptualSkipWarning).
- */
-const WARNING_CAP = 500
-
-/**
  * The one bounded perceptual-skip warning line (B2, thermos review on F8).
  * The skip reason (both hashes, the matched md5) stays in the journal and
  * the run's skip records; this line is the status.json/report surface the
@@ -2254,8 +2249,23 @@ function processHybridStore(
           (error) => !isHybridAccessVerdict(error),
           (error) =>
             Effect.sync(() => {
+              // Issue #130 evidence gap (2026-11-19 night): the blocked-day
+              // warning must answer WHICH egress the failed X fetch rode —
+              // the transport-failure path carried no attribution, so a 30s
+              // nav TIMEOUT under the new Apify key could not be told apart
+              // from a direct-egress failure in status.json. The fragment is
+              // the SAME env-name-only label the rendered-page evidence block
+              // carries (proxyEvidenceLabel reads the same precedence the
+              // fetch tiers compose from); the error string is the line's
+              // only unbounded part, clamped #192-style so head and the
+              // attribution tail always survive within the contract's
+              // per-warning cap.
               warnChannel.warn(
-                `X source fetch failed — blocked day skipped (next run retries): ${String(error)}`
+                boundedWarningLine(
+                  'X source fetch failed — blocked day skipped (next run retries): ',
+                  String(error),
+                  ` [proxy=${proxyEvidenceLabel(store)}]`
+                )
               )
               return {
                 items: [],

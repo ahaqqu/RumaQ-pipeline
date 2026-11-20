@@ -709,3 +709,33 @@ export function storeProxyUrl(store: StoreConfig): string | undefined {
 export function storeProxyEnvName(store: StoreConfig): string | undefined {
   return resolveStoreProxy(store)?.envName
 }
+
+/**
+ * The Tier-3 proxy's effect for the evidence lines, by ENV VAR NAME only
+ * (issue #133): `per-store (<name>)` naming the env var actually in effect —
+ * the Apify key when it wins the precedence (issue #130), the legacy URL
+ * otherwise — read through the same resolution the fetch ladder composes
+ * from, so the label cannot disagree with the transport. That agreement
+ * holds for RUN-STATIC env (thermos C3 on #199): the transport snapshots the
+ * composed proxy URL ONCE at fetcher creation while this label re-reads the
+ * names at warn time, so an env edit MID-RUN could desync the two — ruled
+ * out by the run's static-env discipline (env is fixed before the fetch leg
+ * starts). Unset names every
+ * candidate: `none (HARIHARI_APIFY_KEY or HARIHARI_PROXY_URL unset)`.
+ *
+ * Lives beside the resolution it reads (moved from the hari-hari plugin with
+ * issue #130's follow-up): the blocked-day evidence block AND the
+ * transport-failure warnings share it, and every Apify-backed store (yogya,
+ * #179) gets the same label for free. The env-var NAME is the only proxy
+ * identity a line may carry — never the composed URL, never a value.
+ */
+export function proxyEvidenceLabel(store: StoreConfig): string {
+  const name = storeProxyEnvName(store)
+  if (name !== undefined) return `per-store (${name})`
+  const candidates = [store.apifyKeyEnv, store.proxyEnv].filter(
+    (envName): envName is string => envName !== undefined
+  )
+  return candidates.length > 0
+    ? `none (${candidates.join(' or ')} unset)`
+    : 'none (per-store proxy unset)'
+}

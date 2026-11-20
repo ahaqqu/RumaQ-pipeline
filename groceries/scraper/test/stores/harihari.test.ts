@@ -19,6 +19,7 @@ import {
   createHariHariPlugin,
   declaredPageCount,
   extractTweetJson,
+  formatBlockedDayEvidence,
   isAllowedMediaUrl,
   isCatalogCaption,
   largeMediaUrl,
@@ -35,6 +36,7 @@ import {
 import { loadConfig, storeBySlug } from '../../src/config.js'
 import type { CardCapture } from '../../src/fetch/card-capture.js'
 import type { NavigationResponse } from '../../src/fetch/browser.js'
+import { FetchHttpStatus, FetchTransport, type FetchError } from '../../src/fetch/errors.js'
 import type { FetchContext } from '../../src/stores/types.js'
 import { challengeHtml, f5BlockHtml, fullFetchContext } from '../helpers.js'
 
@@ -715,5 +717,302 @@ describe('blocked-day evidence (issue #133)', () => {
     )
     expect(evidence.markers).toContain('articles: 1')
     expect(evidence.branch).toBe('articles-no-status-ids')
+  })
+})
+
+// Thermos A1 on #199: the evidence block's own per-field bounds (excerpt
+// 400, title 120, redirect tail 240) sum past the contract's per-warning cap
+// (warnings maxLength(500)) on realistic pages — the reviewer measured 590
+// (wall copy), 769, and 868 (escaped body copy) — and ONE over-cap warning
+// 400s the WHOLE run report at ingest (publish/runs.ts swallows it), losing
+// that night's monitor row for every store. The zero-ids line therefore
+// rides boundedWarningLine: the evidence fields compose status → ct →
+// redirect → proxy → branch → title → markers → body, so the end-cut always
+// sacrifices title/markers/body detail while status= and the proxy=
+// attribution survive. These shapes pin the three over-cap classes.
+describe('blocked-day evidence line respects the warning cap (thermos A1 on #199)', () => {
+  // Credential-carrying fakes (the sibling describe's discipline): the
+  // assertions prove the value never reaches the clamped line either.
+  const FAKE_PROXY = 'http://scraper:hunter2@proxy.example:8080'
+  const envBackup = {
+    proxyUrl: process.env.HARIHARI_PROXY_URL,
+    apifyKey: process.env.HARIHARI_APIFY_KEY,
+  }
+
+  function restoreEnv(): void {
+    if (envBackup.proxyUrl === undefined) delete process.env.HARIHARI_PROXY_URL
+    else process.env.HARIHARI_PROXY_URL = envBackup.proxyUrl
+    if (envBackup.apifyKey === undefined) delete process.env.HARIHARI_APIFY_KEY
+    else process.env.HARIHARI_APIFY_KEY = envBackup.apifyKey
+  }
+
+  const HEAD =
+    'X profile rendered 0 status ids — treated as a blocked day (login wall or ' +
+    `interstitial): ${PROFILE_URL} `
+  const nav: NavigationResponse = {
+    status: 200,
+    contentType: 'text/html; charset=utf-8',
+    redirects: 'https://x.com/hariharips → https://x.com/i/flow/login',
+  }
+
+  /** A zero-ids wall page: login chrome, no articles, and `body` as the readable copy. */
+  function wallHtml(body: string, title?: string): string {
+    return (
+      '<html>' +
+      (title !== undefined ? `<head><title>${title}</title></head>` : '') +
+      '<body><header><a href="/i/flow/login">Log in</a></header>' +
+      `<p>${body}</p></body></html>`
+    )
+  }
+
+  /** The zero-ids fetch context: the profile read succeeds, nothing else may run. */
+  function wallContext(html: string) {
+    return fullFetchContext({
+      runStartedAt: '2026-11-03T00:00:00Z',
+      captureCards: () =>
+        Effect.succeed({
+          html,
+          cards: [] as CardCapture[],
+          captureAttempted: true,
+          nav,
+        }),
+      fetchRendered: () => Effect.die(new Error('blocked day: no fallback fetch expected')),
+      fetchHtml: () => Effect.die(new Error('blocked day: no embed fetch expected')),
+    })
+  }
+
+  /** The raw (unclamped) line the plugin WOULD have emitted pre-A1, and the clamped one it emits. */
+  async function overCapCase(html: string): Promise<{ raw: string; warning: string }> {
+    process.env.HARIHARI_PROXY_URL = FAKE_PROXY
+    delete process.env.HARIHARI_APIFY_KEY
+    try {
+      const store = storeBySlug(loadConfig(), 'hari-hari')!
+      const raw = HEAD + formatBlockedDayEvidence(blockedDayEvidence(store, html, nav))
+      const plugin = createHariHariPlugin(store)
+      const context = wallContext(html)
+      await Effect.runPromise(plugin.listHybrid(context))
+      return { raw, warning: context.warnings[0]! }
+    } finally {
+      restoreEnv()
+    }
+  }
+
+  it('wall copy (~590 units) clamps to the cap with status and proxy surviving', async () => {
+    const { raw, warning } = await overCapCase(
+      wallHtml('Complete the sign in step to keep browsing. '.repeat(5))
+    )
+    // The pre-fix reality the reviewer measured: the composed line breached
+    // the contract's per-warning cap on a realistic wall.
+    expect(raw.length).toBeGreaterThan(500)
+    // The clamp: whole line within the cap, head intact, the pre-title
+    // evidence fields (status, ct, redirect, proxy, branch) all surviving.
+    expect(warning.length).toBeLessThanOrEqual(500)
+    expect(warning.startsWith(HEAD)).toBe(true)
+    expect(warning).toContain('status=200')
+    expect(warning).toContain('ct=text/html; charset=utf-8')
+    expect(warning).toContain('redirect=https://x.com/hariharips → https://x.com/i/flow/login')
+    expect(warning).toContain('proxy=per-store (HARIHARI_PROXY_URL)')
+    expect(warning).toContain('branch=login-wall')
+    // The env-name-only discipline holds under the clamp too.
+    expect(warning).not.toContain('proxy.example')
+    expect(warning).not.toContain('hunter2')
+  })
+
+  it('a cap-length title (measured ~850) clamps with title and attribution surviving', async () => {
+    // Exactly 120 chars: the title bound is a hard slice (boundText), so a
+    // cap-length title survives the evidence composition whole.
+    const longTitle = (
+      'X — Hari-Hari promo hub login gate interstitial notice ' + 'w'.repeat(100)
+    ).slice(0, 120)
+    const { raw, warning } = await overCapCase(
+      wallHtml('Sign in to see the promo timeline. '.repeat(9), longTitle)
+    )
+    expect(raw.length).toBeGreaterThan(500)
+    expect(warning.length).toBeLessThanOrEqual(500)
+    expect(warning.startsWith(HEAD)).toBe(true)
+    expect(warning).toContain('status=200')
+    expect(warning).toContain('proxy=per-store (HARIHARI_PROXY_URL)')
+    // The title (120 chars, JSON-stringified) still lands entirely before
+    // the 500th unit — the cut eats the body, never the attribution.
+    expect(warning).toContain(`title="${longTitle}"`)
+    expect(warning).toContain('markers=[login:')
+  })
+
+  it('escaped body copy (measured ~868 class) clamps mid-excerpt with attribution surviving', async () => {
+    // Quote-heavy wall copy: JSON.stringify escapes every `"` (2 units per
+    // char), so the 400-char excerpt expands past its plain bound — the
+    // reviewer's largest shape. The cut lands INSIDE the body field.
+    const { raw, warning } = await overCapCase(wallHtml('promo "HARGA HEMAT" day '.repeat(17)))
+    expect(raw.length).toBeGreaterThan(500)
+    expect(warning.length).toBeLessThanOrEqual(500)
+    expect(warning.startsWith(HEAD)).toBe(true)
+    expect(warning).toContain('status=200')
+    expect(warning).toContain('proxy=per-store (HARIHARI_PROXY_URL)')
+    expect(warning).toContain('branch=login-wall')
+    // The excerpt is honestly truncated mid-field: the line ends inside the
+    // JSON-stringified body — an honestly truncated field, never a closed
+    // block pretending the whole excerpt arrived.
+    // The link chrome ("Log in") leads the excerpt; the escaped quotes prove
+    // the JSON-stringified body is what got cut.
+    expect(warning).toContain('body="Log in promo ')
+    expect(warning).toContain('\\"HARGA HEMAT\\"')
+    expect(warning.endsWith(')')).toBe(false)
+  })
+})
+
+// Issue #130 evidence gap (2026-11-19 night): the transport-failure warnings
+// (the pipeline's blocked-day catch AND the per-tweet embed skips) carried no
+// egress attribution — only the rendered-page evidence block did — so a
+// failed night under the new HARIHARI_APIFY_KEY could not answer whether
+// Apify was actually engaged. Every X-fetch failure warning now appends the
+// SAME env-name-only label the evidence block carries, clamped #192-style so
+// the attribution survives a pathologically long error.
+describe('X-fetch failure warnings carry the egress label (issue #130)', () => {
+  // Credential-carrying fakes: the assertions prove neither value ever
+  // reaches a warning line — the env-var NAME is the only proxy identity
+  // (the #133 discipline, extended to the failure paths).
+  const FAKE_PROXY = 'http://scraper:hunter2@proxy.example:8080'
+  const FAKE_APIFY_KEY = 'fake-apify-key-harihari'
+  const envBackup = {
+    proxyUrl: process.env.HARIHARI_PROXY_URL,
+    apifyKey: process.env.HARIHARI_APIFY_KEY,
+  }
+
+  function restoreEnv(): void {
+    if (envBackup.proxyUrl === undefined) delete process.env.HARIHARI_PROXY_URL
+    else process.env.HARIHARI_PROXY_URL = envBackup.proxyUrl
+    if (envBackup.apifyKey === undefined) delete process.env.HARIHARI_APIFY_KEY
+    else process.env.HARIHARI_APIFY_KEY = envBackup.apifyKey
+  }
+
+  function setEnv(apifyKey: string | undefined, legacyUrl: string | undefined): void {
+    if (apifyKey === undefined) delete process.env.HARIHARI_APIFY_KEY
+    else process.env.HARIHARI_APIFY_KEY = apifyKey
+    if (legacyUrl === undefined) delete process.env.HARIHARI_PROXY_URL
+    else process.env.HARIHARI_PROXY_URL = legacyUrl
+  }
+
+  /** A context whose profile read succeeds; every embed fetch fails with `error`. */
+  function embedFailureContext(error: FetchError) {
+    return fullFetchContext({
+      runStartedAt: '2026-11-03T00:00:00Z',
+      captureCards: () =>
+        Effect.succeed({
+          html: loadFixture('profile.html'),
+          cards: [] as CardCapture[],
+          captureAttempted: true,
+        }),
+      fetchHtml: () => Effect.fail(error),
+    })
+  }
+
+  // The transport shapes the failure paths actually see: last night's 30s
+  // navigation TIMEOUT (the Apify-cutover night) and a hard HTTP verdict.
+  const FAILED_ID = '2116385554065702969'
+  const transportTimeout = new FetchTransport({
+    url: tweetResultUrl(FAILED_ID),
+    cause: new Error('TimeoutError: Navigation timed out after 30000 ms'),
+    message:
+      'Navigation failed for https://cdn.syndication.twimg.com/tweet-result' +
+      `?id=${FAILED_ID}: TimeoutError: Navigation timed out after 30000 ms`,
+  })
+  const httpForbidden = new FetchHttpStatus({
+    url: tweetResultUrl(FAILED_ID),
+    status: 403,
+    statusText: 'Forbidden',
+    message: `HTTP 403 Forbidden for ${tweetResultUrl(FAILED_ID)}`,
+  })
+
+  it.each([
+    {
+      name: 'Apify key wins the precedence over the legacy URL (transport timeout)',
+      apifyKey: FAKE_APIFY_KEY,
+      legacyUrl: FAKE_PROXY,
+      error: transportTimeout,
+      label: 'per-store (HARIHARI_APIFY_KEY)',
+      // Thermos C1 on #199: a distinctive MIDDLE fragment per row — the
+      // head-contains + endsWith(label) pair alone would pass a line that
+      // dropped the error body between the two anchors.
+      fragment: 'TimeoutError: Navigation timed out after 30000 ms',
+    },
+    {
+      name: 'Apify key wins with only the key configured (HTTP status)',
+      apifyKey: FAKE_APIFY_KEY,
+      legacyUrl: undefined,
+      error: httpForbidden,
+      label: 'per-store (HARIHARI_APIFY_KEY)',
+      fragment: `HTTP 403 Forbidden for ${tweetResultUrl(FAILED_ID)}`,
+    },
+    {
+      name: 'legacy URL when the Apify key is unset',
+      apifyKey: undefined,
+      legacyUrl: FAKE_PROXY,
+      error: transportTimeout,
+      label: 'per-store (HARIHARI_PROXY_URL)',
+      fragment: 'Navigation failed for https://cdn.syndication.twimg.com/tweet-result',
+    },
+    {
+      name: 'unset candidates when no proxy is configured',
+      apifyKey: undefined,
+      legacyUrl: undefined,
+      error: httpForbidden,
+      label: 'none (HARIHARI_APIFY_KEY or HARIHARI_PROXY_URL unset)',
+      fragment: 'HTTP 403 Forbidden for',
+    },
+  ] as const)('embed fetch failure — $name — ends with the env-name label', async (row) => {
+    setEnv(row.apifyKey, row.legacyUrl)
+    try {
+      const plugin = createHariHariPlugin(storeBySlug(loadConfig(), 'hari-hari')!)
+      const context = embedFailureContext(row.error)
+      // Per-tweet tolerance unchanged (issue #375): skipped embeds, window
+      // kept, never a store failure.
+      const result = await Effect.runPromise(plugin.listHybrid(context))
+      expect(result.window).toHaveLength(5)
+      expect(result.failedEmbedIds).toHaveLength(5)
+      expect(result.items).toEqual([])
+      // EVERY failure line ends with the SAME label shape the evidence block
+      // carries — greppable `proxy=`, env NAME only.
+      expect(context.warnings.length).toBeGreaterThan(0)
+      for (const warning of context.warnings) {
+        expect(warning).toContain('Hari-Hari embed fetch failed for status')
+        expect(warning).toContain(row.fragment)
+        expect(warning.endsWith(` [proxy=${row.label}]`)).toBe(true)
+      }
+      // Env-name-only discipline: neither credential value nor any composed
+      // proxy URL material reaches any line.
+      const logged = context.warnings.join('\n')
+      expect(logged).not.toContain(FAKE_APIFY_KEY)
+      expect(logged).not.toContain('proxy.example')
+      expect(logged).not.toContain('hunter2')
+      expect(logged).not.toContain('proxy.apify.com')
+      expect(logged).not.toContain('groups-RESIDENTIAL')
+      expect(logged).not.toContain('scraper:')
+    } finally {
+      restoreEnv()
+    }
+  })
+
+  it('keeps the label intact when the transport error is pathologically long', async () => {
+    setEnv(FAKE_APIFY_KEY, undefined)
+    try {
+      const huge = new FetchTransport({
+        url: tweetResultUrl(FAILED_ID),
+        cause: new Error(`TimeoutError: ${'x'.repeat(2000)}`),
+        message:
+          'Navigation failed for https://cdn.syndication.twimg.com: ' +
+          `TimeoutError: ${'x'.repeat(2000)}`,
+      })
+      const plugin = createHariHariPlugin(storeBySlug(loadConfig(), 'hari-hari')!)
+      const context = embedFailureContext(huge)
+      await Effect.runPromise(plugin.listHybrid(context))
+      const warning = context.warnings[0]!
+      // The #192 clamp pattern: within the contract's per-warning cap, and
+      // the attribution tail SURVIVES (a whole-line clamp would cut it off
+      // exactly on the nights it matters).
+      expect(warning.length).toBeLessThanOrEqual(500)
+      expect(warning.endsWith(' [proxy=per-store (HARIHARI_APIFY_KEY)]')).toBe(true)
+    } finally {
+      restoreEnv()
+    }
   })
 })

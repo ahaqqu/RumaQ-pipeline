@@ -10,6 +10,7 @@ import {
   EMBEDDING_AMBIGUOUS_LOW,
   EMBEDDING_AUTO_MATCH,
   loadConfig,
+  proxyEvidenceLabel,
   storeBySlug,
   storeProxyEnvName,
   storeProxyUrl,
@@ -610,6 +611,27 @@ describe('Apify proxy precedence (issue #130)', () => {
     try {
       expect(storeProxyUrl(hariHari())).toBeUndefined()
       expect(storeProxyEnvName(hariHari())).toBeUndefined()
+    } finally {
+      restoreEnv()
+    }
+  })
+
+  // Issue #130 evidence gap: the label rides BOTH the rendered-page evidence
+  // block AND the transport-failure warnings, so it must track the SAME
+  // resolution storeProxyEnvName projects — by ENV NAME only, never a value.
+  it('labels the effective source by env name only for the evidence lines', () => {
+    process.env.HARIHARI_APIFY_KEY = FAKE_KEY
+    process.env.HARIHARI_PROXY_URL = 'http://legacy.example:8080'
+    try {
+      // The key wins the precedence; the label names IT, not the fallback.
+      expect(proxyEvidenceLabel(hariHari())).toBe('per-store (HARIHARI_APIFY_KEY)')
+      delete process.env.HARIHARI_APIFY_KEY
+      expect(proxyEvidenceLabel(hariHari())).toBe('per-store (HARIHARI_PROXY_URL)')
+      delete process.env.HARIHARI_PROXY_URL
+      // Unset names every candidate — the operator sees what to configure.
+      expect(proxyEvidenceLabel(hariHari())).toBe(
+        'none (HARIHARI_APIFY_KEY or HARIHARI_PROXY_URL unset)'
+      )
     } finally {
       restoreEnv()
     }
