@@ -5,13 +5,18 @@
 //
 // ONE model id, no fallback chain (the owner's fail-closed rule: a failed
 // night is retried, wrong rows are harder to repair than a re-ingest). A
-// retryable provider error (429/5xx/timeout) is retried ON THE SAME ID with
-// backoff by the quota-aware ladder; when the ladder is spent the page fails
-// and isolates the store, the run records exitCode 1 with a failed report,
-// and the next nightly re-ingests. (The nightly TIMER still exits 0 by design
-// — main.ts logs the failure and lets tomorrow's run retry; a scoped run is
-// the one whose process exits 1.) A permanent 4xx fails fast (retrying cannot
-// change it). The client is injected so tests never touch the network.
+// retryable provider error (429/5xx/timeout — including the body-read timeout
+// the client classifies retryable since issue #190, where one such transient
+// timeout used to fail a whole superindo store-day) is retried ON THE SAME ID
+// with backoff by the quota-aware ladder; each retried page is logged as a
+// typed, store-prefixed warning so the night's evidence shows the retry. When
+// the ladder is spent the page fails and isolates the store, the run records
+// exitCode 1 with a failed report, and the next nightly re-ingests. (The
+// nightly TIMER still exits 0 by design — main.ts logs the failure and lets
+// tomorrow's run retry; a scoped run is the one whose process exits 1.) A
+// permanent 4xx (auth/billing/model-gone) fails fast (retrying cannot change
+// it), and quota exhaustion fails immediately. The client is injected so
+// tests never touch the network.
 //
 // Failures stay typed: `VisionModelError` is the per-store code for a vision
 // call that spent its ladder (it rides per-store isolation exactly as the
@@ -291,7 +296,13 @@ export function createOcr(options: OcrOptions): Ocr {
             retries: options.retries ?? 2,
             context: 'openrouter_ocr',
             sleep: options.sleep,
-            log: options.log,
+            // Issue #190: a retried page must be visible in the night's
+            // evidence. The pipeline shares ONE log across stores (no store
+            // prefix), so every OCR-ladder retry line is prefixed with the
+            // store slug here — a typed, greppable warning that this store's
+            // page burned an extra attempt. Error text and waits only; keys
+            // never reach a log line.
+            log: (message) => options.log?.(`[ocr:${options.storeSlug}] ${message}`),
             // 400/401/402/403 (and every other permanent 4xx) can never
             // succeed on retry — a dead model id fails immediately instead of
             // burning the ladder.

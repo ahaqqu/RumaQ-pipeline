@@ -513,4 +513,47 @@ describe('error classification and retry metering', () => {
     expect(error.retryable).toBe(false)
     expect(error.message).toContain('not valid JSON')
   })
+
+  // Issue #190 (nightly 2026-11-19): a page whose body read hit the per-attempt
+  // abort was wrapped as "response was not valid JSON: The operation timed out."
+  // — retryable: false — so the OCR ladder gave it zero attempts and the store
+  // failed closed. The abort governs the body read too, so a timeout there is
+  // a transport failure (retryable), while a COMPLETE body that is not JSON
+  // stays a payload problem (fatal, pinned above).
+  function timeoutBody(): Response {
+    return new Response(
+      new ReadableStream({
+        start(controller) {
+          controller.error(new DOMException('The operation timed out.', 'TimeoutError'))
+        },
+      }),
+      { status: 200 }
+    )
+  }
+
+  it('retries a body-read timeout — a transport failure, not a payload problem (issue #190)', async () => {
+    let attempts = 0
+    const { fetch, calls } = fakeFetch(() => {
+      attempts++
+      return attempts === 1 ? timeoutBody() : chatBody('ok')
+    })
+    const result = await Effect.runPromise(client(fetch).chat({ model: 'm', text: 'p' }))
+    expect(result.text).toBe('ok')
+    expect(calls).toHaveLength(2)
+  })
+
+  it('a persistent body-read timeout fails typed retryable — the stage ladder bounds it, not the client', async () => {
+    const { fetch, calls } = fakeFetch(() => timeoutBody())
+    const error = await Effect.runPromise(
+      Effect.flip(client(fetch, { retries: 0 }).chat({ model: 'm', text: 'p' }))
+    )
+    expect(calls).toHaveLength(1)
+    expect(error).toBeInstanceOf(OpenRouterError)
+    expect(error.retryable).toBe(true)
+    expect(error.message).toContain('response body read timed out')
+    // The property the OCR ladder's isFatal reads: a body-read timeout is NOT
+    // fatal, so a stage ladder retries it instead of failing the page at one
+    // attempt (the issue #190 store-day loss).
+    expect(isOpenRouterFatal(error)).toBe(false)
+  })
 })
