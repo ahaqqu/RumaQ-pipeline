@@ -77,12 +77,7 @@
         "snippet": "Campaign \"Tebus Murah Cap Lang 1-30 November 2026\"; card 29% badge, Rp53.100 struck → Rp37.500"
       },
       "verdict": "match",
-      "flags": [
-        "validity_missing",
-        "brand_missing",
-        "unit_missing",
-        "js_rendered"
-      ],
+      "flags": ["validity_missing", "brand_missing", "unit_missing", "js_rendered"],
       "reason": "Promo price and Diskon 29% match; valid_from/valid_until NULL although campaign period is 1-30 Nov 2026."
     },
     {
@@ -123,12 +118,7 @@
         "snippet": "Campaign \"Little Food Adventures 1-30 November 2026\"; card 12% badge, Rp21.000 struck → Rp18.500"
       },
       "verdict": "match",
-      "flags": [
-        "validity_missing",
-        "brand_missing",
-        "unit_missing",
-        "js_rendered"
-      ],
+      "flags": ["validity_missing", "brand_missing", "unit_missing", "js_rendered"],
       "reason": "Promo price and Diskon 12% match; valid dates NULL despite 1-30 Nov period."
     },
     {
@@ -169,12 +159,7 @@
         "snippet": "Campaign \"BKUA 1 November - 15 Desember 2026\"; card 5% badge, Rp4.400 struck → Rp4.200"
       },
       "verdict": "match",
-      "flags": [
-        "validity_missing",
-        "brand_missing",
-        "unit_missing",
-        "js_rendered"
-      ],
+      "flags": ["validity_missing", "brand_missing", "unit_missing", "js_rendered"],
       "reason": "Promo price and Diskon 5% match; valid dates NULL despite 1 Nov-15 Dec period."
     },
     {
@@ -215,12 +200,7 @@
         "snippet": "Campaign \"Waktunya Teman Ngemil 1-30 November\"; card single price Rp10.000, no badge"
       },
       "verdict": "match",
-      "flags": [
-        "validity_missing",
-        "brand_missing",
-        "unit_missing",
-        "js_rendered"
-      ],
+      "flags": ["validity_missing", "brand_missing", "unit_missing", "js_rendered"],
       "reason": "Price matches and no promo is claimed; valid dates NULL despite 1-30 Nov period."
     },
     {
@@ -261,12 +241,7 @@
         "snippet": "Campaign \"Stow & Tell 1-30 November\"; card 42% badge, Rp56.800 struck → Rp32.900"
       },
       "verdict": "match",
-      "flags": [
-        "validity_missing",
-        "brand_missing",
-        "unit_missing",
-        "js_rendered"
-      ],
+      "flags": ["validity_missing", "brand_missing", "unit_missing", "js_rendered"],
       "reason": "Promo price and Diskon 42% match; valid dates NULL despite 1-30 Nov period."
     },
     {
@@ -307,12 +282,7 @@
         "snippet": "Campaign \"Little Food Adventures 1-30 November 2026\"; card 9% badge, Rp21.500 struck → Rp19.500"
       },
       "verdict": "match",
-      "flags": [
-        "validity_missing",
-        "brand_missing",
-        "unit_missing",
-        "js_rendered"
-      ],
+      "flags": ["validity_missing", "brand_missing", "unit_missing", "js_rendered"],
       "reason": "Promo price and Diskon 9% match; valid dates NULL despite 1-30 Nov period."
     },
     {
@@ -353,12 +323,7 @@
         "snippet": "Campaign \"Mandiri VA Bonus A-Poin 16-30 November\"; card 43% badge, Rp34.900 struck → Rp19.900"
       },
       "verdict": "match",
-      "flags": [
-        "validity_missing",
-        "brand_missing",
-        "unit_missing",
-        "js_rendered"
-      ],
+      "flags": ["validity_missing", "brand_missing", "unit_missing", "js_rendered"],
       "reason": "Promo price and Diskon 43% match; valid dates NULL despite 16-30 Nov period."
     },
     {
@@ -399,12 +364,7 @@
         "snippet": "Campaign \"Cashback Lagi 1-30 November 2026\"; card single price Rp25.000, no badge"
       },
       "verdict": "match",
-      "flags": [
-        "validity_missing",
-        "brand_missing",
-        "unit_missing",
-        "js_rendered"
-      ],
+      "flags": ["validity_missing", "brand_missing", "unit_missing", "js_rendered"],
       "reason": "Price matches and no promo is claimed; valid dates NULL despite 1-30 Nov period."
     },
     {
@@ -445,12 +405,7 @@
         "snippet": "Campaign \"Stow & Tell 1-30 November\"; card 41% badge, Rp83.000 struck → Rp48.900"
       },
       "verdict": "match",
-      "flags": [
-        "validity_missing",
-        "brand_missing",
-        "unit_missing",
-        "js_rendered"
-      ],
+      "flags": ["validity_missing", "brand_missing", "unit_missing", "js_rendered"],
       "reason": "Promo price and Diskon 41% match; valid dates NULL despite 1-30 Nov period."
     },
     {
@@ -538,9 +493,7 @@
         "snippet": "Card: Rp34.900 — \"Dada Ayam Boneless Astro Farm\" — 450-550gram (no badge/strikethrough)"
       },
       "verdict": "match",
-      "flags": [
-        "brand_missing"
-      ],
+      "flags": ["brand_missing"],
       "reason": "Price and 450-550gram unit match the category card; canonical name identical."
     },
     {
@@ -581,10 +534,7 @@
         "snippet": "Card: 6% badge, Rp225.800 struck → Rp213.800 — \"Tropicana Slim Beras Porang Instan\" — 1000gram"
       },
       "verdict": "match",
-      "flags": [
-        "brand_missing",
-        "canonical_variant"
-      ],
+      "flags": ["brand_missing", "canonical_variant"],
       "reason": "Price, 1000gram and Diskon 6% match; canonical drops \"Instan\" but is the same 1 kg line."
     },
     {
@@ -625,9 +575,7 @@
         "snippet": "Card: Rp28.500 — \"Sayap Ayam Middle Wing Astro Farm\" — 450-550gram"
       },
       "verdict": "match",
-      "flags": [
-        "brand_missing"
-      ],
+      "flags": ["brand_missing"],
       "reason": "Price and unit match; canonical name identical."
     },
     {
@@ -668,9 +616,7 @@
         "snippet": "Card: 32% badge, Rp67.800 struck → Rp46.200 — \"Beeru Beras Porang Hitam Box 7 sachets x 40gr\" — 280gram"
       },
       "verdict": "match",
-      "flags": [
-        "brand_missing"
-      ],
+      "flags": ["brand_missing"],
       "reason": "Price, 280gram and Diskon 32% match; canonical name identical."
     },
     {
@@ -711,9 +657,7 @@
         "snippet": "Card: Rp97.900 — \"Putri Koki Hijau Beras Khusus\" — 5kg"
       },
       "verdict": "match",
-      "flags": [
-        "brand_missing"
-      ],
+      "flags": ["brand_missing"],
       "reason": "Price and 5kg unit match; canonical name identical."
     },
     {
@@ -754,9 +698,7 @@
         "snippet": "Card: Rp48.000 — \"Tropical Minyak Goreng Botol\" — 2liter"
       },
       "verdict": "match",
-      "flags": [
-        "brand_missing"
-      ],
+      "flags": ["brand_missing"],
       "reason": "Price and 2liter unit match; canonical name identical."
     },
     {
@@ -797,9 +739,7 @@
         "snippet": "Card: 4% badge, Rp87.300 struck → Rp83.900 — \"Tropicana Slim Beras Porang Instan Golden Ube 7 sachets\" — 280gram"
       },
       "verdict": "match",
-      "flags": [
-        "brand_missing"
-      ],
+      "flags": ["brand_missing"],
       "reason": "Price, 280gram and Diskon 4% match; canonical name identical."
     },
     {
@@ -840,10 +780,7 @@
         "snippet": "Card: 5% badge, Rp65.700 struck → Rp62.500 — \"Beeru Beras Porang 7 sachets x 40gr\" — 1pcs"
       },
       "verdict": "match",
-      "flags": [
-        "brand_missing",
-        "unit_odd"
-      ],
+      "flags": ["brand_missing", "unit_odd"],
       "reason": "Price and Diskon 5% match; source itself labels the pack \"1pcs\" (size only in the name)."
     },
     {
@@ -884,10 +821,7 @@
         "snippet": "Card: Rp48.000 — \"Bimoli Special Minyak Goreng Pouch\" (2 liter card; no unit line)"
       },
       "verdict": "mismatch",
-      "flags": [
-        "wrong_canonical",
-        "brand_missing"
-      ],
+      "flags": ["wrong_canonical", "brand_missing"],
       "reason": "Price/size match the Special card, but canonical is the non-Special \"Bimoli Minyak Goreng Pouch\" (different variant)."
     },
     {
@@ -928,9 +862,7 @@
         "snippet": "Card: Rp53.500 — \"Sania Royale Pure Soya Oil Botol\" — 1liter"
       },
       "verdict": "match",
-      "flags": [
-        "brand_missing"
-      ],
+      "flags": ["brand_missing"],
       "reason": "Price and 1liter unit match; canonical name identical."
     },
     {
@@ -1018,12 +950,7 @@
         "snippet": "?page=15 returned HTTP 500 to the browser document request; rendered content is the first page; My Baby not present."
       },
       "verdict": "mismatch",
-      "flags": [
-        "wrong_canonical",
-        "source_unverifiable",
-        "brand_missing",
-        "unit_missing"
-      ],
+      "flags": ["wrong_canonical", "source_unverifiable", "brand_missing", "unit_missing"],
       "reason": "Canonical is Cap Lang Minyak Telon Lang Plus 60 ml vs raw My Baby Minyak Telon Plus 60/57 ml (wrong brand); price unverifiable."
     },
     {
@@ -1064,11 +991,7 @@
         "snippet": "?page=36: not fetched individually; Lotte pagination is not reproducible (?page=3 == root, ?page=15 returned 500), and the sampled product is absent from the returned first page. Repeated visits returned GEO_RESTRICTED_ACCESS."
       },
       "verdict": "unverifiable",
-      "flags": [
-        "source_unverifiable",
-        "brand_missing",
-        "unit_missing"
-      ],
+      "flags": ["source_unverifiable", "brand_missing", "unit_missing"],
       "reason": "Page parameter is ignored by the live page, so this row cannot be tied to the published URL; no price contradiction observed."
     },
     {
@@ -1109,11 +1032,7 @@
         "snippet": "?page=17: not fetched individually; Lotte pagination is not reproducible (?page=3 == root, ?page=15 returned 500), and the sampled product is absent from the returned first page. Repeated visits returned GEO_RESTRICTED_ACCESS."
       },
       "verdict": "unverifiable",
-      "flags": [
-        "source_unverifiable",
-        "brand_missing",
-        "unit_missing"
-      ],
+      "flags": ["source_unverifiable", "brand_missing", "unit_missing"],
       "reason": "Page parameter is ignored by the live page, so this row cannot be tied to the published URL; no price contradiction observed."
     },
     {
@@ -1154,11 +1073,7 @@
         "snippet": "?page=21: not fetched individually; Lotte pagination is not reproducible (?page=3 == root, ?page=15 returned 500), and the sampled product is absent from the returned first page. Repeated visits returned GEO_RESTRICTED_ACCESS."
       },
       "verdict": "unverifiable",
-      "flags": [
-        "source_unverifiable",
-        "brand_missing",
-        "unit_missing"
-      ],
+      "flags": ["source_unverifiable", "brand_missing", "unit_missing"],
       "reason": "Page parameter is ignored by the live page, so this row cannot be tied to the published URL; no price contradiction observed."
     },
     {
@@ -1199,11 +1114,7 @@
         "snippet": "?page=16: not fetched individually; Lotte pagination is not reproducible (?page=3 == root, ?page=15 returned 500), and the sampled product is absent from the returned first page. Repeated visits returned GEO_RESTRICTED_ACCESS."
       },
       "verdict": "unverifiable",
-      "flags": [
-        "source_unverifiable",
-        "brand_missing",
-        "unit_missing"
-      ],
+      "flags": ["source_unverifiable", "brand_missing", "unit_missing"],
       "reason": "Page parameter is ignored by the live page, so this row cannot be tied to the published URL; no price contradiction observed."
     },
     {
@@ -1244,11 +1155,7 @@
         "snippet": "?page=26: not fetched individually; Lotte pagination is not reproducible (?page=3 == root, ?page=15 returned 500), and the sampled product is absent from the returned first page. Repeated visits returned GEO_RESTRICTED_ACCESS."
       },
       "verdict": "unverifiable",
-      "flags": [
-        "source_unverifiable",
-        "brand_missing",
-        "unit_missing"
-      ],
+      "flags": ["source_unverifiable", "brand_missing", "unit_missing"],
       "reason": "Page parameter is ignored by the live page, so this row cannot be tied to the published URL; no price contradiction observed."
     },
     {
@@ -1289,11 +1196,7 @@
         "snippet": "?page=23: not fetched individually; Lotte pagination is not reproducible (?page=3 == root, ?page=15 returned 500), and the sampled product is absent from the returned first page. Repeated visits returned GEO_RESTRICTED_ACCESS."
       },
       "verdict": "unverifiable",
-      "flags": [
-        "source_unverifiable",
-        "brand_missing",
-        "unit_missing"
-      ],
+      "flags": ["source_unverifiable", "brand_missing", "unit_missing"],
       "reason": "Page parameter is ignored by the live page, so this row cannot be tied to the published URL; no price contradiction observed."
     },
     {
@@ -1334,11 +1237,7 @@
         "snippet": "?page=15: not fetched individually; Lotte pagination is not reproducible (?page=3 == root, ?page=15 returned 500), and the sampled product is absent from the returned first page. Repeated visits returned GEO_RESTRICTED_ACCESS."
       },
       "verdict": "unverifiable",
-      "flags": [
-        "source_unverifiable",
-        "brand_missing",
-        "unit_missing"
-      ],
+      "flags": ["source_unverifiable", "brand_missing", "unit_missing"],
       "reason": "Page parameter is ignored by the live page, so this row cannot be tied to the published URL; no price contradiction observed."
     },
     {
@@ -1379,11 +1278,7 @@
         "snippet": "?page=3 and the root render identical first-page text; visible card is \"PRISTINE WATER PH 8.6 400 ML\" Rp3.200 (struck Rp3.900), not the 600 ml row."
       },
       "verdict": "unverifiable",
-      "flags": [
-        "source_unverifiable",
-        "brand_missing",
-        "unit_missing"
-      ],
+      "flags": ["source_unverifiable", "brand_missing", "unit_missing"],
       "reason": "600 ml variant not visible on the reproducible page; Rp4.600 is plausible vs the 400 ml Rp3.200 but unconfirmed."
     },
     {
@@ -1465,11 +1360,7 @@
         "snippet": "Katalog page: \"Karaboga Tepung Terigu Serbaguna 1kg Rp. 9.475 Promo Harga/bks\""
       },
       "verdict": "mismatch",
-      "flags": [
-        "wrong_canonical",
-        "brand_missing",
-        "unit_missing"
-      ],
+      "flags": ["wrong_canonical", "brand_missing", "unit_missing"],
       "reason": "Canonical is \"MILA TEPUNG TERIGU 1 KG\" (wrong brand), while the identical raw name on 11-16 matched Karaboga correctly via solo."
     },
     {
@@ -1510,9 +1401,7 @@
         "snippet": "Katalog page: \"Milkow Actigrow Susu Anak 1+ Madu Toples 900gr Rp. 63.975 Promo Harga /tpls\""
       },
       "verdict": "match",
-      "flags": [
-        "brand_missing"
-      ],
+      "flags": ["brand_missing"],
       "reason": "Price, toples unit and 16-30 Nov validity match; canonical name identical."
     },
     {
@@ -1553,10 +1442,7 @@
         "snippet": "Same 16-30 Nov katalog entry as row 3, observed on 2026-11-16"
       },
       "verdict": "match",
-      "flags": [
-        "duplicate_campaign_observation",
-        "brand_missing"
-      ],
+      "flags": ["duplicate_campaign_observation", "brand_missing"],
       "reason": "Values match, but this is the same product/campaign row re-observed on consecutive dates (11-16 and 11-17)."
     },
     {
@@ -1597,9 +1483,7 @@
         "snippet": "Same 16-30 Nov katalog entry as row 1, observed on 2026-11-16"
       },
       "verdict": "match",
-      "flags": [
-        "duplicate_campaign_observation"
-      ],
+      "flags": ["duplicate_campaign_observation"],
       "reason": "Values match, but same product/campaign row re-observed on 11-16 and 11-17."
     },
     {
@@ -1640,10 +1524,7 @@
         "snippet": "Same 16-30 Nov katalog entry as row 2, observed on 2026-11-16"
       },
       "verdict": "match",
-      "flags": [
-        "duplicate_campaign_observation",
-        "brand_missing"
-      ],
+      "flags": ["duplicate_campaign_observation", "brand_missing"],
       "reason": "Values match and canonical is Karaboga here — inconsistent with row 2 for the identical raw name."
     },
     {
@@ -1684,10 +1565,7 @@
         "snippet": "Current katalog page is \"Periode 16-30 November 2026\" and does not list Belfoods; the 1-15 Nov katalog is no longer served."
       },
       "verdict": "unverifiable",
-      "flags": [
-        "campaign_rotated",
-        "brand_missing"
-      ],
+      "flags": ["campaign_rotated", "brand_missing"],
       "reason": "Historical 1-15 Nov campaign content is gone, so price/validity cannot be checked now."
     },
     {
@@ -1728,10 +1606,7 @@
         "snippet": "JSM page now renders: \"Maaf, Belum ada promo untuk saat ini\" (no product list)."
       },
       "verdict": "unverifiable",
-      "flags": [
-        "source_unverifiable",
-        "promo_label_field_misuse"
-      ],
+      "flags": ["source_unverifiable", "promo_label_field_misuse"],
       "reason": "13-15 Nov JSM content is no longer served; promo_label holds \"/100gr\" (unit basis), not a promo label."
     },
     {
@@ -1772,10 +1647,7 @@
         "snippet": "JSM page now renders: \"Maaf, Belum ada promo untuk saat ini\" (no product list)."
       },
       "verdict": "unverifiable",
-      "flags": [
-        "source_unverifiable",
-        "promo_label_field_misuse"
-      ],
+      "flags": ["source_unverifiable", "promo_label_field_misuse"],
       "reason": "13-15 Nov JSM content is no longer served; promo_label holds \"/ekor\" (unit basis), not a promo label."
     },
     {

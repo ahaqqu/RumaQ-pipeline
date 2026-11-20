@@ -145,7 +145,7 @@ instances.
 
 Third pass **agrees with the consolidated verdict**: 207/212 prices correct, 5 wrong-date/wrong-
 tier prices, 34 period defects, ~13 missing priced tiles, 26 wrong canonical links — plus my C-3
-addition on `unit_price` for `X+Y` packs (a new, price-*metadata* defect class the report didn't
+addition on `unit_price` for `X+Y` packs (a new, price-_metadata_ defect class the report didn't
 list: it corrupts unit-price sorting without corrupting `price` itself). No finding of Passes A/B
 was refuted by my own reading; the one numeric correction (C-2) and the badge-specific root cause
 (C-1) are refinements. The PR remains **do-not-merge**; owner decides.
