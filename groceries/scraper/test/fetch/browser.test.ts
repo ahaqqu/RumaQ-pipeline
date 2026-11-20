@@ -760,6 +760,14 @@ describe('Tier-3 escalation on navigation timeouts (issue #179 follow-up)', () =
       // The #199 clamp discipline: the evidence line stays within the
       // contract's 500-char cap, attribution tail intact.
       expect(message.length).toBeLessThanOrEqual(500)
+      // Thermos B1 on #202: the REPORT copy is
+      // truncateFailureMessage(String(error)) — the tag prefix rides IN
+      // FRONT of the message — so the whole stringified form must respect
+      // the 500 cap with the tail intact, not just the bare message.
+      const stringified = String(error)
+      expect(stringified.startsWith('FetchTransport: ')).toBe(true)
+      expect(stringified.length).toBeLessThanOrEqual(500)
+      expect(stringified.endsWith(' [proxy=per-store (YOGYA_APIFY_KEY)]')).toBe(true)
       // Exactly one escalation navigation despite the retries above.
       expect(primary.gotos()).toBe(2)
       expect(escalation.gotos()).toBe(1)
@@ -939,5 +947,104 @@ describe('Tier-3 escalation on navigation timeouts (issue #179 follow-up)', () =
     } finally {
       restoreYogyaEnv()
     }
+  })
+})
+
+describe('escalation failure line survives the report copy (thermos B1 on #202)', () => {
+  const FAKE_KEY = 'fake-apify-key-yogya'
+  const HUB = 'https://www.yogyagroup.com/'
+  const LABEL = ' [proxy=per-store (YOGYA_APIFY_KEY)]'
+
+  function setYogyaEnv(): void {
+    process.env.YOGYA_APIFY_KEY = FAKE_KEY
+    delete process.env.YOGYA_PROXY_URL
+  }
+
+  function restoreYogyaEnv(): void {
+    delete process.env.YOGYA_APIFY_KEY
+    delete process.env.YOGYA_PROXY_URL
+  }
+
+  /** Playwright-shaped timeout cause, padded with call-log frames to ~len chars. */
+  function callLogCause(len: number): Error {
+    const frames =
+      len <= 30 ? '' : `\n    at Browser.goto (${'/x'.repeat(Math.ceil((len - 30) / 2))})`
+    const error = new Error(`goto: Timeout 30000ms exceeded${frames}`)
+    error.name = 'TimeoutError'
+    return error
+  }
+
+  const apifyStore: StoreConfig = {
+    slug: 'yogya',
+    name: 'Yogya',
+    kind: 'brochure',
+    strategy: 'browser',
+    region: 'yogyakarta',
+    website: HUB,
+    maxPages: 40,
+    proxyEnv: 'YOGYA_PROXY_URL',
+    apifyKeyEnv: 'YOGYA_APIFY_KEY',
+  }
+
+  it('String(error) stays within 500 chars INCLUDING the tag prefix, label tail intact, across realistic cause sizes', async () => {
+    setYogyaEnv()
+    try {
+      for (const causeLen of [0, 60, 200, 400, 900, 2000]) {
+        const cause = callLogCause(causeLen)
+        const primary = scriptedLauncher([cause])
+        const escalation = scriptedLauncher([cause])
+        const fetcher = createBrowserFetcher(apifyStore, {
+          launcher: primary.launcher,
+          escalationLauncher: escalation.launcher,
+          retries: 0,
+          backoffMs: 1,
+          sleep: async () => {},
+        })
+        const failure = await Effect.runPromiseExit(fetcher.fetchHtml(HUB))
+        expect(failure._tag).toBe('Failure')
+        const error = exitError(failure)
+        expect(error).toBeInstanceOf(FetchTransport)
+        const stringified = String(error)
+        // The report copy is truncateFailureMessage(String(error)): the tag
+        // prefix ("FetchTransport: ", 16 chars) rides IN FRONT of the
+        // composed line, and the head-kept truncation would slice the label
+        // off a line composed to the full WARNING_CAP. The composition
+        // budgets for the prefix, so the whole stringified form fits.
+        expect(stringified.startsWith('FetchTransport: ')).toBe(true)
+        expect(stringified.length).toBeLessThanOrEqual(500)
+        // The attribution tail survives — the whole point of the line.
+        expect(stringified.endsWith(LABEL)).toBe(true)
+        // The escalation outcome note survives too; only the head/detail
+        // detail is sacrificed on the pathological nights.
+        expect(stringified).toContain('the Tier-3 escalation navigation also failed')
+        expect(escalation.gotos()).toBe(1)
+        await fetcher.close()
+      }
+    } finally {
+      restoreYogyaEnv()
+    }
+  })
+
+  it('the no-source failure line survives String() with the tag prefix too (thermos B1 on #202)', async () => {
+    const cause = callLogCause(2000)
+    const primary = scriptedLauncher([cause])
+    const escalation = scriptedLauncher(['<html>must never be served</html>'])
+    const fetcher = createBrowserFetcher(browserStore, {
+      launcher: primary.launcher,
+      escalationLauncher: escalation.launcher,
+      retries: 0,
+      backoffMs: 1,
+      sleep: async () => {},
+    })
+    const failure = await Effect.runPromiseExit(fetcher.fetchHtml(HUB))
+    expect(failure._tag).toBe('Failure')
+    const error = exitError(failure)
+    expect(error).toBeInstanceOf(FetchTransport)
+    const stringified = String(error)
+    expect(stringified.startsWith('FetchTransport: ')).toBe(true)
+    expect(stringified.length).toBeLessThanOrEqual(500)
+    expect(stringified.endsWith(' [proxy=none (per-store proxy unset)]')).toBe(true)
+    expect(escalation.sessions()).toBe(0)
+    await fetcher.close()
   })
 })

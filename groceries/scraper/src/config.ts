@@ -771,3 +771,19 @@ export function proxyEvidenceLabel(store: StoreConfig): string {
     ? `none (${candidates.join(' or ')} unset)`
     : 'none (per-store proxy unset)'
 }
+
+/**
+ * The error line a ` [proxy=…]` warning composes from, with any trailing
+ * proxy attribution fragment REMOVED (thermos C1 on #202): the
+ * transport-timeout escalation's typed failure composes its own fragment,
+ * and appending the label to it unconditionally would double the fragment on
+ * exactly the escalated night the label matters most. The caller strips
+ * here and appends the canonical label UNCONDITIONALLY — a bare skip would
+ * leave the error's own fragment exposed to the warning's middle clamp,
+ * which cuts exactly the tail the line exists to carry, while the appended
+ * tail is the one `boundedWarningLine` guarantees to survive. One shape
+ * definition, beside the label that defines it.
+ */
+export function stripTrailingProxyFragment(line: string): string {
+  return line.replace(/ \[proxy=[^\]]*\]$/, '')
+}

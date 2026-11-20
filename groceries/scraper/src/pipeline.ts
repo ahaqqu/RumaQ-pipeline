@@ -19,6 +19,7 @@ import {
   proxyEvidenceLabel,
   storeProxyEnvName,
   storeProxyUrl,
+  stripTrailingProxyFragment,
   type ScraperConfig,
   type StoreConfig,
 } from './config.js'
@@ -2260,10 +2261,16 @@ function processHybridStore(
               // only unbounded part, clamped #192-style so head and the
               // attribution tail always survive within the contract's
               // per-warning cap.
+              // Thermos C1 on #202: a transport-timeout escalation failure
+              // already carries its own ` [proxy=…]` fragment — strip it and
+              // append the canonical label once, so the escalated night
+              // carries exactly one attribution, and the tail-carrying clamp
+              // still guarantees it survives.
+              const errorLine = stripTrailingProxyFragment(String(error))
               warnChannel.warn(
                 boundedWarningLine(
                   'X source fetch failed — blocked day skipped (next run retries): ',
-                  String(error),
+                  errorLine,
                   ` [proxy=${proxyEvidenceLabel(store)}]`
                 )
               )

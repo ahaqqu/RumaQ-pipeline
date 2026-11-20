@@ -9,7 +9,7 @@ import { Effect } from 'effect'
 
 import type { StoreConfig } from '../config.js'
 import { proxyEvidenceLabel, storeEscalationProxyUrl, storeProxyUrl } from '../config.js'
-import { boundedWarningLine } from '../publish/payload.js'
+import { WARNING_CAP, clampToCodePoint } from '../publish/payload.js'
 import { isPermanentClientStatus, withRetries } from '../util/retry.js'
 import { BrowserTierRequired, FetchError, FetchHttpStatus, FetchTransport } from './errors.js'
 import {
@@ -260,6 +260,38 @@ function isNavigationTimeout(error: FetchError): error is FetchTransport {
     error.cause instanceof Error &&
     error.cause.name === 'TimeoutError'
   )
+}
+
+/**
+ * The typed-failure evidence line's budget (thermos B1 on #202):
+ * `String(TaggedError)` prefixes the tag — `FetchTransport: `, 16 chars —
+ * and the run report's copy is `truncateFailureMessage(String(error))`: a
+ * head-kept cut at the contract's 500 cap. A line composed to the full
+ * `WARNING_CAP` therefore loses its last 17 chars in the report — exactly
+ * the `proxy=` attribution tail the line exists to carry. Every typed
+ * failure line the escalation composes budgets against the cap MINUS the tag
+ * prefix, and the (unbounded, Playwright-call-log-shaped) head is clamped
+ * FIRST, so note and tail survive `String(error)` on the worst-case night.
+ * Priority under the budget: tail (attribution) > note (the escalation
+ * outcome) > head (the original failure's own words) — the inverse of
+ * `boundedWarningLine`, whose head is bounded by construction.
+ */
+const FAILURE_TAG_PREFIX = 'FetchTransport: '
+const FAILURE_LINE_CAP = WARNING_CAP - FAILURE_TAG_PREFIX.length
+/** Room reserved for the escalation's own error text when the head runs long. */
+const FAILURE_DETAIL_RESERVE = 120
+
+function boundedFailureLine(head: string, note: string, detail: string, tail: string): string {
+  const headRoom = Math.max(
+    1,
+    FAILURE_LINE_CAP - tail.length - note.length - FAILURE_DETAIL_RESERVE
+  )
+  const headLine = clampToCodePoint(head, headRoom)
+  // ' (' + ')' wrap the detail; the room check keeps both brackets attachable.
+  const detailRoom = FAILURE_LINE_CAP - tail.length - note.length - headLine.length - 4
+  const detailLine =
+    detail.length > 0 && detailRoom > 0 ? ` (${clampToCodePoint(detail, detailRoom)})` : ''
+  return `${headLine}${note}${detailLine}${tail}`
 }
 
 /**
@@ -804,14 +836,18 @@ export function createBrowserFetcher(
         const label = `proxy=${proxyEvidenceLabel(store)}`
         if (!canEscalate) {
           // No Tier-3 source to engage: today's typed transport failure with
-          // the evidence line naming WHY nothing escalated. boundedWarningLine
-          // keeps the line within the contract's 500-char discipline with the
-          // attribution tail surviving the clamp.
+          // the evidence line naming WHY nothing escalated. The composition
+          // budgets for the String() tag prefix (thermos B1 on #202), so the
+          // report copy keeps the attribution tail on the worst-case night.
           return yield* new FetchTransport({
             url,
             cause: original.cause,
             phase: 'navigation',
-            message: boundedWarningLine(original.message, '', ` [${label}]`),
+            message:
+              clampToCodePoint(
+                original.message,
+                Math.max(1, FAILURE_LINE_CAP - ` [${label}]`.length)
+              ) + ` [${label}]`,
           })
         }
         log(
@@ -858,9 +894,13 @@ export function createBrowserFetcher(
                   url,
                   cause: original.cause,
                   phase: 'navigation',
-                  message: boundedWarningLine(
+                  // The tail-carrying budget (thermos B1 on #202): the line
+                  // fits `String(error)` — tag prefix included — so the run
+                  // report's head-kept truncation never cuts the attribution.
+                  message: boundedFailureLine(
                     original.message,
-                    ` — the Tier-3 escalation navigation also failed (${escError.message})`,
+                    ' — the Tier-3 escalation navigation also failed',
+                    escError.message,
                     ` [${label}]`
                   ),
                 })

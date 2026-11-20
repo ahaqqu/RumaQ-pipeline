@@ -12,6 +12,7 @@ import {
   loadConfig,
   proxyEvidenceLabel,
   storeBySlug,
+  stripTrailingProxyFragment,
   storeEscalationProxyUrl,
   storeProxyEnvName,
   storeProxyUrl,
@@ -860,5 +861,38 @@ describe('escalation proxy composition (issue #179 follow-up)', () => {
     } finally {
       restoreEnv()
     }
+  })
+})
+
+// Thermos C1 on #202: the escalation's typed failure composes its own
+// ` [proxy=…]` fragment; the warning sites strip it and append the canonical
+// label once, so the escalated night carries exactly one attribution.
+describe('stripTrailingProxyFragment (thermos C1 on #202)', () => {
+  it('removes the trailing ` [proxy=…]` fragment the evidence lines compose', () => {
+    expect(stripTrailingProxyFragment('x failed [proxy=per-store (YOGYA_APIFY_KEY)]')).toBe(
+      'x failed'
+    )
+    expect(
+      stripTrailingProxyFragment('x [proxy=none (YOGYA_APIFY_KEY or YOGYA_PROXY_URL unset)]')
+    ).toBe('x')
+    expect(
+      stripTrailingProxyFragment(
+        'Navigation failed for u: TimeoutError: goto: Timeout 30000ms exceeded — the ' +
+          'Tier-3 escalation navigation also failed (Navigation failed for u: …) ' +
+          '[proxy=per-store (HARIHARI_APIFY_KEY)]'
+      )
+    ).toBe(
+      'Navigation failed for u: TimeoutError: goto: Timeout 30000ms exceeded — the ' +
+        'Tier-3 escalation navigation also failed (Navigation failed for u: …)'
+    )
+  })
+
+  it('leaves lines without a trailing fragment untouched', () => {
+    expect(stripTrailingProxyFragment('plain failure')).toBe('plain failure')
+    expect(stripTrailingProxyFragment('x [proxy=per-store (K)] tail')).toBe(
+      'x [proxy=per-store (K)] tail'
+    )
+    expect(stripTrailingProxyFragment('x [proxy=')).toBe('x [proxy=')
+    expect(stripTrailingProxyFragment('[proxy=k]')).toBe('[proxy=k]')
   })
 })

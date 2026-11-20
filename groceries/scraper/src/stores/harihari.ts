@@ -43,7 +43,7 @@
 import { Effect } from 'effect'
 
 import { parseIdrValue } from '../ocr/parse.js'
-import { proxyEvidenceLabel, type StoreConfig } from '../config.js'
+import { proxyEvidenceLabel, stripTrailingProxyFragment, type StoreConfig } from '../config.js'
 import { boundedWarningLine } from '../publish/payload.js'
 import {
   incapsulaChallengeKind,
@@ -552,11 +552,16 @@ export function createHariHariPlugin(config: StoreConfig): HybridStorePlugin {
                 // blocked-day evidence block carries (proxyEvidenceLabel),
                 // clamped #192-style (boundedWarningLine) so a pathological
                 // error can neither break the 500-char contract cap nor cut
-                // the attribution off.
+                // the attribution off. Thermos C1 on #202: a transport-timeout
+                // escalation failure already carries its own ` [proxy=…]`
+                // fragment — strip it and append the canonical label once, so
+                // the escalated night carries exactly one attribution, and
+                // the tail-carrying clamp still guarantees it survives.
+                const errorLine = stripTrailingProxyFragment(String(error))
                 ctx.warn(
                   boundedWarningLine(
                     `Hari-Hari embed fetch failed for status ${id} — skipped: `,
-                    String(error),
+                    errorLine,
                     ` [proxy=${proxyEvidenceLabel(config)}]`
                   )
                 )

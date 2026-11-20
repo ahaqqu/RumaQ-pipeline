@@ -494,6 +494,9 @@ describe('hari-hari hybrid E2E (issue #375)', () => {
       ).toBe(true)
       expect(warning.endsWith(' [proxy=per-store (HARIHARI_APIFY_KEY)]')).toBe(true)
       expect(warning.length).toBeLessThanOrEqual(500)
+      // Thermos C1 on #202: the escalated failure carries its OWN fragment —
+      // the warning strips it and appends the canonical label once.
+      expect((warning.match(/\[proxy=/g) ?? []).length).toBe(1)
       // Env-name-only discipline: neither the key value nor any composed
       // proxy URL material reaches a warning.
       const logged = entry.warnings!.join('\n')
@@ -560,6 +563,8 @@ describe('hari-hari hybrid E2E (issue #375)', () => {
         warning.startsWith('X source fetch failed — blocked day skipped (next run retries): ')
       ).toBe(true)
       expect(warning.endsWith(' [proxy=per-store (HARIHARI_APIFY_KEY)]')).toBe(true)
+      // Thermos C1 on #202: single attribution even on the pathological night.
+      expect((warning.match(/\[proxy=/g) ?? []).length).toBe(1)
     } finally {
       if (apifyBackup === undefined) delete process.env.HARIHARI_APIFY_KEY
       else process.env.HARIHARI_APIFY_KEY = apifyBackup
