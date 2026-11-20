@@ -504,10 +504,25 @@ export function createHariHariPlugin(config: StoreConfig): HybridStorePlugin {
           // bounded excerpt), which branch fired, proxy in effect or not.
           // Blocked-day semantics are unchanged: window stays null, the
           // watermark is kept, the day is spent.
+          //
+          // Thermos A1 on #199: the block's own per-field bounds (excerpt
+          // 400, title 120, redirect tail 240) sum past the contract's
+          // per-warning cap on realistic pages (measured 590-868 units), and
+          // ONE over-cap warning 400s the WHOLE run report at ingest — that
+          // night's monitor row lost for every store. The line rides the
+          // same clamp as every other producer warning; the evidence fields
+          // compose in order status → ct → redirect → proxy → branch →
+          // title → markers → body, so the end-cut always sacrifices
+          // title/markers/body detail while status= and the proxy=
+          // attribution ALWAYS survive. Sub-cap lines are byte-identical to
+          // the unclamped composition (the #133 shapes).
           ctx.warn(
-            `X profile rendered 0 status ids — treated as a blocked day (login wall or ` +
-              `interstitial): ${PROFILE_URL} ` +
-              formatBlockedDayEvidence(blockedDayEvidence(config, profile.html, profile.nav))
+            boundedWarningLine(
+              `X profile rendered 0 status ids — treated as a blocked day (login wall or ` +
+                `interstitial): ${PROFILE_URL} `,
+              formatBlockedDayEvidence(blockedDayEvidence(config, profile.html, profile.nav)),
+              ''
+            )
           )
           return { items: [], pages: [], window: null, failedEmbedIds: [] }
         }

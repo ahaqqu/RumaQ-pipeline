@@ -715,7 +715,12 @@ export function storeProxyEnvName(store: StoreConfig): string | undefined {
  * (issue #133): `per-store (<name>)` naming the env var actually in effect —
  * the Apify key when it wins the precedence (issue #130), the legacy URL
  * otherwise — read through the same resolution the fetch ladder composes
- * from, so the label cannot disagree with the transport. Unset names every
+ * from, so the label cannot disagree with the transport. That agreement
+ * holds for RUN-STATIC env (thermos C3 on #199): the transport snapshots the
+ * composed proxy URL ONCE at fetcher creation while this label re-reads the
+ * names at warn time, so an env edit MID-RUN could desync the two — ruled
+ * out by the run's static-env discipline (env is fixed before the fetch leg
+ * starts). Unset names every
  * candidate: `none (HARIHARI_APIFY_KEY or HARIHARI_PROXY_URL unset)`.
  *
  * Lives beside the resolution it reads (moved from the hari-hari plugin with
