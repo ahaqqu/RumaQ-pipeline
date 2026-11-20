@@ -18,9 +18,13 @@
 // failure channel is `OpenRouterError`, never a thrown SDK exception. The
 // classification reuses `util/retry.ts` (the same engine the pre-migration
 // SDK path used), so the stage policies keep working unchanged:
-//   - 429 / every 5xx / 408 / 425 / transport failure / per-attempt timeout
-//     are `retryable` — the sealed retry set is ONE extra attempt (the
-//     default), and a stage with its own ladder opts out with `retries: 0`;
+//   - 429 / every 5xx / 408 / 425 / transport failure / per-attempt timeout /
+//     per-attempt BODY-READ timeout (issue #190: the same abort governs the
+//     body read, so a slow body fires it after the headers arrived — a
+//     transport failure, not the payload problem a complete-but-malformed
+//     body is) are `retryable` — the sealed retry set is ONE extra attempt
+//     (the default), and a stage with its own ladder opts out with
+//     `retries: 0`;
 //   - 400 / 401 / 402 / 403 (and every other permanent 4xx) are fatal: they
 //     can never succeed on retry, so the ladder fails fast instead of burning
 //     a backoff and a second paid call;
@@ -359,6 +363,23 @@ class HttpFailure extends Error {
   }
 }
 
+/**
+ * A timeout/abort cause, wherever in the request lifecycle it fired. Bun
+ * reports an exhausted `AbortSignal.timeout` on a body read as "The operation
+ * timed out." (name TimeoutError); Node as "The operation was aborted due to
+ * timeout" (AbortError). Detection is name-or-message so both runtimes and
+ * both phases (the fetch and the body read, issue #190) classify the same way.
+ */
+function isTimeoutCause(cause: unknown): boolean {
+  const detail = cause instanceof Error ? cause.message : String(cause)
+  const name = cause instanceof Error ? cause.name : ''
+  return (
+    name === 'TimeoutError' ||
+    name === 'AbortError' ||
+    /abort(?:ed)?|timed? ?out|timeout/i.test(detail)
+  )
+}
+
 function failure(context: string, cause: unknown, timeoutMs: number): OpenRouterError {
   if (cause instanceof HttpFailure) {
     return new OpenRouterError({
@@ -368,11 +389,7 @@ function failure(context: string, cause: unknown, timeoutMs: number): OpenRouter
     })
   }
   const detail = cause instanceof Error ? cause.message : String(cause)
-  const name = cause instanceof Error ? cause.name : ''
-  const timedOut =
-    name === 'TimeoutError' ||
-    name === 'AbortError' ||
-    /abort(?:ed)?|timed? ?out|timeout/i.test(detail)
+  const timedOut = isTimeoutCause(cause)
   return new OpenRouterError({
     message: timedOut
       ? `OpenRouter ${context} timed out after ${timeoutMs}ms`
@@ -471,17 +488,28 @@ export function createOpenRouterClient(options: OpenRouterOptions = {}): OpenRou
         catch: (cause: unknown) => failure(context, cause, timeoutMs),
       }).pipe(
         // A body that arrived but is not JSON is a payload problem, not a
-        // transport one: fatal, never a second paid call.
+        // transport one: fatal, never a second paid call. A body read that
+        // TIMED OUT is the opposite (issue #190): the same per-attempt abort
+        // governs the body read, so a slow or trickling body fires it here —
+        // the headers arrived, the body never finished. That is a transport
+        // failure by the module's own rule, retryable like every other one
+        // (the nightly 2026-11-19 lost a whole superindo store-day to one such
+        // timeout being classified fatal and skipping the OCR ladder).
         Effect.flatMap((response) =>
           Effect.tryPromise({
             try: () => response.json() as Promise<unknown>,
             catch: (cause: unknown) =>
-              new OpenRouterError({
-                message: `OpenRouter ${context} response was not valid JSON: ${
-                  cause instanceof Error ? cause.message : String(cause)
-                }`,
-                retryable: false,
-              }),
+              isTimeoutCause(cause)
+                ? new OpenRouterError({
+                    message: `OpenRouter ${context} response body read timed out after ${timeoutMs}ms`,
+                    retryable: true,
+                  })
+                : new OpenRouterError({
+                    message: `OpenRouter ${context} response was not valid JSON: ${
+                      cause instanceof Error ? cause.message : String(cause)
+                    }`,
+                    retryable: false,
+                  }),
           })
         ),
         // A body that parses as JSON but not into the documented shape is

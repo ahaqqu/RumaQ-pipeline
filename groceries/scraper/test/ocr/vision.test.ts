@@ -407,6 +407,140 @@ describe('createOcr — one model, no fallback', () => {
   })
 })
 
+// Issue #190 (nightly 2026-11-19): one transient vision timeout — a body read
+// the per-attempt abort cut off — used to reach the OCR ladder marked fatal
+// ("response was not valid JSON: The operation timed out.") and failed the
+// whole superindo store-day at one attempt. The fix classifies that shape as
+// the transport failure it is, so the ladder absorbs it: timeout-then-success
+// publishes, a persistent timeout still fails closed EXACTLY as today (typed
+// VisionModelError, per-store isolation unchanged), and auth/quota/validation
+// errors never spend an attempt. Every retried page logs a typed,
+// store-prefixed warning; the waits stay the ladder's short 1s→2s bounds.
+describe('createOcr — vision timeout retry (issue #190)', () => {
+  // The shape the OpenRouter client emits for a timed-out body read since the
+  // issue #190 fix (retryable: true — was "not valid JSON: The operation
+  // timed out." with retryable: false).
+  const BODY_READ_TIMEOUT = () =>
+    new OpenRouterError({
+      message: 'OpenRouter chat response body read timed out after 180000ms',
+      retryable: true,
+    })
+
+  it('a timeout-then-success page retries and publishes', async () => {
+    const fake = fakeChatClient((_request, call) => {
+      if (call === 1) throw BODY_READ_TIMEOUT()
+      return JSON.stringify(sampleItems)
+    })
+    const ocr = createOcr({
+      model: 'google/gemini-3.8-flash',
+      storeSlug: 'superindo',
+      client: fake,
+      retries: 2,
+      sleep: async () => {},
+    })
+    const items = await Effect.runPromise(ocr.ocrImage(new Uint8Array(4)))
+    expect(items).toEqual(sampleItems)
+    expect(fake.calls).toHaveLength(2)
+  })
+
+  it('a persistent timeout exhausts the ladder and fails closed exactly as today', async () => {
+    const waits: number[] = []
+    const fake = fakeChatClient(() => {
+      throw BODY_READ_TIMEOUT()
+    })
+    const ocr = createOcr({
+      model: 'google/gemini-3.8-flash',
+      storeSlug: 'superindo',
+      client: fake,
+      retries: 2,
+      sleep: async (ms) => {
+        waits.push(ms)
+      },
+    })
+    const error = await Effect.runPromise(ocr.ocrImage(new Uint8Array(4)).pipe(Effect.flip))
+    expect(error).toBeInstanceOf(VisionModelError)
+    expect(error._tag).toBe('VisionModelError')
+    expect((error as VisionModelError).model).toBe('google/gemini-3.8-flash')
+    expect(error.message).toContain('no fallback, fail closed')
+    expect(error.message).toContain('timed out')
+    // The bound, pinned: 1 + retries calls, and the ladder's short backoff —
+    // 1000ms then 2000ms (1s base × 2**attempt, no jitter). A timeout can
+    // never grow past the configured attempts per page.
+    expect(fake.calls).toHaveLength(3)
+    expect(waits).toEqual([1000, 2000])
+  })
+
+  it('an auth failure (401) does not retry — one call, typed fail-closed', async () => {
+    const fake = fakeChatClient(() => {
+      throw new OpenRouterError({
+        message: 'OpenRouter chat failed (HTTP 401: No auth credentials found)',
+        status: 401,
+        retryable: false,
+      })
+    })
+    const ocr = createOcr({
+      model: 'google/gemini-3.8-flash',
+      storeSlug: 'superindo',
+      client: fake,
+      retries: 2,
+      sleep: async () => {},
+    })
+    const error = await Effect.runPromise(ocr.ocrImage(new Uint8Array(4)).pipe(Effect.flip))
+    expect(error).toBeInstanceOf(VisionModelError)
+    expect(fake.calls).toHaveLength(1)
+  })
+
+  it('a complete-but-malformed JSON payload (validation class) does not retry', async () => {
+    // The genuine payload problem the client keeps fatal: the body arrived
+    // whole and is not JSON. Only the timed-out body read became retryable
+    // (issue #190) — validation never earns a second paid call.
+    const fake = fakeChatClient(() => {
+      throw new OpenRouterError({
+        message:
+          'OpenRouter chat response was not valid JSON: Unexpected token \'o\', "not json" is not valid JSON',
+        retryable: false,
+      })
+    })
+    const ocr = createOcr({
+      model: 'google/gemini-3.8-flash',
+      storeSlug: 'superindo',
+      client: fake,
+      retries: 2,
+      sleep: async () => {},
+    })
+    const error = await Effect.runPromise(ocr.ocrImage(new Uint8Array(4)).pipe(Effect.flip))
+    expect(error).toBeInstanceOf(VisionModelError)
+    expect(fake.calls).toHaveLength(1)
+  })
+
+  it('each retried page logs a typed, store-prefixed warning', async () => {
+    // The nightly shares ONE pipeline log across stores; the OCR ladder's
+    // retry line is prefixed with the store slug so the evidence shows WHICH
+    // store's page burned an extra attempt. Error text and waits only — keys
+    // never reach a log line.
+    const log = vi.fn()
+    const fake = fakeChatClient((_request, call) => {
+      if (call === 1) throw BODY_READ_TIMEOUT()
+      return '[]'
+    })
+    const ocr = createOcr({
+      model: 'google/gemini-3.8-flash',
+      storeSlug: 'superindo',
+      client: fake,
+      retries: 2,
+      sleep: async () => {},
+      log,
+    })
+    await Effect.runPromise(ocr.ocrImage(new Uint8Array(4)))
+    const retryLine = log.mock.calls
+      .map(([line]) => String(line))
+      .find((line) => line.includes('Retrying'))
+    expect(retryLine).toBeDefined()
+    expect(retryLine).toContain('[ocr:superindo]')
+    expect(retryLine).toContain('timed out')
+  })
+})
+
 // Issue #373 review item 1: the generation config must be ON THE WIRE. The
 // recording fake captures exactly what the SDK received; `toEqual` is what
 // makes a dropped temperature or seed mutation fail.

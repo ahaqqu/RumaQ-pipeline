@@ -17,10 +17,14 @@ benchmark harness (see [Carve-out](#carve-out-the-ocr-lab) below).
 Each stage runs ONE model id — the vision fallback chain is retired (owner's
 fail-closed rule: a failed night is retried, wrong rows are harder to repair
 than a re-ingest). A retryable failure (429/5xx/timeout) retries the SAME id
-with backoff; a spent ladder fails the page, the store and the run visibly. The
-env vars are deliberate overrides, trimmed, with a blank value meaning the
-shipped default; the retired `OCR_MODEL_CHAIN` / `OCR_VERIFIER_MODEL_CHAIN` are
-ignored. Model ids are OpenRouter wire ids, not bare Google ids.
+with backoff; a spent ladder fails the page, the store and the run visibly.
+Issue #190 sharpened "timeout": the per-attempt abort governs the body read
+too, so a body read it cuts off is a timeout — retryable like any transport
+failure — while a COMPLETE body that is not JSON stays a fatal payload
+problem. The env vars are deliberate overrides, trimmed, with a blank value
+meaning the shipped default; the retired `OCR_MODEL_CHAIN` /
+`OCR_VERIFIER_MODEL_CHAIN` are ignored. Model ids are OpenRouter wire ids,
+not bare Google ids.
 
 Requests are the documented OpenAI-compatible shapes:
 
