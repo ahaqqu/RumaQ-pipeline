@@ -35,6 +35,7 @@ import {
 import { loadConfig, storeBySlug } from '../../src/config.js'
 import type { CardCapture } from '../../src/fetch/card-capture.js'
 import type { NavigationResponse } from '../../src/fetch/browser.js'
+import { FetchHttpStatus, FetchTransport, type FetchError } from '../../src/fetch/errors.js'
 import type { FetchContext } from '../../src/stores/types.js'
 import { challengeHtml, f5BlockHtml, fullFetchContext } from '../helpers.js'
 
@@ -715,5 +716,154 @@ describe('blocked-day evidence (issue #133)', () => {
     )
     expect(evidence.markers).toContain('articles: 1')
     expect(evidence.branch).toBe('articles-no-status-ids')
+  })
+})
+
+// Issue #130 evidence gap (2026-11-19 night): the transport-failure warnings
+// (the pipeline's blocked-day catch AND the per-tweet embed skips) carried no
+// egress attribution — only the rendered-page evidence block did — so a
+// failed night under the new HARIHARI_APIFY_KEY could not answer whether
+// Apify was actually engaged. Every X-fetch failure warning now appends the
+// SAME env-name-only label the evidence block carries, clamped #192-style so
+// the attribution survives a pathologically long error.
+describe('X-fetch failure warnings carry the egress label (issue #130)', () => {
+  // Credential-carrying fakes: the assertions prove neither value ever
+  // reaches a warning line — the env-var NAME is the only proxy identity
+  // (the #133 discipline, extended to the failure paths).
+  const FAKE_PROXY = 'http://scraper:hunter2@proxy.example:8080'
+  const FAKE_APIFY_KEY = 'fake-apify-key-harihari'
+  const envBackup = {
+    proxyUrl: process.env.HARIHARI_PROXY_URL,
+    apifyKey: process.env.HARIHARI_APIFY_KEY,
+  }
+
+  function restoreEnv(): void {
+    if (envBackup.proxyUrl === undefined) delete process.env.HARIHARI_PROXY_URL
+    else process.env.HARIHARI_PROXY_URL = envBackup.proxyUrl
+    if (envBackup.apifyKey === undefined) delete process.env.HARIHARI_APIFY_KEY
+    else process.env.HARIHARI_APIFY_KEY = envBackup.apifyKey
+  }
+
+  function setEnv(apifyKey: string | undefined, legacyUrl: string | undefined): void {
+    if (apifyKey === undefined) delete process.env.HARIHARI_APIFY_KEY
+    else process.env.HARIHARI_APIFY_KEY = apifyKey
+    if (legacyUrl === undefined) delete process.env.HARIHARI_PROXY_URL
+    else process.env.HARIHARI_PROXY_URL = legacyUrl
+  }
+
+  /** A context whose profile read succeeds; every embed fetch fails with `error`. */
+  function embedFailureContext(error: FetchError) {
+    return fullFetchContext({
+      runStartedAt: '2026-11-03T00:00:00Z',
+      captureCards: () =>
+        Effect.succeed({
+          html: loadFixture('profile.html'),
+          cards: [] as CardCapture[],
+          captureAttempted: true,
+        }),
+      fetchHtml: () => Effect.fail(error),
+    })
+  }
+
+  // The transport shapes the failure paths actually see: last night's 30s
+  // navigation TIMEOUT (the Apify-cutover night) and a hard HTTP verdict.
+  const FAILED_ID = '2116385554065702969'
+  const transportTimeout = new FetchTransport({
+    url: tweetResultUrl(FAILED_ID),
+    cause: new Error('TimeoutError: Navigation timed out after 30000 ms'),
+    message:
+      'Navigation failed for https://cdn.syndication.twimg.com/tweet-result' +
+      `?id=${FAILED_ID}: TimeoutError: Navigation timed out after 30000 ms`,
+  })
+  const httpForbidden = new FetchHttpStatus({
+    url: tweetResultUrl(FAILED_ID),
+    status: 403,
+    statusText: 'Forbidden',
+    message: `HTTP 403 Forbidden for ${tweetResultUrl(FAILED_ID)}`,
+  })
+
+  it.each([
+    {
+      name: 'Apify key wins the precedence over the legacy URL (transport timeout)',
+      apifyKey: FAKE_APIFY_KEY,
+      legacyUrl: FAKE_PROXY,
+      error: transportTimeout,
+      label: 'per-store (HARIHARI_APIFY_KEY)',
+    },
+    {
+      name: 'Apify key wins with only the key configured (HTTP status)',
+      apifyKey: FAKE_APIFY_KEY,
+      legacyUrl: undefined,
+      error: httpForbidden,
+      label: 'per-store (HARIHARI_APIFY_KEY)',
+    },
+    {
+      name: 'legacy URL when the Apify key is unset',
+      apifyKey: undefined,
+      legacyUrl: FAKE_PROXY,
+      error: transportTimeout,
+      label: 'per-store (HARIHARI_PROXY_URL)',
+    },
+    {
+      name: 'unset candidates when no proxy is configured',
+      apifyKey: undefined,
+      legacyUrl: undefined,
+      error: httpForbidden,
+      label: 'none (HARIHARI_APIFY_KEY or HARIHARI_PROXY_URL unset)',
+    },
+  ] as const)('embed fetch failure — $name — ends with the env-name label', async (row) => {
+    setEnv(row.apifyKey, row.legacyUrl)
+    try {
+      const plugin = createHariHariPlugin(storeBySlug(loadConfig(), 'hari-hari')!)
+      const context = embedFailureContext(row.error)
+      // Per-tweet tolerance unchanged (issue #375): skipped embeds, window
+      // kept, never a store failure.
+      const result = await Effect.runPromise(plugin.listHybrid(context))
+      expect(result.window).toHaveLength(5)
+      expect(result.failedEmbedIds).toHaveLength(5)
+      expect(result.items).toEqual([])
+      // EVERY failure line ends with the SAME label shape the evidence block
+      // carries — greppable `proxy=`, env NAME only.
+      expect(context.warnings.length).toBeGreaterThan(0)
+      for (const warning of context.warnings) {
+        expect(warning).toContain('Hari-Hari embed fetch failed for status')
+        expect(warning.endsWith(` [proxy=${row.label}]`)).toBe(true)
+      }
+      // Env-name-only discipline: neither credential value nor any composed
+      // proxy URL material reaches any line.
+      const logged = context.warnings.join('\n')
+      expect(logged).not.toContain(FAKE_APIFY_KEY)
+      expect(logged).not.toContain('proxy.example')
+      expect(logged).not.toContain('hunter2')
+      expect(logged).not.toContain('proxy.apify.com')
+      expect(logged).not.toContain('groups-RESIDENTIAL')
+      expect(logged).not.toContain('scraper:')
+    } finally {
+      restoreEnv()
+    }
+  })
+
+  it('keeps the label intact when the transport error is pathologically long', async () => {
+    setEnv(FAKE_APIFY_KEY, undefined)
+    try {
+      const huge = new FetchTransport({
+        url: tweetResultUrl(FAILED_ID),
+        cause: new Error(`TimeoutError: ${'x'.repeat(2000)}`),
+        message:
+          'Navigation failed for https://cdn.syndication.twimg.com: ' +
+          `TimeoutError: ${'x'.repeat(2000)}`,
+      })
+      const plugin = createHariHariPlugin(storeBySlug(loadConfig(), 'hari-hari')!)
+      const context = embedFailureContext(huge)
+      await Effect.runPromise(plugin.listHybrid(context))
+      const warning = context.warnings[0]!
+      // The #192 clamp pattern: within the contract's per-warning cap, and
+      // the attribution tail SURVIVES (a whole-line clamp would cut it off
+      // exactly on the nights it matters).
+      expect(warning.length).toBeLessThanOrEqual(500)
+      expect(warning.endsWith(' [proxy=per-store (HARIHARI_APIFY_KEY)]')).toBe(true)
+    } finally {
+      restoreEnv()
+    }
   })
 })

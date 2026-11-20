@@ -433,4 +433,138 @@ describe('hari-hari hybrid E2E (issue #375)', () => {
     const xState = await readXState(stateDir)
     expect(xState.failedEmbedIds).toEqual([])
   })
+
+  // Issue #130 evidence gap (2026-11-19 night): last night's status.json line
+  // — `X source fetch failed — blocked day skipped (next run retries):
+  // FetchTransport: Navigation failed for https://x.com/hariharips:
+  // TimeoutError…` — carried NO proxy attribution, so the artifact could not
+  // answer whether the new Apify egress was actually engaged. The
+  // transport-failure blocked day now rides the SAME env-name-only label the
+  // rendered-page evidence block carries.
+  it('carries the egress label on the transport-failure blocked day (issue #130)', async () => {
+    // The real tier wraps a navigation timeout exactly like this
+    // (browser.ts): `Navigation failed for ${url}: ${String(cause)}` where
+    // the Playwright cause stringifies with its `TimeoutError` name — the
+    // 2026-11-19 night's shape, verbatim-ish.
+    class TimeoutNavigationError extends Error {
+      get name(): string {
+        return 'TimeoutError'
+      }
+    }
+    const stateDir = await tempStateDir('rumaq-harihari-timeout')
+    const launcher: BrowserLauncher = {
+      async launch() {
+        return {
+          async newPage(): Promise<BrowserPage> {
+            return {
+              async goto() {
+                throw new TimeoutNavigationError('Navigation timed out after 30000 ms')
+              },
+              async waitFor() {},
+              async content() {
+                throw new Error('unreachable: the navigation already failed')
+              },
+              async close() {},
+            }
+          },
+          async close() {},
+        }
+      },
+    }
+    // The Apify key is the egress in effect — pinned to a fake whose value
+    // (and the composed proxy URL built from it) must never reach a line.
+    const apifyBackup = process.env.HARIHARI_APIFY_KEY
+    const proxyBackup = process.env.HARIHARI_PROXY_URL
+    process.env.HARIHARI_APIFY_KEY = 'fake-apify-key-harihari'
+    delete process.env.HARIHARI_PROXY_URL
+    try {
+      const status = await Effect.runPromise(runPipeline(baseOptions(stateDir, launcher)))
+      const entry = status.stores['hari-hari']!
+      const warning = entry.warnings![0]!
+      // Last night's line, verbatim-ish, now WITH the label appended.
+      expect(
+        warning.startsWith('X source fetch failed — blocked day skipped (next run retries): ')
+      ).toBe(true)
+      expect(
+        warning.startsWith(
+          'X source fetch failed — blocked day skipped (next run retries): ' +
+            'FetchTransport: Navigation failed for https://x.com/hariharips: ' +
+            'TimeoutError: Navigation timed out after 30000 ms'
+        )
+      ).toBe(true)
+      expect(warning.endsWith(' [proxy=per-store (HARIHARI_APIFY_KEY)]')).toBe(true)
+      expect(warning.length).toBeLessThanOrEqual(500)
+      // Env-name-only discipline: neither the key value nor any composed
+      // proxy URL material reaches a warning.
+      const logged = entry.warnings!.join('\n')
+      expect(logged).not.toContain('fake-apify-key-harihari')
+      expect(logged).not.toContain('proxy.apify.com')
+      expect(logged).not.toContain('groups-RESIDENTIAL')
+      // Blocked-day semantics unchanged (issue #375): green run, day spent,
+      // the QA-08 marker still classifies it.
+      expect(entry.error).toBeUndefined()
+      expect(entry.blockedDay).toBe(true)
+      expect(status.monitoring?.stores['hari-hari']?.runState).toBe('blocked_day')
+      const xState = await readXState(stateDir)
+      expect(xState.lastFetchDate).toBe('2026-11-02')
+    } finally {
+      if (apifyBackup === undefined) delete process.env.HARIHARI_APIFY_KEY
+      else process.env.HARIHARI_APIFY_KEY = apifyBackup
+      if (proxyBackup === undefined) delete process.env.HARIHARI_PROXY_URL
+      else process.env.HARIHARI_PROXY_URL = proxyBackup
+    }
+  })
+
+  it('keeps the egress label intact when the transport error is pathologically long', async () => {
+    class HugeTimeoutError extends Error {
+      get name(): string {
+        return 'TimeoutError'
+      }
+      constructor() {
+        super(`Navigation timed out after 30000 ms ${'x'.repeat(2000)}`)
+      }
+    }
+    const stateDir = await tempStateDir('rumaq-harihari-huge-timeout')
+    const launcher: BrowserLauncher = {
+      async launch() {
+        return {
+          async newPage(): Promise<BrowserPage> {
+            return {
+              async goto() {
+                throw new HugeTimeoutError()
+              },
+              async waitFor() {},
+              async content() {
+                throw new Error('unreachable: the navigation already failed')
+              },
+              async close() {},
+            }
+          },
+          async close() {},
+        }
+      },
+    }
+    const apifyBackup = process.env.HARIHARI_APIFY_KEY
+    const proxyBackup = process.env.HARIHARI_PROXY_URL
+    process.env.HARIHARI_APIFY_KEY = 'fake-apify-key-harihari'
+    delete process.env.HARIHARI_PROXY_URL
+    try {
+      const status = await Effect.runPromise(runPipeline(baseOptions(stateDir, launcher)))
+      const warning = status.stores['hari-hari']!.warnings![0]!
+      // The #192 clamp pattern (boundedWarningLine): the unbounded error
+      // absorbs the budget — the head stays readable and the attribution
+      // tail SURVIVES (a whole-line clamp would cut the label off exactly on
+      // the nights it matters).
+      expect(warning.length).toBeLessThanOrEqual(500)
+      expect(
+        warning.startsWith('X source fetch failed — blocked day skipped (next run retries): ')
+      ).toBe(true)
+      expect(warning.endsWith(' [proxy=per-store (HARIHARI_APIFY_KEY)]')).toBe(true)
+    } finally {
+      if (apifyBackup === undefined) delete process.env.HARIHARI_APIFY_KEY
+      else process.env.HARIHARI_APIFY_KEY = apifyBackup
+      if (proxyBackup === undefined) delete process.env.HARIHARI_PROXY_URL
+      else process.env.HARIHARI_PROXY_URL = proxyBackup
+    }
+  })
 })
