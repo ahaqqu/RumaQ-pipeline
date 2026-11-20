@@ -12,6 +12,7 @@ import {
   loadConfig,
   proxyEvidenceLabel,
   storeBySlug,
+  storeEscalationProxyUrl,
   storeProxyEnvName,
   storeProxyUrl,
   type StoreConfig,
@@ -759,6 +760,105 @@ describe('dormantStoreSlugs (QA-08)', () => {
     } finally {
       if (previous !== undefined) process.env.LOTTE_SOURCE = previous
       else delete process.env.LOTTE_SOURCE
+    }
+  })
+})
+
+// Issue #179 follow-up (transport-timeout escalation): the escalation session
+// composes the SAME Tier-3 source through the SAME precedence — the only
+// difference is the Apify session id, memoized under a distinct per-slug key
+// so the escalation rides a fresh residential IP instead of re-riding the
+// exact session whose navigations timed out. Fake keys below are fixtures.
+describe('escalation proxy composition (issue #179 follow-up)', () => {
+  const FAKE_KEY = 'fake-apify-key-yogya'
+  const envBackup = {
+    apifyKey: process.env.YOGYA_APIFY_KEY,
+    proxyUrl: process.env.YOGYA_PROXY_URL,
+    harihariKey: process.env.HARIHARI_APIFY_KEY,
+    harihariUrl: process.env.HARIHARI_PROXY_URL,
+  }
+
+  function restoreEnv(): void {
+    for (const [key, value] of Object.entries(envBackup)) {
+      const envName = {
+        apifyKey: 'YOGYA_APIFY_KEY',
+        proxyUrl: 'YOGYA_PROXY_URL',
+        harihariKey: 'HARIHARI_APIFY_KEY',
+        harihariUrl: 'HARIHARI_PROXY_URL',
+      }[key as keyof typeof envBackup]!
+      if (value === undefined) delete process.env[envName]
+      else process.env[envName] = value
+    }
+  }
+
+  function yogya(): StoreConfig {
+    return storeBySlug(loadConfig(), 'yogya')!
+  }
+
+  it('composes the same Apify source on a DISTINCT per-run escalation session', () => {
+    process.env.YOGYA_APIFY_KEY = FAKE_KEY
+    delete process.env.YOGYA_PROXY_URL
+    try {
+      const primary = storeProxyUrl(yogya())!
+      const escalation = storeEscalationProxyUrl(yogya())!
+      // Same source, same composition shape, same credential.
+      expect(escalation.startsWith('http://groups-RESIDENTIAL,session-')).toBe(true)
+      expect(escalation.endsWith('@proxy.apify.com:8000')).toBe(true)
+      expect(escalation).toContain(encodeURIComponent(FAKE_KEY))
+      // …but a DIFFERENT session id: the escalation memo key is the slug's
+      // escalation kind, so the composed username names it.
+      expect(escalation).toContain('session-yogya_escalation_')
+      expect(primary).toContain('session-yogya_')
+      expect(primary).not.toContain('_escalation_')
+      expect(escalation).not.toBe(primary)
+      // Run-stable: every re-read within the process composes the SAME
+      // escalation session (one residential IP for all escalated pages).
+      expect(storeEscalationProxyUrl(yogya())).toBe(escalation)
+      // The Apify session charset/length rule holds for the escalation id too.
+      const session = /session-([^:@]+):/.exec(escalation)![1]!
+      expect(session).toMatch(/^[0-9a-zA-Z._~]+$/)
+      expect(session.length).toBeLessThanOrEqual(50)
+      // The env-NAME projections are unchanged by the session kind: the
+      // evidence labels name the same env var the escalation composes from.
+      expect(storeProxyEnvName(yogya())).toBe('YOGYA_APIFY_KEY')
+    } finally {
+      restoreEnv()
+    }
+  })
+
+  it('a legacy URL source composes identically for both sessions (no session axis)', () => {
+    process.env.YOGYA_PROXY_URL = 'http://legacy.example:8080'
+    delete process.env.YOGYA_APIFY_KEY
+    try {
+      // A fixed credential has no session to re-roll; the escalation's
+      // freshness there is the fresh browser transport, not the egress.
+      expect(storeEscalationProxyUrl(yogya())).toBe('http://legacy.example:8080')
+      expect(storeEscalationProxyUrl(yogya())).toBe(storeProxyUrl(yogya()))
+    } finally {
+      restoreEnv()
+    }
+  })
+
+  it('undefined when no source is configured — nothing to engage', () => {
+    delete process.env.YOGYA_APIFY_KEY
+    delete process.env.YOGYA_PROXY_URL
+    try {
+      expect(storeEscalationProxyUrl(yogya())).toBeUndefined()
+    } finally {
+      restoreEnv()
+    }
+  })
+
+  it('the hari-hari primary session is untouched by the escalation kind', () => {
+    process.env.HARIHARI_APIFY_KEY = 'fake-apify-key-harihari'
+    delete process.env.HARIHARI_PROXY_URL
+    try {
+      const hariHari = storeBySlug(loadConfig(), 'hari-hari')!
+      const primary = storeProxyUrl(hariHari)!
+      expect(primary).toContain('session-hari_hari_')
+      expect(primary).not.toContain('_escalation_')
+    } finally {
+      restoreEnv()
     }
   })
 })

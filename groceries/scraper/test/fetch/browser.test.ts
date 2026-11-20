@@ -10,7 +10,7 @@ import {
   type BrowserPage,
   type BrowserSession,
 } from '../../src/fetch/browser.js'
-import { FetchTransport } from '../../src/fetch/errors.js'
+import { BrowserTierRequired, FetchTransport } from '../../src/fetch/errors.js'
 import { challengeHtml, exitError, f5BlockHtml } from '../helpers.js'
 import type { StoreConfig } from '../../src/config.js'
 
@@ -644,5 +644,300 @@ describe('chromiumProxyOptions (issue #130)', () => {
 
   it('degrades a non-URL proxy value to the verbatim server', () => {
     expect(chromiumProxyOptions('not a url')).toEqual({ server: 'not a url' })
+  })
+})
+
+// Issue #179 follow-up (yogya hub navigation timeouts): the 2026-11-19/20
+// nightlies died as `FetchTransport: Navigation failed for https://
+// www.yogyagroup.com/: TimeoutError: goto: Timeout 30000ms exceeded` — a
+// transport class the challenge-verdict trigger (the ONLY Tier-3 escalation
+// trigger shipped with #184) can never see, because a timed-out goto produces
+// no HTML to fingerprint. The browser tier now gives a spent navigation
+// timeout ONE bounded escalation attempt on the store's Tier-3 session, with
+// env-NAME-only evidence and today's typed failure preserved when the
+// escalation also fails. The fake key below is a fixture, never a secret.
+describe('Tier-3 escalation on navigation timeouts (issue #179 follow-up)', () => {
+  const FAKE_KEY = 'fake-apify-key-yogya'
+  const HUB = 'https://www.yogyagroup.com/'
+
+  /** Playwright's timeout family, the shape the two nightlies died of. */
+  function gotoTimeout(): Error {
+    const error = new Error('goto: Timeout 30000ms exceeded')
+    error.name = 'TimeoutError'
+    return error
+  }
+
+  const apifyStore: StoreConfig = {
+    slug: 'yogya',
+    name: 'Yogya',
+    kind: 'brochure',
+    strategy: 'browser',
+    region: 'yogyakarta',
+    website: HUB,
+    maxPages: 40,
+    proxyEnv: 'YOGYA_PROXY_URL',
+    apifyKeyEnv: 'YOGYA_APIFY_KEY',
+  }
+
+  function setYogyaEnv(): void {
+    process.env.YOGYA_APIFY_KEY = FAKE_KEY
+    delete process.env.YOGYA_PROXY_URL
+  }
+
+  function restoreYogyaEnv(): void {
+    delete process.env.YOGYA_APIFY_KEY
+    delete process.env.YOGYA_PROXY_URL
+  }
+
+  it('escalates a spent navigation timeout exactly once, on its own session, and succeeds with the labeled evidence', async () => {
+    setYogyaEnv()
+    try {
+      const primary = scriptedLauncher([gotoTimeout()])
+      const escalation = scriptedLauncher(['<html><body>hub via the proxy session</body></html>'])
+      const logs: string[] = []
+      const fetcher = createBrowserFetcher(apifyStore, {
+        launcher: primary.launcher,
+        escalationLauncher: escalation.launcher,
+        retries: 2,
+        backoffMs: 1,
+        sleep: async () => {},
+        log: (message) => logs.push(message),
+      })
+      // The escalation SAVED the fetch: the run progresses on the escalated
+      // DOM instead of reddening as discovery_failed.
+      const html = await Effect.runPromise(fetcher.fetchHtml(HUB))
+      expect(html).toContain('hub via the proxy session')
+      // Bounded: the primary ladder spent itself (1 + 2 retries), the
+      // escalation is EXACTLY ONE more navigation — no retry storm.
+      expect(primary.gotos()).toBe(3)
+      expect(escalation.gotos()).toBe(1)
+      // The escalation rode its OWN session (the fresh Tier-3 egress), one
+      // per store run, distinct from the primary's.
+      expect(primary.sessions()).toBe(1)
+      expect(escalation.sessions()).toBe(1)
+      // The evidence lines carry the env-NAME-only attribution…
+      const logged = logs.join('\n')
+      expect(logged).toContain('[proxy=per-store (YOGYA_APIFY_KEY)]')
+      expect(logged).toContain('Tier-3 escalation navigation succeeded')
+      // …and never any credential material (#133 discipline).
+      expect(logged).not.toContain(FAKE_KEY)
+      expect(logged).not.toContain('proxy.apify.com')
+      expect(logged).not.toContain('groups-RESIDENTIAL')
+      await fetcher.close()
+    } finally {
+      restoreYogyaEnv()
+    }
+  })
+
+  it("a still-failing escalation surfaces today's typed transport failure, labeled and bounded", async () => {
+    setYogyaEnv()
+    try {
+      const primary = scriptedLauncher([gotoTimeout()])
+      const escalation = scriptedLauncher([gotoTimeout()])
+      const logs: string[] = []
+      const fetcher = createBrowserFetcher(apifyStore, {
+        launcher: primary.launcher,
+        escalationLauncher: escalation.launcher,
+        retries: 1,
+        backoffMs: 1,
+        sleep: async () => {},
+        log: (message) => logs.push(message),
+      })
+      const failure = await Effect.runPromiseExit(fetcher.fetchHtml(HUB))
+      expect(failure._tag).toBe('Failure')
+      const error = exitError(failure)
+      expect(error).toBeInstanceOf(FetchTransport)
+      const message = (error as Error).message
+      // Today's typed failure, verbatim head — fail-loud preserved.
+      expect(
+        message.startsWith(
+          `Navigation failed for ${HUB}: TimeoutError: goto: Timeout 30000ms exceeded`
+        )
+      ).toBe(true)
+      // …enriched with the escalation outcome and the env-NAME attribution.
+      expect(message).toContain('the Tier-3 escalation navigation also failed')
+      expect(message.endsWith(' [proxy=per-store (YOGYA_APIFY_KEY)]')).toBe(true)
+      // The #199 clamp discipline: the evidence line stays within the
+      // contract's 500-char cap, attribution tail intact.
+      expect(message.length).toBeLessThanOrEqual(500)
+      // Exactly one escalation navigation despite the retries above.
+      expect(primary.gotos()).toBe(2)
+      expect(escalation.gotos()).toBe(1)
+      // No credential material anywhere in the failure or the logs.
+      const logged = logs.join('\n')
+      expect(message).not.toContain(FAKE_KEY)
+      expect(logged).not.toContain(FAKE_KEY)
+      expect(logged).not.toContain('proxy.apify.com')
+      await fetcher.close()
+    } finally {
+      restoreYogyaEnv()
+    }
+  })
+
+  it('without a Tier-3 source there is nothing to engage — the failure names the unset env', async () => {
+    // browserStore carries no apifyKeyEnv/proxyEnv; an escalation launcher is
+    // injected to PROVE it is never used.
+    const primary = scriptedLauncher([gotoTimeout()])
+    const escalation = scriptedLauncher(['<html>must never be served</html>'])
+    const fetcher = createBrowserFetcher(browserStore, {
+      launcher: primary.launcher,
+      escalationLauncher: escalation.launcher,
+      retries: 0,
+      backoffMs: 1,
+      sleep: async () => {},
+    })
+    const failure = await Effect.runPromiseExit(fetcher.fetchHtml('https://www.lottemart.co.id/'))
+    expect(failure._tag).toBe('Failure')
+    const error = exitError(failure)
+    expect(error).toBeInstanceOf(FetchTransport)
+    const message = (error as Error).message
+    // Today's typed failure, plus the label naming WHY nothing escalated
+    // (proxyEvidenceLabel's unset shape, env NAMES only).
+    expect(
+      message.startsWith('Navigation failed for https://www.lottemart.co.id/: TimeoutError: goto:')
+    ).toBe(true)
+    expect(message.endsWith(' [proxy=none (per-store proxy unset)]')).toBe(true)
+    expect(message.length).toBeLessThanOrEqual(500)
+    // No escalation session was ever launched or navigated.
+    expect(escalation.sessions()).toBe(0)
+    expect(escalation.gotos()).toBe(0)
+    await fetcher.close()
+  })
+
+  it('a non-timeout navigation failure never escalates — the transport class is unchanged', async () => {
+    setYogyaEnv()
+    try {
+      const primary = scriptedLauncher([new Error('net::ERR_CONNECTION_RESET')])
+      const escalation = scriptedLauncher(['<html>must never be served</html>'])
+      const fetcher = createBrowserFetcher(apifyStore, {
+        launcher: primary.launcher,
+        escalationLauncher: escalation.launcher,
+        retries: 0,
+        backoffMs: 1,
+        sleep: async () => {},
+      })
+      const failure = await Effect.runPromiseExit(fetcher.fetchHtml(HUB))
+      expect(failure._tag).toBe('Failure')
+      const error = exitError(failure)
+      expect(error).toBeInstanceOf(FetchTransport)
+      const message = (error as Error).message
+      expect(message).toContain('net::ERR_CONNECTION_RESET')
+      // No escalation, no label — the pre-#179-follow-up failure, verbatim.
+      expect(message).not.toContain('escalation')
+      expect(message).not.toContain('[proxy=')
+      expect(escalation.sessions()).toBe(0)
+      await fetcher.close()
+    } finally {
+      restoreYogyaEnv()
+    }
+  })
+
+  it('an anchor-wait timeout is not a navigation timeout — no escalation even for a TimeoutError cause', async () => {
+    setYogyaEnv()
+    try {
+      // The page navigates fine but never renders the anchor; the wait fails
+      // with Playwright's timeout NAME — the phase marker is what keeps the
+      // escalation trigger exactly on navigations.
+      const waitTimeout = new Error('page.waitForSelector: Timeout 30000ms exceeded')
+      waitTimeout.name = 'TimeoutError'
+      const escalation = scriptedLauncher(['<html>must never be served</html>'])
+      const launcher: BrowserLauncher = {
+        launch: async () => ({
+          newPage: async () => ({
+            goto: async () => {},
+            waitFor: async () => {
+              throw waitTimeout
+            },
+            content: async () => '<html><body>shell</body></html>',
+            close: async () => {},
+          }),
+          close: async () => {},
+        }),
+      }
+      const fetcher = createBrowserFetcher(apifyStore, {
+        launcher,
+        escalationLauncher: escalation.launcher,
+        retries: 0,
+        backoffMs: 1,
+        sleep: async () => {},
+      })
+      const failure = await Effect.runPromiseExit(
+        fetcher.fetchRendered(HUB, { waitForSelector: '#katalog_promosi' })
+      )
+      expect(failure._tag).toBe('Failure')
+      const error = exitError(failure)
+      expect(error).toBeInstanceOf(FetchTransport)
+      expect((error as Error).message).toContain('Rendered anchor')
+      expect((error as Error).message).not.toContain('[proxy=')
+      expect(escalation.sessions()).toBe(0)
+      await fetcher.close()
+    } finally {
+      restoreYogyaEnv()
+    }
+  })
+
+  it('a persisting challenge on the escalation session propagates typed as the Tier-3 verdict, not a transport wrap', async () => {
+    setYogyaEnv()
+    try {
+      const primary = scriptedLauncher([gotoTimeout()])
+      // The proxy session got the challenge too — and it persisted through
+      // the settle window. The verdict must stay the store loop's `blocked`
+      // mapping (pipeline #75), never a transport disguise.
+      const escalation = scriptedLauncher([challengeHtml()])
+      const fetcher = createBrowserFetcher(apifyStore, {
+        launcher: primary.launcher,
+        escalationLauncher: escalation.launcher,
+        retries: 0,
+        backoffMs: 1,
+        challengeSettleMs: 2_000,
+        sleep: async () => {},
+      })
+      const failure = await Effect.runPromiseExit(fetcher.fetchHtml(HUB))
+      expect(failure._tag).toBe('Failure')
+      const error = exitError(failure)
+      expect(error).toBeInstanceOf(BrowserTierRequired)
+      const message = (error as Error).message
+      expect(message).toContain(HUB)
+      // The verdict is the challenge ladder's own wording — not wrapped into
+      // the escalation-failure transport shape, no proxy label appended.
+      expect(message).toContain('Trend Micro TSP')
+      expect(message).not.toContain('escalation navigation also failed')
+      expect(message).not.toContain('[proxy=')
+      // One escalation navigation even though the settle window polled.
+      expect(escalation.gotos()).toBe(1)
+      await fetcher.close()
+    } finally {
+      restoreYogyaEnv()
+    }
+  })
+
+  it('the escalation is bounded per page: two timed-out pages escalate once each on one shared session', async () => {
+    setYogyaEnv()
+    try {
+      const primary = scriptedLauncher([gotoTimeout()])
+      const escalation = scriptedLauncher(['<html><body>hub page</body></html>'])
+      const fetcher = createBrowserFetcher(apifyStore, {
+        launcher: primary.launcher,
+        escalationLauncher: escalation.launcher,
+        retries: 0,
+        backoffMs: 1,
+        sleep: async () => {},
+      })
+      const first = await Effect.runPromise(fetcher.fetchHtml(HUB))
+      const second = await Effect.runPromise(
+        fetcher.fetchHtml('https://promo.yogyagroup.com/promo?id=47')
+      )
+      expect(first).toContain('hub page')
+      expect(second).toContain('hub page')
+      // One escalation navigation PER affected page, both on the SAME
+      // lazily-launched escalation session (bounded launches per run).
+      expect(escalation.gotos()).toBe(2)
+      expect(escalation.sessions()).toBe(1)
+      // The primary session is not re-launched either.
+      expect(primary.sessions()).toBe(1)
+      await fetcher.close()
+    } finally {
+      restoreYogyaEnv()
+    }
   })
 })

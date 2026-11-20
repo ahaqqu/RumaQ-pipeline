@@ -10,6 +10,7 @@ import { describe, expect, it, vi } from 'vite-plus/test'
 import { Effect } from 'effect'
 
 import { challengeHtml, exitError, f5BlockHtml, fakeBrowserLauncher } from '../helpers.js'
+import type { BrowserLauncher } from '../../src/fetch/browser.js'
 
 import {
   createFetcher,
@@ -904,6 +905,80 @@ describe('proxy auth failure mapping for yogya (issue #179)', () => {
       expect(error.message).not.toContain('proxy.apify.com')
     } finally {
       restoreEnv()
+    }
+  })
+})
+
+// Issue #179 follow-up (yogya hub navigation timeouts): the DISPATCH hands
+// the browser tier an escalation launcher, so a hub navigation that times out
+// through the primary session gets ONE bounded Tier-3 attempt and the run
+// progresses on the escalated DOM — the yogya-shaped end-to-end of the
+// browser-layer suite. Fake key: a fixture, never a secret.
+describe('yogya dispatch escalation on hub transport timeouts (issue #179 follow-up)', () => {
+  const FAKE_KEY = 'fake-apify-key-yogya'
+  const HUB = 'https://www.yogyagroup.com/'
+
+  function yogya(): StoreConfig {
+    return storeBySlug(loadConfig(), 'yogya')!
+  }
+
+  it('a timed-out hub navigation escalates once and the store progresses with the labeled evidence', async () => {
+    const apifyBackup = process.env.YOGYA_APIFY_KEY
+    const proxyBackup = process.env.YOGYA_PROXY_URL
+    process.env.YOGYA_APIFY_KEY = FAKE_KEY
+    delete process.env.YOGYA_PROXY_URL
+    try {
+      const gotoTimeout = (): Error => {
+        const error = new Error('goto: Timeout 30000ms exceeded')
+        error.name = 'TimeoutError'
+        return error
+      }
+      let primaryGotos = 0
+      const primaryLauncher: BrowserLauncher = {
+        launch: async () => ({
+          newPage: async () => ({
+            goto: async () => {
+              primaryGotos++
+              throw gotoTimeout()
+            },
+            waitFor: async () => {},
+            content: async () => '<html><body>unreachable</body></html>',
+            close: async () => {},
+          }),
+          close: async () => {},
+        }),
+      }
+      const escalation = fakeBrowserLauncher(
+        '<html><body>hub served through the Tier-3 session</body></html>'
+      )
+      const logs: string[] = []
+      const fetcher = createStoreFetcher(yogya(), {
+        fetch: vi.fn(),
+        launcher: primaryLauncher,
+        escalationLauncher: escalation.launcher,
+        retries: 1,
+        backoffMs: 1,
+        sleep: async () => {},
+        log: (message) => logs.push(message),
+      })
+      const html = await Effect.runPromise(fetcher.fetchHtml(HUB))
+      // The escalation saved the hub fetch — the run progresses.
+      expect(html).toContain('hub served through the Tier-3 session')
+      expect(primaryGotos).toBe(2)
+      expect(escalation.state.navigations.length).toBe(1)
+      // The evidence names the env var in effect, by NAME only.
+      const logged = logs.join('\n')
+      expect(logged).toContain('[proxy=per-store (YOGYA_APIFY_KEY)]')
+      expect(logged).toContain('Tier-3 escalation navigation succeeded')
+      expect(logged).not.toContain(FAKE_KEY)
+      expect(logged).not.toContain('proxy.apify.com')
+      expect(logged).not.toContain('groups-RESIDENTIAL')
+      await fetcher.close()
+    } finally {
+      if (apifyBackup === undefined) delete process.env.YOGYA_APIFY_KEY
+      else process.env.YOGYA_APIFY_KEY = apifyBackup
+      if (proxyBackup === undefined) delete process.env.YOGYA_PROXY_URL
+      else process.env.YOGYA_PROXY_URL = proxyBackup
     }
   })
 })
