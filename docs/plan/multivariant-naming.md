@@ -17,8 +17,9 @@
 >   `PACKAGING_CLASSES`, `SizeTuple`) exists on `main` today and is quoted as the seam this
 >   spec composes with.
 > - Related: [#21](https://github.com/ahaqqu/RumaQ-pipeline/issues/21) (program),
->   [#22](https://github.com/ahaqqu/RumaQ-pipeline/issues/22) (verifier benchmark — re-measures
->   after canonical names land), [RumaQ#423](https://github.com/ahaqqu/RumaQ/issues/423)
+>   [#22](https://github.com/ahaqqu/RumaQ-pipeline/issues/22) (verifier benchmark, delivered —
+>   re-measures after canonical names land),
+>   [RumaQ#423](https://github.com/ahaqqu/RumaQ/issues/423)
 >   (admin rename UI — the human-approval surface), PR #193 (the identity battery this spec
 >   must compose with, not fight).
 
@@ -87,23 +88,23 @@ stage C adjudicates the class (the merge); stage D derives the key.
 
 **Summary table**
 
-| #   | Rule                         | Consumes                  | Produces                            | Catches (§6)                            |
-| --- | ---------------------------- | ------------------------- | ----------------------------------- | --------------------------------------- |
-| A1  | sight-normalize              | raw text                  | normalized tokens                   | casing-only rows of the 202             |
-| A2  | noise strip                  | normalized tokens         | tokens minus retailer/listing noise | FROZEN/PE/pohon/RTD/"semua varian" rows |
-| A3  | abbreviation fold            | normalized tokens         | canonical-spelling tokens           | krp/shp/PG/RRC-RRT + unit abbrevs       |
-| B1  | size extraction              | tokens + unit field       | `SizeTuple` or none                 | the 54 size-noise rows                  |
-| B2  | packaging classification     | remaining tokens          | packaging class or name token       | pch/tpk/btl/box/toples rows             |
-| B3  | brand mining                 | tokens + vocabularies     | `minedBrand` or null                | the 64 brand-prefix rows                |
-| B4  | type+variant residual        | remaining tokens          | name tokens (identity)              | keeps KEEP-SEPARATE evidence intact     |
-| C1  | canonical assembly           | B outputs                 | `canonicalName`                     | display form of all 202                 |
-| C2  | size normalization           | `SizeTuple`               | identity + display size             | L→ml / kg→g / packCount                 |
-| C3  | single-signature attribution | class sightings           | merge/keep verdict                  | the 19 attribute-omission rows          |
-| C4  | brand-prefix promotion       | class sightings           | brand promoted canonical            | yogya's 57 bare-sighting rows           |
-| C5  | cross-key consolidation      | derived tuples of ≥2 keys | duplicate merge                     | the 4 confirmed duplicate products      |
-| D1  | key composition              | C outputs                 | v2 product key                      | — (applies to all)                      |
-| D2  | keyed-unit segment           | size + packaging          | the key's unit segment              | the `pck-800gr` class                   |
-| D3  | key fallbacks                | D1/D2 edge cases          | clamp, refusal, review              | —                                       |
+| #   | Rule                             | Consumes                  | Produces                            | Catches (§6)                                               |
+| --- | -------------------------------- | ------------------------- | ----------------------------------- | ---------------------------------------------------------- |
+| A1  | sight-normalize                  | raw text                  | normalized tokens                   | casing-only rows of the 202                                |
+| A2  | noise strip                      | normalized tokens         | tokens minus retailer/listing noise | FROZEN/PE/pohon/RTD/"semua varian" rows                    |
+| A3  | abbreviation + attested-OCR fold | normalized tokens         | canonical-spelling tokens           | krp/shp/PG/RRC-RRT/kadu/harumanis + unit/packaging abbrevs |
+| B1  | size extraction                  | tokens + unit field       | `SizeTuple` or none                 | the 54 size-noise rows                                     |
+| B2  | packaging classification         | remaining tokens          | packaging class or name token       | pch/tpk/btl/box/toples rows                                |
+| B3  | brand mining                     | tokens + vocabularies     | `minedBrand` or null                | the 64 brand-prefix rows                                   |
+| B4  | type+variant residual            | remaining tokens          | name tokens (identity)              | keeps KEEP-SEPARATE evidence intact                        |
+| C1  | canonical assembly               | B outputs                 | `canonicalName`                     | display form of all 202                                    |
+| C2  | size normalization               | `SizeTuple`               | identity + display size             | L→ml / kg→g / packCount                                    |
+| C3  | single-signature attribution     | class sightings           | merge/keep verdict                  | 13 of the 19 attribute-omission rows                       |
+| C4  | brand-prefix promotion           | class sightings           | brand promoted canonical            | yogya's 57 bare-sighting rows                              |
+| C5  | cross-key consolidation          | derived tuples of ≥2 keys | duplicate merge                     | the confirmed duplicate products (post-map)                |
+| D1  | key composition                  | C outputs                 | v2 product key                      | — (applies to all)                                         |
+| D2  | keyed-unit segment               | size + packaging          | the key's unit segment              | the `pck-800gr` class                                      |
+| D3  | key fallbacks                    | D1/D2 edge cases          | clamp, refusal, review              | —                                                          |
 
 ---
 
@@ -114,8 +115,9 @@ stage C adjudicates the class (the merge); stage D derives the key.
 - **Token classes consumed:** everything; produces the normalized token stream every later
   rule reads.
 - **Behavior:** lowercase; accent-strip; punctuation → space (`Shinzu'i` → `shinzu i`,
-  `Fun&Fresh` → `fun fresh`); collapse whitespace; **decimal-safe split** — `58.5gr` stays
-  one token (the parser fix the research verified: a naive split made it `58 5gr`).
+  `Fun&Fresh` → `fun fresh`); collapse whitespace; **decimal-safe split** — a decimal
+  point is not a split boundary, so `58.5gr` tokenizes as the number `58.5` plus the unit
+  token `gr`, never `58` + `5gr` (the parser fix the research verified).
 - **Failure mode:** none — always applies.
 - **Fallback:** none needed.
 - **Table-test:** `"58.5gr"` → one number token `58.5` + unit token `gr`; `"SHINZU'I"` →
@@ -140,19 +142,35 @@ stage C adjudicates the class (the merge); stage D derives the key.
 - **Table-test:** `"FROZEN Ikan Shisamo Pack"` → `ikan shisamo` + packaging `pack`;
   `"Anggur hijau Pack"` → `anggur hijau` + packaging `pack` (same rule, both correct).
 
-#### A3 — Abbreviation/synonym fold
+#### A3 — Abbreviation and attested-OCR fold
 
-- **Token classes:** a **closed, admin-owned fold map** seeded from the attested pairs:
-  unit spellings (`gr/gram→g`, `ltr/liter/lt→l`, `kg→kg`), packaging abbreviations
-  (`pch→pouch`, `tpk→tepak`, `pck→pack`, `btl/btg→botol`, `klg→kaleng`, `'s/pcs→pcs`),
-  product-word abbreviations (`krp→kerupuk`, `shp→shampoo`, `makan→makanan`,
-  `pg→pasta gigi`), and OCR-stable forms (`rrc/rrt→prc` on produce).
-- **Failure mode:** an ambiguous or unknown abbreviation — folding it would be a guess.
+- **Token classes:** a **closed, admin-owned fold map** with two seed sections: (i) unit
+  spellings (`gr/gram→g`, `ltr/liter/lt→l`, `'s→pcs`) and packaging abbreviations whose
+  targets are ALREADY `PACKAGING_CLASSES` tokens (`pch→pouch`, `pck→pack`, `btl→botol`);
+  (ii) the OCR/token folds step 1 attested (`kadu→kaldu`, `harumanis→harum manis`,
+  `20ch→20cm` — display-only for identity, `cm` parses nowhere; `rrc/rrt→prc` on produce)
+  plus the product-word abbreviations (`krp→kerupuk`, `shp→shampoo`, `makan→makanan`,
+  `pg→pasta gigi`).
+- **Deliberately NOT in the map (grammar collisions — do-not-guess, §1.4):** `klg` is
+  KILOGRAM in the shipped grammar (`units/parse.ts`'s `MASS_VOLUME_UNIT_TABLE` and
+  `raw-size.ts`'s `PACK_UNIT_TABLE` both carry `klg: {unit: 'g', scale: 1000}`, and
+  gates.ts reads it as a size/junk token three independent ways — `SIZE_TOKEN_RE`,
+  `JUNK_UNIT_TOKENS`, `sizedSegments`); folding `klg→kaleng` would destroy mass
+  (`Beras Premium 5 klg` → five cans, sizeless). `btg` is batang/stick (`raw-size.ts`:
+  `btg: {unit: 'pcs'}`); folding `btg→botol` — a form the step-1 research's own parser
+  used — would turn stick counts into bottles (`12 btg` → 12 botol). `tpk` stays unfolded
+  so B2 can classify it `tetrapak` (`tepak` is not a `PACKAGING_CLASSES` token; folding it
+  would break that classification). An attested KLG-as-kaleng listing (research row #115,
+  Stella refill) therefore cannot derive — gap row, §6.2. The packaging folds that remain
+  (`pouch`, `pack`, `botol`) target `PACKAGING_CLASSES` tokens, keeping the §3
+  single-source rule intact.
+- **Failure mode:** an ambiguous or unknown abbreviation/OCR artifact — folding it would
+  be a guess.
 - **Fallback:** token stays verbatim; the sighting still derives a key (worst case the key
   spells the abbreviation), and the pair goes to review where the fold map can be extended.
 - **Table-test:** `"FINNA NASIONAL KRP UDANG 380 G"` → `finna nasional kerupuk udang 380 g`;
-  `"ROYCO Kadu Jamur 170g"` → **not folded by A3** (`kadu` is OCR noise, not an
-  abbreviation — see the gap list in §6.2).
+  `"ROYCO Kadu Jamur 170g"` → folded → `royco kaldu jamur 170 g` (attested OCR fold);
+  `"ROYCO Kdlo Jamur 170g"` → **not folded** (unattested) → verbatim → review.
 
 ---
 
@@ -167,7 +185,10 @@ stage C adjudicates the class (the merge); stage D derives the key.
 - **Behavior:** reuse the existing seam verbatim — the canonical parser
   (`parseUnit(unit, name)`), the raw third-state detector (`rawSizeEvidenceOf`), and the
   guards that already exist (`hasFractionalSize` → no evidence; `usableQty` leading-zero
-  rule). Output: the §6.4 `SizeTuple` in base units (2 L → `{type: volume, perPack: 2000,
+  rule). Both readers consume the A1-normalized text (punctuation runs are already
+  spaces), so `10's` arrives as `10 s` and matches the raw detector's count pattern —
+  the detector never sees apostrophe forms. Output: the §6.4 `SizeTuple` in base units
+  (2 L → `{type: volume, perPack: 2000,
   packCount: 1}`; `24 x 330 ml` → `{perPack: 330, packCount: 24}`), or **null** (no
   provable size). Bare numbers stay identity tokens (Maybelline `111` vs `120 SPF` are
   shades, not sizes — the parser fix the research verified).
@@ -181,15 +202,19 @@ stage C adjudicates the class (the merge); stage D derives the key.
 
 #### B2 — Packaging classification (the unit-side pack-token strip)
 
-- **Token classes:** packaging words: `pch/pouch`, `tpk/tp (tetrapak)`, `pck/pack/bks/
-  bungkus/kantung (bag)`, `btl/btg/botol (bottle)`, `klg/can/tin (can)`, `karton/ktn/dus/
-  kotak/box (carton)`, `sachet`, `tub`, `toples`. **The vocabulary is the battery's
-  `PACKAGING_CLASSES` map** (one class per token, already shared between the `pack` and
-  `form` rules) extended with the attested additions (`toples` is not yet in it) — again
-  one source, never re-maintained.
+- **Token classes:** packaging words: `pch/pouch (pouch)`, `tpk/tp (tetrapak)`,
+  `pck/pack/bks/bungkus/kantung/kantong/refill (bag)`, `btl/botol (bottle)`,
+  `kaleng/can/tin (can)`, `karton/ktn/dus/kotak/box (carton)`, `sachet`, `tub`, `toples`.
+  **The vocabulary is the battery's `PACKAGING_CLASSES` map** (one class per token, already
+  shared between the `pack` and `form` rules) extended with the attested addition
+  (`toples` is not yet in it — the spec extension adds `toples: 'jar'`) — again one
+  source, never re-maintained. `klg` is NOT packaging: it is kilogram in the shipped
+  grammar (see A3) and `btg` is batang/stick — neither token folds.
 - **Behavior:** a packaging token folds OUT of the name stream INTO the sighting's
-  packaging attribute (one class; a second packaging class on the same sighting is a
-  bundle/listing signal — see `sizedSegments` in the battery). This is the unit-side
+  packaging attribute (one class per sighting; a sighting carrying ≥2 DISTINCT packaging
+  classes is a bundle/listing candidate → review — that signal is NEW normalizer-side
+  logic, NOT the shipped `sizedSegments`, which counts numeric size segments for the
+  battery's bundle rule and does not read packaging classes). This is the unit-side
   stripping the owner ordered: `Trendy Facial Tissue Non Perfume PCK 800GR` loses `PCK`
   from the name and gains `packaging: bag`, with the size already extracted by B1.
 - **Failure mode:** the packaging word doubles as the product's only distinguishing token
@@ -200,8 +225,8 @@ stage C adjudicates the class (the merge); stage D derives the key.
   visible to the matcher (the battery's `form` rule fires on packaging-class disagreement),
   so the fallback degrades to review surface, not silent fusion.
 - **Table-test:** `"BANGO KECAP MANIS PCH 540GR"` → name `bango kecap manis`, size `540 g`,
-  packaging `pouch`; `"Meg Keju Serbaguna Box 160gr"` → name `meg keju serbaguna`, size
-  `160 g`, packaging `kotak`.
+  packaging class `pouch`; `"Meg Keju Serbaguna Box 160gr"` → name `meg keju serbaguna`,
+  size `160 g`, packaging class `carton` → key word `kotak` (D2's class→key-word map).
 
 #### B3 — Brand mining (from the raw-name brand position)
 
@@ -262,7 +287,9 @@ stage C adjudicates the class (the merge); stage D derives the key.
 
 - **Behavior:** `canonicalName = {minedBrand} {type+variant residual in raw word order}
   {size display} [{packaging word}]`. Brand leads when mined; unbranded canonicals carry
-  no brand slot. The residual is NOT reordered beyond moving size/packaging to the tail —
+  no brand slot. The packaging word is D2's class→key-word output (so `Box`, `kotak` and
+  `box` all display `kotak`), not the raw token. The residual is NOT reordered beyond
+  moving size/packaging to the tail —
   reordering type/variant words is a display guess and stays out of Option A (the strict
   `{Brand} {Type} {Variant}` split needs a type dictionary and is a step-4 display concern;
   the taxonomy's bucket vocabulary is the candidate source, read-only). Casing is title-ish
@@ -278,32 +305,46 @@ stage C adjudicates the class (the merge); stage D derives the key.
 - **Identity:** the `SizeTuple` from B1 — base units, packCount explicit, ranges keep
   bounds (never a midpoint). This is the tuple the payload's `sizeForPayload`, the index
   tiers, and the battery all read; no new tuple format is introduced.
-- **Display:** `700 ml`, `2 L`, `1.05 L`, `540 g`, `1.6 kg` (SI display: ml/g below 1000,
-  L/kg at and above 1000, decimal kept when non-integral, integer-clean otherwise); ranges
-  keep their source shape normalized (`650/600 g`). The display form is what the canonical
-  name carries and what D2 slugs into the key.
+- **Display:** the family switches at 1000 base units — `ml` below 1000, `L` at and above
+  (`700 ml`, `2 L`, `1.05 L`, `1.6 L`); `g` below 1000, `kg` at and above (`540 g`,
+  `1.6 kg`); integer-clean when integral, decimal kept otherwise. The switch IS the
+  identity normalization: `2 liter` and `2000 ml` are one size class and must display —
+  and key — identically (`2 L`). Ranges keep their source shape normalized (`650/600 g`).
+  This display form is what the canonical name carries and what D2 slugs into the key;
+  where a research proposal kept the source spelling (`1600 Ml`), the proposal yields to
+  this rule — proposals are merge targets, not final names.
 - **Failure mode:** no size evidence (B1 null) → no size segment in the canonical name and
   an empty size slot in D2.
-- **Table-test:** `2000 ml` → `2 L`; `1050 ml` → `1.05 L`; `1600 gr` → `1.6 kg`.
+- **Table-test:** `2000 ml` → `2 L` (and `2 liter` → the same); `1050 ml` → `1.05 L`;
+  `1600 ml` → `1.6 L`; `1600 gr` → `1.6 kg`; `540 g` → `540 g`.
 
 #### C3 — Single-signature attribution (attribute-omission merges)
 
 - **Token classes:** sizeless or attribute-less sightings inside a multi-sighting class
-  (`16cm SAUCE PAN` vs `Sauce Pan`; `ADES Botol 600ml` vs `ADES Natural…`; `Ensure Vanilla
-  Box` vs `ENSURE Vanilla Box 150g`; `Quick Fresh Madu Asli` vs `… Toples 500 g`; Laurier
-  count `14`).
+  (`Hers Protex Cinnamon Night 30cm 20s` vs `… Night`; `ADES Botol 600ml` vs
+  `ADES Natural…`; `Ensure Vanilla Box` vs `ENSURE Vanilla Box 150g`; `Quick Fresh Madu
+  Asli` vs `… Toples 500 g`; Laurier count `14`).
 - **Behavior:** a sizeless sighting merges into a class ONLY when the class holds exactly
   ONE sized signature (and, where the omitted attribute is a type/line word, exactly one
-  candidate from the type vocabulary — see failure mode). Two or more sized signatures →
-  the sizeless sighting is NOT attributable → KEEP/review. This is the rule that keeps the
-  Whiskas kitten/dry/wet family and the SGM 150 g/350 g/600 g/900 g/1.5 kg family split,
-  while merging the Sauce Pan class.
+  candidate from the type vocabulary — see failure mode). A signature is a B1 `SizeTuple`
+  — canonical parse OR raw third-state evidence — so a `20 s` count is a signature while
+  a `cm` length is not (the shipped grammar has no length unit; CanonicalUnit is g/ml/pcs).
+  The same single-signature logic covers PACKAGING: a sighting with no packaging token
+  merges when the class holds exactly ONE packaging class, and that class applies to all
+  its sightings (`Bintang Zero … 330 ml` joins the `kaleng` class; `Meg … Box 160gr` joins
+  `kotak`). Two or more sized signatures → the sizeless sighting is NOT attributable →
+  KEEP/review. This is the rule that keeps the Whiskas kitten/dry/wet family and the SGM
+  150 g/350 g/600 g/900 g/1.5 kg family split, while merging the Hers/Laurier class.
 - **Failure mode:** ≥2 sized signatures (the Whiskas/SGM disease); or the omitted attribute
   has ≥2 candidates in the vocabulary (which type word to add is a guess).
 - **Fallback:** the sighting stays its own key; review names the unattributable variant
   (exactly the research's adjudication rule 4).
-- **Table-test:** class `{16cm Sauce Pan, Sauce Pan}` → merge; class `{Whiskas … Kitten …
-  1.1 kg, Whiskas … Adult Tuna 200 g, Whiskas … 480 g}` → keep, variant named.
+- **Table-test:** class `{16cm Sauce Pan, Sauce Pan}` → **refuse → review** (`cm` parses
+  nowhere, both sightings are sizeless, and the `16cm` token difference stands — the
+  research merged it with its own parser's size read, which the shipped grammar cannot
+  reproduce; gap row #113); class `{Hers Protex Cinnamon Night 30cm 20s, … Night}` → merge
+  (the `20 s` count is a readable raw signature); class `{Whiskas … Kitten … 1.1 kg,
+  Whiskas … Adult Tuna 200 g, Whiskas … 480 g}` → keep, variant named.
 
 #### C4 — Brand-prefix promotion (the bare-sighting merge)
 
@@ -329,10 +370,10 @@ stage C adjudicates the class (the merge); stage D derives the key.
   packaging) are identical.
 - **Behavior:** the keys merge into one v2 key; the losers' raw names become alias
   candidates; observation re-assignment is backend-owned (§7). This is the rule that
-  eliminates the 4 confirmed duplicate products (8 keys → 4): Bimoli 2 L pouch, Sunlight PP
-  Lime 1500 g, SGM Eksplor 1050 g box, Indomaret/Larisst baby wipes — each pair differs
-  today only by brand-token spelling or a dropped packaging token, which B3/B2 normalize
-  away.
+  eliminates the 4 confirmed duplicate products (8 keys → 4): Sunlight PP Lime 1500 g, SGM
+  Eksplor 1050 g box and Indomaret/Larisst baby wipes derive directly; Bimoli 2 L pouch
+  joins after the rename-alias map lands (Example 1) — each pair differs today only by
+  brand-token spelling or a dropped packaging token, which B3/B2 normalize away.
 - **Failure mode:** identical derived tuples that are actually different products (the
   generic-name collision class: `500ml` across FRUIT TEA/FRESTEA, `minyak goreng` across
   Tropical/Sania). The brand segment guards the second; the first is a first-sighting
@@ -340,7 +381,8 @@ stage C adjudicates the class (the merge); stage D derives the key.
   single-variant garbage names without review. Confirmed duplicates merge via the review
   queue, not silently.
 - **Fallback:** alias/merge proposal in review (RumaQ#423 surface).
-- **Table-test:** §4 examples 1 (Bimoli merge) and 2 (Aquviva refusal).
+- **Table-test:** §4 example 1 (Bimoli pair — post-map merge) and example 2 (Aquviva
+  refusal).
 
 ---
 
@@ -357,11 +399,11 @@ sighting strings.
 v2 key = makeProductKey(canonicalName, minedBrand, keyedUnit)
 ```
 
-| Segment   | Content                                                                                           | Example                |
-| --------- | ------------------------------------------------------------------------------------------------- | ---------------------- |
-| 1 — name  | slug of the type+variant residual (+ size/packaging display tail, i.e. the whole `canonicalName`) | `bimoli-minyak-goreng` |
-| 2 — brand | slug of `minedBrand` (may be empty → unbranded identity)                                          | `bimoli`               |
-| 3 — unit  | slug of `{size display} {packaging word}` (D2)                                                    | `2-l-pouch`            |
+| Segment   | Content                                                                                                                                                                 | Example                |
+| --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------- |
+| 1 — name  | slug of the brand-led type+variant residual — the `canonicalName` MINUS its `{Size} [{Packaging}]` tail (the mined brand leads the canonical, so it leads this segment) | `bimoli-minyak-goreng` |
+| 2 — brand | slug of `minedBrand` (may be empty → unbranded identity)                                                                                                                | `bimoli`               |
+| 3 — unit  | slug of `{size display} {packaging word}` (D2)                                                                                                                          | `2-l-pouch`            |
 
 Why extend, not replace: the three-segment shape is load-bearing in four places the spec
 must not break — `keyedAsSized` (empty last segment = sizeless by identity),
@@ -374,25 +416,49 @@ URLs stable in form and the migration a re-key rather than a schema change.
 
 Note the brand-in-name redundancy (segment 1 contains the brand because the canonical name
 leads with it) is deliberate: it is the current shape (`sunco-minyak-goreng-botol--…`),
-and the §6.2 index tiers key on the normalized NAME — a brand-stripped name segment would
+and the canonical index's §6.2 tiers key on the normalized NAME — a brand-stripped name
+segment would
 change what `normalizeName`-keyed tiers see for existing entries mid-migration.
 
 #### D2 — The keyed-unit segment (unit-side pack-token handling)
 
-- **Behavior:** `keyedUnit = slug("{size display} {packaging word}")` — size first,
-  packaging last: `2-l-pouch`, `700-ml-botol`, `800-g-pack`, `1-05-l-botol`. Sizeless with
-  packaging → packaging only (`pouch`, `toples`). Neither → empty segment → **sizeless by
-  identity** (`keyedAsSized` false), the exact authority the index tier already enforces.
-  Range sizes key as written (`450-550-g`) and keep the documented trailing-bound reading
+- **Behavior:** `keyedUnit = slug("{size display} {key word}")` — size first, packaging
+  last: `2-l-pouch`, `700-ml-botol`, `800-g-pack`, `1-6-l-botol`. Sizeless with packaging
+  → key word only (`pouch`, `toples`). Neither → empty segment → **sizeless by identity**
+  (`keyedAsSized` false), the exact authority the index tier already enforces. Range
+  sizes key as written (`450-550-g`) and keep the documented trailing-bound reading
   (`keyUnitReadings`' plain reading) — no new behavior is invented for ranges (OQ5).
+- **The key word comes from a closed class→key-word map, never from the raw token** — the
+  sighting's packaging CLASS (B2, `PACKAGING_CLASSES`) selects the word, so `pck`, `pack`,
+  `bks` and `bungkus` all key as `pack`, and `box`, `kotak` and `karton` all key as
+  `kotak`:
+
+  | packaging class (`PACKAGING_CLASSES`) | key word |
+  | ------------------------------------- | -------- |
+  | bag                                   | pack     |
+  | bottle                                | botol    |
+  | can                                   | kaleng   |
+  | carton                                | kotak    |
+  | pouch                                 | pouch    |
+  | sachet                                | sachet   |
+  | tetrapak                              | tepak    |
+  | tub                                   | tub      |
+  | jar (spec extension — `toples`)       | toples   |
+
+  This map is part of OQ1: approving packaging-in-the-keyed-unit approves this table with
+  it — without the map D2 is not implementable (there would be no rule producing `botol`
+  from `btl` or `kotak` from `Box`).
+
 - **Failure mode:** none for slug-shape; the known multi-reading ambiguity (`58-5-g-pack`
   reads plain as `58 5 g` and decimal as `58,5 g`) is the EXISTING `keyUnitReadings`
   behavior — the decimal reading matches `sizeForPayload`, so `keyedSizeMatches` stays
   correct.
 - **Fallback:** none — D2 always produces a segment (possibly empty).
-- **Table-test:** `"PCK 800GR"` → `800-g-pack`; `"pch 2l"` → `2-l-pouch`; `"2liter"`
-  (no packaging token) → `2-l`; `"Toples 500 g"` → `500-g-toples`; sizeless pouch →
-  `pouch`; sizeless unbranded produce → empty.
+- **Table-test:** `"PCK 800GR"` → class `bag` → `800-g-pack`; `"pch 2l"` → class `pouch`
+  → `2-l-pouch`; `"2liter"` (no packaging token) → `2-l`; `"Meg … Box 160gr"` → class
+  `carton` → `160-g-kotak`; `"… btl 700ml"` → class `bottle` → `700-ml-botol`;
+  `"Toples 500 g"` → class `jar` → `500-g-toples`; sizeless pouch → `pouch`; sizeless
+  unbranded produce → empty.
 
 #### D3 — Key fallbacks and refusals
 
@@ -412,13 +478,14 @@ The derivation logic is deterministic; the vocabularies are **closed, admin-owne
 seeded once from the step-1 research and extended only through review outcomes (the review
 queue / RumaQ#423 rename UI). Five maps, each with an owner, a seed, and an extension path:
 
-| Map                            | Seed (step-1 attested)                                                                                                                         | Shared with                                                                      | Extension                                      |
-| ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- | ---------------------------------------------- |
-| brand vocabulary + alias forms | catalog/index/item brand fields + store names (already in `buildBrandVocabulary`) + the 20+ mined yogya prefixes + `DK`/`Kara Sun` alias forms | gate 1, battery `brand` rule, `brandIdentityOf`                                  | review approvals                               |
-| abbreviation fold map          | `krp`, `shp`, `pg`, `makan`, unit/packaging abbrevs                                                                                            | A3 only                                                                          | review approvals                               |
-| noise stop-list                | `promo`, `astro goods`, `semua varian`, `FROZEN`, `PE`, `pohon`, `RTD`, …                                                                      | A2 + the battery's `STOPWORDS`/`FAMILY_MARKERS` (overlap shared, not duplicated) | review approvals                               |
-| packaging classes              | the battery's `PACKAGING_CLASSES` verbatim (+ `toples`)                                                                                        | B2 + battery `pack`/`form` rules                                                 | owner approval (it changes gate behavior too)  |
-| variant/type vocabularies      | the battery's `VARIANT_LEXICON`/`QUALIFIER_WORDS`; type words from the sealed taxonomy's bucket criteria (read-only use)                       | B4/C3 + battery `lexicon`/`qualifier` rules                                      | review approvals; taxonomy change = owner gate |
+| Map                            | Seed (step-1 attested)                                                                                                                                                         | Shared with                                                                      | Extension                                      |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------- | ---------------------------------------------- |
+| brand vocabulary + alias forms | catalog/index/item brand fields + store names (already in `buildBrandVocabulary`) + the 20+ mined yogya prefixes + `DK`/`Kara Sun` alias forms                                 | gate 1, battery `brand` rule, `brandIdentityOf`                                  | review approvals                               |
+| abbreviation fold map          | `krp`, `shp`, `pg`, `makan`, unit/packaging abbrevs                                                                                                                            | A3 only                                                                          | review approvals                               |
+| noise stop-list                | `promo`, `astro goods`, `semua varian`, `FROZEN`, `PE`, `pohon`, `RTD`, …                                                                                                      | A2 + the battery's `STOPWORDS`/`FAMILY_MARKERS` (overlap shared, not duplicated) | review approvals                               |
+| packaging classes              | the battery's `PACKAGING_CLASSES` verbatim (+ `toples`)                                                                                                                        | B2 + battery `pack`/`form` rules                                                 | owner approval (it changes gate behavior too)  |
+| packaging key-word map         | the closed class→word table in D2 (`bag→pack`, `bottle→botol`, `can→kaleng`, `carton→kotak`, `pouch→pouch`, `sachet→sachet`, `tetrapak→tepak`, `tub→tub`, jar `toples→toples`) | C1/D2 key words                                                                  | review approvals                               |
+| variant/type vocabularies      | the battery's `VARIANT_LEXICON`/`QUALIFIER_WORDS`; type words from the sealed taxonomy's bucket criteria (read-only use)                                                       | B4/C3 + battery `lexicon`/`qualifier` rules                                      | review approvals; taxonomy change = owner gate |
 
 Rule: when a map gains a word, both the normalizer and the gates see it (single source).
 When the packaging map changes, that is a matcher-behavior change and needs the same care
@@ -426,7 +493,7 @@ as a gates change.
 
 ## 4. Key shape — worked examples (real rows from the research)
 
-### Example 1 — one SHOULD-MERGE family, before/after (two keys → one)
+### Example 1 — one SHOULD-MERGE family, before/after (two keys → one, post-map)
 
 Bimoli 2 L pouch (research §2.1 rows #116 + #118; §3.2 confirmed duplicate):
 
@@ -435,29 +502,39 @@ Bimoli 2 L pouch (research §2.1 rows #116 + #118; §3.2 confirmed duplicate):
 | before (a) | `bimoli-minyak-goreng-pch-2l--bimoli--2-l` | `BIMOLI MINYAK GORENG PCH 2L` | `bimoli`                  |
 | before (b) | `bimoli-minyak-goreng-pouch----2liter`     | `Bimoli Minyak Goreng Pouch`  | **null** (the `----` key) |
 
-Derivation: A1–A3 normalize both; B1 reads (a)'s name size `2L` and (b)'s unit `2liter` →
-both `{volume, 2000 ml, pack 1}`; B2 folds `PCH`/`Pouch` → packaging `pouch`; B3 mines
-`bimoli` from (b)'s name (field is null — this is the mined-brand prerequisite doing its
-job); B4 residual `minyak goreng` on both. C5 sees identical derived tuples → merge.
+Derivation of the two founding sightings: A1–A3 normalize both; B1 reads (a)'s name size
+`2L` and (b)'s unit `2liter` → both `{volume, 2000 ml, pack 1}` → C2 `2 L`; B2 folds
+`PCH`/`Pouch` → class `pouch`; B3 mines `bimoli` from (b)'s name (field is null — the
+mined-brand prerequisite doing its job); B4 residual `minyak goreng` on both. The two
+keys' founding tuples are identical — but the class-level merge is NOT auto: each entry
+also carries `Klasik`/`Special` sightings (the rename-on-packaging variants), and B4 keeps
+those variant/qualifier tokens (the battery gates `special` at match time too) — so C5
+cannot reduce the classes to one SKU on its own. That is §6.2's gap: the admin
+rename-alias map declares `Bimoli Klasik …` and `Bimoli Special …` aliases of the
+flagship, and THEN C5 merges the two keys.
 
-|       | v2 key                                    | canonical name                   | aliases (admin-approved)                                                                                            |
-| ----- | ----------------------------------------- | -------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| after | `bimoli-minyak-goreng--bimoli--2-l-pouch` | `Bimoli Minyak Goreng 2 L pouch` | `BIMOLI MINYAK GORENG PCH 2L`, `Bimoli Minyak Goreng Pouch`, `Bimoli Klasik …` (rename-on-packaging — see §6.2 gap) |
+|                         | v2 key                                    | canonical name                   | aliases (admin-approved)                                                                                                                  |
+| ----------------------- | ----------------------------------------- | -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| after (post-map target) | `bimoli-minyak-goreng--bimoli--2-l-pouch` | `Bimoli Minyak Goreng 2 L pouch` | `BIMOLI MINYAK GORENG PCH 2L`, `Bimoli Minyak Goreng Pouch` — and, once the rename-alias map lands, `Bimoli Klasik …`, `Bimoli Special …` |
 
 ### Example 2 — one KEEP-SEPARATE pair that must stay distinct
 
 Aquviva Air Mineral (one of the 13 split-name groups; §2.1 rows #32 + #33 are the two
 keys; §3.3 adjudicated NOT duplicates):
 
-| key today                                  | derived size                | packaging | v2 key                                        |
-| ------------------------------------------ | --------------------------- | --------- | --------------------------------------------- |
-| `aquviva-air-mineral--aquviva--700ml-btl`  | `{volume, 700 ml, pack 1}`  | `botol`   | `aquviva-air-mineral--aquviva--700-ml-botol`  |
-| `aquviva-air-mineral--aquviva--1600ml-btl` | `{volume, 1600 ml, pack 1}` | `botol`   | `aquviva-air-mineral--aquviva--1600-ml-botol` |
+| key today                                  | derived size                | packaging | v2 key                                       |
+| ------------------------------------------ | --------------------------- | --------- | -------------------------------------------- |
+| `aquviva-air-mineral--aquviva--700ml-btl`  | `{volume, 700 ml, pack 1}`  | `botol`   | `aquviva-air-mineral--aquviva--700-ml-botol` |
+| `aquviva-air-mineral--aquviva--1600ml-btl` | `{volume, 1600 ml, pack 1}` | `botol`   | `aquviva-air-mineral--aquviva--1-6-l-botol`  |
 
 The name and brand segments are IDENTICAL; the size segment is the whole difference. This
 is constraint §1.2-1 made concrete: a derivation that dropped size from the key would fuse
 them, recreating the v1 disease. At match time the same split is enforced by the index's
-exact-size tier and the battery's `size` rule — key shape and gates agree.
+exact-size tier and the battery's `size` rule — key shape and gates agree. Note C2's
+family switch at work: the identity tuple holds 1600 ml, but the display/key form is
+`1.6 L` → `1-6-l-botol` (the research proposal kept `1600 Ml`; proposals are merge
+targets, not final names) — and the same switch is what makes `2 liter` and `2000 ml` one
+class (Sunco's row #38 sightings).
 
 ### Example 3 — one UNCERTAIN case (the rules refuse by construction)
 
@@ -497,15 +574,22 @@ the existing seam, unchanged.
 
 ## 5. Composition with the matcher gates (PR #193) — the spec aligns, never fights
 
-1. **Ordering.** The gates run first, always: candidate selection → gate 0–2 pre-filters →
-   the identity battery (`identityGateVerdict`, before any attach or verifier call) →
-   gates 3–5/6. Keying (D1) derives from what the gates RESOLVED — a gated pair routes to
-   review and the item resolves onto its own derived key; the rules never re-open a
-   battery refusal and never key across one.
-2. **Mined brand strengthens the brand gates.** Gate 1 and the battery's `brand` rule gate
-   only on KNOWN brands (`buildBrandVocabulary` + `brandIdentityOf`'s leading-name rule).
-   B3's mined vocabulary widens exactly that set (null-brand entries with name-borne brands
-   become gateable — the QA-11 `raw_brand` follow-up gets its data source).
+1. **Ordering.** The shipped sweep order is: candidate selection runs gate 0 (unit type),
+   gate 1 (brand fields), gate 2 (Jaccard) as pre-filters and gates 3 (exact token set) /
+   4 (embedding) to pick the best candidate (matcher.ts's sweep loop); THEN the identity
+   battery (`identityGateVerdict`) runs on that best candidate, before any attach or
+   verifier call (matcher.ts); then gates 5 (price) / 6 (verifier). Keying (D1) derives
+   from what the gates RESOLVED — a gated pair routes to review and the item resolves onto
+   its own derived key; the rules never re-open a battery refusal and never key across one.
+2. **Mined brand strengthens the battery's brand rule.** The battery's `brand` rule gates
+   only on KNOWN brands — `brandIdentityOf` reads the structured brand field first, else a
+   KNOWN brand leading the name, with the vocabulary from `buildBrandVocabulary`. Shipped
+   `gate1Brand` is different and stays different: it compares normalized brand FIELDS only
+   (no vocabulary, no name-borne reading) — the vocabulary seam lives solely in
+   `identityGateVerdict`. B3's mined vocabulary widens the battery's set (null-brand
+   entries with name-borne brands become gateable there — the QA-11 `raw_brand` follow-up
+   gets its data source); gate 1 changes only if the mined brand is written back into the
+   field, which is out of scope here.
 3. **One packaging vocabulary.** B2 folds tokens using the battery's `PACKAGING_CLASSES`
    map; the `pack`/`form` rules read the same map. Extending it changes BOTH the normalizer
    and the gates together — never diverge (review-B1 pattern).
@@ -525,21 +609,26 @@ the existing seam, unchanged.
 ### 6.1 Coverage table — which rules catch which SHOULD-MERGE classes
 
 Note-class counts come from the research's per-entry notes (§2.1, 202 rows). A row's note
-can name several causes, so the classes SUM TO MORE THAN 202 (~210); the overlap is real
-(multi-cause rows), not a counting error.
+can name several causes, so the classes sum to 211 exactly (47+54+64+19+14+5+4+2+1+1)
+across the 202 rows; the over-attribution is real (multi-cause notes), not a counting
+error.
 
-| Note class (research §2.1)                                             | Rows | Catching rules                                       |
-| ---------------------------------------------------------------------- | ---: | ---------------------------------------------------- |
-| identical under alias-normalization (casing/abbrev/whitespace/decimal) |   47 | A1 + A3                                              |
-| size-token noise only                                                  |   54 | B1 (size → attribute) + C2                           |
-| brand/manufacturer prefix omitted / added / retailer token             |   64 | B3 (mining) + C4 (promotion) + A2                    |
-| attribute/packaging/line/count omission, single sized sig              |   19 | C3 (+ B2 for toples/box rows)                        |
-| listing token forms (same listing, differing token shape)              |   14 | A2 + A3                                              |
-| category tag / listing jargon (FROZEN, PE, pohon, RTD)                 |    5 | A2                                                   |
-| OCR/token noise (kadu, harumanis, RRC/RRT, Mint190)                    |    4 | A3 (fold map; `kadu` needs the noise map — see gaps) |
-| rename-on-packaging (Bimoli Klasik/Special)                            |    2 | C5 + admin rename-alias map (NOT auto)               |
-| generic first sighting (WHITE BOTOL = Happydent White listing)         |    1 | review + listing decision (NOT auto)                 |
-| brand token order (Kara Sun / Sun Kara)                                |    1 | B3 (order-insensitive window)                        |
+| Note class (research §2.1)                                             | Rows | Catching rules                                                                                                                                             |
+| ---------------------------------------------------------------------- | ---: | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| identical under alias-normalization (casing/abbrev/whitespace/decimal) |   47 | A1 + A3                                                                                                                                                    |
+| size-token noise only                                                  |   54 | B1 (size → attribute) + C2                                                                                                                                 |
+| brand/manufacturer prefix omitted / added / retailer token             |   64 | B3 (mining) + C4 (promotion) + A2                                                                                                                          |
+| attribute/packaging/line/count omission, single sized sig              |   19 | C3 (+ B2 for toples/box rows) — 6 of the 19 are gap rows (#113, #115, #191, #193, #195, #202)                                                              |
+| listing token forms (same listing, differing token shape)              |   14 | A2 + A3                                                                                                                                                    |
+| category tag / listing jargon (FROZEN, PE, pohon, RTD)                 |    5 | A2                                                                                                                                                         |
+| OCR/token noise (kadu, harumanis, RRC/RRT, Mint190)                    |    4 | A3 (attested OCR folds in the seed map: kadu→kaldu, harumanis→harum manis, RRC/RRT; #114's `20ch` fold is display-only — the identity still differs → gap) |
+| rename-on-packaging (Bimoli Klasik/Special)                            |    2 | gap — admin rename-alias map, then C5 (NOT auto)                                                                                                           |
+| generic first sighting (WHITE BOTOL = Happydent White listing)         |    1 | review + listing decision (NOT auto)                                                                                                                       |
+| brand token order (Kara Sun / Sun Kara)                                |    1 | B3 (order-insensitive window)                                                                                                                              |
+
+Net: **192 of the 202 (~95%) are auto-derivable** by the rules + closed vocabularies; the
+10 gap rows are §6.2's table (6 of the 19 attribute-omission rows, 1 of the 4 OCR rows,
+both rename-on-packaging rows, the generic-listing row).
 
 Per-store skew (from the research): yogya contributes 131 of the 202 merges (the
 manufacturer-prefix pattern → C4), so the coverage is concentrated where C4/B3 operate;
@@ -547,15 +636,19 @@ alfamart's 403 KEEP entries are the listing-split backlog, out of scope here (OQ
 
 ### 6.2 Honest gap list — SHOULD-MERGE cases the rules CANNOT catch
 
-Seven rows (3.5%) need product knowledge or an alias/line map the deterministic rules
-cannot invent. They ride the review surface now and Option B's machinery later:
+Ten rows (~5%) need product knowledge, a length unit the shipped grammar lacks, or an
+alias/line map the deterministic rules cannot invent. They ride the review surface now and
+Option B's machinery later:
 
-| Rows       | Case                                                                           | Why the rules can't close it                                                           | Path                                                   |
-| ---------- | ------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------- | ------------------------------------------------------ |
-| #116, #118 | Bimoli Klasik/Special = flagship rename                                        | "Klasik is the flagship's packaging name" is product knowledge                         | admin rename-alias map → then C5                       |
-| #138       | `WHITE BOTOL` = Happydent White listing                                        | a garbage first-sighting name mapping to a brand line is a listing→SKU resolution      | review + OQ3                                           |
-| #191, #202 | omitted type word (`Le Minerale` → +`Air Mineral`; `7 PLUS` → `7+ Bar Sereal`) | WHICH type word to add is a guess unless the type vocabulary has exactly one candidate | type vocabulary (taxonomy-derived) → C3; else Option B |
-| #193, #195 | omitted line word (`Prochiz Gold` → +`Keju Cheddar`; `ADES` → +`Natural`)      | line names are brand-internal vocabulary, unattested by tokens                         | admin line-alias map → then C4/C5; else Option B       |
+| Rows       | Case                                                                            | Why the rules can't close it                                                                                                                                                                          | Path                                                                    |
+| ---------- | ------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
+| #113       | `16cm Sauce Pan` / `Sauce Pan` — a length token the shipped grammar cannot read | CanonicalUnit is g/ml/pcs — `cm` parses nowhere (canonical parser, raw-size detector), so both sightings are sizeless and the `16cm` token difference stands; C3 has no signature to attribute        | length-unit extension (non-blocking follow-up) or review; else Option B |
+| #114       | `20ch` is an OCR form of `20cm` (Casserole Cast Aluminum)                       | the A3 fold fires but is display-only — `20cm` is still an unparseable identity token, so the sighting difference stands and no readable signature exists                                             | same as #113                                                            |
+| #115       | `KLG` as packaging jargon (Stella refill `kaleng`)                              | `klg` is KILOGRAM in the shipped grammar (`units/parse.ts`, `raw-size.ts`, three gates.ts treatments) — folding it would destroy mass; do-not-guess keeps it verbatim                                 | admin packaging-alias map (klg→kaleng for attested listings) or review  |
+| #116, #118 | Bimoli Klasik/Special = flagship rename                                         | "Klasik is the flagship's packaging name" is product knowledge; the entries' Klasik/Special sightings carry variant/qualifier tokens B4 keeps, so C5 cannot reduce the classes on its own (Example 1) | admin rename-alias map → then C5                                        |
+| #138       | `WHITE BOTOL` = Happydent White listing                                         | a garbage first-sighting name mapping to a brand line is a listing→SKU resolution                                                                                                                     | review + OQ3                                                            |
+| #191, #202 | omitted type word (`Le Minerale` → +`Air Mineral`; `7 PLUS` → `7+ Bar Sereal`)  | WHICH type word to add is a guess unless the type vocabulary has exactly one candidate                                                                                                                | type vocabulary (taxonomy-derived) → C3; else Option B                  |
+| #193, #195 | omitted line word (`Prochiz Gold` → +`Keju Cheddar`; `ADES` → +`Natural`)       | line names are brand-internal vocabulary, unattested by tokens                                                                                                                                        | admin line-alias map → then C4/C5; else Option B                        |
 
 Beyond the 202, three populations stay out of the rules' reach by design:
 
@@ -563,9 +656,9 @@ Beyond the 202, three populations stay out of the rules' reach by design:
 - the **broader cross-catalog under-merge surface** (single-variant entries duplicating
   each other) — exact-string rules cannot see it; the research is explicit that it needs
   the embedding/alias machinery (Option B);
-- OCR noise **beyond the closed fold map** (`kadu→kaldu` is IN the seed map precisely
-  because it was attested; tomorrow's new OCR artifact is not) — closed maps plus Option B
-  later.
+- OCR noise **beyond the closed fold map** (`kadu→kaldu`, `harumanis→harum manis` and
+  `rrc/rrt→prc` are IN the seed map precisely because step 1 attested them; tomorrow's new
+  OCR artifact is not) — closed maps plus Option B later.
 
 Also honest: the research's own verdicts carry analyst risk (§5.7 of the research: the 362
 residue-default KEEP rows and 92 manual merges should be spot-checked, ~20 rows per class,
@@ -577,6 +670,12 @@ All 13 freeze on their current keys until the named evidence lands (page image f
 the manufacturer lineup). The rules already derive DISTINCT keys for every one (variant/
 line tokens kept by B4, sizes kept by B1/C2), so freezing costs nothing and merging later
 is an admin action (alias + backend re-assignment), not a re-derivation.
+
+Key timing: through the normalizer phase the 13 stay on their v1 keys (nothing re-keys
+them ahead of evidence); at migration (§7.2) each adopts its DERIVED v2 key — all 13
+derive distinct v2 keys, so adoption is mechanical and changes nothing about the pending
+decision. If evidence merges a pair before migration, the admin merge collapses the two
+derived keys to one (loser → alias) instead.
 
 | Family                                                | Rows                                                                                                                                                                        | Evidence that resolves it | Post-evidence action                                 |
 | ----------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------- | ---------------------------------------------------- |
@@ -610,8 +709,8 @@ change, no compatibility shim), the 453 are simply gone.
 | observations                     |                 all | attach to keys; re-pointing is backend-owned (§7.3) — the pipeline never rewrites history rows                                                                                                                                                                                                            |
 
 Ordering per the owner's sequence: this spec (step 3) → normalizer (step 4, consumes the
-rules + vocabularies + review flow) → migration (step 5). #22's verifier benchmark
-re-measures after canonical names land.
+rules + vocabularies + review flow) → migration (step 5). The delivered verifier
+benchmark (#22) re-measures after canonical names land.
 
 ### 7.3 The RumaQ-side seam (named here, designed on the RumaQ side)
 
@@ -640,16 +739,16 @@ belong to the RumaQ-side work.
 
 ## 8. Open questions for the owner
 
-| #   | Question                                                                                                                                               | Blocking?                                                                      | Why it matters                                                                                                                                 |
-| --- | ------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------- |
-| OQ1 | Key shape: packaging rides the keyed-unit segment (`2-l-pouch`; sizeless → `pouch`) as recommended, vs a 4th segment?                                  | **Blocking** for the normalizer implementation                                 | a 4th segment breaks `keyUnitReadings`' parse boundary and the `keyedAsSized` invariant; the recommendation keeps all four consumers untouched |
-| OQ2 | Unbranded canonical rule: produce/PCI entries keep unbranded canonicals (no invented brand), and the 57 brand-prefix entries take the mined brand?     | **Blocking** for the normalizer (canonical shape)                              | decides the display shape of every C4-merged class; the research flags it explicitly (§5.4)                                                    |
-| OQ3 | Listing-vs-SKU: split listings into concrete SKUs (listing stays an alias umbrella) or mark `kind: listing`? Interacts with observation re-assignment. | **Blocking** for the 809 KEEP backlog; non-blocking for the 202                | the research's biggest unmodeled question (§4.3); the 202 merge without it                                                                     |
-| OQ4 | Vocabulary curation: owner curates the five admin-owned maps (§3) with review outcomes as the extension path?                                          | Non-blocking (seeds ship from the research; curation is ongoing)               | closed maps are what make Option A deterministic                                                                                               |
-| OQ5 | Range sizes in the keyed unit: keep the raw-range trailing-bound reading (documented, current behavior) or pick a deterministic representative?        | Non-blocking (ranges are rare — 53 pack-style + ranges per the v1 audit)       | changes `keyUnitReadings` behavior; current shape needs no change                                                                              |
-| OQ6 | EN/ID variant-word equivalence (strawberry/stroberi) — add an equivalence map when review volume warrants it?                                          | Non-blocking (monitor the split-review volume first)                           | the battery's disclosed A4 gap; an equivalence map would join the admin-owned set and lower the 809 split backlog                              |
-| OQ7 | Display-casing pass (~90% of the population) timing: before, with, or after re-keying?                                                                 | Non-blocking (identity-neutral either way)                                     | pure display churn; sequencing only                                                                                                            |
-| OQ8 | RumaQ-side observation re-assignment mechanics on merge (registry API shape)                                                                           | **Blocking** for the migration phase (step 5); non-blocking for the normalizer | backend-owned; named in §7.3, designed on the RumaQ side                                                                                       |
+| #   | Question                                                                                                                                                                                                                                  | Blocking?                                                                      | Why it matters                                                                                                                                 |
+| --- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| OQ1 | Key shape: packaging rides the keyed-unit segment (`2-l-pouch`; sizeless → `pouch`) as recommended, vs a 4th segment? Approving the recommendation approves D2's closed class→key-word map with it (answering OQ1 must fully unblock D2). | **Blocking** for the normalizer implementation                                 | a 4th segment breaks `keyUnitReadings`' parse boundary and the `keyedAsSized` invariant; the recommendation keeps all four consumers untouched |
+| OQ2 | Unbranded canonical rule: produce/PCI entries keep unbranded canonicals (no invented brand), and the 57 brand-prefix entries take the mined brand?                                                                                        | **Blocking** for the normalizer (canonical shape)                              | decides the display shape of every C4-merged class; the research flags it explicitly (§5.4)                                                    |
+| OQ3 | Listing-vs-SKU: split listings into concrete SKUs (listing stays an alias umbrella) or mark `kind: listing`? Interacts with observation re-assignment.                                                                                    | **Blocking** for the 809 KEEP backlog; non-blocking for the 202                | the research's biggest unmodeled question (§4.3); the 202 merge without it                                                                     |
+| OQ4 | Vocabulary curation: owner curates the five admin-owned maps (§3) with review outcomes as the extension path?                                                                                                                             | Non-blocking (seeds ship from the research; curation is ongoing)               | closed maps are what make Option A deterministic                                                                                               |
+| OQ5 | Range sizes in the keyed unit: keep the raw-range trailing-bound reading (documented, current behavior) or pick a deterministic representative?                                                                                           | Non-blocking (ranges are rare — 53 pack-style + ranges per the v1 audit)       | changes `keyUnitReadings` behavior; current shape needs no change                                                                              |
+| OQ6 | EN/ID variant-word equivalence (strawberry/stroberi) — add an equivalence map when review volume warrants it?                                                                                                                             | Non-blocking (monitor the split-review volume first)                           | the battery's disclosed A4 gap; an equivalence map would join the admin-owned set and lower the 809 split backlog                              |
+| OQ7 | Display-casing pass (~90% of the population) timing: before, with, or after re-keying?                                                                                                                                                    | Non-blocking (identity-neutral either way)                                     | pure display churn; sequencing only                                                                                                            |
+| OQ8 | RumaQ-side observation re-assignment mechanics on merge (registry API shape)                                                                                                                                                              | **Blocking** for the migration phase (step 5); non-blocking for the normalizer | backend-owned; named in §7.3, designed on the RumaQ side                                                                                       |
 
 ## 9. Test plan — table-test fixtures for the implementation phase
 
@@ -660,21 +759,21 @@ end-to-end, not re-derived by hand. Suites live beside the existing matcher test
 fixtures (`test/match/gates.test.ts`, `test/match/ocrqa-fixtures.test.ts`) rather than
 duplicating them.
 
-| Group | Rule        | Input shape (example)                                                                                                                                                                                                                                                                                     | Expected derivation                                  | Expected key           |
-| ----- | ----------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------- | ---------------------- |
-| F1    | A1          | `"58.5gr"`, `"SHINZU'I …"`, `"Fun&Fresh"`                                                                                                                                                                                                                                                                 | decimal-safe tokens, punctuation split               | — (stage fixture)      |
-| F2    | A2          | `"FROZEN Ikan Shisamo Pack"`, `"… pch semua varian"`, `"Anggur hijau Pack"` (negative)                                                                                                                                                                                                                    | noise stripped / unknown token stays                 | —                      |
-| F3    | A3          | `"FINNA NASIONAL KRP UDANG 380 G"`, `"PANTENE Shp miracles…"`, `"ROYCO Kadu Jamur"` (negative)                                                                                                                                                                                                            | fold map fires / unknown OCR stays verbatim          | —                      |
-| F4    | B1          | `"2L"`, `"24 x 330 ml"`, `"400 s"`, `"karton isi : 24"`, `"450-550 g"`, `"1/2 kg"`, `"111 SPF"` (negative), `"20ch"`                                                                                                                                                                                      | SizeTuple / range / no-evidence / identity-number    | —                      |
-| F5    | B2          | `"BANGO KECAP MANIS PCH 540GR"`, `"Meg Keju Serbaguna Box 160gr"`, `"… Toples 500 g"`                                                                                                                                                                                                                     | packaging folded to class; name keeps residual       | —                      |
-| F6    | B3          | `"FILMA Minyak Goreng Pouch"` (field null), `"Sania …"`, `"Sunco …"`, `"Kara Sun Santan …"` vs `"Sun Kara …"`, `"Ayam Broiler"` (null), `"MY BABY MINYAK TELON PLUS"` (two-candidate review)                                                                                                              | mined brand / order-insensitive / unbranded / review | —                      |
-| F7    | B4          | `"Cimory Yogurt Squeeze Stroberi 120 g"` vs `… Original …`; `"VANISH CAIR PUTIH…"`                                                                                                                                                                                                                        | variant tokens kept → keys differ                    | distinct keys          |
-| F8    | C3          | `{16cm Sauce Pan, Sauce Pan}` (merge); Whiskas kitten/adult/480 g class (refuse); Laurier count 14                                                                                                                                                                                                        | single-sig attribution verdicts                      | merged key / kept keys |
-| F9    | C4          | `{Lungo Travel Sport Bottle 700ml, Technoplast Lungo …}`; `{Gembok 40mm Panjang, ATS Gembok 40mm Panjang}`                                                                                                                                                                                                | prefix promoted, bare form alias                     | one key per class      |
-| F10   | C5          | Bimoli pair (merge); Aquviva pair (distinct); SGM Eksplor field-variant pair; generic-name `minyak goreng` pair (refuse)                                                                                                                                                                                  | duplicate consolidation verdicts                     | §4 examples 1–2 keys   |
-| F11   | D1/D2       | §4 examples 1–5 end-to-end; `"pck-800gr"` → `800-g-pack`; `"pch 2l"` → `2-l-pouch`; sizeless pouch → `pouch`; produce sizeless → empty segment                                                                                                                                                            | full derivation                                      | asserted v2 keys       |
-| F12   | D3          | all-noise sighting (refusal to key); >300-char name (clamp hash); derived-key collision (review)                                                                                                                                                                                                          | fallback behavior                                    | clamp/refusal asserted |
-| F13   | composition | battery-refused pair → solo founding derives its own D1 key; mined brand present in `buildBrandVocabulary` → gate 1/battery `brand` rule sees it; `PACKAGING_CLASSES` extension visible to both B2 and the `form` rule; `keyedSizeMatches` agrees on `58-5-g-pack`; `keyedAsSized` false on empty segment | no gate regression                                   | —                      |
+| Group | Rule        | Input shape (example)                                                                                                                                                                                                                                                                                     | Expected derivation                                                                                   | Expected key                    |
+| ----- | ----------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- | ------------------------------- |
+| F1    | A1          | `"58.5gr"`, `"SHINZU'I …"`, `"Fun&Fresh"`                                                                                                                                                                                                                                                                 | decimal-safe tokens, punctuation split                                                                | — (stage fixture)               |
+| F2    | A2          | `"FROZEN Ikan Shisamo Pack"`, `"… pch semua varian"`, `"Anggur hijau Pack"` (negative)                                                                                                                                                                                                                    | noise stripped / unknown token stays                                                                  | —                               |
+| F3    | A3          | `"FINNA NASIONAL KRP UDANG 380 G"`, `"PANTENE Shp miracles…"`, `"ROYCO Kadu Jamur 170g"` (fold), `"ROYCO Kdlo Jamur"` (negative)                                                                                                                                                                          | fold map fires (krp, kadu→kaldu) / unattested OCR stays verbatim                                      | —                               |
+| F4    | B1          | `"2L"`, `"24 x 330 ml"`, `"400 s"`, `"karton isi : 24"`, `"450-550 g"`, `"1/2 kg"`, `"111 SPF"` (negative), `"20ch"`                                                                                                                                                                                      | SizeTuple / range / no-evidence / identity-number                                                     | —                               |
+| F5    | B2          | `"BANGO KECAP MANIS PCH 540GR"`, `"Meg Keju Serbaguna Box 160gr"`, `"… Toples 500 g"`                                                                                                                                                                                                                     | packaging folded to class → key word via the D2 map (`pouch`, `kotak`, `toples`); name keeps residual | —                               |
+| F6    | B3          | `"FILMA Minyak Goreng Pouch"` (field null), `"Sania …"`, `"Sunco …"`, `"Kara Sun Santan …"` vs `"Sun Kara …"`, `"Ayam Broiler"` (null), `"MY BABY MINYAK TELON PLUS"` (two-candidate review)                                                                                                              | mined brand / order-insensitive / unbranded / review                                                  | —                               |
+| F7    | B4          | `"Cimory Yogurt Squeeze Stroberi 120 g"` vs `… Original …`; `"VANISH CAIR PUTIH…"`                                                                                                                                                                                                                        | variant tokens kept → keys differ                                                                     | distinct keys                   |
+| F8    | C3          | `{Hers Protex Cinnamon Night 30cm 20s, … Night}` (merge); `{16cm Sauce Pan, Sauce Pan}` (refuse → review — `cm` unreadable); Whiskas kitten/adult/480 g class (refuse); Laurier count 14                                                                                                                  | single-sig attribution verdicts                                                                       | merged key / kept keys / review |
+| F9    | C4          | `{Lungo Travel Sport Bottle 700ml, Technoplast Lungo …}`; `{Gembok 40mm Panjang, ATS Gembok 40mm Panjang}`                                                                                                                                                                                                | prefix promoted, bare form alias                                                                      | one key per class               |
+| F10   | C5          | Bimoli pair (merge, post-map); Aquviva pair (distinct); SGM Eksplor field-variant pair; generic-name `minyak goreng` pair (refuse)                                                                                                                                                                        | duplicate consolidation verdicts                                                                      | §4 examples 1–2 keys            |
+| F11   | D1/D2       | §4 examples 1–5 end-to-end; `"pck-800gr"` → `800-g-pack`; `"pch 2l"` → `2-l-pouch`; sizeless pouch → `pouch`; produce sizeless → empty segment                                                                                                                                                            | full derivation                                                                                       | asserted v2 keys                |
+| F12   | D3          | all-noise sighting (refusal to key); >300-char name (clamp hash); derived-key collision (review)                                                                                                                                                                                                          | fallback behavior                                                                                     | clamp/refusal asserted          |
+| F13   | composition | battery-refused pair → solo founding derives its own D1 key; mined brand present in `buildBrandVocabulary` → gate 1/battery `brand` rule sees it; `PACKAGING_CLASSES` extension visible to both B2 and the `form` rule; `keyedSizeMatches` agrees on `58-5-g-pack`; `keyedAsSized` false on empty segment | no gate regression                                                                                    | —                               |
 
 Two determinism fixtures pin the spec's core promise: (a) the same sightings in any
 arrival order produce the same class key (the 202 merges must not depend on which sighting
