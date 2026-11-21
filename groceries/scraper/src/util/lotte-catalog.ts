@@ -326,9 +326,16 @@ function buildLines(tokens: CatalogToken[]): Run[] {
   // already whole, and a wide multi-column chain head would x-overlap-match
   // foreign columns and snowball into their price lines. Targets may receive
   // several sources ("Rp" and a "BELI" chip can both float above one price
-  // line); an aux-only TARGET cannot exist because the chain pass already
-  // merged every x-overlapping aux pair within a 16pt hop (monotone head
-  // growth), so no aux→aux chain can form here.
+  // line). An aux-only TARGET can exist: a lone "Rp" line is deliberately
+  // outside the chip chains (chain membership is badge/pack-unit only, so an
+  // Rp float never fuses with a badge stack) — and when it receives a stitch
+  // it re-scans as a source later in this pass, carrying its badge one more
+  // hop down into its price line (badge → Rp → price; the end state is the
+  // badge on the price line it belongs to). Termination is structural, not
+  // target-closure: merges only move tokens downward (a target always sits
+  // below its source in y-order), each line scans as a source exactly once
+  // and drops itself after its single stitch, and completed chips / non-aux
+  // lines never scan as sources — no upward bounce, no loop.
   const isCompleteChip = (l: { tokens: CatalogToken[] }) =>
     l.tokens.some((t) => PACK_UNIT_WORDS.has(t.str.toLowerCase())) &&
     l.tokens.some((t) => /^\d{1,3}$/.test(t.str))

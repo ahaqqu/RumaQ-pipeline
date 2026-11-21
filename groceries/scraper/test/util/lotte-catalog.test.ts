@@ -95,6 +95,35 @@ describe('parseCatalogPage — binding rule (price → nearest name block above,
     expect(base.unit).toBe('/pak')
   })
 
+  it('resolves base/offer RELATIVELY when both print below any absolute threshold (fs12 offer over fs10 base)', () => {
+    // Thermos B1 (#208 review): the committed fixtures all print offers at
+    // fs18/fs22 and bases at fs10/fs14, so a broken absolute-threshold rule
+    // (e.g. "fontSize >= 16 → offer") would pass 21/22. This card prints BOTH
+    // prices below that band — the offer must still win by relative size.
+    const tokens = [
+      t('BENG BENG', 39.7, 540.9, 8, 40.0),
+      t('Wafer Chocolate 25 g', 84.9, 540.9, 8, 80.0),
+      t('Rp', 41.1, 430.2, 4, 5.0),
+      t('/pc', 40.2, 425.7, 4, 6.3),
+      t('2.500', 49.4, 425.7, 10, 27.2), // reference price, fs10
+      t('Rp', 41.7, 413.4, 6, 7.6),
+      t('/pc', 39.9, 408.9, 6, 9.4),
+      t('2.000', 49.9, 408.9, 12, 40.0), // emphasized offer, fs12 — still under 16
+    ]
+    const parsed = parseCatalogPage(tokens)
+    expect(parsed.cells).toHaveLength(1)
+    const cell = parsed.cells[0]
+    expect(cell.name).toBe('BENG BENG Wafer Chocolate 25 g')
+    const [offer, base] = cell.prices
+    expect(offer.kind).toBe('offer')
+    expect(offer.amount).toBe(2000)
+    expect(offer.unit).toBe('/pc')
+    expect(base.kind).toBe('base')
+    expect(base.amount).toBe(2500)
+    expect(base.unit).toBe('/pc')
+    expect(parsed.warnings.some((w) => w.includes('same-size prices'))).toBe(false)
+  })
+
   it('pairs staggered BELI chips with their tier price (BELI 1 base, BELI 24 offer)', () => {
     // ULTRA MILK Susu UHT — page 3 col 2, transcribed
     const tokens = [
