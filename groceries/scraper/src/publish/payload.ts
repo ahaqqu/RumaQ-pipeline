@@ -96,6 +96,50 @@ export function boundedWarningLine(head: string, middle: string, tail: string): 
   )
 }
 
+/**
+ * The typed-failure evidence line's budget (thermos B1 on #202): the run
+ * report's copy is `truncateFailureMessage(String(error))` — and
+ * `String(TaggedError)` prefixes the tag, `FetchTransport: ` — so a line
+ * composed to the full `WARNING_CAP` loses its last characters in the report,
+ * exactly the `proxy=` attribution tail the line exists to carry. Every typed
+ * failure line the escalation composes budgets against the cap MINUS the tag
+ * prefix, and the (unbounded, Playwright-call-log-shaped) head is clamped
+ * FIRST, so note and tail survive `String(error)` on the worst-case night.
+ * Priority under the budget: tail (attribution) > note (the escalation
+ * outcome) > head (the original failure's own words) — the inverse of
+ * `boundedWarningLine`, whose head is bounded by construction.
+ */
+const FAILURE_TAG_PREFIX = 'FetchTransport: '
+export const FAILURE_LINE_CAP = WARNING_CAP - FAILURE_TAG_PREFIX.length
+
+/** Room reserved for the escalation's own error text when the head runs long. */
+const FAILURE_DETAIL_RESERVE = 120
+
+/**
+ * One bounded typed-failure evidence line: the original failure's head, the
+ * escalation's own note, an optional detail (wrapped in brackets), and the
+ * fixed attribution tail — within `FAILURE_LINE_CAP`, so the whole line
+ * survives `String(error)`'s tag prefix in front of it. Lives beside
+ * `boundedWarningLine` (#203): same clamp-concern family, one budget table.
+ */
+export function boundedFailureLine(
+  head: string,
+  note: string,
+  detail: string,
+  tail: string
+): string {
+  const headRoom = Math.max(
+    1,
+    FAILURE_LINE_CAP - tail.length - note.length - FAILURE_DETAIL_RESERVE
+  )
+  const headLine = clampToCodePoint(head, headRoom)
+  // ' (' + ')' wrap the detail; the room check keeps both brackets attachable.
+  const detailRoom = FAILURE_LINE_CAP - tail.length - note.length - headLine.length - 4
+  const detailLine =
+    detail.length > 0 && detailRoom > 0 ? ` (${clampToCodePoint(detail, detailRoom)})` : ''
+  return `${headLine}${note}${detailLine}${tail}`
+}
+
 function clamp(value: string, max: number): string {
   return value.length > max ? clampToCodePoint(value, max) : value
 }
