@@ -165,6 +165,12 @@ describe('alfamart catalog E2E (issue #322)', () => {
             if (url.includes('order.lottemart.co.id')) {
               return new Response(incapsulaInterstitial, { status: 200 })
             }
+            // Issue #204: the re-sourced promosi store shares the host (and
+            // the honest test state): the same challenge → typed
+            // AntiBotChallenge → needsProxy skip with the proxy unset.
+            if (url.includes('www.lottemart.co.id')) {
+              return new Response(incapsulaInterstitial, { status: 200 })
+            }
             return new Response('<html><body></body></html>', { status: 200 })
           })!,
         renderPdf: silentIndomaretRender,
@@ -197,6 +203,10 @@ describe('alfamart catalog E2E (issue #322)', () => {
     // proxy unset, needsProxy skip (green, visible, zero items).
     expect(status.stores['lotte-grosir']!.needsProxy).toBe(true)
     expect(status.stores['lotte-grosir']!.itemsExtracted).toBe(0)
+    // Issue #204: the re-sourced promosi store rides the same host and the
+    // same honest test state.
+    expect(status.stores['lotte-grosir-promosi']!.needsProxy).toBe(true)
+    expect(status.stores['lotte-grosir-promosi']!.itemsExtracted).toBe(0)
     // pagesFound counts distinct campaign pages with items (the deduped 3
     // products all carry the first campaign's URL).
     expect(alfamart.pagesFound).toBe(1)

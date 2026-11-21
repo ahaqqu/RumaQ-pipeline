@@ -263,6 +263,31 @@ export interface FetchContext {
    * the count — the warn channel is the one channel a test must provide.
    */
   recordReject?(reason: string, count: number): void
+  /**
+   * Per-store CHECKPOINT persistence for catalog stores whose rows are
+   * re-derived from downloaded documents (issue #204 — LOTTE /promosi
+   * editions): the plugin decides WHAT to checkpoint (its own blob shape,
+   * validated on load), the pipeline owns WHERE and WHEN it becomes durable.
+   *
+   * `load` returns the persisted blob from the previous committed run — null
+   * on the first run or when the file is absent/corrupt (the plugin then
+   * re-derives everything; a checkpoint is an optimization, never truth).
+   *
+   * `commit` STAGES the blob for THIS run; the pipeline writes it only after
+   * the store's batches are appended to the run outbox (runCatalogFlow's
+   * appendValidatedBatch) — the append-before-remember ordering the brochure
+   * novelty state uses. A crash between listItems and the outbox append
+   * therefore leaves the previous checkpoint in force and the next run
+   * re-fetches the affected editions (at-least-once); a save-immediately
+   * design would skip them forever with nothing staged to replay.
+   *
+   * Optional: a context without one (a plugin unit test) reads null and
+   * discards commits — the checkpoint is never load-bearing for correctness.
+   */
+  storeCheckpoint?: {
+    load(): Effect.Effect<unknown, never>
+    commit(state: unknown): void
+  }
   /** RFC-3331 timestamp of the current run (shared by all stages). */
   runStartedAt: string
 }
@@ -337,6 +362,15 @@ export interface CatalogItem {
   brand?: string | null
   unit?: string | null
   price: number
+  /**
+   * The printed member/app price when the source shows one beside the shelf
+   * price (issue #204 — LOTTE's NON MEMBER / member card pairs): rides the
+   * same sanitize path as the OCR field (parse.ts #627 part 2) — the shelf
+   * `price` is never substituted, the backend compares on the lower of the
+   * two. The contract's ingest item already carries `memberPrice`; this is
+   * the producer-side plumbing, not a contract change.
+   */
+  memberPrice?: number | null
   /**
    * The source's original/strikethrough price, when the card shows one
    * (issue #375): rides the same sanitize path as the OCR field — garbage

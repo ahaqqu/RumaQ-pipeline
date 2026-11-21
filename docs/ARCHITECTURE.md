@@ -192,18 +192,19 @@ updates rather than duplicates.
 
 ## Store model
 
-| Store        | Source                                       | Extraction | Access  | Constraint                                                                                            |
-| ------------ | -------------------------------------------- | ---------- | ------- | ----------------------------------------------------------------------------------------------------- |
-| Superindo    | Weekly brochure pages                        | Vision     | Plain   | Baseline brochure source.                                                                             |
-| Lotte Grosir | Ordering-site server actions (harga-spesial) | Structured | Plain   | No OCR; encrypted Next-Action POSTs; Imperva possible.                                                |
-| Lotte Mart   | Weekly brochure pages                        | Vision     | Browser | Bot protection; residential egress may be required. Dormant by default — `LOTTE_SOURCE=site` revives. |
-| Hypermart    | Weekly brochure pages                        | Vision     | Plain   | —                                                                                                     |
-| Indomaret    | Weekly brochure PDFs                         | Vision     | Plain   | Pages are rendered from the PDF.                                                                      |
-| Yogya        | Digital catalogue pages                      | Vision     | Browser | Bot protection; residential egress may be required.                                                   |
-| Alfamart     | Promo product cards                          | Structured | Browser | Client fingerprinting; residential egress may be required. Campaign windows ride the items.           |
-| Astro        | Category pages                               | Structured | Plain   | No OCR.                                                                                               |
-| Tip Top      | Promo product cards                          | Structured | Plain   | No OCR; promo periods.                                                                                |
-| Hari-Hari    | Official X posts + page scans                | Hybrid     | Browser | One profile fetch per day; missed-window warnings.                                                    |
+| Store                | Source                                          | Extraction            | Access  | Constraint                                                                                            |
+| -------------------- | ----------------------------------------------- | --------------------- | ------- | ----------------------------------------------------------------------------------------------------- |
+| Superindo            | Weekly brochure pages                           | Vision                | Plain   | Baseline brochure source.                                                                             |
+| Lotte Grosir         | Ordering-site server actions (harga-spesial)    | Structured            | Plain   | No OCR; encrypted Next-Action POSTs; Imperva possible. Source dead since 2026-11-19 (#198).           |
+| Lotte Grosir Promosi | /promosi hub + per-edition orig.pdf text layers | Structured (PDF text) | Plain   | No OCR; superseded `lotte-grosir` (#204); biweekly editions, checkpoint-skipped.                      |
+| Lotte Mart           | Weekly brochure pages                           | Vision                | Browser | Bot protection; residential egress may be required. Dormant by default — `LOTTE_SOURCE=site` revives. |
+| Hypermart            | Weekly brochure pages                           | Vision                | Plain   | —                                                                                                     |
+| Indomaret            | Weekly brochure PDFs                            | Vision                | Plain   | Pages are rendered from the PDF.                                                                      |
+| Yogya                | Digital catalogue pages                         | Vision                | Browser | Bot protection; residential egress may be required.                                                   |
+| Alfamart             | Promo product cards                             | Structured            | Browser | Client fingerprinting; residential egress may be required. Campaign windows ride the items.           |
+| Astro                | Category pages                                  | Structured            | Plain   | No OCR.                                                                                               |
+| Tip Top              | Promo product cards                             | Structured            | Plain   | No OCR; promo periods.                                                                                |
+| Hari-Hari            | Official X posts + page scans                   | Hybrid                | Browser | One profile fetch per day; missed-window warnings.                                                    |
 
 The vision path covers brochure page images and rendered PDF pages. The
 structured path reads product cards or category data directly. The hybrid path
@@ -221,6 +222,19 @@ page) — while `lotte-mart` is dormant: absent from the run's store list
 entirely, revived by one env flip. Both carry `family: 'lotte'`; the fetch
 ladder's plain tier can issue that typed server-action POST (`fetchAction`)
 riding the same retries, cookie jar, proxy and challenge gates as every GET.
+
+Issue #204 re-sources the grosir coverage: the order site is dead (the
+domain 301s to corporate), and the live surface is the server-rendered
+`/promosi` hub on www.lottemart.co.id. The new `lotte-grosir-promosi` store
+enumerates the hub's grosir catalog cards over plain fetchHtml, downloads each
+new edition's `orig.pdf` (bounded by maxPages and an edition checkpoint,
+`store-state.json`), extracts the PDF's embedded TEXT LAYER with pdfjs-dist
+(no OCR — exact digits), reconstructs the promo-card grid with the pure
+coordinate binder (`util/lotte-catalog.ts`), and maps the bound cards onto
+CatalogItem rows with typed rejects for the shapes the flat price contract
+cannot express (HARGA MULAI, multi-buy, mixed-unit BELI ladders). The dead
+`lotte-grosir` stays registered on the `LOTTE_SOURCE` switch untouched until
+the owner decommissions it (#198 follow-up).
 
 Catalogue sources that render cards in a browser page (Alfamart, Hari-Hari)
 also capture each card as a bounded JPEG crop while the card is in the live

@@ -91,6 +91,16 @@ export interface CatalogCell {
   packSize: { qty: number; unit: string } | null
   /** Region/member-city exception footnotes ("Luar JABOTABEK-Karawang : Rp77.900/pak"). */
   regionNotes: string[]
+  /**
+   * A NON/MEMBER badge bound to this card WITHOUT touching a price run
+   * (issue #204 checklist item (b)): decorative Point-SPECIAL-PRICE art, or
+   * a badge whose stitch into the price line missed. The cell is a member
+   * card iff ANY price run carries `memberBadge` OR this marker stands — the
+   * row mapper's cell-level inference reads both, so a detached badge can
+   * never downgrade a member card to a plain promo (whose offer, the member
+   * price, would then publish as the shelf `price`).
+   */
+  memberMarker: boolean
   confidence: 'high' | 'medium' | 'low'
   /** Which rule produced the binding — the CONFIDENCE basis the probe reports. */
   bindingBasis: string
@@ -580,6 +590,15 @@ function bindRun(
 }
 
 /**
+ * Font-size comparison epsilon (issue #204 checklist C2): pdf.js fontSize is
+ * `Math.hypot` of the transform's scale components, so two tiers printed at
+ * the same nominal size can arrive e.g. 17.999999 vs 18.000001 — exact float
+ * equality would split them into offer/base by drift, not by print. Both the
+ * max collection and the tie warning compare within this epsilon.
+ */
+const FONT_SIZE_EPSILON = 0.01
+
+/**
  * Relative big/small resolution: the LARGEST-font amount in a card is the
  * emphasized offer; smaller ones are reference prices. Ties (the SIIP
  * 400.900/392.900 pair prints both at fs 18) fall to visual order — the
@@ -589,7 +608,8 @@ function bindRun(
 function assignPriceKinds(cell: CatalogCell, warnings: string[]): void {
   if (!cell.prices.length) return
   const maxFs = Math.max(...cell.prices.map((p) => p.fontSize))
-  const offers = cell.prices.filter((p) => p.fontSize === maxFs)
+  const isMax = (p: PricePoint) => maxFs - p.fontSize <= FONT_SIZE_EPSILON
+  const offers = cell.prices.filter(isMax)
   if (offers.length > 1) {
     warnings.push(
       `card "${cell.name.slice(0, 60)}" has two same-size prices — kind order is guesswork`
@@ -598,7 +618,7 @@ function assignPriceKinds(cell: CatalogCell, warnings: string[]): void {
     for (const p of cell.prices) p.kind = p === offer ? 'offer' : 'base'
     return
   }
-  for (const p of cell.prices) p.kind = p.fontSize === maxFs ? 'offer' : 'base'
+  for (const p of cell.prices) p.kind = isMax(p) ? 'offer' : 'base'
 }
 
 /**
@@ -640,6 +660,7 @@ export function parseCatalogPage(rawTokens: CatalogToken[]): ParsedPage {
       jatuhnya: null,
       packSize: null,
       regionNotes: [],
+      memberMarker: false,
       confidence,
       bindingBasis: basis,
       priceBottomY: null,
@@ -691,6 +712,21 @@ export function parseCatalogPage(rawTokens: CatalogToken[]): ParsedPage {
     if (!isJatuhnya && !isRegionNote && !isCityNote) pendingRegion = null
 
     if (!hasAmount && !isJatuhnya && !isRegionNote && !isCityNote && !isPackChip) {
+      // Issue #204 checklist item (b): a NON/MEMBER line that reached the
+      // decorative-skip path is a DETACHED member badge — decorative
+      // Point-SPECIAL-PRICE art or a badge whose stitch into its price line
+      // missed. Bind it to its nearest name block and mark the cell, so the
+      // row mapper's cell-level inference still classifies the card as a
+      // member card (a plain-promo misread would publish the member price as
+      // the shelf `price`). City notes ("Member Medan : …") never reach this
+      // path; the standalone member words appear only in the member grammar.
+      if (run.tokens.some((t) => t.str === 'NON' || t.str === 'MEMBER')) {
+        const { block, confidence, basis } = bindRun(run, blocks)
+        if (block) {
+          boundBlocks.add(block)
+          getCell(block, confidence, basis).memberMarker = true
+        }
+      }
       continue // decorative badge runs
     }
 
@@ -727,6 +763,18 @@ export function parseCatalogPage(rawTokens: CatalogToken[]): ParsedPage {
           `stray amount without unit/currency near y=${run.y.toFixed(1)}: "${runText(run)}"`
         )
         continue
+      }
+      // Issue #204 checklist C3: `beliQty` pairs a BELI chip with amounts
+      // INSIDE the same run only, and the pairing assumes at most ONE amount
+      // per run (observed layouts print one price per visual line segment).
+      // A run carrying >1 amount makes that pairing ambiguous — warn so a
+      // future layout change fails loud instead of mis-pairing chips.
+      const amountCount = run.tokens.filter((t) => classifyToken(t.str) === 'amount').length
+      if (amountCount > 1) {
+        warnings.push(
+          `price run at y=${run.y.toFixed(1)} carries ${amountCount} amounts — ` +
+            `beli pairing is run-scoped and ambiguous here: "${runText(run).slice(0, 80)}"`
+        )
       }
       const points = parsePriceRun(run).filter((p) => Number.isFinite(p.amount))
       cell.prices.push(...points)
@@ -767,6 +815,7 @@ export function parseCatalogPage(rawTokens: CatalogToken[]): ParsedPage {
     best.cell.regionNotes.push(...cell.regionNotes)
     if (best.cell.jatuhnya === null && cell.jatuhnya) best.cell.jatuhnya = cell.jatuhnya
     if (best.cell.packSize === null && cell.packSize) best.cell.packSize = cell.packSize
+    if (cell.memberMarker) best.cell.memberMarker = true
     dropBlocks.add(block)
   }
   for (const block of blocks) {

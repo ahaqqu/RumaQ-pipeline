@@ -369,6 +369,43 @@ const LOTTE_GROSIR: StoreConfig = {
   family: 'lotte',
 }
 
+/**
+ * The re-sourced LOTTE grosir store (issue #204) — supersedes `lotte-grosir`
+ * (order.lottemart.co.id, decommissioned 2026-11-19 per issue #198: the
+ * domain 301s to corporate). The old slug stays dormant AS-IS — never
+ * deleted, never re-pointed — so the dead machinery's history stays readable
+ * and the old snapshot series ends honestly at its last good publish. The
+ * new source is the Wholesale/Grosir PROMO BROCHURE program on
+ * www.lottemart.co.id/promosi: a server-rendered CodeIgniter hub listing 12
+ * dated catalog cards (the grosir section carries 7, one shared with the
+ * mart section), each with a /media/{id}/{hash}/orig.pdf whose embedded
+ * TEXT LAYER carries the prices — a PDF-text catalog store, no OCR, no
+ * browser tier (probed 2026-11-21: plain curl 200s, Imperva present but
+ * unchallenged from this egress; the VPS-egress risk is the day-one caveat,
+ * LOTTE_PROXY_URL is the sanctioned Tier-3 egress — shared WAF account with
+ * the other lotte registrations). Kind stays 'catalog' (CatalogItem rows
+ * straight to validation, alfamart/astro semantics); strategy 'plain' (text
+ * layer + server-rendered hub need no JS). maxPages caps the orig.pdf
+ * DOWNLOADS per run — the checkpoint (store-state.json, StoreCheckpoint)
+ * keeps a nightly to 1 hub GET + only-new editions, and the biweekly
+ * "Solusi Belanja" rotation turns over 6-7 editions at once, so 12 covers a
+ * full rotation with headroom; growth past the cap fails typed
+ * (MaxPagesExceeded, issue #176). Price-basis caveat carried from the #198
+ * decision: this is the retail promo brochure printed in grosir units, not
+ * the old first-party wholesale ordering price list.
+ */
+const LOTTE_GROSIR_PROMOSI: StoreConfig = {
+  slug: 'lotte-grosir-promosi',
+  name: 'Lotte Grosir Promosi',
+  kind: 'catalog',
+  strategy: 'plain',
+  region: 'jakarta',
+  website: 'https://www.lottemart.co.id/',
+  maxPages: 12,
+  proxyEnv: 'LOTTE_PROXY_URL',
+  family: 'lotte',
+}
+
 export function loadConfig(): ScraperConfig {
   const embeddingModel = env('EMBEDDING_MODEL', DEFAULT_EMBEDDING_MODEL)
   const lotteSource = lotteSourceFromEnv()
@@ -427,14 +464,20 @@ export function loadConfig(): ScraperConfig {
         maxPages: 40,
         proxyEnv: 'SUPERINDO_PROXY_URL',
       },
-      // Issue #25: exactly one Lotte entry per mode. 'order' (the default)
-      // runs the grosir catalog store; 'site' restores the dormant mart
-      // verbatim (LOTTE_MART above). Scoping interaction: `--stores
+      // Issue #25: exactly one legacy Lotte entry per mode. 'order' (the
+      // default) runs the grosir catalog store; 'site' restores the dormant
+      // mart verbatim (LOTTE_MART above). Scoping interaction: `--stores
       // lotte-mart` while dormant filters to empty → scopedPlugins returns
       // [] → the pipeline's typed "no matching stores" failure before any
       // IO — a scope request for a dormant slug fails fast and typed; it
-      // never silently scrapes nothing.
+      // never silently scrapes nothing. Issue #204: the re-sourced
+      // promosi store rides BESIDE the legacy switch — it is a different
+      // instrument (the /promosi brochure program, not the order-site
+      // price list) with its own slug and snapshot series; the dead
+      // lotte-grosir stays on the legacy switch untouched until the owner
+      // decommissions it (issue #198 follow-up).
       ...(lotteSource === 'order' ? [LOTTE_GROSIR] : [LOTTE_MART]),
+      LOTTE_GROSIR_PROMOSI,
       {
         // Astro (astronauts.id) — the first catalog store: category pages
         // server-render the inventory JSON, so Tier-1 plain fetch needs no

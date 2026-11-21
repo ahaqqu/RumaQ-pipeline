@@ -7,6 +7,7 @@ import { createHariHariPlugin } from './harihari.js'
 import { createHypermartPlugin } from './hypermart.js'
 import { createIndomaretPlugin } from './indomaret.js'
 import { createLotteGrosirPlugin } from './lotte-grosir.js'
+import { createLotteGrosirPromosiPlugin } from './lotte-grosir-promosi.js'
 import { createLottePlugin } from './lotte.js'
 import { createSuperindoPlugin } from './superindo.js'
 import { createYogyaPlugin } from './yogya.js'
@@ -17,8 +18,11 @@ export function createPlugin(config: StoreConfig): StorePlugin {
   if (config.slug === 'superindo') return createSuperindoPlugin(config)
   if (config.slug === 'lotte-mart') return createLottePlugin(config)
   // Issue #25: the ordering-site catalog store (default LOTTE_SOURCE=order);
-  // lotte-mart stays registered for the site-mode revert lever.
+  // lotte-mart stays registered for the site-mode revert lever. Issue #204:
+  // the /promosi brochure store supersedes the dead order-site slug —
+  // separate instrument, own slug, own snapshot series.
   if (config.slug === 'lotte-grosir') return createLotteGrosirPlugin(config)
+  if (config.slug === 'lotte-grosir-promosi') return createLotteGrosirPromosiPlugin(config)
   if (config.slug === 'astro') return createAstroPlugin(config)
   if (config.slug === 'hypermart') return createHypermartPlugin(config)
   if (config.slug === 'indomaret') return createIndomaretPlugin(config)

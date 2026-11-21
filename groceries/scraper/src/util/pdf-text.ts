@@ -1,0 +1,83 @@
+// PDF text-layer extraction (issue #204 — the LOTTE /promosi catalog leaf):
+// positioned text tokens from a PDF's embedded text layer via pdfjs-dist, the
+// input the pure coordinate binder (util/lotte-catalog.ts) consumes.
+//
+// The store that rides this is TEXT-LAYER-ONLY by design (#204 scoping note):
+// the grosir editions are InDesign output with a genuine embedded text layer
+// — exact digits, no OCR ambiguity — so this module never rasterizes and
+// never touches the OCR brochure pipeline. pdfjs's Node canvas path
+// (@napi-rs/canvas, an optionalDependency of pdfjs-dist) is only reachable
+// through RENDERING; getTextContent needs no canvas, no worker and no DOM
+// shim under Bun/Node (the `legacy` build is the runtime-safe entry — the
+// standard build warns and misbehaves outside the browser, checklist item
+// (g)). The optional canvas require fails SOFTLY at runtime (pdfjs catches
+// it and warns) when it is absent, as it is on the VPS deploy artifact,
+// which ships the bundled CLI and playwright-core only.
+//
+// The import is lazy (inside the function) so importing this module — or the
+// store plugin above it — never pays the pdfjs load in unit tests that only
+// exercise pure token/binder fixtures. pdfjs-dist stays a devDependency —
+// checklist item (g) asked for a promotion to dependencies, but this repo's
+// deploy ships SELF-CONTAINED Bun bundles (scripts/deploy/groceries-vps.sh:
+// `bun build --target=bun` over a full `bun install --frozen-lockfile`, which
+// installs devDependencies too), so pdfjs runs on the VPS nightly either way
+// and the classifier split is inert. The promotion was tried and reverted
+// with evidence: it makes every `bun install` — even a no-op — leave a
+// 0-byte `.hm` temp file in TMPDIR (bun 1.4.0 installer artifact), which
+// fails scripts/test.sh deploy-artifact's temp-dir hygiene gate (the
+// artifact itself is unaffected: the bundle carries pdfjs and never the
+// optional @napi-rs/canvas binaries, verified by a real build + the guard
+// suite). Revisit the promotion only together with a bun upgrade.
+
+import type { CatalogToken } from './lotte-catalog.js'
+
+/** One extracted page's tokens, in pdf.js emit order (dedupe happens in the binder). */
+export interface PdfTextPage {
+  pageNumber: number
+  tokens: CatalogToken[]
+}
+
+export interface PdfTextResult {
+  pageCount: number
+  pages: PdfTextPage[]
+}
+
+/** Hard page ceiling for one document parse — a bound, not an expectation. */
+export const MAX_PDF_TEXT_PAGES = 64
+
+/**
+ * Extract positioned text tokens from every page (bounded by maxPages, never
+ * above MAX_PDF_TEXT_PAGES) of one PDF document's bytes. Throws nothing at
+ * the caller's Effect layer — errors surface as the thrown cause the plugin
+ * maps into its typed failure; each pdf.js page read failure aborts the whole
+ * document (a partial page list would publish partial editions silently).
+ */
+export async function extractPdfText(
+  data: Uint8Array,
+  options: { maxPages?: number } = {}
+): Promise<PdfTextResult> {
+  // Checklist item (g): the `legacy` build path — the standard build warns
+  // and misbehaves under Node/Bun runtimes.
+  const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs')
+  const doc = await pdfjs.getDocument({ data }).promise
+  const pageCount = Math.min(doc.numPages, options.maxPages ?? MAX_PDF_TEXT_PAGES)
+  const pages: PdfTextPage[] = []
+  for (let pageNumber = 1; pageNumber <= pageCount; pageNumber++) {
+    const page = await doc.getPage(pageNumber)
+    const tc = await page.getTextContent()
+    const tokens: CatalogToken[] = []
+    for (const item of tc.items) {
+      if (!('str' in item)) continue
+      const transform = item.transform
+      tokens.push({
+        str: item.str,
+        x: transform[4]!,
+        y: transform[5]!,
+        width: item.width,
+        fontSize: Math.hypot(transform[2]!, transform[3]!),
+      })
+    }
+    pages.push({ pageNumber, tokens })
+  }
+  return { pageCount: doc.numPages, pages }
+}
