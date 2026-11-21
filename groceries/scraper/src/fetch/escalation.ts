@@ -259,7 +259,9 @@ export function escalateNavigation(deps: {
       // Success marks the escalation IN THE READ ITSELF (`escalated: true`,
       // `page` handed back open) — the caller keeps the tab for the capture
       // leg (it reads the DOM the fetch actually returned) and closes it
-      // with the read's exit hook.
+      // with the read's exit hook. The `opened!` is safe by construction:
+      // the map only runs after the attempt succeeded, and the attempt
+      // assigns `opened` before navigateAndRead can yield.
       Effect.map((navRead) => ({ ...navRead, escalated: true, page: opened! })),
       // The failure path closes the tab right here, before the mapped
       // failure surfaces (the pre-refactor onExit's `if (!escalated)`

@@ -109,7 +109,7 @@ export function boundedWarningLine(head: string, middle: string, tail: string): 
  * outcome) > head (the original failure's own words) — the inverse of
  * `boundedWarningLine`, whose head is bounded by construction.
  */
-export const FAILURE_TAG_PREFIX = 'FetchTransport: '
+const FAILURE_TAG_PREFIX = 'FetchTransport: '
 export const FAILURE_LINE_CAP = WARNING_CAP - FAILURE_TAG_PREFIX.length
 
 /** Room reserved for the escalation's own error text when the head runs long. */
