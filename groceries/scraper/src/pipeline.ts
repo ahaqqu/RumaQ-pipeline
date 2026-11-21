@@ -54,12 +54,14 @@ import {
 import {
   classifyImages,
   loadState,
+  loadStoreCheckpoint,
   loadXState,
   PHASH_WINDOW_DAYS,
   pruneImages,
   rememberPerceptual,
   rememberProcessed,
   saveState,
+  saveStoreCheckpoint,
   saveXState,
   StateIo,
   type ScraperState,
@@ -1325,6 +1327,11 @@ function catalogItemToRaw(item: CatalogItem): RawOcrItem {
     brand: item.brand,
     unit: item.unit,
     price: item.price,
+    // Issue #204 (LOTTE member cards): a catalog source's printed member
+    // price rides the same sanitize path as the OCR field (#627 part 2) —
+    // the shelf price is never substituted, the backend compares on the
+    // lower of the two.
+    memberPrice: item.memberPrice ?? null,
     // Issue #375: a catalog source's original/strikethrough price rides the
     // same sanitize path as the OCR field (null when the card shows none —
     // no catalog source has yet).
@@ -1694,6 +1701,23 @@ function processCatalogStore(
   const fetchAction = actionCapability(fetcher)
   // Issue #114: the typed churn signal, folded into status.json as it arrives.
   const scrapeSignal = scrapeSignalChannel(entry)
+  // Issue #204: the plugin checkpoint capability. The plugin stages its blob
+  // (commit) and the pipeline persists it ONLY after the store's batches are
+  // appended to the run outbox (append-before-remember): a crash between
+  // listItems and the append leaves the previous checkpoint in force, so the
+  // next run re-fetches the affected editions instead of skipping them with
+  // nothing staged to replay. A failed persist is a warn — the checkpoint is
+  // an optimization (the next run re-derives everything), never truth.
+  const checkpointFile = path.join(options.stateDir, store.slug, 'store-state.json')
+  let stagedCheckpoint: unknown
+  let staged = false
+  const storeCheckpoint = {
+    load: () => loadStoreCheckpoint(checkpointFile),
+    commit: (state: unknown) => {
+      stagedCheckpoint = state
+      staged = true
+    },
+  }
 
   return Effect.gen(function* () {
     // Issue #31: the plugin settles each page's crops through this uploader
@@ -1731,6 +1755,9 @@ function processCatalogStore(
         const histogram = (entry.rejects ??= emptyRejectHistogram())
         histogram[reasonBucket(reason)] += count
       },
+      // Issue #204: the checkpoint capability (load + stage; the write
+      // happens after the outbox append below).
+      storeCheckpoint,
       runStartedAt: scrapedAt,
     })
     clock.stop('fetch')
@@ -1741,7 +1768,7 @@ function processCatalogStore(
     options.onFetchLegDone?.()
     // The catalog flow is local validation + outbox appends; the crops were
     // already uploaded per page (issue #31), so only their URLs reach it.
-    return yield* runCatalogFlow({
+    const imageProducts = yield* runCatalogFlow({
       store,
       items,
       options,
@@ -1750,6 +1777,18 @@ function processCatalogStore(
       log,
       warn: warnChannel.warn,
     })
+    // Issue #204: the batches are appended — the staged checkpoint (if the
+    // plugin committed one) is now durable-safe to write. A failed write is
+    // a warn, never a store failure: the next run re-derives everything.
+    if (staged) {
+      const saved = yield* saveStoreCheckpoint(stagedCheckpoint, checkpointFile)
+      if (!saved) {
+        warnChannel.warn(
+          `${store.slug}: checkpoint write failed (${checkpointFile}) — the next run re-fetches every edition`
+        )
+      }
+    }
+    return imageProducts
   }).pipe(
     Effect.onExit(() =>
       // Issue #114: one journal line per catalogue store names the churn

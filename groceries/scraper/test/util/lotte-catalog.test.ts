@@ -533,6 +533,41 @@ describe('parseCatalogPage — binding rule (price → nearest name block above,
     expect(parsed.warnings.some((w) => w.includes('same-size prices'))).toBe(true)
   })
 
+  it('pins LINE_TOL behaviorally: Δy 2.4 joins one visual line, Δy 3.1 splits (issue #204 checklist C4)', () => {
+    // LINE_TOL = 2.5 had no committed fixture. Two price lines stacked tighter
+    // than any real card (real price lines sit ≥18pt apart) isolate the
+    // tolerance: at 2.4pt apart the tokens must land on ONE visual line (one
+    // run carrying two amounts — the C3 ambiguity warning), at 3.1pt apart
+    // they must be TWO runs (two price points, no ambiguity warning).
+    const line = (amount: string, y: number, fontSize: number): CatalogToken[] => [
+      t('Rp', 41.1, y + 4.5, 4, 5.0),
+      t('/pc', 39.9, y, 4, 6.3),
+      t(amount, 46.7, y, fontSize, 33.3),
+    ]
+    // 2.4pt apart — inside LINE_TOL: one line, two amounts, C3 warn
+    const joined = parseCatalogPage([
+      t('ROMA', 39.7, 706.9, 8, 25.6),
+      t('Sari Gandum 240 g', 66.9, 706.9, 8, 70.2),
+      ...line('12.200', 576.4, 10),
+      ...line('9.900', 574.0, 10),
+    ])
+    expect(joined.cells).toHaveLength(1)
+    expect(joined.cells[0].prices).toHaveLength(2)
+    expect(joined.warnings.some((w) => w.includes('carries 2 amounts'))).toBe(true)
+    // 3.1pt apart — outside LINE_TOL: two lines, two clean price points
+    const split = parseCatalogPage([
+      t('ROMA', 39.7, 706.9, 8, 25.6),
+      t('Sari Gandum 240 g', 66.9, 706.9, 8, 70.2),
+      ...line('12.200', 576.4, 10),
+      ...line('9.900', 573.3, 18),
+    ])
+    expect(split.cells).toHaveLength(1)
+    expect(split.cells[0].prices).toHaveLength(2)
+    expect(split.warnings.some((w) => w.includes('carries 2 amounts'))).toBe(false)
+    const kinds = split.cells[0].prices.map((p) => p.kind).sort()
+    expect(kinds).toEqual(['base', 'offer'])
+  })
+
   it('downgrades confidence to medium for right-aligned tier prices (x-overlap fallback)', () => {
     // INDOMILK cover card: the BELI 12 tier price is right-aligned inside the
     // card, 80pt right of the name block's left edge

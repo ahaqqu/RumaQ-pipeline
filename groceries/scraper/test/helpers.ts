@@ -193,6 +193,7 @@ export function fullFetchContext(
         | 'recordScrapeSignal'
         | 'fetchAction'
         | 'recordReject'
+        | 'storeCheckpoint'
       >
     >
 ): FetchContext & { warnings: string[]; signals: ScrapeSignal[]; rejects: Record<string, number> } {
@@ -248,6 +249,10 @@ export function fullFetchContext(
       ((reason: string, count: number) => {
         rejects[reason] = (rejects[reason] ?? 0) + count
       }),
+    // Issue #204: a test that does not fake the checkpoint gets NO
+    // capability (the plugin then runs with an empty checkpoint and
+    // discards commits) — a test that fakes it owns the blob lifecycle.
+    ...(base.storeCheckpoint ? { storeCheckpoint: base.storeCheckpoint } : {}),
     warnings,
     signals,
     rejects,

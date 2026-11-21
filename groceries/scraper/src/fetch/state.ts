@@ -351,6 +351,53 @@ export function saveXState(state: XRunState, stateFile: string): Effect.Effect<v
 }
 
 /**
+ * The PLUGIN checkpoint blob (issue #204 — stores/types.ts StoreCheckpoint):
+ * a dedicated file next to the store's novelty state.json
+ * (`<stateDir>/<slug>/store-state.json`), so the checkpoint blob a store
+ * plugin owns never shares bytes with the brochure novelty machinery. The
+ * blob is OPAQUE here (the plugin validates its own shape on load); this
+ * module owns only the file discipline: atomic write, ENOENT → null,
+ * corrupt JSON → null (a checkpoint is an optimization — a broken one costs
+ * a full re-fetch, never a failed run). Every failure collapses into the
+ * never-failing shape the FetchContext capability promises: load never
+ * fails the store, save failures resolve false so the caller can warn.
+ */
+export function loadStoreCheckpoint(stateFile: string): Effect.Effect<unknown, never> {
+  return Effect.tryPromise({
+    try: () => readFile(stateFile, 'utf8'),
+    catch: () => null, // ENOENT and every IO error read as "no checkpoint"
+  }).pipe(
+    Effect.map((text) => {
+      try {
+        return JSON.parse(text) as unknown
+      } catch {
+        return null // corrupt JSON reads as "no checkpoint" (full re-fetch)
+      }
+    }),
+    Effect.catch(() => Effect.succeed(null))
+  )
+}
+
+export function saveStoreCheckpoint(
+  state: unknown,
+  stateFile: string
+): Effect.Effect<boolean, never> {
+  return Effect.suspend(() =>
+    io('ensure-dir', path.dirname(stateFile), () =>
+      mkdir(path.dirname(stateFile), { recursive: true })
+    ).pipe(
+      Effect.flatMap(() =>
+        io('write', stateFile, () =>
+          writeFileAtomic(stateFile, JSON.stringify(state, null, 2) + '\n')
+        )
+      ),
+      Effect.map(() => true),
+      Effect.catch(() => Effect.succeed(false))
+    )
+  )
+}
+
+/**
  * Extract a safe filename from a URL — or accept a bare filename outright
  * (issue #322: Indomaret's rendered pages arrive named, not URL-addressed).
  * Adds an MD5 prefix so the same basename with different content never
