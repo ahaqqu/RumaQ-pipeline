@@ -8,7 +8,7 @@
 import { Effect } from 'effect'
 
 import type { StoreConfig } from '../config.js'
-import { storeEscalationProxyUrl, storeProxyUrl } from '../config.js'
+import { storeEscalationProxyUrl, storeProxyGotoTimeoutMs, storeProxyUrl } from '../config.js'
 import { isPermanentClientStatus, withRetries } from '../util/retry.js'
 import { BrowserTierRequired, FetchError, FetchHttpStatus, FetchTransport } from './errors.js'
 import {
@@ -130,7 +130,14 @@ export interface BrowserLauncher {
 export interface BrowserFetcherOptions {
   retries?: number
   backoffMs?: number
-  /** Per-navigation timeout; a stalled challenge becomes a retryable error. */
+  /**
+   * Per-navigation timeout; a stalled challenge becomes a retryable error.
+   * Unset, the default is egress-aware (issues #130/#179): DIRECT navigations
+   * get 30 s; a navigation riding the store's Tier-3 proxy gets the raised
+   * budget (STORE_PROXY_GOTO_TIMEOUT_MS, default 90 s — Apify residential
+   * routing latency). An explicit value wins for both egress shapes (the
+   * test harness's override).
+   */
   timeoutMs?: number
   /**
    * Bounded window a challenge interstitial (Incapsula, or Trend Micro TSP
@@ -425,11 +432,13 @@ export interface RenderedFetchOptions {
   waitForSelectorOptional?: boolean
   /**
    * Per-wait timeout for `waitForSelector` (issue #114). Unset = the fetcher's
-   * navigation timeout (30 s by default). Callers use it for an anchor a page
-   * may legitimately never render: Alfamart caps its optional product anchor
-   * at 9 s, because an empty campaign otherwise burns the whole 30 s window
-   * waiting for a DOM the plugin reads anyway (5/7 QA pages paid ~30.7 s each
-   * vs 8.5 s for a healthy page). The navigation timeout itself is unchanged.
+   * navigation timeout (30 s for DIRECT egress; the raised proxied budget,
+   * default 90 s, when the navigation rides the store's Tier-3 proxy —
+   * issues #130/#179). Callers use it for an anchor a page may legitimately
+   * never render: Alfamart caps its optional product anchor at 9 s, because
+   * an empty campaign otherwise burns the whole wait window reading a DOM the
+   * plugin reads anyway (5/7 QA pages paid ~30.7 s each vs 8.5 s for a
+   * healthy page). The navigation timeout itself is unchanged.
    */
   waitForSelectorTimeoutMs?: number
   /**
@@ -499,11 +508,34 @@ export function createBrowserFetcher(
 ): BrowserFetcher {
   const retries = options.retries ?? 2
   const backoffMs = options.backoffMs ?? 2000
-  const timeoutMs = options.timeoutMs ?? 30_000
+  /**
+   * The store's Tier-3 egress (resolved ONCE at fetcher creation — the run's
+   * static-env discipline, thermos C3 on #199). Both the default launcher
+   * below and the goto budget ride this one resolution, so the transport and
+   * its budget cannot disagree about which egress is in effect.
+   */
+  const proxyUrl = storeProxyUrl(store)
+  /**
+   * The goto budget, egress-aware (issues #130/#179): the 2026-11-19/20/21
+   * nightlies died as `TimeoutError: goto: Timeout 30000ms exceeded` on
+   * hari-hari's and yogya's Apify residential navigations — primary ladder
+   * AND the Tier-3 escalation, every stall EXACTLY the 30 s cap. Apify
+   * residential routing adds latency the direct path never pays (proxy
+   * handshake + exit-node churn), so a navigation riding the per-store proxy
+   * gets the raised budget (STORE_PROXY_GOTO_TIMEOUT_MS, default 90 s —
+   * config.ts beside the resolveStoreProxy precedence seam it keys on) while
+   * DIRECT navigations keep today's 30 s. ONE closure variable feeds
+   * `navigateAndRead` below, so the primary ladder and the Tier-3 escalation
+   * (which re-runs the same read on a fresh session, escalation.ts) inherit
+   * the budget together. An explicit `options.timeoutMs` still wins for both
+   * shapes — the test harness's override, unchanged.
+   */
+  const timeoutMs =
+    options.timeoutMs ?? (proxyUrl !== undefined ? storeProxyGotoTimeoutMs() : 30_000)
   const challengeSettleMs = options.challengeSettleMs ?? 8_000
   const sleep = options.sleep ?? ((ms: number) => new Promise((resolve) => setTimeout(resolve, ms)))
   const log = options.log ?? (() => {})
-  const launcher = options.launcher ?? playwrightLauncher({ proxyUrl: storeProxyUrl(store) })
+  const launcher = options.launcher ?? playwrightLauncher({ proxyUrl })
   /**
    * The escalation egress (issue #179 follow-up): the store's Tier-3 source
    * composed on the ESCALATION session id (a fresh residential IP vs the
