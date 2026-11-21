@@ -11,6 +11,9 @@
 #   - a symlink in node_modules (Bun's .bin links are symlinks)  -> helper refuses
 #   - browsers/ staged into the artifact                         -> preserve preflight refuses
 #   - a missing bundle or playwright-core package                -> fails at 06:00 WIB
+#   - a missing pdfjs worker asset (must sit beside dist/index.js,
+#     the #209 first-night lotte failure)                        -> every catalog
+#                                                                 edition's extraction fails
 #   - an absolute or ../ member                                  -> helper refuses
 #   - an oversized archive or entry                              -> refused after upload
 #
@@ -75,6 +78,7 @@ make_stage() {
   mkdir -p "$dir/dist" "$dir/node_modules/playwright-core"
   printf '// index\n' >"$dir/dist/index.js"
   printf '// agent\n' >"$dir/dist/agent.js"
+  printf '// pdfjs worker shipped beside the bundles (#209)\n' >"$dir/dist/pdf.worker.min.mjs"
   printf '{}\n' >"$dir/node_modules/playwright-core/package.json"
 }
 
@@ -116,6 +120,11 @@ rm "$WORK/no-pw/node_modules/playwright-core/package.json"
 make_tar "$WORK/no-pw.tar.gz" "$WORK/no-pw"
 expect_reject "missing playwright-core package" "missing ./node_modules/playwright-core/package.json" \
   "$WORK/no-pw.tar.gz"
+
+cp -r "$WORK/ok" "$WORK/no-worker"
+rm "$WORK/no-worker/dist/pdf.worker.min.mjs"
+make_tar "$WORK/no-worker.tar.gz" "$WORK/no-worker"
+expect_reject "missing pdfjs worker asset" "missing ./dist/pdf.worker.min.mjs" "$WORK/no-worker.tar.gz"
 
 # --- 3. preserved state must not ship ----------------------------------------
 cp -r "$WORK/ok" "$WORK/with-browsers"
@@ -163,9 +172,12 @@ if ! out="$(PATH="$WORK/bin:$PATH" "$ROOT_DIR/scripts/deploy/groceries-vps.sh" -
   printf '%s\n' "$out" >&2
   fail "the real build failed its own verifier"
 fi
-for entry in ./dist/index.js ./dist/agent.js ./node_modules/playwright-core/package.json; do
+for entry in ./dist/index.js ./dist/agent.js ./dist/pdf.worker.min.mjs \
+  ./node_modules/playwright-core/package.json; do
   grep -qxF "$entry" <<<"$out" || fail "dry run did not report $entry"
 done
+grep -q '"smoke":"pdf-extract"' <<<"$out" ||
+  fail "the real build did not run the PDF-text artifact smoke (no smoke evidence line)"
 grep -q 'vps-deploy rumaq' <<<"$out" || fail "dry run did not report the deploy command"
 grep -q 'would upload to .*:/srv/vps-incoming/rumaq\.tar\.gz' <<<"$out" ||
   fail "dry run did not report the upload path"

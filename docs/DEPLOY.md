@@ -20,7 +20,22 @@ Underlying script: `scripts/deploy/groceries-vps.sh` (ported from RumaQ
 1. **build** — `bun build groceries/scraper/src/main.ts` (playwright-core
    external) → `dist/index.js` (CLI), `dist/agent.js` (Scrape Now agent), plus
    the real `node_modules/playwright-core/` package (copied `-L`, never a
-   symlink; falls back to the workspace-root copy if bun hoists it). The build
+   symlink; falls back to the workspace-root copy if bun hoists it) and
+   pdfjs-dist's worker as `dist/pdf.worker.min.mjs` (also copied `-L`).
+   pdfjs-dist stays a devDependency, but its worker must sit beside the
+   bundles: pdfjs's Node fake-worker setup imports
+   `GlobalWorkerOptions.workerSrc`, defaulted to the relative
+   `./pdf.worker.mjs`, which inside the single-file bundle resolves against
+   `dist/index.js` itself — without the shipped asset every catalog edition's
+   extraction dies with `Setting up fake worker failed: Cannot find module
+   './pdf.worker.mjs'` (the 2026-11-22 first lotte night, #209 follow-up;
+   `groceries/scraper/src/util/pdf-text.ts` points the loader at the shipped
+   worker when it sits beside the bundle). After the copies, a smoke bundle
+   of the PDF-text extraction path
+   (`groceries/scraper/scripts/smoke-pdf-extract.ts`, built with the CLI
+   bundle's exact flags) runs against a generated PDF beside the stage's own
+   worker and must bind rows from the extracted tokens — a deploy whose
+   bundle cannot extract fails here, not at 06:00 WIB. The build
    bakes its source commit into the bundle (`git rev-parse --short=12 HEAD`,
    `-dirty`-suffixed on an uncommitted tree) via `--define`; every run's first
    log line announces it (`[pipeline] commit <sha>`) — issue #8's stale/wrong-
@@ -28,7 +43,7 @@ Underlying script: `scripts/deploy/groceries-vps.sh` (ported from RumaQ
    in production means the bundle is not a stamped build of this repo.
 2. **package** — tar the stage's contents at the archive root;
    `scripts/deploy/artifact.sh` verifies locally: required entries
-   (`./dist/index.js`, `./dist/agent.js`,
+   (`./dist/index.js`, `./dist/agent.js`, `./dist/pdf.worker.min.mjs`,
    `./node_modules/playwright-core/package.json`), regular files/dirs only, no
    `browsers/`, within `rumaq/deploy.conf`'s caps (512 MiB compressed, 1 GiB
    unpacked), mode 0644.
