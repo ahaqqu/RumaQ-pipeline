@@ -11,7 +11,14 @@
 #               spawns its driver from its own package dir, so the real
 #               package ships beside the bundles instead of inside them:
 #               dist/index.js (the scraper CLI) and dist/agent.js (the
-#               Scrape Now agent), plus node_modules/playwright-core
+#               Scrape Now agent), plus node_modules/playwright-core and
+#               pdfjs-dist's worker as dist/pdf.worker.min.mjs (pdfjs's Node
+#               fake-worker default imports './pdf.worker.mjs' relative to
+#               the BUNDLE file, where it does not exist — the #209
+#               first-night lotte failure). A smoke bundle of the PDF-text
+#               extraction path then runs against a generated PDF with the
+#               stage's own worker and the deploy fails when no rows come
+#               out: a bundle that builds cleanly is not one that extracts.
 #   2. package  tar the stage's CONTENTS at the archive root and verify the
 #               archive locally: required entries, regular files/directories
 #               only, no browsers/, within the contract's size caps
@@ -139,9 +146,41 @@ build_artifact() {
     die "groceries/scraper/node_modules/playwright-core is missing — run bun install"
   fi
   cp -L -r "$playwright_dir" "$stage/node_modules/playwright-core"
+  # pdfjs-dist stays a devDependency, but its WORKER ships as an asset:
+  # pdfjs's Node fake-worker setup imports GlobalWorkerOptions.workerSrc,
+  # defaulted to the RELATIVE './pdf.worker.mjs' — inside the single-file
+  # bundle that resolves against dist/index.js, where no worker module
+  # exists, and every catalog extraction dies (#209's first lotte night).
+  # util/pdf-text.ts points the loader at ./pdf.worker.min.mjs beside the
+  # bundle when it is there; the artifact verifier refuses an artifact
+  # without it. Copied -L like playwright-core: the package lives behind a
+  # bun-store symlink, and vps-deploy refuses symlink members.
+  local pdfjs_worker=""
+  if [ -f "$scraper_dir/node_modules/pdfjs-dist/legacy/build/pdf.worker.min.mjs" ]; then
+    pdfjs_worker="$scraper_dir/node_modules/pdfjs-dist/legacy/build/pdf.worker.min.mjs"
+  elif [ -f "$root_dir/node_modules/pdfjs-dist/legacy/build/pdf.worker.min.mjs" ]; then
+    pdfjs_worker="$root_dir/node_modules/pdfjs-dist/legacy/build/pdf.worker.min.mjs"
+    log "pdfjs-dist is hoisted to the workspace root — copying the worker from there"
+  else
+    die "pdfjs-dist's worker is missing — run bun install"
+  fi
+  cp -L "$pdfjs_worker" "$stage/dist/pdf.worker.min.mjs"
   if [ -n "$(find "$stage" -type l -print -quit)" ]; then
     die "the build produced a symlink; vps-deploy accepts only regular files and directories"
   fi
+  # The artifact smoke (#209 follow-up): run the BUNDLED extraction path
+  # against a generated PDF before the artifact is tarred. The smoke entry
+  # builds with the CLI bundle's exact flags and runs beside the stage's
+  # own worker asset, so it exercises the deployed mechanics — bundled
+  # import.meta.url seam + shipped worker — not the source tree. A bundle
+  # that extracts nothing fails the deploy here, not at 06:00 WIB.
+  bun build "$scraper_dir/scripts/smoke-pdf-extract.ts" \
+    --target=bun \
+    --external playwright-core \
+    --outfile "$WORKDIR/pdf-extract-smoke.js"
+  cp "$stage/dist/pdf.worker.min.mjs" "$WORKDIR/pdf.worker.min.mjs"
+  log "running the PDF-text artifact smoke against the stage's own worker"
+  bun "$WORKDIR/pdf-extract-smoke.js"
   tar -czf "$artifact" -C "$stage" .
   # The helper refuses a group/other-writable upload; a developer umask of 002
   # would otherwise turn the artifact into 0664 and fail after the upload.
@@ -201,7 +240,7 @@ main() {
     log "dry run: would run: ssh <host> 'sudo -n /usr/local/sbin/vps-deploy rumaq'"
     log "dry run: would then run: ssh <host> 'bash /srv/vps-ops/doctor.sh'"
     tar -tzf "$artifact" |
-      grep -E '^\./(dist/index\.js|dist/agent\.js|node_modules/playwright-core/package\.json)$'
+      grep -E '^\./(dist/index\.js|dist/agent\.js|dist/pdf\.worker\.min\.mjs|node_modules/playwright-core/package\.json)$'
     exit 0
   fi
 

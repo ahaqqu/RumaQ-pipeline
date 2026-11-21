@@ -75,8 +75,10 @@ case "$SUITE" in
   deploy-artifact)
     # Builds the exact archive deploy/groceries-vps.sh uploads and drives its
     # verifier with handcrafted bad tars (symlinks, browsers/, missing
-    # bundles, oversized, ..): these failures would otherwise surface on the
-    # box after the upload.
+    # bundles, missing pdfjs worker asset, oversized, ..): these failures
+    # would otherwise surface on the box after the upload. The real build
+    # also runs the bundled PDF-text extraction smoke — a bundle that cannot
+    # extract fails the deploy here, not at 06:00 WIB.
     bash "$ROOT_DIR/scripts/test/vps-deploy.sh" "$@"
     ;;
   contract-sync)

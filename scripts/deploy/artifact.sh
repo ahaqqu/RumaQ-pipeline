@@ -31,6 +31,10 @@ artifact_die() {
 #     revision over the box's cache is never what a code deploy means;
 #   - a missing bundle or playwright-core package passes the upload and fails
 #     the self-check at 06:00 WIB (or leaves the agent idling on old code);
+#   - a missing pdfjs worker asset passes the upload and fails EVERY catalog
+#     edition's extraction at 06:00 WIB with "Setting up fake worker failed"
+#     (the #209 first-night lotte failure — the worker must sit beside the
+#     bundle, pdfjs's relative default cannot resolve inside it);
 #   - an oversized archive or entry is refused only after the upload.
 verify_artifact() {
   local artifact="$1" listing line name rel size total=0
@@ -43,7 +47,8 @@ verify_artifact() {
   listing="$(tar -tzf "$artifact")" || artifact_die "artifact $artifact is not a readable tar.gz"
   [ -n "$listing" ] || artifact_die "artifact $artifact has no entries"
 
-  for name in ./dist/index.js ./dist/agent.js ./node_modules/playwright-core/package.json; do
+  for name in ./dist/index.js ./dist/agent.js ./dist/pdf.worker.min.mjs \
+    ./node_modules/playwright-core/package.json; do
     grep -qxF "$name" <<< "$listing" || artifact_die "artifact is missing $name"
   done
 
