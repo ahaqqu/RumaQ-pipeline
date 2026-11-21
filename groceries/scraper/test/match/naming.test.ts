@@ -237,10 +237,25 @@ describe('F4 — B1 extractSize', () => {
     expect(size?.display).toBe('450-550 g')
   })
 
-  it('"650/600 g" keeps its source shape normalized (bounds, separator, order)', () => {
+  it('"650/600 g" keeps its bounds, displayed in the normalized shape (600-650 g)', () => {
+    // One display per tuple (thermos B1): bounds sorted, separator normalized
+    // to '-' — the solo and class paths key identically, and the keyed unit's
+    // trailing-bound reading equals perPack (= max) only in sorted order.
     const size = extractSize(null, sightNormalize('650/600 g'))
     expect(size?.tuple).toMatchObject({ min: 600, max: 650 })
-    expect(size?.display).toBe('650/600 g')
+    expect(size?.display).toBe('600-650 g')
+  })
+
+  it('"2-3 kg" — a small HYPHEN range keeps its bounds (slash-only fraction guard)', () => {
+    const size = extractSize(null, sightNormalize('2-3 kg'))
+    expect(size?.tuple).toMatchObject({
+      type: 'weight',
+      perPack: 3000,
+      packCount: 1,
+      min: 2000,
+      max: 3000,
+    })
+    expect(size?.display).toBe('2-3 kg')
   })
 
   it('"1/2 kg" → null (no evidence — never "any size")', () => {
@@ -901,5 +916,87 @@ describe('§9 determinism — order independence and idempotence', () => {
     const rerun = adjudicateClass([{ rawName: canonicalName, rawBrand: 'bimoli' }], vocab('bimoli'))
     expect(rerun.canonical?.v2Key).toBe(judged.canonical?.v2Key)
     expect(rerun.canonical?.canonicalName).toBe(canonicalName)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Thermos A1/B1 — range shapes end-to-end (the shared root cause: the range
+// class had no deriveSighting/adjudicateClass coverage). A range identity
+// must carry its size slug in D1 segment 3 ONLY, and the slash twin must
+// behave identically to the hyphen twin everywhere.
+// ---------------------------------------------------------------------------
+
+describe('range identities end-to-end — hyphen and slash twins', () => {
+  it('hyphen range solo: size slug exactly once (D1 segment 3), segment 1 clean', () => {
+    const derivation = deriveSighting({ rawName: 'Beras Premium 450-550 g' })
+    expect(derivation.classification.residual).toEqual(['beras', 'premium'])
+    expect(derivation.keyedUnit).toBe('450-550-g')
+    expect(derivation.v2Key).toBe('beras-premium----450-550-g')
+    const segments = derivation.v2Key!.split('--')
+    expect(segments).toEqual(['beras-premium', '', '450-550-g'])
+    expect(segments[0]!).not.toContain('450')
+    expect(segments[0]!).not.toContain('550')
+  })
+
+  it('slash range solo: behaves identically, size slug exactly once', () => {
+    const derivation = deriveSighting({ rawName: 'Beras Premium 650/600 g' })
+    expect(derivation.classification.residual).toEqual(['beras', 'premium'])
+    expect(derivation.classification.size).toMatchObject({ min: 600, max: 650 })
+    expect(derivation.keyedUnit).toBe('600-650-g')
+    expect(derivation.v2Key).toBe('beras-premium----600-650-g')
+    const segments = derivation.v2Key!.split('--')
+    expect(segments).toEqual(['beras-premium', '', '600-650-g'])
+    expect(segments[0]!).not.toContain('650')
+    expect(segments[0]!).not.toContain('600')
+  })
+
+  it('hyphen range + brandless sibling → merge; solo key == class key (thermos B1)', () => {
+    const solo = deriveSighting({ rawName: 'Beras Premium 450-550 g' })
+    const judged = adjudicateClass([
+      { rawName: 'Beras Premium 450-550 g' },
+      { rawName: 'Beras Premium' },
+    ])
+    expect(judged.verdict).toBe('single')
+    expect(judged.canonical?.canonicalName).toBe('Beras Premium 450-550 g')
+    // The coherent-range fix: the class re-assembly renders the SAME bounds
+    // display, so all three keys agree.
+    expect(judged.canonical?.v2Key).toBe('beras-premium----450-550-g')
+    expect(solo.v2Key).toBe(judged.canonical?.v2Key)
+    const singleMember = adjudicateClass([{ rawName: 'Beras Premium 450-550 g' }])
+    expect(singleMember.canonical?.v2Key).toBe(solo.v2Key)
+  })
+
+  it('slash range + brandless sibling → the SAME verdict as the hyphen twin', () => {
+    const slashSolo = deriveSighting({ rawName: 'Beras 650/600 g' })
+    const slashPair = adjudicateClass([{ rawName: 'Beras 650/600 g' }, { rawName: 'Beras' }])
+    const hyphenSolo = deriveSighting({ rawName: 'Beras 450-550 g' })
+    const hyphenPair = adjudicateClass([{ rawName: 'Beras 450-550 g' }, { rawName: 'Beras' }])
+    // The spec treats both notations as ONE range class: same verdict shape,
+    // same merge behavior, key coherent across solo and class paths.
+    expect(slashPair.verdict).toBe('single')
+    expect(hyphenPair.verdict).toBe('single')
+    expect(slashPair.canonical?.canonicalName).toBe('Beras 600-650 g')
+    expect(hyphenPair.canonical?.canonicalName).toBe('Beras 450-550 g')
+    expect(slashSolo.v2Key).toBe(slashPair.canonical?.v2Key)
+    expect(hyphenSolo.v2Key).toBe(hyphenPair.canonical?.v2Key)
+    expect(slashPair.members.map((member) => member.attribution)).toEqual(
+      hyphenPair.members.map((member) => member.attribution)
+    )
+    // The keyed unit's trailing-bound reading stays the tuple's perPack.
+    const segments = slashSolo.v2Key!.split('--')
+    expect(segments).toEqual(['beras', '', '600-650-g'])
+  })
+
+  it('"1/2 kg" stays verbatim when B1 resolves nothing (the strip gate)', () => {
+    const derivation = deriveSighting({ rawName: 'Beras 1/2 kg' })
+    expect(derivation.classification.size).toBeNull()
+    expect(derivation.classification.residual).toEqual(['beras', '1/2', 'kg'])
+  })
+
+  it('a range canonical is an idempotent fixed point (§9 pin, range edition)', () => {
+    const judged = adjudicateClass([{ rawName: 'Beras Premium 450-550 g' }])
+    const rerun = adjudicateClass([{ rawName: judged.canonical!.canonicalName }])
+    expect(rerun.canonical?.v2Key).toBe(judged.canonical?.v2Key)
+    expect(rerun.canonical?.canonicalName).toBe(judged.canonical?.canonicalName)
   })
 })

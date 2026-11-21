@@ -373,11 +373,24 @@ function fmtNumber(value: number): string {
  * units (`ml` below → `L` at and above; `g` below → `kg` at and above), which
  * IS the identity normalization: `2 liter` and `2000 ml` display — and key —
  * identically (`2 L`). Multipacks keep the pack identity in the display
- * (`24 x 330 ml`), so the keyed unit still parses to the same tuple. Null →
- * empty string (no size segment).
+ * (`24 x 330 ml`), so the keyed unit still parses to the same tuple. A RANGE
+ * tuple renders its bounds in the normalized source shape (`450-550 g`):
+ * bounds kept, never a midpoint — the ONE display per tuple, so the solo and
+ * class paths key identically and C5's v2Key grouping can see identical
+ * derived tuples (thermos B1). The normalized shape is also what keeps
+ * `keyedSizeMatches` agreeing: its plain reading takes the TRAILING bound,
+ * which equals `perPack` (= max) only in sorted order — an as-written
+ * reversed range (`650/600 g` → `650-600-g`) would desync the authority.
+ * Null → empty string (no size segment).
  */
 export function displaySize(size: SizeTuple | null): string {
   if (size === null) return ''
+  if (size.min !== null || size.max !== null) {
+    const lo = size.min ?? size.perPack
+    const hi = size.max ?? size.perPack
+    const unit = displayUnitOf(size.type, hi)
+    return `${fmtNumber(lo / unit.divisor)}-${fmtNumber(hi / unit.divisor)} ${unit.unit}`
+  }
   const perPack = displayUnitOf(size.type, size.perPack)
   const shown = fmtNumber(size.perPack / perPack.divisor)
   const core =
@@ -439,19 +452,20 @@ export function extractSize(
     }
   }
 
-  // The range shape keeps both bounds (never a midpoint) and displays in the
-  // source order/separator, family-normalized on the upper bound. The
-  // shipped fraction guard cannot tell "1/2 kg" from "650/600 g" (both are
-  // digit-separator-digit), so the range needs its own discriminator: BOTH
-  // bounds are multi-digit quantities (>= 10) — simple fractions (1/2, 3/4)
-  // always carry a one-digit side, attested quantity ranges never do. That
-  // keeps the B1 failure mode ("1/2 kg" → no evidence) intact while reading
-  // the attested range class.
+  // The range shape keeps both bounds (never a midpoint) and displays via
+  // displaySize's normalized bounds shape — the ONE display per tuple, so the
+  // solo and class paths key identically (thermos B1). The shipped fraction
+  // guard cannot tell "1/2 kg" from "650/600 g" (both are digit/digit), and
+  // that ambiguity only exists on the SLASH separator: a simple fraction
+  // (1/2, 3/4) always carries a one-digit side, while attested quantity
+  // ranges never do. So the multi-digit discriminator (>= 10) applies to
+  // SLASH shapes only — a HYPHEN range is never fraction-flagged and keeps
+  // small bounds ("2-3 kg" is a range, not a misread).
   for (const m of normalized.matchAll(RANGE_RE)) {
     const first = Number.parseFloat(m[1]!.replace(',', '.'))
     const second = Number.parseFloat(m[3]!.replace(',', '.'))
     if (!Number.isFinite(first) || !Number.isFinite(second) || first <= 0 || second <= 0) continue
-    if (first < 10 || second < 10) continue
+    if (m[2] === '/' && (first < 10 || second < 10)) continue
     if (/^0\d/.test(m[1]!) || /^0\d/.test(m[3]!)) continue
     const entry = MASS_VOLUME_UNIT_TABLE[m[4]!.toLowerCase()]
     if (entry === undefined) continue
@@ -464,9 +478,7 @@ export function extractSize(
       min: lo,
       max: hi,
     }
-    const unit = displayUnitOf(tuple.type, hi)
-    const display = `${fmtNumber(first / unit.divisor)}${m[2]}${fmtNumber(second / unit.divisor)} ${unit.unit}`
-    return { tuple, display }
+    return { tuple, display: displaySize(tuple) }
   }
 
   // The canonical parse (structured unit field first, then the name).
@@ -503,9 +515,18 @@ export function extractSize(
   return null
 }
 
-/** Remove the size-shaped tokens the residual must not carry. */
-function stripSizeTokens(normalized: string): string {
-  if (hasFractionalSize(normalized)) return normalized
+/**
+ * Remove the size-shaped tokens the residual must not carry. Gated on "did
+ * B1 resolve a tuple", NOT on `hasFractionalSize`: the fraction guard flags
+ * ANY digit/digit — including the attested range `650/600 g` — and bailing on
+ * it leaked the whole range into the residual, putting the size slug into D1
+ * segment 1 AND segment 3 (a malformed identity). When B1 resolved nothing
+ * (`1/2 kg` — the range reader's fraction discriminator refuses it, the
+ * parsers drop it) the tokens stay verbatim: that is "no size", never a
+ * guess.
+ */
+function stripSizeTokens(normalized: string, sizeResolved: boolean): string {
+  if (!sizeResolved) return normalized
   let text = normalized.replace(REMOVE_PACK_NX_M_RE, ' ')
   text = text.replace(REMOVE_ISI_RE, ' ')
   text = text.replace(REMOVE_PACK_N_RE, ' ')
@@ -780,7 +801,7 @@ export function classifySighting(input: SightInput, vocab?: BrandVocabulary): Si
   const review: string[] = []
 
   const sizeReading = extractSize(input.rawUnit, normalized)
-  const afterSize = stripSizeTokens(normalized)
+  const afterSize = stripSizeTokens(normalized, sizeReading !== null)
   let tokens = afterSize.split(' ').filter((token) => token.length > 0)
 
   tokens = stripNoise(tokens)
