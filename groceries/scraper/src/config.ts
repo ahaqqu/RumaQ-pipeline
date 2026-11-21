@@ -5,7 +5,12 @@
 
 import { randomBytes } from 'node:crypto'
 
-import { positiveIntEnv, resolveDeadlines, type RunDeadlines } from './deadlines.js'
+import {
+  positiveIntEnv,
+  resolveDeadlines,
+  strictPositiveIntEnv,
+  type RunDeadlines,
+} from './deadlines.js'
 import { allGates, type GateFlags } from './match/gates.js'
 import { embeddingCacheModel } from './match/embedding.js'
 import { DEFAULT_EMBEDDING_CACHE_MAX_MB } from './match/embedding-cache.js'
@@ -783,6 +788,40 @@ export function storeProxyEnvName(store: StoreConfig): string | undefined {
  */
 export function storeEscalationProxyUrl(store: StoreConfig): string | undefined {
   return resolveStoreProxy(store, 'escalation')?.url
+}
+
+/**
+ * The goto budget a PROXIED navigation gets (issues #130/#179): the
+ * 2026-11-19/20/21 nightlies died as `TimeoutError: goto: Timeout 30000ms
+ * exceeded` on hari-hari's and yogya's Apify residential egress — primary
+ * ladder AND the fresh-session Tier-3 escalation, every stall EXACTLY the
+ * 30 s goto cap, never a faster error and never an auth/fingerprint shape.
+ * Two targets, two stores, one constant: the budget is the failure, not the
+ * targets. Apify residential routing adds latency the direct path never pays
+ * (proxy handshake + exit-node churn), so a navigation riding the store's
+ * Tier-3 proxy (resolveStoreProxy precedence above) gets 90 s while DIRECT
+ * navigations keep today's 30 s. `STORE_PROXY_GOTO_TIMEOUT_MS` overrides the
+ * shipped default — through strictPositiveIntEnv, because for a wall-clock
+ * budget `90m` is a typo meaning "90 ms", not 90 seconds. Read once at
+ * fetcher creation, like the composed proxy URL (the run's static-env
+ * discipline, thermos C3 on #199).
+ */
+export const DEFAULT_STORE_PROXY_GOTO_TIMEOUT_MS = 90_000
+
+/**
+ * The proxied navigation's goto budget: `STORE_PROXY_GOTO_TIMEOUT_MS` when a
+ * positive-integer value is configured, `DEFAULT_STORE_PROXY_GOTO_TIMEOUT_MS`
+ * otherwise. Unset/garbage/`<=0` all mean the shipped default — there is
+ * deliberately no env path to an unbounded navigation (an unbounded goto is
+ * the STORE_FETCH_TIMEOUT_MS incident in miniature). The `env` parameter is
+ * injectable for tests, like resolveDeadlines'.
+ */
+export function storeProxyGotoTimeoutMs(env: NodeJS.ProcessEnv = process.env): number {
+  return strictPositiveIntEnv(
+    'STORE_PROXY_GOTO_TIMEOUT_MS',
+    DEFAULT_STORE_PROXY_GOTO_TIMEOUT_MS,
+    env
+  )
 }
 
 /**

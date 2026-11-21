@@ -28,10 +28,13 @@ function scriptedLauncher(script: (string | Error)[]): {
   launcher: BrowserLauncher
   sessions: () => number
   gotos: () => number
+  /** The per-navigation timeout the fetcher handed each goto, in call order. */
+  gotoTimeouts: () => number[]
   closes: () => number
 } {
   let sessions = 0
   let gotoCalls = 0
+  const gotoTimeouts: number[] = []
   let pageCloses = 0
   return {
     launcher: {
@@ -41,8 +44,9 @@ function scriptedLauncher(script: (string | Error)[]): {
         return {
           async newPage(): Promise<BrowserPage> {
             return {
-              async goto() {
+              async goto(_url: string, timeoutMs: number) {
                 gotoCalls++
+                gotoTimeouts.push(timeoutMs)
                 const step = script[Math.min(call, script.length - 1)]
                 call++
                 if (step instanceof Error) throw step
@@ -63,6 +67,7 @@ function scriptedLauncher(script: (string | Error)[]): {
     },
     sessions: () => sessions,
     gotos: () => gotoCalls,
+    gotoTimeouts: () => [...gotoTimeouts],
     closes: () => pageCloses,
   }
 }
@@ -946,6 +951,220 @@ describe('Tier-3 escalation on navigation timeouts (issue #179 follow-up)', () =
       await fetcher.close()
     } finally {
       restoreYogyaEnv()
+    }
+  })
+})
+
+// Issues #130/#179 follow-up (the 2026-11-19/20/21 nightlies): hari-hari's
+// and yogya's proxied navigations died as `TimeoutError: goto: Timeout
+// 30000ms exceeded` — primary ladder AND the fresh-session Tier-3 escalation,
+// every stall EXACTLY the 30 s goto cap, never a faster error and never an
+// auth/fingerprint shape. The budget is the failure, not the targets: a
+// navigation riding the store's Tier-3 proxy (the Apify residential path)
+// gets the raised budget (STORE_PROXY_GOTO_TIMEOUT_MS, default 90 s) while
+// DIRECT navigations keep today's 30 s. These pins read the budget OFF THE
+// WIRE — the goto option value the fetcher hands the page — never off a
+// constant elsewhere. The fake key below is a fixture, never a secret.
+describe('proxied navigation budget (issues #130/#179)', () => {
+  const FAKE_KEY = 'fake-apify-key-budget'
+  const HUB = 'https://www.yogyagroup.com/'
+
+  const apifyStore: StoreConfig = {
+    slug: 'yogya',
+    name: 'Yogya',
+    kind: 'brochure',
+    strategy: 'browser',
+    region: 'yogyakarta',
+    website: HUB,
+    maxPages: 40,
+    proxyEnv: 'YOGYA_PROXY_URL',
+    apifyKeyEnv: 'YOGYA_APIFY_KEY',
+  }
+
+  /** The proxied shape: the Apify key set, the legacy fallback unset. */
+  function setProxiedEnv(): void {
+    process.env.YOGYA_APIFY_KEY = FAKE_KEY
+    delete process.env.YOGYA_PROXY_URL
+  }
+
+  /** The legacy shape: a fixed per-store URL, no Apify key. */
+  function setLegacyProxyEnv(): void {
+    process.env.YOGYA_PROXY_URL = 'http://legacy-proxy.example:8080'
+    delete process.env.YOGYA_APIFY_KEY
+  }
+
+  /**
+   * Restore the env these tests touch. The YOGYA_* vars are never legitimately
+   * set in the suite (the same delete discipline the #179-follow-up block
+   * uses); the goto-override backup keeps a pre-existing operator value.
+   */
+  function restoreEnv(gotoBackup: string | undefined): void {
+    delete process.env.YOGYA_APIFY_KEY
+    delete process.env.YOGYA_PROXY_URL
+    if (gotoBackup === undefined) delete process.env.STORE_PROXY_GOTO_TIMEOUT_MS
+    else process.env.STORE_PROXY_GOTO_TIMEOUT_MS = gotoBackup
+  }
+
+  /** Playwright's timeout family at the NEW budget — the name is what counts. */
+  function gotoTimeout(): Error {
+    const error = new Error('goto: Timeout 90000ms exceeded')
+    error.name = 'TimeoutError'
+    return error
+  }
+
+  it("a proxied store's goto rides the raised budget — pinned on the goto option value", async () => {
+    setProxiedEnv()
+    try {
+      const primary = scriptedLauncher(['<html><body>hub</body></html>'])
+      const fetcher = createBrowserFetcher(apifyStore, {
+        launcher: primary.launcher,
+        retries: 0,
+        backoffMs: 1,
+        sleep: async () => {},
+      })
+      const html = await Effect.runPromise(fetcher.fetchHtml(HUB))
+      expect(html).toContain('hub')
+      // The raised budget on the wire: the goto option the fetcher handed the
+      // page — Apify residential routing gets 90 s, not the 30 s cap three
+      // nightlies died of.
+      expect(primary.gotoTimeouts()).toEqual([90_000])
+      await fetcher.close()
+    } finally {
+      restoreEnv(undefined)
+    }
+  })
+
+  it("a DIRECT store keeps today's 30 s — the override env never touches direct egress", async () => {
+    // browserStore carries no apifyKeyEnv/proxyEnv (direct egress); the
+    // override is SET here to prove it is read only for the proxied shape.
+    const gotoBackup = process.env.STORE_PROXY_GOTO_TIMEOUT_MS
+    process.env.STORE_PROXY_GOTO_TIMEOUT_MS = '120000'
+    try {
+      const primary = scriptedLauncher(['<html><body>mart</body></html>'])
+      const fetcher = createBrowserFetcher(browserStore, {
+        launcher: primary.launcher,
+        retries: 0,
+        backoffMs: 1,
+        sleep: async () => {},
+      })
+      await Effect.runPromise(fetcher.fetchHtml('https://www.lottemart.co.id/'))
+      expect(primary.gotoTimeouts()).toEqual([30_000])
+      await fetcher.close()
+    } finally {
+      restoreEnv(gotoBackup)
+    }
+  })
+
+  it('the Tier-3 escalation inherits the proxied budget (one read, one closure)', async () => {
+    setProxiedEnv()
+    try {
+      const primary = scriptedLauncher([gotoTimeout()])
+      const escalation = scriptedLauncher(['<html><body>hub via the fresh session</body></html>'])
+      const fetcher = createBrowserFetcher(apifyStore, {
+        launcher: primary.launcher,
+        escalationLauncher: escalation.launcher,
+        retries: 0,
+        backoffMs: 1,
+        sleep: async () => {},
+      })
+      const html = await Effect.runPromise(fetcher.fetchHtml(HUB))
+      expect(html).toContain('hub via the fresh session')
+      // The primary attempt rode the raised budget…
+      expect(primary.gotoTimeouts()).toEqual([90_000])
+      // …and the escalation's fresh-session navigation rode the SAME budget:
+      // one closure variable feeds both legs of the shared read, so a 90 s
+      // stall is re-attempted at 90 s on the fresh egress too — never
+      // silently re-capped at 30 s. (The trigger keys on the TimeoutError
+      // NAME, so the escalation fires at the raised budget unchanged.)
+      expect(escalation.gotoTimeouts()).toEqual([90_000])
+      await fetcher.close()
+    } finally {
+      restoreEnv(undefined)
+    }
+  })
+
+  it('STORE_PROXY_GOTO_TIMEOUT_MS overrides the raised budget', async () => {
+    setProxiedEnv()
+    const gotoBackup = process.env.STORE_PROXY_GOTO_TIMEOUT_MS
+    process.env.STORE_PROXY_GOTO_TIMEOUT_MS = '120000'
+    try {
+      const primary = scriptedLauncher(['<html><body>hub</body></html>'])
+      const fetcher = createBrowserFetcher(apifyStore, {
+        launcher: primary.launcher,
+        retries: 0,
+        backoffMs: 1,
+        sleep: async () => {},
+      })
+      await Effect.runPromise(fetcher.fetchHtml(HUB))
+      expect(primary.gotoTimeouts()).toEqual([120_000])
+      await fetcher.close()
+    } finally {
+      restoreEnv(gotoBackup)
+    }
+  })
+
+  it('a garbage override (`90m` would mean 90 ms) keeps the shipped default', async () => {
+    // strictPositiveIntEnv's digits-only rule: for a wall-clock budget a
+    // trailing unit is a typo, and "90 ms" navigations would fail every page
+    // instantly — the default wins instead.
+    setProxiedEnv()
+    const gotoBackup = process.env.STORE_PROXY_GOTO_TIMEOUT_MS
+    process.env.STORE_PROXY_GOTO_TIMEOUT_MS = '90m'
+    try {
+      const primary = scriptedLauncher(['<html><body>hub</body></html>'])
+      const fetcher = createBrowserFetcher(apifyStore, {
+        launcher: primary.launcher,
+        retries: 0,
+        backoffMs: 1,
+        sleep: async () => {},
+      })
+      await Effect.runPromise(fetcher.fetchHtml(HUB))
+      expect(primary.gotoTimeouts()).toEqual([90_000])
+      await fetcher.close()
+    } finally {
+      restoreEnv(gotoBackup)
+    }
+  })
+
+  it('a legacy proxyEnv source rides the raised budget too — the seam is the egress, not the provider', async () => {
+    // The raise keys on "a Tier-3 source is in effect" (resolveStoreProxy's
+    // precedence), not on the Apify composition specifically: any residential
+    // proxy pays the same routing latency, and the next legacy-proxy stall
+    // must not need another patch.
+    setLegacyProxyEnv()
+    try {
+      const primary = scriptedLauncher(['<html><body>hub</body></html>'])
+      const fetcher = createBrowserFetcher(apifyStore, {
+        launcher: primary.launcher,
+        retries: 0,
+        backoffMs: 1,
+        sleep: async () => {},
+      })
+      await Effect.runPromise(fetcher.fetchHtml(HUB))
+      expect(primary.gotoTimeouts()).toEqual([90_000])
+      await fetcher.close()
+    } finally {
+      restoreEnv(undefined)
+    }
+  })
+
+  it('an explicit options.timeoutMs still wins over the egress-aware default', async () => {
+    // The harness's override — unchanged precedence for both egress shapes.
+    setProxiedEnv()
+    try {
+      const primary = scriptedLauncher(['<html><body>hub</body></html>'])
+      const fetcher = createBrowserFetcher(apifyStore, {
+        launcher: primary.launcher,
+        timeoutMs: 42_000,
+        retries: 0,
+        backoffMs: 1,
+        sleep: async () => {},
+      })
+      await Effect.runPromise(fetcher.fetchHtml(HUB))
+      expect(primary.gotoTimeouts()).toEqual([42_000])
+      await fetcher.close()
+    } finally {
+      restoreEnv(undefined)
     }
   })
 })

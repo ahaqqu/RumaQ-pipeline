@@ -94,9 +94,16 @@ export function positiveIntEnv(
  * Strict positive integer for the budgets: digits only. `parseInt` would read
  * `90m` as 90, which for a wall-clock budget means "90 ms" — a typo that
  * would silently skip every store. Anything non-digits falls back to the
- * shipped default instead.
+ * shipped default instead. Exported for the one other wall-clock budget
+ * outside this module's two run knobs (the proxied goto budget,
+ * STORE_PROXY_GOTO_TIMEOUT_MS in config.ts) so the strict parse is written
+ * once and every wall-clock env override pays the same typo discipline.
  */
-function strictPositiveIntEnv(name: string, fallback: number, env: NodeJS.ProcessEnv): number {
+export function strictPositiveIntEnv(
+  name: string,
+  fallback: number,
+  env: NodeJS.ProcessEnv
+): number {
   const raw = env[name]?.trim()
   if (raw === undefined || !/^\d+$/.test(raw)) return fallback
   const parsed = Number(raw)

@@ -6,6 +6,7 @@ import { SCRAPE_STORE_SLUGS } from '@rumaq/contract'
 
 import {
   apifyProxyUrl,
+  DEFAULT_STORE_PROXY_GOTO_TIMEOUT_MS,
   dormantStoreSlugs,
   EMBEDDING_AMBIGUOUS_LOW,
   EMBEDDING_AUTO_MATCH,
@@ -15,6 +16,7 @@ import {
   stripTrailingProxyFragment,
   storeEscalationProxyUrl,
   storeProxyEnvName,
+  storeProxyGotoTimeoutMs,
   storeProxyUrl,
   type StoreConfig,
 } from '../src/config.js'
@@ -909,5 +911,31 @@ describe('stripTrailingProxyFragment (thermos C1 on #202)', () => {
     )
     expect(stripTrailingProxyFragment('x [proxy=')).toBe('x [proxy=')
     expect(stripTrailingProxyFragment('[proxy=k]')).toBe('[proxy=k]')
+  })
+})
+
+// Issues #130/#179: the proxied navigation's goto budget — the env NAME and
+// its strict parse. Same discipline as the deadline budgets in deadlines.ts:
+// for a wall-clock value a trailing unit (`90m`) is a typo meaning "90 ms",
+// not 90 seconds, so anything non-digits keeps the shipped default. The env
+// is injected (resolveDeadlines' pattern) — no process.env mutation.
+describe('storeProxyGotoTimeoutMs (issues #130/#179)', () => {
+  const envWith = (value?: string): NodeJS.ProcessEnv =>
+    value === undefined ? {} : { STORE_PROXY_GOTO_TIMEOUT_MS: value }
+
+  it('defaults to 90000 when the env is unset', () => {
+    expect(storeProxyGotoTimeoutMs({})).toBe(DEFAULT_STORE_PROXY_GOTO_TIMEOUT_MS)
+    expect(storeProxyGotoTimeoutMs()).toBe(DEFAULT_STORE_PROXY_GOTO_TIMEOUT_MS)
+  })
+
+  it('a positive-integer override wins', () => {
+    expect(storeProxyGotoTimeoutMs(envWith('120000'))).toBe(120_000)
+    expect(storeProxyGotoTimeoutMs(envWith('60000'))).toBe(60_000)
+  })
+
+  it('garbage, a trailing unit, zero and negatives keep the shipped default', () => {
+    for (const value of ['90m', 'abc', '0', '-1', '', '   ', '90.5']) {
+      expect(storeProxyGotoTimeoutMs(envWith(value))).toBe(DEFAULT_STORE_PROXY_GOTO_TIMEOUT_MS)
+    }
   })
 })
