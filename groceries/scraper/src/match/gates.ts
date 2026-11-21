@@ -291,7 +291,11 @@ export function buildBrandVocabulary(
 // (review A3): generic product words that merely happen to co-occur —
 // "Kacang Mix", "*selected item", "assorted" marketing — are not family
 // declarations, and a one-sided difference there belongs to the variant rule.
-const FAMILY_MARKERS: ReadonlySet<string> = new Set([
+//
+// Exported for the naming normalizer (docs/plan/multivariant-naming.md §3,
+// stage A2): the noise stop-list shares these words — one vocabulary, never
+// re-maintained. Read-only consumers; the sets themselves never change here.
+export const FAMILY_MARKERS: ReadonlySet<string> = new Set([
   'all',
   'semua',
   'variants',
@@ -303,7 +307,10 @@ const FAMILY_MARKERS: ReadonlySet<string> = new Set([
 // Connector filler that is never identity-bearing. 'per' is unit-pricing
 // wording ("per 500 g", "per pack"), not a variant word — and it must not
 // read as an origin code either (review A5).
-const STOPWORDS: ReadonlySet<string> = new Set([
+//
+// Exported for the naming normalizer (multivariant-naming.md §3, stage A2) —
+// same single-vocabulary rule as FAMILY_MARKERS above.
+export const STOPWORDS: ReadonlySet<string> = new Set([
   'dan',
   'dengan',
   'untuk',
@@ -405,7 +412,14 @@ const PRODUCT_FORM_CLASSES: Readonly<Record<string, string>> = {
 // Pak singles (`tp`/`tpk`) are their own class, distinct from a `karton`
 // multipack: "115ml KTN" vs "115ml TP" is the carton-price-on-single-pack
 // wrong link (QA-06 c49cc4ef), not a spelling variance.
-const PACKAGING_CLASSES: Readonly<Record<string, string>> = {
+//
+// Exported for the naming normalizer (multivariant-naming.md §3, stage B2):
+// the battery's map is the packaging vocabulary's single source ("the
+// battery's PACKAGING_CLASSES verbatim"). The normalizer's attested `toples`
+// extension lives on the normalizer side for now — promoting it INTO this
+// map changes gate behavior (§3: owner approval) and rides the migration
+// phase, not this export.
+export const PACKAGING_CLASSES: Readonly<Record<string, string>> = {
   karton: 'carton',
   ktn: 'carton',
   dus: 'carton',
