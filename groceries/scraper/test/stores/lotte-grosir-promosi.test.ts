@@ -474,8 +474,8 @@ describe('mapCatalogCell — the #204 shape table', () => {
     expect(item).toMatchObject({ price: 79900, memberPrice: 74900 })
   })
 
-  it('S5 badge on the member line: price = the badge-carrying amount, memberPrice stays null (never above shelf)', () => {
-    const { item } = mapCatalogCell(
+  it('S5 badge on the member line: price = the badge-carrying amount, memberPrice stays null, and the drift WARNS (fold B1)', () => {
+    const { item, warnings } = mapCatalogCell(
       cell('Saikoro Meltique 500 g', [
         pp(74900, '/pak', 18, 'offer', { memberBadge: true }),
         pp(79900, '/pak', 10, 'base'),
@@ -484,6 +484,70 @@ describe('mapCatalogCell — the #204 shape table', () => {
     )
     expect(item!.price).toBe(74900)
     expect(item!.memberPrice).toBeNull()
+    // The badge rode the MEMBER line — the shelf amount dropped silently.
+    // Fail-observant: the warning names the QA-04 rationale break.
+    expect(warnings).toHaveLength(1)
+    expect(warnings[0]).toContain('member badge on the non-maximum amount')
+    expect(warnings[0]).toContain('Saikoro Meltique 500 g')
+  })
+
+  it('fold B2: a three-price member cell keeps the member price (minimum among the others)', () => {
+    // Probe P6/P7 shape: a struck reference prints FIRST beside the
+    // member pair — taking the first "other" left memberPrice null and
+    // dropped the real member amount. The member price is a discount: the
+    // MINIMUM other amount is the member price by the grammar's semantics.
+    const { item, rejectReason, warnings } = mapCatalogCell(
+      cell('Saikoro Meltique 500 g', [
+        pp(89000, '/pak', 10, 'base'),
+        pp(79900, '/pak', 10, 'base', { memberBadge: true }),
+        pp(74900, '/pak', 18, 'offer'),
+      ]),
+      MAP_CTX
+    )
+    expect(rejectReason).toBe(null)
+    expect(item).toMatchObject({ price: 79900, memberPrice: 74900 })
+    // The badge amount is NOT the cell max (the struck reference is) — the
+    // mapping is correct here, but the shape is unobserved, so fold B1's
+    // fail-observant warning still fires. Never silent, never fail-closed.
+    expect(warnings).toHaveLength(1)
+    expect(warnings[0]).toContain('member badge on the non-maximum amount')
+  })
+
+  it('fold B3: a badge with a LONE price publishes member-only AND warns (never silent)', () => {
+    const { item, rejectReason, warnings } = mapCatalogCell(
+      cell('Point SPECIAL PRICE member card', [
+        pp(74900, '/pak', 18, 'offer', { memberBadge: true }),
+      ]),
+      MAP_CTX
+    )
+    expect(rejectReason).toBe(null)
+    // The contract's sanctioned member-only representation: the member
+    // amount maps into `price`, memberPrice null — flagged, not silent
+    // (the OCR path counts the identical shape via memberOnlyFlagged).
+    expect(item).toMatchObject({ price: 74900, memberPrice: null })
+    expect(warnings).toHaveLength(1)
+    expect(warnings[0]).toContain('member badge with a lone price')
+    expect(warnings[0]).toContain('member-only representation')
+  })
+
+  it('fold C1: a member card with a BELI chip rides the ladder branch AND warns (the member amount drops)', () => {
+    const { item, rejectReason, warnings } = mapCatalogCell(
+      cell('INDOMILK Susu UHT member edition', [
+        pp(18000, '/pc', 18, 'offer', { beliQty: 12 }),
+        pp(18500, '/pc', 10, 'base', { beliQty: 1, memberBadge: true }),
+        pp(17000, '/pc', 10, 'base'),
+      ]),
+      MAP_CTX
+    )
+    expect(rejectReason).toBe(null)
+    // The ladder mapping publishes the BELI-1 base and the tier label;
+    // the member amount (17.000) is not represented.
+    expect(item).toMatchObject({ price: 18500 })
+    expect(item!.promoLabels).toEqual(['BELI 12: Rp18.000/pc'])
+    expect(item!.memberPrice).toBeNull()
+    expect(warnings).toHaveLength(1)
+    expect(warnings[0]).toContain('member prices ride a BELI ladder cell')
+    expect(warnings[0]).toContain('no memberPrice is published')
   })
 
   it('S6 HARGA MULAI is a typed reject (lotte_harga_mulai), never a flat price or promo label', () => {

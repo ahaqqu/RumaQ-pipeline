@@ -344,6 +344,14 @@ export interface CellMapping {
   item: CatalogItem | null
   /** Typed reject reason for the WHOLE cell, when rejected. */
   rejectReason: string | null
+  /**
+   * Observability warnings for mapped rows on unobserved shapes (the #209
+   * thermos folds B1/B3/C1): the member grammar's QA-04 rationale assumes
+   * the badge rides the non-member line and the pair is complete — a layout
+   * drift must warn, never corrupt silently. Fixed strings plus a truncated
+   * card name; the plugin bounds the composed line.
+   */
+  warnings: string[]
 }
 
 /** The printed unit word for a price point's unit token ('/karton' → 'karton'). */
@@ -362,31 +370,36 @@ export function mapCatalogCell(
   cell: CatalogCell,
   context: { pageUrl: string; period: string | null }
 ): CellMapping {
-  if (cell.prices.length === 0) return { item: null, rejectReason: null }
+  if (cell.prices.length === 0) return { item: null, rejectReason: null, warnings: [] }
+  const namePrefix = `card "${cell.name.slice(0, 60)}"`
 
   // S6 — HARGA MULAI: a series qualifier over a multi-variant card; the
   // from-price cannot be a flat `price` (checklist item (a), PICKED).
   if (cell.prices.some((p) => p.hargaMulai)) {
-    return { item: null, rejectReason: LOTTE_REJECT_HARGA_MULAI }
+    return { item: null, rejectReason: LOTTE_REJECT_HARGA_MULAI, warnings: [] }
   }
   // S7 — multi-buy: "/2 produk" is a bundle mechanic, not a unit.
   if (cell.prices.some((p) => p.multiBuy || (p.unit !== null && /^\/\d+\s+produk/.test(p.unit)))) {
-    return { item: null, rejectReason: LOTTE_REJECT_MULTI_BUY }
+    return { item: null, rejectReason: LOTTE_REJECT_MULTI_BUY, warnings: [] }
   }
 
   const tiers = cell.prices.filter((p) => p.beliQty !== null && p.beliQty !== 1)
   const beliOne = cell.prices.find((p) => p.beliQty === 1)
+  // S5 member signal, computed before the shape dispatch — the ladder branch
+  // must warn when a member amount rides a cell it will not publish (C1).
+  const isMemberCell = cell.memberMarker || cell.prices.some((p) => p.memberBadge)
   // S2b — a ladder whose tiers print DIFFERENT units (a /karton tier on a
   // /pc item) would corrupt unit normalization: typed reject.
   const ladderUnits = new Set(
     cell.prices.filter((p) => p.beliQty !== null).map((p) => p.unit ?? '')
   )
   if (ladderUnits.size > 1) {
-    return { item: null, rejectReason: LOTTE_REJECT_MIXED_UNIT_TIER }
+    return { item: null, rejectReason: LOTTE_REJECT_MIXED_UNIT_TIER, warnings: [] }
   }
 
   let pricePoint = cell.prices[0]!
   const promoLabels: string[] = []
+  const warnings: string[] = []
   let originalPrice: number | null = null
   let memberPrice: number | null = null
 
@@ -403,49 +416,82 @@ export function mapCatalogCell(
       cell.prices.find((p) => p.beliQty === null && p.kind === 'base') ??
       cell.prices.find((p) => p.beliQty === null)
     if (tiers.length > 0 && base === undefined) {
-      return { item: null, rejectReason: LOTTE_REJECT_TIER_LADDER }
+      return { item: null, rejectReason: LOTTE_REJECT_TIER_LADDER, warnings: [] }
     }
     if (base !== undefined) pricePoint = base
     for (const tier of tiers) {
       promoLabels.push(`BELI ${tier.beliQty}: Rp${formatIdr(tier.amount)}${tier.unit ?? ''}`)
     }
-  } else {
+    // Thermos fold C1 on #209 (unobserved shape): a member card whose cell
+    // also carries BELI chips rides THIS branch, which publishes no
+    // memberPrice — the member amount drops silently. Warn so a future
+    // layout mixing the grammars is observable, never silent.
+    if (isMemberCell) {
+      warnings.push(
+        `${namePrefix}: member prices ride a BELI ladder cell — ` +
+          'no memberPrice is published for this card (unobserved shape, warned not silent)'
+      )
+    }
+  } else if (isMemberCell) {
     // S5 — member card: CELL-level inference (checklist item (b)). The cell
     // is a member card iff ANY of its price runs carries the NON/MEMBER
     // badge OR the binder marked a detached badge (`memberMarker` —
     // decorative art, a missed stitch). The badge-carrying amount is the
-    // shelf price (the badge prints on the non-member line) and the other
-    // amount (when strictly lower) is the member price — regardless of
-    // which line the badge physically sits on. A badge detached from BOTH
-    // amounts falls to the HIGHEST amount, so the member price can never
-    // silently become `price` (the QA-04/QA-07 overstated-discount shape).
-    const isMemberCell = cell.memberMarker || cell.prices.some((p) => p.memberBadge)
-    if (isMemberCell) {
-      const badgePrice = cell.prices.find((p) => p.memberBadge)
-      pricePoint =
-        badgePrice ?? cell.prices.reduce((a, b) => (b.amount > a.amount ? b : a), pricePoint)
-      const other = cell.prices.find((p) => p !== pricePoint)
-      if (other && other.amount < pricePoint.amount) memberPrice = other.amount
-    } else {
-      // S1/S3/S4/S8 — plain promo (or a single printed price): the
-      // emphasized offer is the price, the small struck reference (when it
-      // differs) is originalPrice.
-      const offer = cell.prices.find((p) => p.kind === 'offer') ?? pricePoint
-      pricePoint = offer
-      const reference = cell.prices.find((p) => p !== offer)
-      if (reference && reference.amount !== offer.amount) originalPrice = reference.amount
+    // shelf price (the badge prints on the non-member line) and the member
+    // price is the LOWEST other amount (fold B2: a three-price cell can
+    // carry a struck reference besides the pair — the first "other" is not
+    // necessarily the member amount; member prices are discounts, so the
+    // minimum is the member price by the grammar's own semantics) — when
+    // strictly lower, per contract #627. A badge detached from BOTH amounts
+    // falls to the HIGHEST amount, so the member price can never silently
+    // become `price` (the QA-04/QA-07 overstated-discount shape).
+    const badgePrice = cell.prices.find((p) => p.memberBadge)
+    const maxAmount = Math.max(...cell.prices.map((p) => p.amount))
+    pricePoint =
+      badgePrice ?? cell.prices.reduce((a, b) => (b.amount > a.amount ? b : a), pricePoint)
+    const others = cell.prices.filter((p) => p !== pricePoint)
+    const other =
+      others.length > 0 ? others.reduce((a, b) => (b.amount < a.amount ? b : a)) : undefined
+    if (other && other.amount < pricePoint.amount) memberPrice = other.amount
+    // Fold B1: the observed grammar prints the badge on the NON-member
+    // (shelf) line. When a badge attaches to the member line, the member
+    // amount publishes as the shelf price and the real shelf amount drops
+    // silently — the QA-04 rationale breaks. Fail-observant, not fail-closed.
+    if (badgePrice !== undefined && badgePrice.amount !== maxAmount) {
+      warnings.push(
+        `${namePrefix}: member badge on the non-maximum amount — ` +
+          'the member price may be publishing as the shelf price (checklist-(b) QA-04 rationale)'
+      )
     }
+    // Fold B3: a badge with a LONE price maps the member amount into `price`
+    // (the contract's sanctioned member-only representation) — but the OCR
+    // path flags the identical shape (memberOnlyFlagged); the catalog path
+    // must not stay silent.
+    if (cell.prices.length === 1) {
+      warnings.push(
+        `${namePrefix}: member badge with a lone price — publishing the member ` +
+          'amount as the shelf price (member-only representation)'
+      )
+    }
+  } else {
+    // S1/S3/S4/S8 — plain promo (or a single printed price): the
+    // emphasized offer is the price, the small struck reference (when it
+    // differs) is originalPrice.
+    const offer = cell.prices.find((p) => p.kind === 'offer') ?? pricePoint
+    pricePoint = offer
+    const reference = cell.prices.find((p) => p !== offer)
+    if (reference && reference.amount !== offer.amount) originalPrice = reference.amount
   }
 
   // Binding quality: a price bound to a name block >200pt away (the binder's
   // BIND_WINDOW report) is almost certainly a misbind — fail loud.
   if (cell.confidence === 'low') {
-    return { item: null, rejectReason: LOTTE_REJECT_LOW_CONFIDENCE }
+    return { item: null, rejectReason: LOTTE_REJECT_LOW_CONFIDENCE, warnings }
   }
 
   const amount = pricePoint.amount
   if (!Number.isFinite(amount) || amount <= 0) {
-    return { item: null, rejectReason: 'lotte_price_invalid' }
+    return { item: null, rejectReason: 'lotte_price_invalid', warnings }
   }
 
   // Unit composition — the printed unit word rides the existing unit
@@ -480,6 +526,7 @@ export function mapCatalogCell(
       pageUrl: context.pageUrl,
     },
     rejectReason: null,
+    warnings,
   }
 }
 
@@ -599,10 +646,21 @@ export function createLotteGrosirPromosiPlugin(config: StoreConfig): CatalogStor
               )
             }
             for (const cell of parsed.cells) {
-              const { item, rejectReason } = mapCatalogCell(cell, {
+              const { item, rejectReason, warnings } = mapCatalogCell(cell, {
                 pageUrl: card.detailUrl,
                 period: card.periode,
               })
+              for (const warning of warnings) {
+                // Mapping warnings name unobserved member-grammar shapes
+                // (folds B1/B3/C1) — the same single-line bound as the
+                // binder's warnings.
+                ctx.warn(
+                  `Lotte ${editionSlug(card)} p${page.pageNumber}: ${warning.slice(0, 300)}`.slice(
+                    0,
+                    500
+                  )
+                )
+              }
               if (rejectReason !== null) {
                 rejectTally.set(rejectReason, (rejectTally.get(rejectReason) ?? 0) + 1)
                 editionRejects++
