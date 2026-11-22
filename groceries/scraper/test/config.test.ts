@@ -442,30 +442,19 @@ describe('registration parity (issue #322)', () => {
   })
 
   it('contract ⊇ config: every configured slug is triggerable through SCRAPE_STORE_SLUGS', () => {
-    // Subset, not equality (issue #25): the contract list carries BOTH Lotte
-    // slugs for the LOTTE_SOURCE switch, while the config holds only the
-    // active one at a time — 'lotte-grosir' under the default 'order' mode
-    // (9 of the 10 slugs) or 'lotte-mart' under 'site'. A slug in the config
-    // without its contract entry is untriggerable (Scrape-Now 400s at the CLI
-    // parse, args.ts, and the Worker rejects the command at queue time), so
-    // the subset direction still fails on every real drift; the reverse
-    // (contract slug with no producing store) is now the switch's designed
-    // dormant state, not a bug.
-    //
-    // ISSUE #204 DOCUMENTED GAP: 'lotte-grosir-promosi' is configured and
-    // NIGHTLY-triggerable (unscoped runs read config.stores directly), but
-    // Scrape-Now scoping for it needs the one-line additive contract change
-    // (SCRAPE_STORE_SLUGS in RumaQ's contract PR — this repo's contract/ is
-    // vendored and CI refuses manual edits). Until that contract PR ships
-    // and sync-contract.sh vendors it, the slug is exempted HERE, LOUDLY:
-    // every other configured slug must stay triggerable, and this exemption
-    // must be removed with the sync.
+    // Subset, not equality (issue #25): the contract list carries BOTH legacy
+    // Lotte slugs for the LOTTE_SOURCE switch, while the config holds only
+    // the active one at a time — 'lotte-grosir' under the default 'order'
+    // mode or 'lotte-mart' under 'site' (10 of the 11 slugs either way; the
+    // promosi store rides beside the switch on both lists). A slug in the
+    // config without its contract entry is untriggerable (Scrape-Now 400s at
+    // the CLI parse, args.ts, and the Worker rejects the command at queue
+    // time), so the subset direction still fails on every real drift; the
+    // reverse (contract slug with no producing store) is now the switch's
+    // designed dormant state, not a bug.
     const configured = loadConfig().stores.map((store) => store.slug)
     const contractSlugs = new Set<string>(SCRAPE_STORE_SLUGS)
-    const pendingContract = new Set<string>(['lotte-grosir-promosi'])
-    const untriggerable = configured.filter(
-      (slug) => !contractSlugs.has(slug) && !pendingContract.has(slug)
-    )
+    const untriggerable = configured.filter((slug) => !contractSlugs.has(slug))
     expect(untriggerable).toEqual([])
   })
 })
