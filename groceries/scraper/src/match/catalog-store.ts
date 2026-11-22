@@ -122,11 +122,13 @@ export function saveCatalog(catalog: Catalog, catalogFile: string): Effect.Effec
       // Temp file + rename: a kill mid-save (OOM under MemoryMax=1G,
       // disk-full) must never leave a truncated catalog behind. The wire
       // format stamps the key epoch (CATALOG_KEY_EPOCH) so a future
-      // derivation change can discard stale catalogs the same way.
+      // derivation change can discard stale catalogs the same way. The
+      // stamp is spread LAST (#215 review C3) so a future Catalog.keyEpoch
+      // field can never override it.
       io('write', catalogFile, () =>
         writeFileAtomic(
           catalogFile,
-          JSON.stringify({ keyEpoch: CATALOG_KEY_EPOCH, ...catalog }, null, 2) + '\n'
+          JSON.stringify({ ...catalog, keyEpoch: CATALOG_KEY_EPOCH }, null, 2) + '\n'
         )
       )
     )

@@ -98,9 +98,10 @@ export function createSameKeyResolution(input: {
   // The grouping key is the card name through the LIVE key derivation (the
   // naming key switch): what a null-brand/unit item publishes when it founds
   // solo. The store's own display name seeds the brand vocabulary — the same
-  // source the matcher's per-sweep vocabulary carries — so a store-prefixed
-  // card and its bare twin ("Indomaret X 600 ml" / "X 600 ml") group like the
-  // registry keys they derive.
+  // source the matcher's per-sweep vocabulary carries — so a card name
+  // derives the SAME key here as it does in the matcher (vocabulary
+  // consistency, not twin fusion: a store-prefixed card and its bare twin
+  // still key apart, since the store word stays in the name segment).
   const cardVocab = buildBrandVocabulary([], [], [storeName])
   const cardProductKey = (name: string): string =>
     deriveLiveProductKey({ rawName: name }, cardVocab)

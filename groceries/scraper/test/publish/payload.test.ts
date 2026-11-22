@@ -1,6 +1,8 @@
 // Payload builder tests — product keys (haqita convention), period parsing,
 // and schema round-trip through the shared Valibot schema from PR1.
 
+import { createHash } from 'node:crypto'
+
 import { describe, expect, it } from 'vite-plus/test'
 import * as v from 'valibot'
 
@@ -11,8 +13,10 @@ import {
   assertPayloadValid,
   buildPayload,
   clampProductKey,
+  clampToCodePoint,
   ingestItemV2Schema,
   ingestPayloadV2Schema,
+  INGEST_ITEM_CAPS,
   keyUnitReadings,
   keyedSizeMatches,
   makeProductKey,
@@ -61,6 +65,15 @@ describe('clampProductKey', () => {
     // The truncated head is a PREFIX of the original — the clamp truncates
     // the key, it does not re-derive it.
     expect(long.startsWith(clamped.slice(0, clamped.lastIndexOf('-')))).toBe(true)
+    // The suffix FORMULA, pinned byte-exactly (#215 review B1): this hash
+    // mirror is load-bearing — it is the only assertion here that fails if
+    // the `sha1(full key), first 12 hex chars` suffix regresses (a plain
+    // truncation with no suffix passes every other check below, and the
+    // reviewer's mutation proved exactly that).
+    const suffix = `-${createHash('sha1').update(long).digest('hex').slice(0, 12)}`
+    expect(clamped).toBe(
+      clampToCodePoint(long, INGEST_ITEM_CAPS.productKey - suffix.length) + suffix
+    )
   })
 
   it('two distinct long keys never collapse onto one clamped key', () => {
@@ -71,6 +84,30 @@ describe('clampProductKey', () => {
       makeProductKey(`Beta ${'Very Long Product Name '.repeat(15)} 500 g`, 'beta', '500-g')
     )
     expect(a).not.toBe(b)
+  })
+
+  it('two long keys that differ only PAST the cut stay distinct (#215 review B1)', () => {
+    // The anti-collapse proof the fixture above cannot give: those heads
+    // differ, so a suffix-less plain truncation separates them too. THESE
+    // keys agree through their first ~370 chars — well past the 287-char
+    // cut (300 cap minus the 13-char `-` + 12-hex suffix) — so plain
+    // truncation would collide them onto one identity. Only the hash
+    // suffix keeps the pair apart; the clamped keys must stay distinct.
+    const common = 'supersell extra long product name prefix '.repeat(9)
+    const a = makeProductKey(`${common}variant aa`, 'supersell', '500-g')
+    const b = makeProductKey(`${common}variant bb`, 'supersell', '500-g')
+    expect(a).not.toBe(b)
+    expect(a.length).toBeGreaterThan(INGEST_ITEM_CAPS.productKey)
+    expect(b.length).toBeGreaterThan(INGEST_ITEM_CAPS.productKey)
+    const suffixLength = '-'.length + 12 // `-` + the sha1 prefix the formula carries
+    expect(a.slice(0, INGEST_ITEM_CAPS.productKey - suffixLength)).toBe(
+      b.slice(0, INGEST_ITEM_CAPS.productKey - suffixLength)
+    )
+    const clampedA = clampProductKey(a)
+    const clampedB = clampProductKey(b)
+    expect(clampedA).not.toBe(clampedB)
+    expect(clampedA.length).toBeLessThanOrEqual(INGEST_ITEM_CAPS.productKey)
+    expect(clampedB.length).toBeLessThanOrEqual(INGEST_ITEM_CAPS.productKey)
   })
 
   it('a clamped key loses its keyed segments (the documented keyed-size edge)', () => {
