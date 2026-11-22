@@ -271,7 +271,8 @@ describe('runMatch — embedding tier', () => {
       }
       await run([oneKg], deps({ cfg: CFG, embedClient: embedClient(vectors) }), seeded)
       const oneKgKey = Object.keys(seeded.entries)[0]!
-      expect(oneKgKey).toContain('fitmee-beras-porang----1kg')
+      // The v2 founding key normalizes the size (`1kg` → `1-kg`).
+      expect(oneKgKey).toContain('fitmee-beras-porang----1-kg')
 
       const fresh: MatchInputItem = {
         storeSlug: 'astro',
@@ -289,7 +290,7 @@ describe('runMatch — embedding tier', () => {
       )
       expect(outcomes[0]!.matchMethod).toBe('solo')
       expect(outcomes[0]!.isNew).toBe(true)
-      expect(outcomes[0]!.productKey).toContain('fitmee-beras-porang----280gram')
+      expect(outcomes[0]!.productKey).toContain('fitmee-beras-porang----280-g')
       // The bad attach's damage is not repeated: the 1 kg entry keeps its
       // price and sighting count. Its lastPrice was already corrupted to 62,700
       // by the historical attach (state repair is #116, not this PR).
@@ -333,7 +334,8 @@ describe('runMatch — embedding tier', () => {
       )
       expect(outcomes[0]!.matchMethod).toBe('solo')
       expect(outcomes[0]!.isNew).toBe(true)
-      expect(outcomes[0]!.productKey).toContain('280gram')
+      // The v2 founding key normalizes the size (`280gram` → `280-g`).
+      expect(outcomes[0]!.productKey).toContain('280-g')
       expect(outcomes[0]!.productKey).not.toBe(staleKey)
       // The stale entry is untouched and still present, but inert.
       expect(catalog.entries[staleKey]!.unit).toBeNull()

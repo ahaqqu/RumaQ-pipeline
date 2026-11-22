@@ -21,21 +21,19 @@
 // state) — the normalizer never invents a size — and the strip pass only
 // removes the size-shaped tokens the residual must not carry.
 //
-// This phase wires NOTHING: no call site in pipeline.ts / payload.ts changes,
-// the live keys tonight are untouched, and the gates are not re-wired (spec
-// §5 composition — the battery runs before any attach/verifier exactly as
-// shipped). The exported functions are the seam the migration phase (step 5)
-// will call: derive (`deriveSighting`) → adjudicate a class
-// (`adjudicateClass`) → propose consolidation (`consolidate`); the vocabulary
-// maps of spec §3 are exported constants so the review flow can extend them
-// in one place.
+// The live key derivation consumes this module through naming/live-key.ts
+// (`deriveLiveProductKey`): new products' keys are the D1/D2 v2 keys since the
+// naming key switch (the migration step of issue #21). The class-level
+// machinery (`adjudicateClass`, `consolidate`) stays the review flow's
+// surface — the live matcher merges through the registry, never silently
+// (spec §5: the gates run before any attach/verifier exactly as shipped).
+// The vocabulary maps of spec §3 are exported constants so the review flow
+// can extend them in one place.
 //
 // The §1.4 do-not-guess rule is structural: a rule that cannot fire leaves
 // the tokens verbatim and adds a review note — it never invents a value. The
 // 13 UNCERTAIN rows derive distinct keys (spec §6.3) and nothing here merges
 // them; aliases are proposals for admin approval, never auto-applied.
-
-import { createHash } from 'node:crypto'
 
 import {
   FAMILY_MARKERS,
@@ -51,7 +49,7 @@ import {
   type UnitType,
 } from '../match/normalize.js'
 import { rawSizeEvidenceOf } from '../match/raw-size.js'
-import { INGEST_ITEM_CAPS, clampToCodePoint, makeProductKey } from '../publish/payload.js'
+import { clampProductKey, makeProductKey, slugKeySegment } from '../publish/product-key.js'
 
 // ---------------------------------------------------------------------------
 // §3 — the admin-owned vocabularies (closed maps, seeded once, extended only
@@ -859,34 +857,15 @@ function titleWords(value: string): string {
     .join(' ')
 }
 
-/** makeProductKey's slug, mirrored for the keyed-unit segment (see parity
- * fixture: the composed key is byte-identical to `makeProductKey`'s output). */
-function slugValue(value: string): string {
-  return value
-    .toLowerCase()
-    .trim()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-}
-
-/**
- * `clampProductKey`'s hash-suffix cap, mirrored byte-for-byte from
- * publish/payload.ts (there it is private and this phase must not touch that
- * file; the migration can collapse this to the payload-side clamp — the
- * formula is pinned by the D3 fixture against the exported primitives).
- */
-function clampKey(key: string): string {
-  if (key.length <= INGEST_ITEM_CAPS.productKey) return key
-  const suffix = `-${createHash('sha1').update(key).digest('hex').slice(0, 12)}`
-  return clampToCodePoint(key, INGEST_ITEM_CAPS.productKey - suffix.length) + suffix
-}
-
 /**
  * Assemble one sighting's canonical parts (C1/C2) and key (D1/D2). The
  * packaging tail joins the canonical only when the class token was folded
  * OUT of the name; the keyed unit always carries the class's key word when a
  * class is known (D2's `Toples 500 g` case: the name keeps `Toples`, the key
- * still spells `500-g-toples`).
+ * still spells `500-g-toples`). D1 composes the payload-side
+ * `makeProductKey` (the one builder — publish/product-key.ts, issue #207)
+ * over the derived segments and clamps through the payload-side
+ * `clampProductKey`; the keyed unit slugs with the same `slugKeySegment` rule.
  */
 export function assembleSighting(classification: SightClassification): SightDerivation {
   const { brand, residual, sizeDisplay, packaging, packagingFoldedOut } = classification
@@ -901,7 +880,7 @@ export function assembleSighting(classification: SightClassification): SightDeri
     .filter((part) => part.length > 0)
     .join(' ')
   const nameSegment = [brand ?? '', residual.join(' ')].filter((part) => part.length > 0).join(' ')
-  const keyedUnit = slugValue(
+  const keyedUnit = slugKeySegment(
     [sizeDisplay, packaging !== null ? (PACKAGING_KEY_WORDS[packaging] ?? '') : '']
       .filter((part) => part.length > 0)
       .join(' ')
@@ -924,7 +903,7 @@ export function assembleSighting(classification: SightClassification): SightDeri
     canonicalName,
     nameSegment,
     keyedUnit,
-    v2Key: clampKey(makeProductKey(nameSegment, brand, keyedUnit)),
+    v2Key: clampProductKey(makeProductKey(nameSegment, brand, keyedUnit)),
     refusal: null,
   }
 }

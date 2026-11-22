@@ -10,8 +10,11 @@ import { validateProduct, type RawOcrItem, type ValidatedProduct } from '../../s
 import {
   assertPayloadValid,
   buildPayload,
+  clampProductKey,
   ingestItemV2Schema,
   ingestPayloadV2Schema,
+  keyUnitReadings,
+  keyedSizeMatches,
   makeProductKey,
   parsePeriod,
 } from '../../src/publish/payload.js'
@@ -31,6 +34,78 @@ describe('makeProductKey', () => {
     expect(makeProductKey('Chitato Sapi Panggang!', 'Chitato', '68 g')).toBe(
       'chitato-sapi-panggang--chitato--68-g'
     )
+  })
+})
+
+describe('clampProductKey', () => {
+  // Issue #207 item 3: the long-key clamp was pinned NOWHERE on the payload
+  // side — naming.test.ts's D3 fixture re-derived the formula, so a
+  // payload-side change failed nothing. These pins are the missing guard.
+  it('passes a key at or under the contract cap through untouched', () => {
+    const key = makeProductKey('Minyak Goreng Bimoli', 'Bimoli', '1 L')
+    expect(key.length).toBeLessThanOrEqual(300)
+    expect(clampProductKey(key)).toBe(key)
+  })
+
+  it('clamps a >300-char key to the cap with a deterministic sha1 suffix', () => {
+    const long = makeProductKey(
+      `Supersell ${'Extra Long Product Name Word '.repeat(15)} 500 g`,
+      'supersell',
+      '500-g'
+    )
+    expect(long.length).toBeGreaterThan(300)
+    const clamped = clampProductKey(long)
+    expect(clamped.length).toBeLessThanOrEqual(300)
+    // Stable across runs: the same input clamps to the same value.
+    expect(clampProductKey(long)).toBe(clamped)
+    // The truncated head is a PREFIX of the original — the clamp truncates
+    // the key, it does not re-derive it.
+    expect(long.startsWith(clamped.slice(0, clamped.lastIndexOf('-')))).toBe(true)
+  })
+
+  it('two distinct long keys never collapse onto one clamped key', () => {
+    const a = clampProductKey(
+      makeProductKey(`Alpha ${'Very Long Product Name '.repeat(15)} 500 g`, 'alpha', '500-g')
+    )
+    const b = clampProductKey(
+      makeProductKey(`Beta ${'Very Long Product Name '.repeat(15)} 500 g`, 'beta', '500-g')
+    )
+    expect(a).not.toBe(b)
+  })
+
+  it('a clamped key loses its keyed segments (the documented keyed-size edge)', () => {
+    // The clamp truncates the HEAD to the cap minus the suffix, so a >300-key
+    // loses its `--brand--unit` tail: no readings, and the keyed-size
+    // authority treats it as NOT keyed-sized (index-match.ts documents this
+    // rare pre-existing edge and defines its rule on the unclamped format).
+    const clamped = clampProductKey(
+      makeProductKey(
+        `Supersell ${'Extra Long Product Name Word '.repeat(15)} 500 g`,
+        'supersell',
+        '500-g'
+      )
+    )
+    expect(clamped.length).toBeLessThanOrEqual(300)
+    expect(keyUnitReadings(clamped)).toEqual([])
+    expect(keyedSizeMatches(clamped, { quantity: 500, unit: 'g', packCount: 1 })).toBe(false)
+  })
+})
+
+describe('keyUnitReadings — the keyed-unit readers (issue #207: exported, single source)', () => {
+  it('plain and decimal readings of a digit-hyphen-digit segment', () => {
+    expect(keyUnitReadings('chiki-stick-chocolate--chiki--58-5-g-pack')).toEqual([
+      '58 5 g pack',
+      '58,5 g pack',
+    ])
+  })
+
+  it('a single reading when plain and decimal agree', () => {
+    expect(keyUnitReadings('bimoli-minyak-goreng--bimoli--2-l-pouch')).toEqual(['2 l pouch'])
+    expect(keyUnitReadings('gula-pasir----')).toEqual([''])
+  })
+
+  it('no segments → no readings', () => {
+    expect(keyUnitReadings('not-a-key')).toEqual([])
   })
 })
 
@@ -105,7 +180,10 @@ describe('buildPayload', () => {
     expect(v.safeParse(ingestPayloadV2Schema, payload).success).toBe(true)
     expect(payload.items).toHaveLength(1)
     const item = payload.items[0]!
-    expect(item.productKey).toBe('minyak-goreng-bimoli--bimoli--1-l')
+    // The item-derived key is the naming normalizer's v2 key (the naming key
+    // switch): the mined/field brand leads the name segment, the keyed unit
+    // carries the normalized size (`1 L`), packaging tail empty.
+    expect(item.productKey).toBe('bimoli-minyak-goreng--bimoli--1-l')
     // v2 raw fields: the source strings ride verbatim; the v1 name/brand/unit
     // keys are gone (clean break — strictObject would reject them).
     expect(item.rawName).toBe('Minyak Goreng Bimoli')
@@ -582,15 +660,19 @@ describe('buildPayload — size tuple (pipeline #116)', () => {
     })
   })
 
-  it('never derives the tuple from the name (a name-borne size keeps a sizeless key)', () => {
+  it('never derives the tuple from the name (a name-borne size keys, but sends no size)', () => {
     // Alfamart shape: the size lives only in the name, the structured unit is
     // null. The unit price still normalizes from the name, but the payload
-    // size must not — the key stays sizeless by construction (design §2.4).
+    // size must not be SENT — the structured-unit-only rule (design §2.4)
+    // keeps the wire tuple off. The naming key switch moves the size INTO the
+    // derived key's unit segment (`2-l-pouch`): B1 reads the name-borne size
+    // for identity, while the payload `size` field still requires the
+    // structured unit — key identity and wire size are different authorities.
     const payload = build([
       { name: 'FILMA Minyak Goreng Pouch 2 L', brand: 'Filma', unit: null, price: 34500 },
     ])
     expect(payload.items[0]!.unitQty).toBe(2000)
-    expect(payload.items[0]!.productKey).toBe('filma-minyak-goreng-pouch-2-l--filma--')
+    expect(payload.items[0]!.productKey).toBe('filma-minyak-goreng--filma--2-l-pouch')
     expect(payload.items[0]).not.toHaveProperty('size')
   })
 
@@ -599,9 +681,11 @@ describe('buildPayload — size tuple (pipeline #116)', () => {
       { name: 'Fitmee Beras Porang', brand: null, unit: '280gram', price: 62700 },
       { name: 'Fitmee Beras Porang', brand: null, unit: '1kg', price: 206100 },
     ])
+    // The v2 keyed units normalize the size spellings (C2: 280 gram → `280 g`,
+    // 1 kg → `1 kg`) — the two sizes key apart exactly as the tuples do.
     expect(payload.items.map((item) => item.productKey)).toEqual([
-      'fitmee-beras-porang----280gram',
-      'fitmee-beras-porang----1kg',
+      'fitmee-beras-porang----280-g',
+      'fitmee-beras-porang----1-kg',
     ])
     expect(payload.items.map((item) => item.size)).toEqual([
       { quantity: 280, unit: 'g', packCount: 1 },

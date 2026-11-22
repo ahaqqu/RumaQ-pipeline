@@ -14,6 +14,7 @@ import {
   emptyCache,
 } from '../../src/match/embedding-cache.js'
 import {
+  CATALOG_KEY_EPOCH,
   loadCatalog,
   loadEmbeddingCache,
   saveCatalog,
@@ -324,6 +325,7 @@ describe('catalog-store', () => {
       await writeFile(
         file,
         JSON.stringify({
+          keyEpoch: CATALOG_KEY_EPOCH,
           entries: {
             good: {
               productKey: 'good',
@@ -345,6 +347,47 @@ describe('catalog-store', () => {
       )
       const catalog = await Effect.runPromise(loadCatalog(file))
       expect(Object.keys(catalog.entries)).toEqual(['good'])
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('a catalog from another key epoch is discarded, not matched against', async () => {
+    const dir = await tempStateDir('rumaq-match')
+    try {
+      const file = path.join(dir, 'catalog.json')
+      const writeWithEpoch = async (epoch: number | undefined): Promise<void> => {
+        const doc = {
+          ...(epoch === undefined ? {} : { keyEpoch: epoch }),
+          entries: {
+            stale: {
+              productKey: 'minyak-goreng-pouch-2l--bimoli--2-l',
+              name: 'Minyak Goreng Pouch 2L',
+              brand: 'bimoli',
+              unit: null,
+              firstSeenAt: 't',
+              lastSeenAt: 't',
+              appearanceCount: 1,
+              storesFound: ['superindo'],
+              nameVariants: ['Minyak Goreng Pouch 2L'],
+              lastStoreSlug: 'superindo',
+              lastPrice: 1,
+              lastEffectiveUnitPrice: 1,
+            },
+          },
+        }
+        await writeFile(file, JSON.stringify(doc))
+      }
+      // Epoch-less = a pre-switch catalog (v1 raw-string keys): discarded.
+      await writeWithEpoch(undefined)
+      await expect(Effect.runPromise(loadCatalog(file))).resolves.toEqual(emptyCatalog())
+      // A stamped epoch other than the current one: discarded the same way.
+      await writeWithEpoch(CATALOG_KEY_EPOCH + 1)
+      await expect(Effect.runPromise(loadCatalog(file))).resolves.toEqual(emptyCatalog())
+      // The current epoch loads.
+      await writeWithEpoch(CATALOG_KEY_EPOCH)
+      const loaded = await Effect.runPromise(loadCatalog(file))
+      expect(Object.keys(loaded.entries)).toEqual(['stale'])
     } finally {
       await rm(dir, { recursive: true, force: true })
     }

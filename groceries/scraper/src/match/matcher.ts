@@ -22,7 +22,8 @@
 
 import { Effect } from 'effect'
 
-import { capPairUrl, makeProductKey } from '../publish/payload.js'
+import { capPairUrl } from '../publish/payload.js'
+import { deriveLiveProductKey } from '../naming/live-key.js'
 import type { ValidatedProduct } from '../ocr/parse.js'
 import { type ChatClient, type OpenRouterUsage } from '../util/openrouter.js'
 import type { QuotaExhausted } from '../util/retry.js'
@@ -336,6 +337,7 @@ interface ReviewEntryEvidence {
 
 function reviewRecord(
   item: MatchInputItem,
+  itemProductKey: string,
   itemEffective: number,
   entry: ReviewEntryEvidence,
   matchMethod: ReviewItemRecord['matchMethod'],
@@ -346,7 +348,10 @@ function reviewRecord(
 ): ReviewItemRecord {
   const { product } = item
   return {
-    itemProductKey: makeProductKey(product.name, product.brand, product.unit),
+    // The A-side key is the item's own LIVE derivation (the naming key switch:
+    // stages A–D over the raw sighting — naming/live-key.ts), the key this
+    // item would found under solo, not the pre-switch raw-string slug.
+    itemProductKey,
     itemName: product.name,
     itemBrand: product.brand,
     itemUnit: product.unit,
@@ -511,11 +516,7 @@ export function entryEvidenceFor(entry: CatalogEntry, storeSlug: string): Review
   }
 }
 
-function foundEntry(
-  item: MatchInputItem,
-  now: string,
-  productKey = makeProductKey(item.product.name, item.product.brand, item.product.unit)
-): CatalogEntry {
+function foundEntry(item: MatchInputItem, now: string, productKey: string): CatalogEntry {
   const { product } = item
   return {
     productKey,
@@ -625,6 +626,15 @@ export function runMatch(
       items.map(({ product }) => product.brand),
       Object.values(deps.storeNames)
     )
+    // The naming key switch: an item's OWN key derives through the naming
+    // normalizer (stages A–D — naming/live-key.ts), with this sweep's brand
+    // vocabulary so the mined-brand attribute matches what the battery sees.
+    // Solo founding keys here; matched items keep the entry's key.
+    const itemLiveKey = (product: ValidatedProduct): string =>
+      deriveLiveProductKey(
+        { rawName: product.name, rawBrand: product.brand, rawUnit: product.unit },
+        brandVocab
+      )
     // QA-10 determinism check: the catalog's own nameVariants ARE the
     // recent-resolution history the pipeline keeps (attach() records every
     // raw name on the entry that absorbed it, bounded at the last
@@ -664,6 +674,7 @@ export function runMatch(
       reviewItems.push(
         reviewRecord(
           item,
+          itemLiveKey(item.product),
           parsePromo(item.product.promo, item.product.price).effectiveUnitPrice,
           // F9 semantics like every record: the item's OWN store's last
           // sighting when the per-store map has one.
@@ -727,6 +738,7 @@ export function runMatch(
           reviewItems.push(
             reviewRecord(
               item,
+              itemLiveKey(item.product),
               parsePromo(item.product.promo, item.product.price).effectiveUnitPrice,
               entryEvidenceFor(priorOwner, item.storeSlug),
               'exact',
@@ -798,12 +810,19 @@ export function runMatch(
     const held: HeldForVerify[] = []
 
     // Found a new canonical entry — unless an entry with the same product
-    // key already exists (two items with identical name/brand/unit in one
-    // sweep, e.g. the same product on both stores): replacing it would reset
-    // its accumulated history (appearanceCount/storesFound/firstSeenAt), so
-    // the sighting attaches to the existing entry instead.
+    // key already exists (two items with identical derived identity in one
+    // sweep, e.g. the same product on both stores, or two spellings the
+    // normalizer folds onto one v2 key): replacing it would reset its
+    // accumulated history (appearanceCount/storesFound/firstSeenAt), so the
+    // sighting attaches to the existing entry instead.
+    //
+    // The founding key is the naming normalizer's v2 key (naming/live-key.ts —
+    // the naming key switch). NOTE (the #744 ordering rule): the new key lands
+    // in the registry as a provisional product; a later admin merge re-points
+    // observations at alias-approval time — alias-candidate approvals must
+    // precede/accompany key merges post-rebuild. The pipeline only derives.
     const foundOrAttach = (item: MatchInputItem): { productKey: string; isNew: boolean } => {
-      const entry = foundEntry(item, now)
+      const entry = foundEntry(item, now, itemLiveKey(item.product))
       const existing = catalog.entries[entry.productKey]
       if (existing) {
         attach(existing, item, now)
@@ -892,6 +911,7 @@ export function runMatch(
         reviewItems.push(
           reviewRecord(
             item,
+            itemLiveKey(product),
             itemEffective,
             entryEvidenceFor(best.entry, item.storeSlug),
             best.method,
@@ -960,6 +980,7 @@ export function runMatch(
         reviewItems.push(
           reviewRecord(
             item,
+            itemLiveKey(product),
             itemEffective,
             // F9: same-store sighting when the map has one — the record's
             // entryPrice/entryStore/evidence describe THIS store's last price,
@@ -1058,6 +1079,7 @@ export function runMatch(
             reviewItems.push(
               reviewRecord(
                 item,
+                itemLiveKey(item.product),
                 itemEffective,
                 entrySnapshot,
                 'ai',
@@ -1071,6 +1093,7 @@ export function runMatch(
             reviewItems.push(
               reviewRecord(
                 item,
+                itemLiveKey(item.product),
                 itemEffective,
                 entrySnapshot,
                 'ai',
@@ -1095,6 +1118,7 @@ export function runMatch(
           reviewItems.push(
             reviewRecord(
               item,
+              itemLiveKey(item.product),
               itemEffective,
               entrySnapshot,
               'ai',

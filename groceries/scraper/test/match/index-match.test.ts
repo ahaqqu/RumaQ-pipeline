@@ -451,7 +451,10 @@ describe('runMatch — canonical-index resolution', () => {
     expect(stats.indexMatches).toBe(0)
     expect(outcomes[0]!.matchMethod).toBe('solo')
     expect(outcomes[0]!.productKey).not.toBe(targetKey)
-    expect(outcomes[0]!.productKey).toContain('400-s')
+    // The v2 derivation normalizes the raw count spelling: `400 s` reads as
+    // the count tuple {400} and keys as `400-pcs` (C2's display form of a
+    // count tuple — CanonicalUnit is g/ml/pcs).
+    expect(outcomes[0]!.productKey).toContain('400-pcs')
     expect(catalog.entries[targetKey]).toBeUndefined()
   })
 
@@ -537,7 +540,10 @@ describe('runMatch — size families resolve through the index', () => {
       deps(lookup)
     )
     expect(outcomes[0]!.indexMatch).toBeUndefined()
-    expect(outcomes[0]!.productKey).toBe('beras-ramos-10-kg--ramos--10-kg')
+    // The v2 founding key: the field brand leads the name segment (D1 — the
+    // mined/field brand heads the canonical) and the size keys normalized
+    // (`10 kg`).
+    expect(outcomes[0]!.productKey).toBe('ramos-beras--ramos--10-kg')
     expect(stats.indexMatches).toBe(0)
   })
 
@@ -598,16 +604,18 @@ describe('runMatch — #116 Fitmee: no resolve, sized keys founded', () => {
     // Neither size resolves the size-less canonical row.
     expect(outcomes[0]!.indexMatch).toBeUndefined()
     expect(outcomes[1]!.indexMatch).toBeUndefined()
-    // The 280 g sighting founds the sized key; the 1 kg sighting matches its
-    // own local entry again, so its anchor updates instead of `----`.
+    // The 280 g sighting founds the sized key — the naming key switch's v2
+    // derivation (the C2-normalized unit: `280 gram` → `280-g`); the 1 kg
+    // sighting matches its own local entry again, so its anchor updates
+    // instead of `----`.
     expect(outcomes[0]).toMatchObject({
-      productKey: 'fitmee-beras-porang----280gram',
+      productKey: 'fitmee-beras-porang----280-g',
       matchMethod: 'solo',
       isNew: true,
     })
     expect(outcomes[1]).toMatchObject({ productKey: kgKey, matchMethod: 'exact', isNew: false })
     expect(catalog.entries[legacyKey]).toBeUndefined()
-    expect(catalog.entries['fitmee-beras-porang----280gram']).toBeDefined()
+    expect(catalog.entries['fitmee-beras-porang----280-g']).toBeDefined()
     // The 1 kg anchor heals from 62,700 to 206,100 through the local attach…
     expect(catalog.entries[kgKey]).toMatchObject({
       lastPrice: 206100,
@@ -1378,7 +1386,9 @@ describe('matchIndexProduct — the size-inclusive lookup key (§6.4)', () => {
       deps(lookup)
     )
     expect(outcomes[0]!.indexMatch).toBeUndefined()
-    expect(outcomes[0]!.productKey).toBe('beras-ramos-5-kg--sania--5-kg')
+    // The v2 founding key: the field brand leads the name segment, the size
+    // keys normalized (`5 kg`).
+    expect(outcomes[0]!.productKey).toBe('sania-beras-ramos--sania--5-kg')
     expect(stats.indexMatches).toBe(0)
   })
 })

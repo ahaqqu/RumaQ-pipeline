@@ -1,10 +1,11 @@
 // One sighting per product key per scrape (issue #142) — the post-parse
 // resolution policy a catalogue plugin runs over its emitted items. The
 // phantom-sighting shapes behind RumaQ #691's review-card noise produce two
-// cards that normalize to ONE payload product key (makeProductKey of the card
-// name — these null-brand/unit items publish under it): the ingest upsert's
-// (product, source, observed_date) conflict key canonicalizes one sighting
-// while the matcher paired the other, so the plugin must emit exactly ONE.
+// cards that normalize to ONE payload product key (the card name through the
+// live key derivation — naming/live-key.ts; these null-brand/unit items
+// publish under it): the ingest upsert's (product, source, observed_date)
+// conflict key canonicalizes one sighting while the matcher paired the other,
+// so the plugin must emit exactly ONE.
 //
 // The policy, deterministic at every branch:
 //   - first sighting of a key wins its slot (page-local until the page's
@@ -32,7 +33,8 @@
 // evidence settle, warns the typed summary once, and filters the tombstoned
 // run indices before returning.
 
-import { makeProductKey } from '../publish/payload.js'
+import { buildBrandVocabulary } from '../match/gates.js'
+import { deriveLiveProductKey } from '../naming/live-key.js'
 import { bindEvidenceIdentity } from './evidence.js'
 import type { CatalogItem, ItemEvidence } from './types.js'
 
@@ -93,6 +95,15 @@ export function createSameKeyResolution(input: {
   // price) and warns — the item falls back to the campaign URL.
   const evidenceIdentities = new Map<string, string>()
   let evidenceIdentityConflicts = 0
+  // The grouping key is the card name through the LIVE key derivation (the
+  // naming key switch): what a null-brand/unit item publishes when it founds
+  // solo. The store's own display name seeds the brand vocabulary — the same
+  // source the matcher's per-sweep vocabulary carries — so a store-prefixed
+  // card and its bare twin ("Indomaret X 600 ml" / "X 600 ml") group like the
+  // registry keys they derive.
+  const cardVocab = buildBrandVocabulary([], [], [storeName])
+  const cardProductKey = (name: string): string =>
+    deriveLiveProductKey({ rawName: name }, cardVocab)
 
   const push = (item: CatalogItem, bound: ItemEvidence | null, pageItems: CatalogItem[]) => {
     const published = bound ? { ...item, evidence: bound } : item
@@ -104,7 +115,7 @@ export function createSameKeyResolution(input: {
 
   return {
     admit(item, card, evidence, pageItems) {
-      const productKey = makeProductKey(card.name, null, null)
+      const productKey = cardProductKey(card.name)
       // A crop binds to exactly the product whose anchor yielded it — an
       // identity already owned by another product key must not serve a second
       // one (the #691 shared-crop-file artifact). The evidence drops; the
