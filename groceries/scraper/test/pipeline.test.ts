@@ -2085,9 +2085,12 @@ it('runs the astro catalog store end to end — no OCR, outbox like the brochure
   expect(astroItems).toHaveLength(3)
 
   // Post-discount price + parsed promo ("Diskon 8%" → discount_pct with the
-  // effective unit price equal to the discounted listing price).
+  // effective unit price equal to the discounted listing price). The key is
+  // the naming normalizer's v2 derivation (the naming key switch): the A2
+  // noise strip removes the `astro goods` retailer jargon the v1 key carried,
+  // and the keyed unit normalizes the size (`5kg` → `5-kg`).
   const beras = astroItems.find((item) => item.rawName === 'Beras Setra Ramos Astro Goods')!
-  expect(beras.productKey).toBe('beras-setra-ramos-astro-goods----5kg')
+  expect(beras.productKey).toBe('beras-setra-ramos----5-kg')
   expect(beras.price).toBe(70840)
   expect(beras.promoType).toBe('discount_pct')
   expect(beras.effectiveUnitPrice).toBe(70840)

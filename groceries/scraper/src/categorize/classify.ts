@@ -18,7 +18,8 @@ import { RESEARCH_FLAG_FLOOR, resolveResearchMaxCalls, type ResearchClient } fro
 import { classifyByRules } from './rules.js'
 import { BUCKETS, TAXO_VERSION } from './taxonomy.js'
 import { parsePromo } from '../match/promo.js'
-import { capPairUrl, makeProductKey } from '../publish/payload.js'
+import { capPairUrl } from '../publish/payload.js'
+import { deriveLiveProductKey } from '../naming/live-key.js'
 import type { ValidatedProduct } from '../ocr/parse.js'
 
 /** Checklist item 2/6: below this decision-model confidence the answer goes to review. */
@@ -206,7 +207,16 @@ export interface ClassifyItem {
 }
 
 function entryProductKey(item: ClassifyItem): string {
-  return item.productKey || makeProductKey(item.product.name, item.product.brand, item.product.unit)
+  // The naming key switch: the fallback derivation matches the matcher's solo
+  // founding (naming/live-key.ts) — never the pre-switch raw-string slug.
+  return (
+    item.productKey ||
+    deriveLiveProductKey({
+      rawName: item.product.name,
+      rawBrand: item.product.brand,
+      rawUnit: item.product.unit,
+    })
+  )
 }
 
 /**

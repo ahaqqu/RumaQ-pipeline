@@ -7,10 +7,11 @@
 // refusals/verbatim tokens, never as guesses.
 //
 // Composition fixtures (F13) run against the SHIPPED gate/battery/key seams
-// (gates.ts, index-match.ts, payload.ts) without wiring the normalizer into
-// them — the migration phase owns that switch (OQ8).
-
-import { createHash } from 'node:crypto'
+// (gates.ts, index-match.ts, publish/product-key.ts). The live key switch is
+// WIRED since the migration phase: new products' keys derive through
+// naming/live-key.ts (matcher solo founding, the payload fallback, the
+// classifier and the same-key grouping) — see test/match/live-key.test.ts for
+// the live-path pins.
 
 import { describe, expect, it } from 'vite-plus/test'
 
@@ -43,7 +44,13 @@ import {
 } from '../../src/match/gates.js'
 import { keyedAsSized } from '../../src/match/index-match.js'
 import { sizeForPayload } from '../../src/match/normalize.js'
-import { clampToCodePoint, INGEST_ITEM_CAPS, makeProductKey } from '../../src/publish/payload.js'
+import {
+  clampProductKey,
+  INGEST_ITEM_CAPS,
+  keyUnitReadings,
+  keyedSizeMatches,
+  makeProductKey,
+} from '../../src/publish/payload.js'
 
 /** The runtime brand vocabulary a fixture sweep carries (normalized forms). */
 function vocab(...brands: string[]): BrandVocabulary {
@@ -763,7 +770,7 @@ describe('F12 — D3 fallbacks', () => {
     expect(derivation.v2Key).toBe('pack----800-g-pack')
   })
 
-  it('a >300-char key clamps with the stable hash suffix (clampProductKey\u2019s formula)', () => {
+  it('a >300-char key clamps through the payload-side clampProductKey (issue #207: no mirror)', () => {
     const derivation = deriveSighting({
       rawName: `Supersell ${'Extra Long Product Name Word '.repeat(15)} 500 g`,
       rawBrand: 'supersell',
@@ -771,11 +778,11 @@ describe('F12 — D3 fallbacks', () => {
     const fullKey = makeProductKey(derivation.nameSegment, 'supersell', derivation.keyedUnit)
     expect(fullKey.length).toBeGreaterThan(INGEST_ITEM_CAPS.productKey)
     expect(derivation.v2Key).not.toBeNull()
+    // The v2 key IS the payload-side clamp of the composed key — the same
+    // function publish/payload.ts applies at the wire (issue #207 item 4:
+    // the D3 clamp fixture re-verified against the real function).
+    expect(derivation.v2Key).toBe(clampProductKey(fullKey))
     expect(derivation.v2Key!.length).toBeLessThanOrEqual(INGEST_ITEM_CAPS.productKey)
-    const suffix = `-${createHash('sha1').update(fullKey).digest('hex').slice(0, 12)}`
-    expect(derivation.v2Key).toBe(
-      clampToCodePoint(fullKey, INGEST_ITEM_CAPS.productKey - suffix.length) + suffix
-    )
   })
 
   it('a derived-key collision (different tuples, same slug) → review, do-not-guess', () => {
@@ -846,31 +853,21 @@ describe('F13 — composition with the battery, gates and key authority', () => 
   })
 
   it('keyedSizeMatches\u2019 authority agrees on "58-5-g-pack" (the decimal reading)', () => {
-    // Mirrors publish/payload.ts's private keyUnitReadings + keyedSizeMatches:
-    // the last `--` segment, plain and decimal readings, parsed by
-    // sizeForPayload — the same parser the payload side uses.
+    // Asserted against the payload-side functions directly (issue #207 items
+    // 1+2: the seam mirrors are gone — publish/product-key.ts is the one
+    // definition both the payload and this normalizer compose).
     const derivation = deriveSighting(
       { rawName: 'CHIKI STICK CHOCOLATE PCK 58.5GR', rawBrand: 'chiki' },
       vocab('chiki')
     )
     const key = derivation.v2Key!
-    const cut = key.lastIndexOf('--')
-    const segment = key.slice(cut + 2)
-    const plain = segment.replace(/-/g, ' ')
-    const decimal = segment.replace(/(?<=\d)-(?=\d)/g, ',').replace(/-/g, ' ')
-    const readings = plain === decimal ? [plain] : [plain, decimal]
     const payloadSize = sizeForPayload('58.5 g')!
-    const agrees = readings.some((reading) => {
-      const keyed = sizeForPayload(reading)
-      return (
-        keyed !== undefined &&
-        keyed.quantity === payloadSize.quantity &&
-        keyed.unit === payloadSize.unit &&
-        (keyed.packCount ?? 1) === (payloadSize.packCount ?? 1)
-      )
-    })
-    expect(agrees).toBe(true)
+    expect(keyUnitReadings(key)).toEqual(['58 5 g pack', '58,5 g pack'])
+    expect(keyedSizeMatches(key, payloadSize)).toBe(true)
     expect(payloadSize).toMatchObject({ quantity: 58.5, unit: 'g', packCount: 1 })
+    // A tuple matching NEITHER reading (58 g — the plain reading parses to
+    // 5 g, the decimal one to 58.5 g) never matches the key.
+    expect(keyedSizeMatches(key, sizeForPayload('58 g')!)).toBe(false)
   })
 
   it('keyedAsSized: false on the empty segment, true on a keyed unit (the authority preserved)', () => {

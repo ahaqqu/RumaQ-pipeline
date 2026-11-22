@@ -136,10 +136,10 @@ import {
   boundedWarningLine,
   buildPayload,
   clampToCodePoint,
-  makeProductKey,
   WARNING_CAP,
   type ImageProducts,
 } from './publish/payload.js'
+import { deriveLiveProductKey } from './naming/live-key.js'
 import { loadCanonicalIndex, type CanonicalIndexError } from './publish/canonical-index.js'
 import { loadOutbox, retireOutbox, type OutboxIo } from './publish/outbox.js'
 import { postRunReport, receiptReportFields } from './publish/runs.js'
@@ -2851,7 +2851,12 @@ function runStorePhase(input: StorePhaseInput): Effect.Effect<void, PipelineFail
           // scrapedAt day, the same value the payload's observedDate carries.
           observedAt: scrapedAt.slice(0, 10),
           productKey:
-            outcome?.productKey ?? makeProductKey(product.name, product.brand, product.unit),
+            outcome?.productKey ??
+            deriveLiveProductKey({
+              rawName: product.name,
+              rawBrand: product.brand,
+              rawUnit: product.unit,
+            }),
         })
       }
     }

@@ -65,11 +65,29 @@ function isEntry(value: unknown): value is CatalogEntry {
   return typeof entry.productKey === 'string' && typeof entry.name === 'string'
 }
 
+/**
+ * The key-derivation epoch the on-disk catalog was written under. Epoch 1 is
+ * the pre-switch derivation (`makeProductKey` over the raw sighting strings);
+ * epoch 2 is the naming key switch (the multivariant naming spec's migration
+ * step, docs/plan/multivariant-naming.md §7.3 — keys derive through the
+ * naming normalizer's stages A–D). A catalog from a different epoch holds
+ * product keys of ANOTHER identity format: matching against them would
+ * publish pre-switch keys into the rebuilt registry, so the file is
+ * discarded and the next run re-founds everything under the current
+ * derivation — the local catalog is derived state (the registry is the
+ * durable identity store), and this is the repo's simplest-destructive-change
+ * rule applied to the one seam that could keep old-format keys alive.
+ */
+export const CATALOG_KEY_EPOCH = 2
+
 export function loadCatalog(catalogFile: string): Effect.Effect<Catalog, CatalogIo> {
   return io('read', catalogFile, async () => {
-    let parsed: { entries?: unknown }
+    let parsed: { entries?: unknown; keyEpoch?: unknown }
     try {
-      parsed = JSON.parse(await readFile(catalogFile, 'utf8')) as { entries?: unknown }
+      parsed = JSON.parse(await readFile(catalogFile, 'utf8')) as {
+        entries?: unknown
+        keyEpoch?: unknown
+      }
     } catch (cause) {
       // Real IO errors (unreadable file) keep their typed mapping; a corrupt
       // file — e.g. truncated by a crash before saves were atomic — starts
@@ -78,6 +96,9 @@ export function loadCatalog(catalogFile: string): Effect.Effect<Catalog, Catalog
       if ((cause as NodeJS.ErrnoException)?.code) throw cause
       return emptyCatalog()
     }
+    // An epoch-less file predates the stamp (a pre-switch catalog): its keys
+    // are the raw-string v1 keys the switch replaced — discard, never load.
+    if (parsed.keyEpoch !== CATALOG_KEY_EPOCH) return emptyCatalog()
     const entries: Record<string, CatalogEntry> = {}
     if (parsed.entries && typeof parsed.entries === 'object') {
       for (const [key, value] of Object.entries(parsed.entries)) {
@@ -99,9 +120,14 @@ export function saveCatalog(catalog: Catalog, catalogFile: string): Effect.Effec
   ).pipe(
     Effect.flatMap(() =>
       // Temp file + rename: a kill mid-save (OOM under MemoryMax=1G,
-      // disk-full) must never leave a truncated catalog behind.
+      // disk-full) must never leave a truncated catalog behind. The wire
+      // format stamps the key epoch (CATALOG_KEY_EPOCH) so a future
+      // derivation change can discard stale catalogs the same way.
       io('write', catalogFile, () =>
-        writeFileAtomic(catalogFile, JSON.stringify(catalog, null, 2) + '\n')
+        writeFileAtomic(
+          catalogFile,
+          JSON.stringify({ keyEpoch: CATALOG_KEY_EPOCH, ...catalog }, null, 2) + '\n'
+        )
       )
     )
   )
