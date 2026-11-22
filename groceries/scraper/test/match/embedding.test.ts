@@ -392,4 +392,20 @@ describe('catalog-store', () => {
       await rm(dir, { recursive: true, force: true })
     }
   })
+
+  it('the saved keyEpoch stamp wins over a catalog field of the same name (#215 review C3)', async () => {
+    const dir = await tempStateDir('rumaq-match')
+    try {
+      // C3: the stamp is spread LAST on save, so a future Catalog.keyEpoch
+      // field can never override it — the file must carry the CURRENT epoch.
+      const hijacked = { entries: {}, keyEpoch: CATALOG_KEY_EPOCH + 1 } as unknown as Catalog
+      await Effect.runPromise(saveCatalog(hijacked, path.join(dir, 'catalog.json')))
+      const raw = JSON.parse(await readFile(path.join(dir, 'catalog.json'), 'utf8')) as {
+        keyEpoch?: number
+      }
+      expect(raw.keyEpoch).toBe(CATALOG_KEY_EPOCH)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
 })

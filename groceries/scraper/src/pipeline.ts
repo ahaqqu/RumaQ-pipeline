@@ -8,6 +8,7 @@
 // All failure modes collapse into one typed `PipelineFailure` carrying the
 // process exit code (0 ok / 1 failure / 2 quota).
 
+import { existsSync } from 'node:fs'
 import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 
@@ -2752,7 +2753,22 @@ function runStorePhase(input: StorePhaseInput): Effect.Effect<void, PipelineFail
     }
     if (matchInput.length > 0) {
       runClock.start('match')
-      if (shared.catalog === null) shared.catalog = yield* loadCatalog(input.catalogFile)
+      if (shared.catalog === null) {
+        shared.catalog = yield* loadCatalog(input.catalogFile)
+        // Review #215 B2: loadCatalog has no log plumbing, so a DISCARDED
+        // catalog (a file whose keyEpoch stamp differs, or whose body is
+        // corrupt) returns an empty catalog indistinguishable from the
+        // normal first-run fresh start. An existing file never loads empty
+        // after a save (each sweep founds its solo entries), so "file
+        // exists + loads empty" is exactly the discard — say so.
+        if (Object.keys(shared.catalog.entries).length === 0 && existsSync(input.catalogFile)) {
+          log(
+            `[catalog] ${input.catalogFile} exists but loads empty — the on-disk catalog was ` +
+              'discarded (key-epoch mismatch or corrupt body); the registry re-founds under ' +
+              'the current key derivation'
+          )
+        }
+      }
       if (shared.cache === null) {
         shared.cache = yield* loadEmbeddingCache(
           input.embeddingsFile,

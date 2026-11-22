@@ -41,5 +41,8 @@ import { deriveSighting, type SightInput } from './normalize.js'
 export function deriveLiveProductKey(input: SightInput, vocab?: BrandVocabulary): string {
   const derived = deriveSighting(input, vocab)
   if (derived.v2Key !== null) return derived.v2Key
-  return makeProductKey(input.rawName ?? '', input.rawBrand ?? null, input.rawUnit ?? null)
+  // Unclamped on purpose (#215 review C4) — this branch IS the v1 behaviour:
+  // every wire site clamps (the payload builder applies clampProductKey);
+  // catalog/review keys were unclamped pre-switch.
+  return makeProductKey(input.rawName, input.rawBrand ?? null, input.rawUnit ?? null)
 }
