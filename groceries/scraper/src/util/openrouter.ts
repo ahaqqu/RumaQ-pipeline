@@ -364,11 +364,15 @@ class HttpFailure extends Error {
 }
 
 /**
- * A timeout/abort cause, wherever in the request lifecycle it fired. Bun
- * reports an exhausted `AbortSignal.timeout` on a body read as "The operation
- * timed out." (name TimeoutError); Node as "The operation was aborted due to
- * timeout" (AbortError). Detection is name-or-message so both runtimes and
- * both phases (the fetch and the body read, issue #190) classify the same way.
+ * A timeout/abort cause, wherever in the request lifecycle it fired. The Bun
+ * shape is empirically confirmed on production Bun 1.4.0: an exhausted
+ * `AbortSignal.timeout` on a body read reports "The operation timed out."
+ * (name TimeoutError). The Node shape — "The operation was aborted due to
+ * timeout" (AbortError) — is unverified for this runtime: production is
+ * Bun-only and this box runs nothing else to check against. Detection is
+ * name-or-message precisely so the classification does not hinge on either
+ * runtime's exact wording, covering both phases (the fetch and the body
+ * read, issue #190) the same way.
  */
 function isTimeoutCause(cause: unknown): boolean {
   const detail = cause instanceof Error ? cause.message : String(cause)
@@ -488,13 +492,18 @@ export function createOpenRouterClient(options: OpenRouterOptions = {}): OpenRou
         catch: (cause: unknown) => failure(context, cause, timeoutMs),
       }).pipe(
         // A body that arrived but is not JSON is a payload problem, not a
-        // transport one: fatal, never a second paid call. A body read that
-        // TIMED OUT is the opposite (issue #190): the same per-attempt abort
-        // governs the body read, so a slow or trickling body fires it here —
-        // the headers arrived, the body never finished. That is a transport
+        // transport one: fatal, never a second paid call. A body cut WITHOUT
+        // an abort — the server closes after the headers, the stream
+        // truncates — still surfaces as a parse error and stays fatal
+        // (pre-existing): pinned on production Bun 1.4.0, json() rejects it
+        // as "Failed to parse JSON" ("socket hang up" likewise), neither
+        // wording reads as a timeout. Only an ABORT-classified cut is the
+        // opposite (issue #190): the same per-attempt abort governs the body
+        // read, so the signal firing mid-body ends the read here — the
+        // headers arrived, the body never finished. That is a transport
         // failure by the module's own rule, retryable like every other one
-        // (the nightly 2026-11-19 lost a whole superindo store-day to one such
-        // timeout being classified fatal and skipping the OCR ladder).
+        // (the nightly 2026-11-19 lost a whole superindo store-day to one
+        // such timeout being classified fatal and skipping the OCR ladder).
         Effect.flatMap((response) =>
           Effect.tryPromise({
             try: () => response.json() as Promise<unknown>,

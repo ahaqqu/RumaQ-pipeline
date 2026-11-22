@@ -133,7 +133,7 @@ export interface ResearchOptions {
   fetch?: FetchLike
   /** Per-attempt timeout (30 s: web search is slower than the 10 s decisions call). */
   timeoutMs?: number
-  /** Extra attempts after the first — sealed contract: 1 retry on 429/5xx. */
+  /** Extra attempts after the first — the transport's sealed retryable set. */
   retries?: number
   backoffMs?: number
   sleep?: (ms: number) => Promise<void>
@@ -198,10 +198,16 @@ function parseResearchAnswer(text: string): { choice: string; confidence: number
 
 /**
  * The production research client. One POST per name on the chat-completions
- * wire with the web plugin attached; the 1-retry contract covers 429 and 5xx
- * only (the transport's sealed retryable set). Failures resolve to a typed
- * ResearchError through the returned Effect; research(state) itself never
- * throws for expected conditions — the caller keeps the first pass's answer.
+ * wire with the web plugin attached. The 1-retry contract is the transport's
+ * sealed retryable set, not 429/5xx alone: 429/5xx (408/425 included) plus
+ * transport failures and the timeout class — the issue #190 body-read timeout
+ * included, because research rides the same util/openrouter.ts client whose
+ * body-read catch classifies an abort-cut read retryable. One extra attempt,
+ * so a retryable failure costs at most 2 calls (research is the one consumer
+ * that keeps the sealed default instead of `retries: 0`); exhaustion still
+ * resolves to a typed ResearchError through the returned Effect, and
+ * research(state) never throws for expected conditions — the caller keeps
+ * the first pass's answer.
  */
 export function createResearchClient(options: ResearchOptions = {}): ResearchClient {
   const client = createOpenRouterClient({
