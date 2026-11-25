@@ -21,7 +21,9 @@ import {
 import {
   AntiBotChallenge,
   BrowserTierRequired,
+  DocumentTooLarge,
   FetchHttpStatus,
+  FetchTransport,
   NotPdfContent,
 } from '../../src/fetch/errors.js'
 import { apifyProxyUrl, loadConfig, storeBySlug, storeProxyUrl } from '../../src/config.js'
@@ -427,6 +429,240 @@ describe('createFetcher', () => {
     } finally {
       delete process.env.SUPERINDO_PROXY_URL
     }
+  })
+})
+
+// Issue #218: the document body budget. The 2026-11-22 nightly lost the first
+// lotte-grosir-promosi fetch to `FetchTransport: Body read failed …
+// TimeoutError: The operation timed out.` — the plain tier's 30 s
+// AbortSignal.timeout governs the BODY READ too (issue #190's finding), and a
+// 10 MiB brochure PDF is slower than that all-in. The fix bounds the document
+// attempt with its own budget (stall window re-armed per chunk, whole-attempt
+// total, byte cap) and puts the WHOLE attempt inside the bounded retry
+// ladder. The mocks below simulate the runtime faithfully: the stream errors
+// with the signal's reason on abort and the server-side drip stops, exactly
+// the production teardown Bun showed (verified on 1.4.0, the prod runtime).
+describe('fetchDocument document body budget (issue #218)', () => {
+  const PDF_MAGIC = [0x25, 0x50, 0x44, 0x46]
+
+  function pdfChunk(size: number): Uint8Array {
+    const chunk = new Uint8Array(size)
+    chunk.set(PDF_MAGIC)
+    return chunk
+  }
+
+  /**
+   * A 200 PDF response whose body drips `chunks` chunks `delayMs` apart. The
+   * stream honors the request's abort signal as the runtime does: an aborted
+   * attempt errors the stream with the signal's reason (the read rejects —
+   * the production shape) and the drip stops (the server sees the teardown).
+   */
+  function drippingPdf(chunks: number, delayMs: number, bytesPerChunk: number) {
+    return (_url: string, init?: RequestInit): Promise<Response> =>
+      new Promise((resolve) => {
+        let stopped = false
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            init?.signal?.addEventListener(
+              'abort',
+              () => {
+                stopped = true
+                try {
+                  controller.error(
+                    init.signal?.reason instanceof Error ? init.signal.reason : new Error('aborted')
+                  )
+                } catch {
+                  /* already closed */
+                }
+              },
+              { once: true }
+            )
+            void (async () => {
+              for (let i = 0; i < chunks; i++) {
+                if (stopped) return
+                await new Promise((resolve) => setTimeout(resolve, delayMs))
+                if (stopped) return
+                try {
+                  controller.enqueue(pdfChunk(bytesPerChunk))
+                } catch {
+                  return // the stream was torn down mid-drip
+                }
+              }
+              try {
+                controller.close()
+              } catch {
+                /* torn down */
+              }
+            })()
+          },
+          cancel() {
+            stopped = true
+          },
+        })
+        resolve(
+          new Response(stream, { status: 200, headers: { 'content-type': 'application/pdf' } })
+        )
+      })
+  }
+
+  /** A 200 PDF response that sends ONE %PDF chunk and then goes silent — the genuinely stalled body. */
+  function stalledPdf() {
+    return (_url: string, init?: RequestInit): Promise<Response> =>
+      new Promise((resolve) => {
+        let stopped = false
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(pdfChunk(16 * 1024))
+            init?.signal?.addEventListener(
+              'abort',
+              () => {
+                stopped = true
+                try {
+                  controller.error(
+                    init.signal?.reason instanceof Error ? init.signal.reason : new Error('aborted')
+                  )
+                } catch {
+                  /* already closed */
+                }
+              },
+              { once: true }
+            )
+            void (async () => {
+              while (!stopped) await new Promise((resolve) => setTimeout(resolve, 10))
+            })()
+          },
+          cancel() {
+            stopped = true
+          },
+        })
+        resolve(
+          new Response(stream, { status: 200, headers: { 'content-type': 'application/pdf' } })
+        )
+      })
+  }
+
+  /** A response whose HEADERS never arrive — rejects when the attempt aborts. */
+  function hungHeaders() {
+    return (_url: string, init?: RequestInit): Promise<Response> =>
+      new Promise((_resolve, reject) => {
+        init?.signal?.addEventListener(
+          'abort',
+          () => reject(init.signal?.reason ?? new Error('aborted')),
+          { once: true }
+        )
+      })
+  }
+
+  it('a slow-but-progressing document body succeeds under the sized budget', async () => {
+    // 25 chunks 10 ms apart ≈ 250 ms of steady progress. The OLD all-in bound
+    // (timeoutMs 150) would cut this body mid-read and fail the store — that
+    // is the #218 production shape; the new budget only reacts to stalls.
+    const fetchMock = vi.fn(drippingPdf(25, 10, 16 * 1024))
+    const fetcher = createFetcher(plainStore, {
+      fetch: fetchMock,
+      sleep: async () => {},
+      timeoutMs: 150, // the old all-in bound — deliberately ignored on this path
+      documentBudget: { stallMs: 300, totalMs: 5000 },
+    })
+    const doc = await Effect.runPromise(
+      fetcher.fetchDocument('https://www.lottemart.co.id/media/2314/e87fd17a2353d2bc/orig.pdf')
+    )
+    expect(doc.bytes.byteLength).toBe(25 * 16 * 1024)
+    expect(Array.from(doc.bytes.slice(0, 4))).toEqual(PDF_MAGIC)
+    expect(fetchMock).toHaveBeenCalledTimes(1) // progress is never a retry
+  })
+
+  it('a genuinely stalled body fails typed and the retry bound holds', async () => {
+    const fetchMock = vi.fn(stalledPdf())
+    const sleep = vi.fn(async () => {})
+    const fetcher = createFetcher(plainStore, {
+      fetch: fetchMock,
+      sleep,
+      documentBudget: { stallMs: 200, totalMs: 5000 },
+    })
+    const exit = await Effect.runPromiseExit(
+      fetcher.fetchDocument('https://www.lottemart.co.id/media/2314/e87fd17a2353d2bc/orig.pdf')
+    )
+    expect(exit._tag).toBe('Failure')
+    const error = exitError(exit) as FetchTransport
+    expect(error._tag).toBe('FetchTransport')
+    expect(error.message).toContain('Document body read timed out')
+    expect(error.message).toContain('stall window 200ms')
+    // The cause detail names the actual trigger — the stall timer's own
+    // abort reason rides the message verbatim.
+    expect(error.message).toContain('no progress for 200ms')
+    // The whole attempt rides the bounded ladder: 1 initial + 3 retries, then
+    // the typed failure — never an unbounded wait on a frozen peer.
+    expect(fetchMock).toHaveBeenCalledTimes(4)
+    expect(sleep).toHaveBeenCalledTimes(3)
+  })
+
+  it('a slow-drip body that outlives the total attempt cap fails typed on that cap', async () => {
+    // 60 chunks 20 ms apart ≈ 1.2 s of continuous progress; the 300 ms total
+    // cap ends each attempt first. stallMs 500 > totalMs 300 guarantees the
+    // total cap (not the stall) owns the cut — the detail names it.
+    const fetchMock = vi.fn(drippingPdf(60, 20, 16 * 1024))
+    const fetcher = createFetcher(plainStore, {
+      fetch: fetchMock,
+      sleep: async () => {},
+      documentBudget: { stallMs: 500, totalMs: 300 },
+    })
+    const exit = await Effect.runPromiseExit(
+      fetcher.fetchDocument('https://www.lottemart.co.id/media/2314/e87fd17a2353d2bc/orig.pdf')
+    )
+    expect(exit._tag).toBe('Failure')
+    const error = exitError(exit) as FetchTransport
+    expect(error._tag).toBe('FetchTransport')
+    expect(error.message).toContain('Document body read timed out')
+    expect(error.message).toContain('attempt budget 300ms')
+    // The cause detail names which bound fired: the total cap's abort reason
+    // ("aborted due to timeout" on Bun 1.4.0 / Node ≥18, "The operation timed
+    // out" on Bun's fetch-teardown shape) — never the stall wording, which
+    // would claim a stall that did not happen.
+    expect(error.message).toMatch(/aborted due to timeout|operation timed out/)
+    expect(error.message).not.toContain('no progress for')
+    expect(fetchMock).toHaveBeenCalledTimes(4) // bounded, like every transport failure
+  })
+
+  it('a body past the byte cap fails typed DocumentTooLarge without burning the ladder', async () => {
+    // 4 × 512 B against a 1024 B cap: the third chunk crosses it.
+    const fetchMock = vi.fn(drippingPdf(4, 5, 512))
+    const sleep = vi.fn(async () => {})
+    const fetcher = createFetcher(plainStore, {
+      fetch: fetchMock,
+      sleep,
+      documentBudget: { stallMs: 1000, totalMs: 5000, maxBytes: 1024 },
+    })
+    const exit = await Effect.runPromiseExit(
+      fetcher.fetchDocument('https://www.lottemart.co.id/media/2314/e87fd17a2353d2bc/orig.pdf')
+    )
+    expect(exit._tag).toBe('Failure')
+    const error = exitError(exit) as DocumentTooLarge
+    expect(error._tag).toBe('DocumentTooLarge')
+    expect(error.bytes).toBe(1536)
+    expect(error.maxBytes).toBe(1024)
+    expect(error.message).toContain('1536') // names what was read
+    // A bigger body never shrinks on retry — fatal by construction.
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(sleep).not.toHaveBeenCalled()
+  })
+
+  it('the stall timer bounds the headers phase too — a hung peer never waits out the window', async () => {
+    const fetchMock = vi.fn(hungHeaders())
+    const fetcher = createFetcher(plainStore, {
+      fetch: fetchMock,
+      sleep: async () => {},
+      documentBudget: { stallMs: 200, totalMs: 5000 },
+    })
+    const exit = await Effect.runPromiseExit(
+      fetcher.fetchDocument('https://www.lottemart.co.id/media/2314/e87fd17a2353d2bc/orig.pdf')
+    )
+    expect(exit._tag).toBe('Failure')
+    const error = exitError(exit) as FetchTransport
+    expect(error._tag).toBe('FetchTransport')
+    expect(error.message).toContain('Document body read timed out')
+    expect(error.message).toContain('no progress for 200ms')
+    expect(fetchMock).toHaveBeenCalledTimes(4)
   })
 })
 
