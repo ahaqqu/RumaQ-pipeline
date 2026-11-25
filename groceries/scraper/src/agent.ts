@@ -70,6 +70,9 @@ import path from 'node:path'
 
 import { SCRAPE_STORE_SLUGS } from '@rumaq/contract'
 
+import { Effect } from 'effect'
+
+import { isPaused, PAUSED_FILENAME } from './fetch/state.js'
 import {
   clampScrapeError,
   clampScrapeExitCode,
@@ -471,6 +474,16 @@ export type ClaimedCommand = {
   id: string
   stores: string[]
   createdAt: string
+  /**
+   * Issue #219: the re-ingest flags, carried by the claim JSON verbatim from
+   * the command row (scrape_commands.reset_novelty / wipe_ingest — the Worker
+   * sends both booleans on every claim). Optional here so an older Worker's
+   * claim parses unchanged; absent reads as false, and both flags reach the
+   * run only as appended CLI flags, so a claim without them spawns the exact
+   * command line every pre-#219 run got.
+   */
+  resetNovelty?: boolean
+  wipeIngest?: boolean
 }
 
 type EventBuffer = {
@@ -619,8 +632,17 @@ export async function runCommand(
     `--state-dir=${config.stateDir}`,
     `--command-id=${command.id}`,
   ]
+  // Issue #219: the re-ingest flags ride the command line only when the claim
+  // carries them — an unflagged claim spawns today's exact command line.
+  if (command.resetNovelty === true) cmd.push('--reset-novelty')
+  if (command.wipeIngest === true) cmd.push('--wipe-ingest')
+  const flagNames = [
+    ...(command.resetNovelty === true ? ['resetNovelty'] : []),
+    ...(command.wipeIngest === true ? ['wipeIngest'] : []),
+  ]
   log(
     `[agent] command ${command.id}: spawning ${slugs.join(',')}` +
+      (flagNames.length > 0 ? ` (re-ingest: ${flagNames.join(' + ')})` : '') +
       (logDirReady ? ` (log ${logPath})` : ' (no writable run-log dir)')
   )
   const child = deps.spawn(cmd, { env: { ...process.env }, logPath })
@@ -952,6 +974,18 @@ export type PollDeps = RunCommandDeps
 
 /** One poll → at most one claimed command, driven to completion. */
 export async function pollOnce(config: AgentConfig, deps: PollDeps): Promise<boolean> {
+  // Issue #219: the pause gate at the agent's entry. While `<stateDir>/PAUSED`
+  // exists nothing is CLAIMED — a command row is never moved to running, so
+  // there is no row to strand and the Worker's queue simply waits. One clear
+  // log line per poll (the loop sleeps past it); the loop keeps sweeping the
+  // run lock as usual. The claimed-then-paused race is covered on the run
+  // side: the spawned process checks the same file first thing (main.ts).
+  if (await Effect.runPromise(isPaused(config.stateDir))) {
+    ;(deps.log ?? createLog('agent'))(
+      `[agent] paused; delete the file to resume (${path.join(config.stateDir, PAUSED_FILENAME)})`
+    )
+    return false
+  }
   const res = await deps.fetch(`${config.scrapeBase}/next`, {
     headers: { Authorization: `Bearer ${config.secret}` },
     signal: AbortSignal.timeout(config.postTimeoutMs),

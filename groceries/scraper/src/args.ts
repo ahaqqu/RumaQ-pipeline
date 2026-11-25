@@ -21,6 +21,19 @@ export type CliArgs = {
   commandId?: string
   /** Set when --command-id carried a value the Worker could not accept. */
   commandIdError?: string
+  /**
+   * Issue #219: the claimed command carried resetNovelty — the run purges each
+   * scoped store's novelty state before its phase so every live page
+   * re-classifies as new. Never set by the nightly or a direct CLI run; the
+   * agent passes it only from a claimed command's flag.
+   */
+  resetNovelty?: boolean
+  /**
+   * Issue #219: the claimed command carried wipeIngest — the Worker already
+   * wiped the store's ingest rows before queuing; the run only SURFACES that
+   * in its log (the admin feed), it takes no wipe action.
+   */
+  wipeIngest?: boolean
 }
 
 export function parseArgs(argv: string[], env: NodeJS.ProcessEnv = process.env): CliArgs {
@@ -74,5 +87,23 @@ export function parseArgs(argv: string[], env: NodeJS.ProcessEnv = process.env):
     }
   }
 
-  return { publish, selfCheck, stateDir, stores, storesError, commandId, commandIdError }
+  // Issue #219: the re-ingest flags the agent forwards from a claimed command.
+  // Presence flags (no value): the agent appends them only when the claimed
+  // command carries the flag, and nothing else in the command line is parsed
+  // differently when they are absent — a run without them behaves byte-for-byte
+  // like every run before this issue.
+  const resetNovelty = argv.includes('--reset-novelty') || undefined
+  const wipeIngest = argv.includes('--wipe-ingest') || undefined
+
+  return {
+    publish,
+    selfCheck,
+    stateDir,
+    stores,
+    storesError,
+    commandId,
+    commandIdError,
+    resetNovelty,
+    wipeIngest,
+  }
 }

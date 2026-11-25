@@ -19,6 +19,21 @@
 // posts a backstop finish; the Worker only accepts `running → terminal`, so
 // the two cannot conflict. Unset for the nightly and for direct CLI runs.
 //
+// --reset-novelty / --wipe-ingest are the re-ingest flags (issue #219): the
+// agent forwards them from a claimed command and nothing else sets them. The
+// run purges each scoped store's novelty state before its phase (reset) and
+// surfaces that a wipe was requested in its log (wipe — the Worker did the
+// wipe before queuing; the run only reports it). Without both flags every run
+// is byte-for-byte today's behavior.
+//
+// The pause flag (issue #219): `<stateDir>/PAUSED` present short-circuits this
+// entry BEFORE the lock, the reporter and any store work — exit 0, one log
+// line, nothing written. It gates BOTH shapes of this entry (the nightly and
+// the agent-spawned Scrape-Now run); the agent's own poll checks it too
+// (agent.ts), so a claimed command that races the flag still closes cleanly
+// (this process exits 0 before creating a reporter, so the agent's backstop
+// — alive by construction, it spawned this run — posts the finish).
+//
 // A failed NIGHTLY run exits 0 on purpose: the failure is logged to the
 // journal and recorded in status.json (the pipeline still carries its own
 // exit code 1/2 internally), the systemd unit stays green, and the timer
@@ -48,6 +63,7 @@ import {
   type ScrapeCommandFinish,
 } from './command-report.js'
 import { resolveDeadlines } from './deadlines.js'
+import { isPaused, PAUSED_FILENAME } from './fetch/state.js'
 import { isMissingCredential, PipelineFailure, runPipeline } from './pipeline.js'
 import { holdRunLockMetadata } from './run-lock.js'
 import { runSelfCheck } from './selfcheck.js'
@@ -79,6 +95,17 @@ if (args.selfCheck) {
     }
   )
 } else {
+  // Issue #219: the pause gate, FIRST — before the lock, the reporter, the
+  // sidecar and any store work, so a paused box writes nothing and touches
+  // no command row. --self-check deliberately bypasses this branch: it is the
+  // deploy gate and must prove the tree runs even while paused.
+  const paused = await Effect.runPromise(isPaused(args.stateDir))
+  if (paused) {
+    process.stdout.write(
+      `[scraper] paused; delete the file to resume (${path.join(args.stateDir, PAUSED_FILENAME)})\n`
+    )
+    process.exit(0)
+  }
   // Issue #54: the lock now has a visible owner. Every production invocation
   // runs under the shared flock (the nightly unit's `flock -n`, the agent's
   // `flock -w`); writing the pid/start sidecar here is what lets the stale-lock
@@ -116,6 +143,9 @@ if (args.selfCheck) {
     stateDir: args.stateDir,
     dryRun: !args.publish,
     stores: args.stores,
+    // Issue #219: the re-ingest flags, forwarded only from a claimed command.
+    resetNovelty: args.resetNovelty,
+    wipeIngest: args.wipeIngest,
   }).pipe(
     Effect.tap((status) =>
       Effect.sync(() => {

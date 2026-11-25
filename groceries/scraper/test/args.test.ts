@@ -76,3 +76,25 @@ describe('parseArgs --command-id (issue #56: the run reports its own finish)', (
     expect(parseArgs(['--publish', '--state-dir=/srv/state']).commandId).toBeUndefined()
   })
 })
+
+describe('parseArgs re-ingest flags (issue #219)', () => {
+  it('parses both presence flags next to the command id', () => {
+    const args = parseArgs([
+      '--publish',
+      '--stores=superindo',
+      '--command-id=cmd-1',
+      '--reset-novelty',
+      '--wipe-ingest',
+    ])
+    expect(args.resetNovelty).toBe(true)
+    expect(args.wipeIngest).toBe(true)
+  })
+
+  it('is unset without the flags — every pre-#219 command line parses the same', () => {
+    const args = parseArgs(['--publish', '--stores=superindo', '--command-id=cmd-1'])
+    expect(args.resetNovelty).toBeUndefined()
+    expect(args.wipeIngest).toBeUndefined()
+    expect(parseArgs([]).resetNovelty).toBeUndefined()
+    expect(parseArgs([]).wipeIngest).toBeUndefined()
+  })
+})

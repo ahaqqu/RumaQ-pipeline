@@ -5135,3 +5135,131 @@ describe('run deadlines (issues #54, #64, #104)', () => {
     }
   })
 })
+
+// Issue #219 (fill-phase toolkit): the re-ingest novelty reset. The reset is
+// bounded to the command's scoped stores, happens before the store's phase,
+// and a run without the flag is byte-identical to every pre-#219 run.
+describe('re-ingest novelty reset (issue #219)', () => {
+  /** The superindo fixture triple, scoped to one store, on a pinned clock. */
+  async function superindoOptions(stateDir: string, overrides: Partial<PipelineOptions> = {}) {
+    const katalogHtml = await readFile(
+      path.join(__dirname, 'fixtures/superindo/katalog-super-hemat.html'),
+      'utf8'
+    )
+    const koranHtml = await readFile(
+      path.join(__dirname, 'fixtures/superindo/promo-koran.html'),
+      'utf8'
+    )
+    return scopedOptions(stateDir, ['superindo'], {
+      dryRun: true,
+      fetch: makeFetchMock(katalogHtml, koranHtml, fakeJpegBytes()),
+      ocrClient: fakeChatClient(() => JSON.stringify(ocrItems)),
+      ...overrides,
+    })
+  }
+
+  it('re-opens the gate: a seen page re-classifies as new only under resetNovelty', async () => {
+    const stateDir = await tempStateDir('rumaq-pipeline')
+    const stateFile = path.join(stateDir, 'superindo', 'state.json')
+
+    // Run 1 — the ordinary fill: pages OCR, their md5s enter the gate.
+    const first = await Effect.runPromise(runPipeline(await superindoOptions(stateDir)))
+    expect(first.stores['superindo']!.newImages).toBeGreaterThanOrEqual(1)
+    const afterFirst = await readFile(stateFile, 'utf8')
+
+    // Run 2 — NO flag: the gate stands, the same bytes classify as existing
+    // and the state file is byte-identical (the pinned clock makes every
+    // recorded field stable, so saveState rewrites the same bytes).
+    const second = await Effect.runPromise(runPipeline(await superindoOptions(stateDir)))
+    expect(second.stores['superindo']!.newImages).toBe(0)
+    expect(second.stores['superindo']!.existingImages).toBeGreaterThanOrEqual(1)
+    expect(await readFile(stateFile, 'utf8')).toBe(afterFirst)
+
+    // Run 3 — resetNovelty: the purged gate re-classifies the same live page
+    // as new and pays the OCR again (the known cost of the fill loop).
+    const logs: string[] = []
+    const third = await Effect.runPromise(
+      runPipeline(
+        await superindoOptions(stateDir, { resetNovelty: true, log: (m) => logs.push(m) })
+      )
+    )
+    expect(third.stores['superindo']!.newImages).toBeGreaterThanOrEqual(1)
+    // The purge is logged (the line is what the admin feed's event carries),
+    // and the run-start flags line surfaces the re-ingest once per run.
+    expect(logs.some((line) => line.includes('[reset] superindo: purged '))).toBe(true)
+    expect(
+      logs.some(
+        (line) =>
+          line.includes('[command] re-ingest flags on this run:') && line.includes('resetNovelty')
+      )
+    ).toBe(true)
+    expect(logs.some((line) => line.includes('wipeIngest'))).toBe(false)
+  })
+
+  it('purges only the scoped store — a sibling store in the same state dir is untouched', async () => {
+    const stateDir = await tempStateDir('rumaq-pipeline')
+    // A second store's state, seeded but NOT in the scope: the reset is
+    // bounded to the command's stores, never a state-dir sweep.
+    await mkdir(path.join(stateDir, 'astro'), { recursive: true })
+    await writeFile(path.join(stateDir, 'astro', 'state.json'), '{"store":"astro"}\n')
+
+    const logs: string[] = []
+    await Effect.runPromise(
+      runPipeline(
+        await superindoOptions(stateDir, { resetNovelty: true, log: (m) => logs.push(m) })
+      )
+    )
+    expect(await readFile(path.join(stateDir, 'astro', 'state.json'), 'utf8')).toBe(
+      '{"store":"astro"}\n'
+    )
+    expect(logs.some((line) => line.includes('[reset] astro'))).toBe(false)
+  })
+
+  it('a purge failure fails the store typed — no scrape, no silent half-reset', async () => {
+    const stateDir = await tempStateDir('rumaq-pipeline')
+    // The store's state-dir path is occupied by a regular file: the reset's
+    // readdir is ENOTDIR, a typed StateIo — exactly the failure the store
+    // loop must surface instead of scraping against a half-purged gate.
+    await writeFile(path.join(stateDir, 'superindo'), 'occupied')
+    const logs: string[] = []
+    const exit = await Effect.runPromiseExit(
+      runPipeline(
+        await superindoOptions(stateDir, { resetNovelty: true, log: (m) => logs.push(m) })
+      )
+    )
+    // A scoped run reports the failure as its exit (the agent finishes the
+    // command failed with it).
+    expect(exitError(exit)).not.toBeNull()
+    // The typed per-store failure rides status.json (written on every exit).
+    const statusFile = JSON.parse(
+      await readFile(path.join(stateDir, 'status.json'), 'utf8')
+    ) as PipelineStatus
+    expect(statusFile.stores['superindo']!.error).toContain('novelty reset failed')
+    expect(statusFile.stores['superindo']!.failure).toMatchObject({
+      store: 'superindo',
+      code: 'other',
+    })
+    // The store never scraped: nothing extracted, and the failure log line
+    // is the reset's, not a fetch's.
+    expect(statusFile.stores['superindo']!.itemsExtracted).toBe(0)
+    expect(
+      logs.some((line) => line.includes('[reset] superindo: novelty state purge FAILED'))
+    ).toBe(true)
+  })
+
+  it('wipeIngest alone only surfaces the request — one flags line, no reset, gate intact', async () => {
+    const stateDir = await tempStateDir('rumaq-pipeline')
+    const logs: string[] = []
+    const status = await Effect.runPromise(
+      runPipeline(await superindoOptions(stateDir, { wipeIngest: true, log: (m) => logs.push(m) }))
+    )
+    expect(status.stores['superindo']!.newImages).toBeGreaterThanOrEqual(1)
+    expect(
+      logs.some(
+        (line) =>
+          line.includes('[command] re-ingest flags on this run:') && line.includes('wipeIngest')
+      )
+    ).toBe(true)
+    expect(logs.some((line) => line.includes('[reset]'))).toBe(false)
+  })
+})
