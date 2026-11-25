@@ -29,8 +29,12 @@ export class OutboxIo extends Data.TaggedError('OutboxIo')<{
   message: string
 }> {}
 
-/** Matches the files processStore writes: run-<ISO-scrapedAt>.jsonl */
-const RUN_FILE_RE = /^run-.*\.jsonl$/
+/**
+ * Matches the files processStore writes: run-<ISO-scrapedAt>.jsonl. Exported
+ * so the issue #219 novelty-reset pin derives its outbox filename from the
+ * SAME convention instead of re-typing a pattern that can drift on a rename.
+ */
+export const RUN_FILE_RE = /^run-.*\.jsonl$/
 
 const io = wrapIo(OutboxIo)
 

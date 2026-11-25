@@ -11,6 +11,7 @@ import { Cause, Data, Effect, Exit } from 'effect'
 import { tempStateDir } from '../support/temp-dir.js'
 import { leafletJpeg } from '../support/phash-images.js'
 import { FetchTransport } from '../../src/fetch/errors.js'
+import { RUN_FILE_RE } from '../../src/publish/outbox.js'
 import type { DownloadedImage } from '../../src/fetch/strategy.js'
 import {
   classifyImages,
@@ -1110,6 +1111,34 @@ describe('resetNoveltyState (issue #219)', () => {
     expect(await readFile(bState, 'utf8')).toBe(bStateBefore)
     expect(await readFile(bImage, 'utf8')).toBe('bytes')
     expect(await readdir(path.join(root, 'b', 'images'))).toEqual(['20261125'])
+  })
+
+  // The purge's central safety property: the store's outbox — run-*.jsonl,
+  // paid OCR's at-least-once publish state — and every unrelated sibling file
+  // survive the reset untouched. Only the novelty entries go. The filename is
+  // composed with the REAL convention (run-<scrapedAt [:.]→->.jsonl) and
+  // validated against outbox.ts's RUN_FILE_RE, so this pin tracks the
+  // convention through renames instead of re-typing a pattern that can drift.
+  it('spares the outbox and unrelated files — only novelty entries go', async () => {
+    const root = await tempStateDir('rumaq-scraper')
+    const storeDir = path.join(root, 'superindo')
+    await mkdir(storeDir, { recursive: true })
+    await writeFile(path.join(storeDir, 'state.json'), '{"processed":["seen"]}\n')
+    const scrapedAt = '2026-11-25T00:00:00.000Z'
+    const outboxName = `run-${scrapedAt.replace(/[:.]/g, '-')}.jsonl`
+    expect(RUN_FILE_RE.test(outboxName)).toBe(true)
+    const outboxBody = '{"image":"PAID-OCR-1","items":[]}\n'
+    await writeFile(path.join(storeDir, outboxName), outboxBody)
+    const siblingBody = 'unrelated state, keep me\n'
+    await writeFile(path.join(storeDir, 'notes.txt'), siblingBody)
+
+    const reset = await Effect.runPromise(resetNoveltyState(storeDir))
+
+    expect(reset.removed).toEqual(['state.json'])
+    await expect(stat(path.join(storeDir, 'state.json'))).rejects.toThrow()
+    // The outbox (the whole point) and the sibling survive byte-identical.
+    expect(await readFile(path.join(storeDir, outboxName), 'utf8')).toBe(outboxBody)
+    expect(await readFile(path.join(storeDir, 'notes.txt'), 'utf8')).toBe(siblingBody)
   })
 
   it('removes only what is present (partial fixture, fresh store)', async () => {

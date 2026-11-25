@@ -38,6 +38,7 @@ import {
   VERIFIER_PROMPT_VERSION,
 } from '../src/ocr/verify.js'
 import { md5Hash } from '../src/fetch/state.js'
+import { RUN_FILE_RE } from '../src/publish/outbox.js'
 import { PINNED_AES_KEY, PROMO_URL } from '../src/stores/lotte-grosir.js'
 import { encryptCryptoJsAes } from '../src/util/cryptojs-aes.js'
 import { BROCHURE_UPLOAD_MAX_BYTES } from '../src/util/pdf.js'
@@ -5261,5 +5262,36 @@ describe('re-ingest novelty reset (issue #219)', () => {
       )
     ).toBe(true)
     expect(logs.some((line) => line.includes('[reset]'))).toBe(false)
+  })
+
+  // The seam pin (state.test.ts) proves the purge itself spares the outbox;
+  // this variant proves the WHOLE store phase does — reset, scrape, outbox
+  // replay and the dry-run publish leave a pending outbox file from a
+  // previous run in place (the at-least-once state that survives into the
+  // next real publish). The seeded line is malformed on purpose: the replay
+  // skips it with a log, so the run's own outcome is unaffected.
+  it('the outbox survives the whole reset run — purge, scrape and phase never touch it', async () => {
+    const stateDir = await tempStateDir('rumaq-pipeline')
+    const scrapedAt = '2026-11-24T23:00:00.000Z'
+    const outboxName = `run-${scrapedAt.replace(/[:.]/g, '-')}.jsonl`
+    expect(RUN_FILE_RE.test(outboxName)).toBe(true)
+    // Deliberately NOT JSON: the replay skips a malformed line with a log
+    // instead of turning it into a publishable batch — the file's presence
+    // and bytes are what this pin cares about, not its payload.
+    const outboxBody = 'previous-run pending line (not json)\n'
+    await mkdir(path.join(stateDir, 'superindo'), { recursive: true })
+    await writeFile(path.join(stateDir, 'superindo', outboxName), outboxBody)
+
+    const logs: string[] = []
+    const status = await Effect.runPromise(
+      runPipeline(
+        await superindoOptions(stateDir, { resetNovelty: true, log: (m) => logs.push(m) })
+      )
+    )
+    // The reset ran for this store, and the phase still completed (its fresh
+    // items were extracted), yet the previous run's outbox file is intact.
+    expect(status.stores['superindo']!.newImages).toBeGreaterThanOrEqual(1)
+    expect(logs.some((line) => line.includes('[reset] superindo: purged '))).toBe(true)
+    expect(await readFile(path.join(stateDir, 'superindo', outboxName), 'utf8')).toBe(outboxBody)
   })
 })

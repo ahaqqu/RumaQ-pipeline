@@ -62,16 +62,19 @@ export function isPaused(stateDir: string): Effect.Effect<boolean, never> {
 // A resetNovelty Scrape-Now command purges ONE store's novelty machinery
 // before its phase, so every currently-live page re-classifies as new and
 // re-OCRs (the fill loop's push → review → fix → re-push cycle needs the gate
-// open again on every re-push). The purge set is the store's whole state
-// directory content EXCEPT nothing — every entry the pipeline or a plugin
-// keeps under `<stateDir>/<slug>/` is a "have I seen this?" memory:
-//   state.json      — brochure novelty md5 + perceptual hashes
-//   x-state.json    — X-source watermark (Hari-Hari's one-fetch-per-day gate)
-//   store-state.json — the plugin edition checkpoint (#204); for the catalog
-//                     stores this IS the novelty gate (their steady-state skip
-//                     reads only this), so leaving it would make a reset a
-//                     silent no-op there
-//   images/         — the downloaded brochure pages (all dated runs)
+// open again on every re-push). The purge set is fixed by NAME — every entry
+// below is a "have I seen this?" memory; anything else in the store dir (the
+// outbox's run-*.jsonl above all — paid OCR's at-least-once publish state)
+// survives untouched:
+//   state.json       — brochure novelty md5 + perceptual hashes
+//   x-state.json     — X-source watermark (Hari-Hari's one-fetch-per-day gate)
+//   store-state.json — the plugin edition checkpoint (#204). ONE store's
+//                      steady-state skip reads only this checkpoint
+//                      (lotte-grosir-promosi — for it the checkpoint IS the
+//                      novelty gate, so leaving it would make a reset a silent
+//                      no-op); the name filters to no-op for every other
+//                      store, which never writes one.
+//   images/          — the downloaded brochure pages (all dated runs)
 // Bounded by construction: the caller passes the single store's directory.
 
 /**
