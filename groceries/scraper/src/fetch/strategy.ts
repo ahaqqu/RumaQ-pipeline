@@ -323,9 +323,9 @@ export const DEFAULT_FETCH_TIMEOUT_MS = 30_000
  * own evidence bounds the VPS from below: the 2026-11-22 fetch leg fetched the
  * hub, downloaded the 9.2 MiB SBS edition, parsed it AND started the next
  * 10.1 MiB edition inside its 57.7 s, so the box sustains ≥170 KiB/s against
- * this host. 120 s covers the largest observed PDF at ≥110 KiB/s — above that
+ * this host. 120 s covers the largest observed PDF at ≥113 KiB/s — above that
  * demonstrated floor with margin, while staying an order under the stall
- * evidence (a body that drips slower than ~110 KiB/s for its whole length is
+ * evidence (a body that drips slower than ~113 KiB/s for its whole length is
  * indistinguishable from a wedged peer and SHOULD be retried fresh). The
  * per-attempt timeout above does not serve this path: `AbortSignal.timeout`
  * governs the body read too (issue #190's finding), so a 30 s all-in bound
@@ -351,11 +351,16 @@ export const DEFAULT_DOCUMENT_STALL_MS = 30_000
 
 /**
  * Hard byte cap on one document download — a memory guard, not a bandwidth
- * budget (the bytes buffer in memory before the renderer sees them). The same
- * sizing math as the renderer's read-back cap (util/pdf.ts PDF_MAX_OUTPUT_
- * BYTES): maxPages 40 × the largest observed brochure (13.19 MiB) ≈ 520 MiB,
- * comfortably under the cap; a crafted huge body fails typed (DocumentTooLarge,
- * fatal — a bigger body never shrinks on retry) instead of exhausting the box.
+ * budget (the bytes buffer in memory before the renderer sees them), and a
+ * DOWNLOAD-INPUT bound: it caps the one fetch, never the render. Kept
+ * deliberately separate from util/pdf.ts PDF_MAX_OUTPUT_BYTES (the
+ * render-OUTPUT budget, sized from per-page PNG math) — conceptually
+ * distinct budgets that happen to share the 512 MiB value; that constant
+ * carries the reverse reference. The value is a round headroom pick, not
+ * derived arithmetic: the largest observed brochure is 13.19 MiB (~38×
+ * margin), and maxPages 40 of that edition is the output budget's concern.
+ * A crafted huge body fails typed (DocumentTooLarge, fatal — a bigger body
+ * never shrinks on retry) instead of exhausting the box.
  */
 export const DOCUMENT_MAX_BYTES = 512 * 1024 * 1024
 
@@ -480,10 +485,12 @@ export function createFetcher(
    * ladder the other capabilities use. Before #218 the ladder wrapped only
    * fetch+status, so a body cut at the 30 s all-in bound failed the store
    * with zero retries; now the abort-classified body-read failure is
-   * retryable and each attempt composes a FRESH total-cap signal, stall
-   * timer and store-deadline signal (a spent signal can never fail every
-   * later attempt instantly). Permanent 4xx and the byte cap stay fatal: a
-   * wrong status or an oversize body cannot change on retry.
+   * retryable and each attempt composes a FRESH total-cap signal and stall
+   * timer. The store-deadline signal, by contrast, is the SHARED run signal:
+   * once it has fired, AbortSignal.any aborts every later attempt instantly
+   * (only the backoff sleeps elapse between them) — pre-existing request()
+   * semantics, deliberately unchanged. Permanent 4xx and the byte cap stay
+   * fatal: a wrong status or an oversize body cannot change on retry.
    */
   const documentRequest = (url: string): Effect.Effect<DownloadedImage, FetchError> => {
     const attempt = Effect.tryPromise({
