@@ -554,10 +554,19 @@ describe('fetchDocument document body budget (issue #218)', () => {
   }
 
   it('a slow-but-progressing document body succeeds under the sized budget', async () => {
-    // 25 chunks 10 ms apart ≈ 250 ms of steady progress. The OLD all-in bound
-    // (timeoutMs 150) would cut this body mid-read and fail the store — that
-    // is the #218 production shape; the new budget only reacts to stalls.
-    const fetchMock = vi.fn(drippingPdf(25, 10, 16 * 1024))
+    // 40 chunks 10 ms apart ≈ 400 ms TOTAL — deliberately LONGER than the
+    // 300 ms stall window while every inter-chunk gap stays far under it.
+    // This shape is load-bearing (mutation-pinned): it passes only when the
+    // per-chunk stall.touch() re-arm inside readDocumentBody works — delete
+    // that call and the one-shot timer fires at ~300 ms mid-drip and THIS
+    // pin reddens (the other four #218 pins stay green under that mutation,
+    // which is why they cannot protect it). Without the re-arm the fix
+    // silently regresses to a 30 s TOTAL budget — fatal for the production
+    // shape: 13.19 MiB at the ≥170 KiB/s floor takes ~79 s ≫ the stall
+    // window. The OLD all-in bound (timeoutMs 150) would cut this body
+    // mid-read and fail the store — that is the #218 production shape; the
+    // new budget only reacts to stalls.
+    const fetchMock = vi.fn(drippingPdf(40, 10, 16 * 1024))
     const fetcher = createFetcher(plainStore, {
       fetch: fetchMock,
       sleep: async () => {},
@@ -567,7 +576,7 @@ describe('fetchDocument document body budget (issue #218)', () => {
     const doc = await Effect.runPromise(
       fetcher.fetchDocument('https://www.lottemart.co.id/media/2314/e87fd17a2353d2bc/orig.pdf')
     )
-    expect(doc.bytes.byteLength).toBe(25 * 16 * 1024)
+    expect(doc.bytes.byteLength).toBe(40 * 16 * 1024)
     expect(Array.from(doc.bytes.slice(0, 4))).toEqual(PDF_MAGIC)
     expect(fetchMock).toHaveBeenCalledTimes(1) // progress is never a retry
   })
