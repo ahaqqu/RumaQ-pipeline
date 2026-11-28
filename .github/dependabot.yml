@@ -12,13 +12,17 @@ updates:
   # groceries/* are updated through this entry too.
   - package-ecosystem: bun
     directory: /
+    # Weekly, not daily: this is a private repository, so every Dependabot PR
+    # spends billed CI minutes on the shared account ceiling. Grouped
+    # minor/patch updates already collapse the work into one PR, and a weekly
+    # sweep costs a fraction of the daily schedule without losing security
+    # coverage — Dependabot *alerts* and security updates are repository
+    # settings, not this schedule, and still fire immediately.
     schedule:
-      interval: daily
+      interval: weekly
+      day: monday
       time: '06:00'
       timezone: Asia/Jakarta
-    # Every Dependabot PR runs the full CI gate (~2 billed minutes on a private
-    # repo), so the ceiling stays low; grouped minor/patch updates keep the
-    # real count to a couple of PRs a week.
     open-pull-requests-limit: 5
     versioning-strategy: increase
     labels:
