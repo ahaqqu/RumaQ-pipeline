@@ -1974,3 +1974,85 @@ describe('the handshake guards around a run (issue #56 review)', () => {
     expect(existsSync(`${logPath}.drained`)).toBe(true)
   })
 })
+
+// Issue #219 (fill-phase toolkit): the re-ingest flags ride the claim into the
+// spawned command line, and the PAUSED gate short-circuits the poll.
+describe('re-ingest flags and the pause gate (issue #219)', () => {
+  const command = { id: 'cmd-219', stores: ['astro'], createdAt: '2026-11-25T01:00:00Z' }
+
+  it('appends --reset-novelty/--wipe-ingest to the spawned command only when the claim carries them', async () => {
+    const api = fakeApi()
+    const { spawn, commands } = fakeSpawn(['2026-11-25T01:00:01Z [pipeline] starting'])
+    await runCommand({ ...command, resetNovelty: true, wipeIngest: true }, baseConfig, {
+      fetch: api.fetch,
+      spawn,
+      now: () => new Date('2026-11-25T01:00:00Z'),
+      log: () => {},
+    })
+    // The flags are APPENDED: everything before them is today's exact shape.
+    expect(commands[0]).toEqual([
+      FLOCK,
+      '-w',
+      '1800',
+      path.join(stateDir, 'run.lock'),
+      '/usr/bin/bun',
+      '/srv/dist/index.js',
+      '--publish',
+      '--stores=astro',
+      `--state-dir=${stateDir}`,
+      '--command-id=cmd-219',
+      '--reset-novelty',
+      '--wipe-ingest',
+    ])
+
+    // An unflagged claim spawns the byte-identical pre-#219 command line: the
+    // runner must not learn new habits from flags that are not there.
+    const plainApi = fakeApi()
+    const plain = fakeSpawn(['line'])
+    await runCommand(command, baseConfig, {
+      fetch: plainApi.fetch,
+      spawn: plain.spawn,
+      now: () => new Date('2026-11-25T01:00:00Z'),
+      log: () => {},
+    })
+    expect(plain.commands[0]!.some((arg) => arg.startsWith('--reset-novelty'))).toBe(false)
+    expect(plain.commands[0]!.some((arg) => arg.startsWith('--wipe-ingest'))).toBe(false)
+  })
+
+  it('pollOnce short-circuits while PAUSED exists — no claim, exit-0 shape, one log line', async () => {
+    const dir = await tempStateDir('rumaq-agent-paused')
+    await writeFile(path.join(dir, 'PAUSED'), '')
+    // Any fetch call is a failure — a paused poll must not touch the Worker.
+    const fetch: typeof globalThis.fetch = async () => {
+      throw new Error('scrape/next polled while paused')
+    }
+    const logs: string[] = []
+    const worked = await pollOnce(
+      { ...baseConfig, stateDir: dir },
+      {
+        fetch,
+        spawn: fakeSpawn([]).spawn,
+        log: (message) => logs.push(message),
+      }
+    )
+    expect(worked).toBe(false)
+    expect(logs).toHaveLength(1)
+    expect(logs[0]).toContain('paused; delete the file to resume')
+    expect(logs[0]).toContain(path.join(dir, 'PAUSED'))
+  })
+
+  it('pollOnce polls normally once the pause file is gone', async () => {
+    const dir = await tempStateDir('rumaq-agent-unpaused')
+    const fetch: typeof globalThis.fetch = async () =>
+      new Response(JSON.stringify({ command: null }), { status: 200 })
+    const worked = await pollOnce(
+      { ...baseConfig, stateDir: dir },
+      {
+        fetch,
+        spawn: fakeSpawn([]).spawn,
+        log: () => {},
+      }
+    )
+    expect(worked).toBe(false)
+  })
+})

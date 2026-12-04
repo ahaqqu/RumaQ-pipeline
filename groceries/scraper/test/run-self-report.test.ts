@@ -14,6 +14,8 @@
 // before any fetch, browser, model call or network reach for a real host.
 
 import { spawn, spawnSync } from 'node:child_process'
+import { existsSync } from 'node:fs'
+import { writeFile } from 'node:fs/promises'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import path from 'node:path'
@@ -213,5 +215,100 @@ describe('the run reports its own terminal state (issue #56)', () => {
       }
     },
     30_000
+  )
+})
+
+// Issue #219: the PAUSED gate at the run entry. These spawn the REAL entry
+// (bun src/main.ts) because main.ts is side-effectful on import; the paused
+// path exits before the lock, the reporter and any store work, so no flock
+// wrapper and no OPEN_ROUTER preflight are needed — the run must be gone in
+// well under a second, having written nothing.
+describe('the PAUSED gate short-circuits the run entry (issue #219)', () => {
+  const canRun = process.platform === 'linux' && BUN !== null
+
+  async function spawnPaused(
+    argv: string[]
+  ): Promise<{ exitCode: number | null; output: string; stateDir: string }> {
+    const stateDir = await tempStateDir('rumaq-run-paused')
+    await writeFile(path.join(stateDir, 'PAUSED'), '')
+    let output = ''
+    const run = spawn(BUN!, [MAIN_ENTRY, `--state-dir=${stateDir}`, ...argv], {
+      env: { ...process.env, OPEN_ROUTER_KEY: '', RUMAQ_PUBLISH: '' },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+    run.stdout?.on('data', (chunk) => {
+      output += String(chunk)
+    })
+    run.stderr?.on('data', (chunk) => {
+      output += String(chunk)
+    })
+    const exitCode = await new Promise<number | null>((resolve) => {
+      run.on('close', (code) => resolve(code))
+    })
+    return { exitCode, output, stateDir }
+  }
+
+  it.skipIf(!canRun)(
+    'exits 0 with the resume line on the nightly shape, having written nothing',
+    async () => {
+      const { exitCode, output, stateDir } = await spawnPaused(['--publish'])
+      expect(exitCode).toBe(0)
+      expect(output).toContain('paused; delete the file to resume')
+      // Nothing else was written: no status.json, no lock sidecar, no runs dir.
+      expect(existsSync(path.join(stateDir, 'status.json'))).toBe(false)
+      expect(existsSync(path.join(stateDir, 'run.lock.json'))).toBe(false)
+    },
+    15_000
+  )
+
+  it.skipIf(!canRun)(
+    'exits 0 on the agent spawn shape with NO finish posted (the reporter is never created)',
+    async () => {
+      const worker = await startFakeWorker()
+      try {
+        const stateDir = await tempStateDir('rumaq-run-paused-scoped')
+        await writeFile(path.join(stateDir, 'PAUSED'), '')
+        let output = ''
+        // The agent's exact command shape minus the flock wrapper (the gate
+        // fires before the lock is even attempted).
+        const run = spawn(
+          BUN!,
+          [
+            MAIN_ENTRY,
+            '--publish',
+            '--stores=superindo',
+            `--state-dir=${stateDir}`,
+            '--command-id=5d26b362-1c6f-4d2a-9a4e-6f5f2f1d0c11',
+          ],
+          {
+            env: {
+              ...process.env,
+              RUMAQ_INGEST_URL: `${worker.url}/api/internal/ingest/prices`,
+              RUMAQ_INGEST_SECRET: 'self-report-secret',
+              OPEN_ROUTER_KEY: '',
+              RUMAQ_PUBLISH: '',
+            },
+            stdio: ['ignore', 'pipe', 'pipe'],
+          }
+        )
+        run.stdout?.on('data', (chunk) => {
+          output += String(chunk)
+        })
+        run.stderr?.on('data', (chunk) => {
+          output += String(chunk)
+        })
+        const exitCode = await new Promise<number | null>((resolve) => {
+          run.on('close', (code) => resolve(code))
+        })
+        expect(exitCode).toBe(0)
+        expect(output).toContain('paused; delete the file to resume')
+        // No finish was posted: the row closes through the agent's backstop,
+        // which is alive by construction (it spawned this run).
+        expect(worker.finishes).toEqual([])
+      } finally {
+        await worker.close()
+      }
+    },
+    15_000
   )
 })

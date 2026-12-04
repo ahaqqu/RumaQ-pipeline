@@ -575,6 +575,35 @@ also carries the backend's
 own `{error, issues}` excerpt (≤400 chars), so the journal names the failing
 field path instead of only the status code.
 
+## Pausing the scraper: the `PAUSED` file (issue #219)
+
+A file-based pause switch — no env edit, no deploy, no service restart:
+
+```bash
+touch /var/lib/rumaq-scraper/PAUSED   # pause
+rm /var/lib/rumaq-scraper/PAUSED      # resume
+```
+
+While the file exists, both run entries short-circuit at start with one log
+line (`paused; delete the file to resume`) and exit 0:
+
+- **Nightly timer**: the run stops before the lock, the reporter and any
+  store work — nothing is written, `status.json` is untouched, the unit stays
+  green, and the next scheduled run re-checks the file.
+- **Scrape-Now agent**: the poll loop claims nothing while paused — no
+  command row moves to `running`, so the Worker's queue simply waits. A
+  command claimed in the race window before the file appears still runs; the
+  spawned process re-checks the file first thing and exits 0 pre-report, and
+  the agent's backstop finish (it spawned the run, so it is alive) closes the
+  row.
+
+The file lives in the scraper's own state dir (`RUMAQ_SCRAPER_STATE_DIR`,
+`/var/lib/rumaq-scraper` on the box), which the `rumaq-scraper` user owns —
+any operator shell that can write there can toggle the pause. `--self-check`
+(the deploy gate) deliberately ignores the flag: a paused box must still pass
+its deploy health check. A run already past its start when the file appears
+runs to completion; the pause takes effect on the next entry.
+
 ## Run deadlines and the stale-lock breaker (issues #54, #64, #104)
 
 The 2026-11-08 13:00Z nightly never finished: it looped on the Alfamart

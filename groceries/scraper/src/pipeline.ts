@@ -61,6 +61,7 @@ import {
   pruneImages,
   rememberPerceptual,
   rememberProcessed,
+  resetNoveltyState,
   saveState,
   saveStoreCheckpoint,
   saveXState,
@@ -815,6 +816,25 @@ export interface PipelineOptions {
    * sets it; the store loop owns the callback.
    */
   onFetchLegDone?: () => void
+  /**
+   * Issue #219 (re-ingest loop): purge each SCOPED store's novelty state
+   * (state.json, x-state.json, store-state.json, images/) before its phase,
+   * so every currently-live page re-classifies as new and re-OCRs. Set only
+   * by a Scrape-Now command that carries resetNovelty (main.ts forwards the
+   * agent's --reset-novelty); unset/false = the old gate stands and the run
+   * is byte-identical to every run before this flag existed. A purge failure
+   * fails that store's run typed (per-store isolation) instead of silently
+   * scraping with a half-purged gate.
+   */
+  resetNovelty?: boolean
+  /**
+   * Issue #219: the claimed command carried wipeIngest — the Worker already
+   * wiped the scoped store's ingest rows before queuing (audited there). The
+   * run takes NO wipe action; this flag only surfaces the request in the
+   * run's log (which the agent tails into the admin event feed) so the
+   * admin UI shows what kind of re-ingest this was.
+   */
+  wipeIngest?: boolean
 }
 
 // Shared fs-IO wrapper (util/io.ts) — same tagged-error mapping as the
@@ -3324,6 +3344,23 @@ export function runPipeline(
           exitCode: 1,
         })
       }
+      // Issue #219: surface the re-ingest flags ONCE at run start — this line
+      // rides stdout, so the agent's tail turns it into an admin-feed event
+      // and the operator sees what kind of run this is before any store
+      // starts. wipeIngest is report-only here (the Worker wiped the rows
+      // before queuing this command); resetNovelty's actual purge happens
+      // per store, at the top of the store loop below.
+      if (options.resetNovelty || options.wipeIngest) {
+        const flags = [
+          options.resetNovelty === true
+            ? 'resetNovelty (novelty state purged per store before its scrape)'
+            : null,
+          options.wipeIngest === true
+            ? 'wipeIngest (ingest rows were wiped by the Worker before queuing)'
+            : null,
+        ].filter((name): name is string => name !== null)
+        log(`[command] re-ingest flags on this run: ${flags.join(' + ')}`)
+      }
       // Issue #63: bound the embedding cache's working set at run start,
       // BEFORE any fetch. The check reads only the header (no matrix is
       // allocated) and fails with `embedding_cache_too_large` when
@@ -3417,6 +3454,33 @@ export function runPipeline(
               'continuing to match/publish on staged data'
           )
           continue
+        }
+
+        // Issue #219: the re-ingest reset — bounded to this command's scoped
+        // store, before its phase. Purging the store's whole novelty state
+        // (state.json, x-state.json, the plugin's store-state.json checkpoint
+        // and images/) re-opens the gate: every currently-live page then
+        // re-classifies as new and re-OCRs. Typed per-store failure: a purge
+        // that failed must not silently scrape against a half-purged gate —
+        // the store reds like any other failure (report carries it) and the
+        // run continues with the remaining stores. Without the flag nothing
+        // here runs: no reset, no state write, byte-identical behavior.
+        if (options.resetNovelty === true) {
+          const purged = yield* resetNoveltyState(path.join(options.stateDir, slug)).pipe(
+            Effect.catch((error) =>
+              Effect.sync(() => {
+                entry.error = `novelty reset failed: ${error.message} — store skipped`
+                entry.failure = storeFailure(slug, 'other', entry.error)
+                log(`[reset] ${slug}: novelty state purge FAILED — ${entry.error}`)
+                return null
+              })
+            )
+          )
+          if (purged === null) continue
+          log(
+            `[reset] ${slug}: purged ${purged.removed.join(', ') || 'nothing (fresh store)'}` +
+              ' — every currently-live page re-classifies as new'
+          )
         }
 
         // Per-store isolation: one store's fatal failure (a persistent

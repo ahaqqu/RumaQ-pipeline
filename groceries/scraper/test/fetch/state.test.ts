@@ -2,21 +2,23 @@
 // round-trip, MD5 novelty, dedupe, filenames, size/dimension gates. The
 // fs-back functions are Effects — driven through Effect.runPromise.
 
-import { mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 
 import { describe, expect, it } from 'vite-plus/test'
-import { Data, Effect } from 'effect'
+import { Cause, Data, Effect, Exit } from 'effect'
 
 import { tempStateDir } from '../support/temp-dir.js'
 import { leafletJpeg } from '../support/phash-images.js'
 import { FetchTransport } from '../../src/fetch/errors.js'
+import { RUN_FILE_RE } from '../../src/publish/outbox.js'
 import type { DownloadedImage } from '../../src/fetch/strategy.js'
 import {
   classifyImages,
   filenameFromUrl,
   findPerceptualDuplicate,
   imageMimeType,
+  isPaused,
   loadState,
   MAX_PROCESSED_HASHES,
   md5Hash,
@@ -24,7 +26,9 @@ import {
   probeImageDimensions,
   rememberPerceptual,
   rememberProcessed,
+  resetNoveltyState,
   saveState,
+  StateIo,
   type ClassifiedImage,
   type ScraperState,
 } from '../../src/fetch/state.js'
@@ -1037,5 +1041,128 @@ describe('perceptual novelty fallback (F8)', () => {
     })
     // 2026-11-01 is 11 days before the new entry's day — outside the window.
     expect(state.perceptual!.map((entry) => entry.md5)).toEqual(['fresh'])
+  })
+})
+
+// Issue #219 (fill-phase toolkit): the run pause flag and the re-ingest
+// novelty reset — the two state-dir seams both run entries consume.
+
+describe('isPaused', () => {
+  it('is true when <stateDir>/PAUSED exists (file or directory)', async () => {
+    const root = await tempStateDir('rumaq-scraper')
+    expect(await Effect.runPromise(isPaused(root))).toBe(false)
+    await writeFile(path.join(root, 'PAUSED'), '')
+    expect(await Effect.runPromise(isPaused(root))).toBe(true)
+    // A stray directory pauses too: misdetecting "running" would scrape a
+    // box someone tried to stop (see isPaused's doc).
+    await rm(path.join(root, 'PAUSED'))
+    await mkdir(path.join(root, 'PAUSED'))
+    expect(await Effect.runPromise(isPaused(root))).toBe(true)
+  })
+
+  it('reads "not paused" — never fails — on an unreadable state dir', async () => {
+    // A regular file in place of the state dir: stat(<file>/PAUSED) is
+    // ENOTDIR, and the seam must collapse every IO error into false.
+    const root = await tempStateDir('rumaq-scraper')
+    const notADir = path.join(root, 'state-file')
+    await writeFile(notADir, 'x')
+    expect(await Effect.runPromise(isPaused(notADir))).toBe(false)
+  })
+})
+
+describe('resetNoveltyState (issue #219)', () => {
+  /** Two-store fixture: `a/` carries every novelty entry, `b/` a subset. */
+  async function seedTwoStores(root: string) {
+    for (const slug of ['a', 'b']) {
+      await mkdir(path.join(root, slug, 'images', '20261125'), { recursive: true })
+      await writeFile(path.join(root, slug, 'state.json'), `{"slug":"${slug}"}\n`)
+      await writeFile(path.join(root, slug, 'images', '20261125', 'p.jpg'), 'bytes')
+    }
+    await writeFile(path.join(root, 'a', 'x-state.json'), '{"watermark":"1"}\n')
+    await writeFile(path.join(root, 'a', 'store-state.json'), '{"editions":{}}\n')
+    return {
+      bState: path.join(root, 'b', 'state.json'),
+      bImage: path.join(root, 'b', 'images', '20261125', 'p.jpg'),
+    }
+  }
+
+  it('purges exactly the named store — the sibling store is byte-identical', async () => {
+    const root = await tempStateDir('rumaq-scraper')
+    const { bState, bImage } = await seedTwoStores(root)
+    const bStateBefore = await readFile(bState, 'utf8')
+
+    const reset = await Effect.runPromise(resetNoveltyState(path.join(root, 'a')))
+
+    expect([...reset.removed].sort()).toEqual([
+      'images',
+      'state.json',
+      'store-state.json',
+      'x-state.json',
+    ])
+    for (const gone of [
+      'state.json',
+      'x-state.json',
+      'store-state.json',
+      'images/20261125/p.jpg',
+    ]) {
+      await expect(stat(path.join(root, 'a', ...gone.split('/')))).rejects.toThrow()
+    }
+    // The sibling's whole tree survives, bytes untouched.
+    expect(await readFile(bState, 'utf8')).toBe(bStateBefore)
+    expect(await readFile(bImage, 'utf8')).toBe('bytes')
+    expect(await readdir(path.join(root, 'b', 'images'))).toEqual(['20261125'])
+  })
+
+  // The purge's central safety property: the store's outbox — run-*.jsonl,
+  // paid OCR's at-least-once publish state — and every unrelated sibling file
+  // survive the reset untouched. Only the novelty entries go. The filename is
+  // composed with the REAL convention (run-<scrapedAt [:.]→->.jsonl) and
+  // validated against outbox.ts's RUN_FILE_RE, so this pin tracks the
+  // convention through renames instead of re-typing a pattern that can drift.
+  it('spares the outbox and unrelated files — only novelty entries go', async () => {
+    const root = await tempStateDir('rumaq-scraper')
+    const storeDir = path.join(root, 'superindo')
+    await mkdir(storeDir, { recursive: true })
+    await writeFile(path.join(storeDir, 'state.json'), '{"processed":["seen"]}\n')
+    const scrapedAt = '2026-11-25T00:00:00.000Z'
+    const outboxName = `run-${scrapedAt.replace(/[:.]/g, '-')}.jsonl`
+    expect(RUN_FILE_RE.test(outboxName)).toBe(true)
+    const outboxBody = '{"image":"PAID-OCR-1","items":[]}\n'
+    await writeFile(path.join(storeDir, outboxName), outboxBody)
+    const siblingBody = 'unrelated state, keep me\n'
+    await writeFile(path.join(storeDir, 'notes.txt'), siblingBody)
+
+    const reset = await Effect.runPromise(resetNoveltyState(storeDir))
+
+    expect(reset.removed).toEqual(['state.json'])
+    await expect(stat(path.join(storeDir, 'state.json'))).rejects.toThrow()
+    // The outbox (the whole point) and the sibling survive byte-identical.
+    expect(await readFile(path.join(storeDir, outboxName), 'utf8')).toBe(outboxBody)
+    expect(await readFile(path.join(storeDir, 'notes.txt'), 'utf8')).toBe(siblingBody)
+  })
+
+  it('removes only what is present (partial fixture, fresh store)', async () => {
+    const root = await tempStateDir('rumaq-scraper')
+    await mkdir(path.join(root, 'partial'))
+    await writeFile(path.join(root, 'partial', 'state.json'), '{}\n')
+    const reset = await Effect.runPromise(resetNoveltyState(path.join(root, 'partial')))
+    expect(reset.removed).toEqual(['state.json'])
+
+    // A store dir that does not exist at all: nothing to purge, not an error.
+    const fresh = await Effect.runPromise(resetNoveltyState(path.join(root, 'fresh')))
+    expect(fresh.removed).toEqual([])
+  })
+
+  it('fails typed when the store path is not a directory', async () => {
+    const root = await tempStateDir('rumaq-scraper')
+    const notADir = path.join(root, 'occupied')
+    await writeFile(notADir, 'x')
+    const exit = await Effect.runPromiseExit(resetNoveltyState(notADir))
+    expect(Exit.isFailure(exit)).toBe(true)
+    if (Exit.isFailure(exit)) {
+      const error = Cause.squash(exit.cause) as InstanceType<typeof StateIo>
+      expect(error._tag).toBe('StateIo')
+      expect(error.op).toBe('readdir')
+    }
   })
 })

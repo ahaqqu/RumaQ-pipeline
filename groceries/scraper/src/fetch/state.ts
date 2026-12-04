@@ -4,7 +4,7 @@
 // (vision quota guard, docs/plan/haqita-integration.md §9).
 
 import { createHash } from 'node:crypto'
-import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 
 import { Cause, Data, Effect } from 'effect'
@@ -27,6 +27,95 @@ export class StateIo extends Data.TaggedError('StateIo')<{
 }> {}
 
 const io = wrapIo(StateIo)
+
+// --- run pause flag (issue #219) ---------------------------------------------
+//
+// A file-based pause switch: `<stateDir>/PAUSED` present = the box is paused.
+// Both run entries (main.ts nightly, agent.ts Scrape-Now poll) check it at
+// start and short-circuit with exit 0 / no work. File-based on purpose — no
+// env edit and no deploy to toggle, and the rumaq-scraper user owns its state
+// dir, so the operator (or any root shell) touches one file.
+
+/** The pause flag's name inside the state dir (see isPaused). */
+export const PAUSED_FILENAME = 'PAUSED'
+
+/**
+ * Whether the run pause flag `<stateDir>/PAUSED` exists. Never fails: an
+ * unreadable state dir reads as "not paused" (a scrape on a box we cannot
+ * stat is still better than a scrape every entry refuses for an IO reason —
+ * the same best-effort posture as the run-lock metadata). Any existing entry,
+ * file or directory, pauses: an operator creates a file, and misdetecting a
+ * stray directory as "running" would scrape a box someone tried to stop.
+ */
+export function isPaused(stateDir: string): Effect.Effect<boolean, never> {
+  return Effect.tryPromise({
+    try: () => stat(path.join(stateDir, PAUSED_FILENAME)),
+    catch: () => null, // ENOENT and every IO error read as "not paused"
+  }).pipe(
+    Effect.map(() => true),
+    Effect.catch(() => Effect.succeed(false))
+  )
+}
+
+// --- novelty reset (issue #219, the re-ingest loop) ---------------------------
+//
+// A resetNovelty Scrape-Now command purges ONE store's novelty machinery
+// before its phase, so every currently-live page re-classifies as new and
+// re-OCRs (the fill loop's push → review → fix → re-push cycle needs the gate
+// open again on every re-push). The purge set is fixed by NAME — every entry
+// below is a "have I seen this?" memory; anything else in the store dir (the
+// outbox's run-*.jsonl above all — paid OCR's at-least-once publish state)
+// survives untouched:
+//   state.json       — brochure novelty md5 + perceptual hashes
+//   x-state.json     — X-source watermark (Hari-Hari's one-fetch-per-day gate)
+//   store-state.json — the plugin edition checkpoint (#204). ONE store's
+//                      steady-state skip reads only this checkpoint
+//                      (lotte-grosir-promosi — for it the checkpoint IS the
+//                      novelty gate, so leaving it would make a reset a silent
+//                      no-op); the name filters to no-op for every other
+//                      store, which never writes one.
+//   images/          — the downloaded brochure pages (all dated runs)
+// Bounded by construction: the caller passes the single store's directory.
+
+/**
+ * One store's state-dir entries that remember "already seen/processed". The
+ * reset removes exactly these, present or not.
+ */
+const NOVELTY_STATE_ENTRIES = ['state.json', 'x-state.json', 'store-state.json', 'images'] as const
+
+export interface NoveltyReset {
+  /** Basenames actually removed, alphabetically — the log line's evidence. */
+  removed: string[]
+}
+
+/**
+ * Purge one store's novelty state (see the block comment above for the set
+ * and why). Missing entries are fine — a first-ever reset on a fresh store
+ * purges nothing — and every removal is recursive+forced so a partially
+ * written tree still goes. A failure is TYPED (StateIo) and the caller fails
+ * that store's run with it: a reset that half-fired must not silently pass
+ * for a run the operator believes re-scraped everything.
+ */
+export function resetNoveltyState(storeDir: string): Effect.Effect<NoveltyReset, StateIo> {
+  return io('readdir', storeDir, () => readdir(storeDir, { withFileTypes: true })).pipe(
+    Effect.map((entries) => entries.map((entry) => entry.name)),
+    // A missing store dir has nothing to purge — not an error.
+    Effect.catchIf(
+      (error) => (error.cause as NodeJS.ErrnoException)?.code === 'ENOENT',
+      () => Effect.succeed([] as string[])
+    ),
+    Effect.flatMap((names) => {
+      const present = names
+        .filter((name) => (NOVELTY_STATE_ENTRIES as readonly string[]).includes(name))
+        .sort()
+      return Effect.forEach(present, (name) =>
+        io('rm', path.join(storeDir, name), () =>
+          rm(path.join(storeDir, name), { recursive: true, force: true })
+        ).pipe(Effect.as(name))
+      ).pipe(Effect.map((removed) => ({ removed: removed.sort() })))
+    })
+  )
+}
 
 export interface ScraperState {
   lastRun: string | null
