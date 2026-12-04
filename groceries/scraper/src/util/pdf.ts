@@ -67,7 +67,10 @@ export const PDF_RENDER_TIMEOUT_MS = 300_000
  * render: maxPages 40 × a 150 DPI legal page (1275×2100 px) whose PNG
  * inflates to at most ~409 MiB even as pure incompressible RGBA —
  * comfortably under the cap — while a crafted huge-page document fails
- * typed instead of exhausting the box's memory.
+ * typed instead of exhausting the box's memory. Kept deliberately separate
+ * from the fetch ladder's DOCUMENT_MAX_BYTES (fetch/strategy.ts, the
+ * download-INPUT cap) — conceptually distinct budgets that happen to share
+ * this value; that constant carries the reverse reference.
  */
 export const PDF_MAX_OUTPUT_BYTES = 512 * 1024 * 1024
 

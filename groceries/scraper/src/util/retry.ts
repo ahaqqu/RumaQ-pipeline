@@ -113,6 +113,30 @@ function isPaymentRequired(status: number | undefined, errLower: string): boolea
   )
 }
 
+/**
+ * A timeout/abort cause, wherever in the request lifecycle it fired — the
+ * fetch phase (headers never arrived) or the body read (the headers arrived,
+ * the body never finished: the same abort governs both, issue #190). The Bun
+ * shape is empirically confirmed on production Bun 1.4.0: an exhausted
+ * `AbortSignal.timeout` on a body read reports "The operation timed out."
+ * (name TimeoutError). The Node shape — "The operation was aborted due to
+ * timeout" (AbortError) — is unverified for this runtime: production is
+ * Bun-only and this box runs nothing else to check against. Detection is
+ * name-or-message precisely so the classification does not hinge on either
+ * runtime's exact wording, covering both phases the same way. Shared by the
+ * two transports that classify aborts (the OpenRouter wire's body-read
+ * verdict, #190/#200, and the fetch ladder's document body budget, #218).
+ */
+export function isTimeoutCause(cause: unknown): boolean {
+  const detail = cause instanceof Error ? cause.message : String(cause)
+  const name = cause instanceof Error ? cause.name : ''
+  return (
+    name === 'TimeoutError' ||
+    name === 'AbortError' ||
+    /abort(?:ed)?|timed? ?out|timeout/i.test(detail)
+  )
+}
+
 /** Maps a thrown/typed provider error to its typed retry classification. */
 export function classifyQuotaError(cause: unknown): QuotaExhausted | null {
   const errStr = errorText(cause)

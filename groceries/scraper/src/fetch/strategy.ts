@@ -16,7 +16,7 @@ import { Effect } from 'effect'
 
 import type { StoreConfig } from '../config.js'
 import { storeProxyUrl } from '../config.js'
-import { isPermanentClientStatus, withRetries } from '../util/retry.js'
+import { isPermanentClientStatus, isTimeoutCause, withRetries } from '../util/retry.js'
 import {
   createBrowserFetcher,
   type BrowserLauncher,
@@ -26,6 +26,7 @@ import {
 import type { CardCaptureOptions } from './card-capture.js'
 import {
   AntiBotChallenge,
+  DocumentTooLarge,
   type FetchError,
   FetchHttpStatus,
   FetchTransport,
@@ -163,12 +164,135 @@ function leadingBytesHex(bytes: Uint8Array, count = 8): string {
   return [...bytes.slice(0, count)].map((byte) => byte.toString(16).padStart(2, '0')).join(' ')
 }
 
+/**
+ * The armed no-progress timer for one document attempt (issue #218). Armed
+ * BEFORE the fetch — the headers count as the first progress — and re-armed on
+ * every received chunk, so a slow-but-moving body never trips it while a
+ * frozen peer fails within the window instead of at the total cap. Disposed on
+ * every exit path so no timer outlives the attempt.
+ */
+interface StallTimer {
+  readonly signal: AbortSignal
+  touch(): void
+  dispose(): void
+}
+
+function armStallTimer(stallMs: number): StallTimer {
+  const controller = new AbortController()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const arm = () => {
+    if (timer !== undefined) clearTimeout(timer)
+    timer = setTimeout(
+      () => controller.abort(new DOMException(`no progress for ${stallMs}ms`, 'TimeoutError')),
+      stallMs
+    )
+  }
+  arm()
+  return {
+    signal: controller.signal,
+    touch: arm,
+    dispose: () => {
+      if (timer !== undefined) clearTimeout(timer)
+    },
+  }
+}
+
+/**
+ * Read a document body with progress accounting (issue #218). Replaces the
+ * bare `arrayBuffer()` the tier used before: the per-attempt signal governs
+ * the body read too (issue #190's finding — the production 30 s bound killed a
+ * healthy 10 MiB PDF mid-read), so the read is bounded by its OWN budget
+ * instead — the stall timer re-armed per chunk, the attempt's total cap, and
+ * the byte cap that fails typed rather than buffering unbounded. The reader is
+ * cancelled on every exit so a failed attempt tells the peer to stop sending
+ * instead of draining it in the background.
+ */
+async function readDocumentBody(
+  url: string,
+  response: Response,
+  stall: StallTimer,
+  budget: DocumentBodyBudget
+): Promise<Uint8Array> {
+  const reader = response.body?.getReader()
+  if (!reader) throw new Error('response carries no body stream')
+  const chunks: Uint8Array[] = []
+  let received = 0
+  try {
+    for (;;) {
+      const { done, value } = await reader.read()
+      stall.touch()
+      if (done) break
+      received += value.byteLength
+      if (received > budget.maxBytes) {
+        throw new DocumentTooLarge({
+          url,
+          bytes: received,
+          maxBytes: budget.maxBytes,
+          message:
+            `Document download for ${url} exceeded the ${budget.maxBytes}-byte cap ` +
+            `(read ${received} bytes)`,
+        })
+      }
+      chunks.push(value)
+    }
+  } finally {
+    await reader.cancel().catch(() => {})
+  }
+  const bytes = new Uint8Array(received)
+  let offset = 0
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset)
+    offset += chunk.byteLength
+  }
+  return bytes
+}
+
+/**
+ * The failure vocabulary for a document attempt (issue #218), using the
+ * #190/#200 body-read classification: a timeout/abort cause — the total cap
+ * exhausted, the stall window tripped, or the store's own deadline signal
+ * firing — is the transport class ("timed out", retryable), while a cut
+ * without an abort (socket hang up, server closed mid-body) keeps the
+ * pre-existing "Body read failed" wording, equally retryable. The typed
+ * non-transports (HTTP status, DocumentTooLarge) pass through unchanged so
+ * the ladder's isFatal sees them as themselves.
+ */
+function documentFailure(
+  url: string,
+  cause: unknown,
+  budget: DocumentBodyBudget
+): FetchTransport | FetchHttpStatus | DocumentTooLarge {
+  if (cause instanceof FetchHttpStatus || cause instanceof DocumentTooLarge) return cause
+  const detail = cause instanceof Error ? cause.message : String(cause)
+  if (isTimeoutCause(cause)) {
+    // Both bounds are named neutrally — WHICH one fired is the cause detail's
+    // job (the stall timer aborts with "no progress for Nms", the total cap
+    // with the runtime's timeout reason), so the ops line never claims a
+    // stall that did not happen.
+    return new FetchTransport({
+      url,
+      cause,
+      message:
+        `Document body read timed out for ${url} — stall window ${budget.stallMs}ms, ` +
+        `attempt budget ${budget.totalMs}ms: ${detail}`,
+    })
+  }
+  return new FetchTransport({ url, cause, message: `Body read failed for ${url}: ${detail}` })
+}
+
 export interface CreateFetcherOptions {
   fetch?: FetchLike
   retries?: number
   backoffMs?: number
   /** Per-attempt request timeout; a stalled peer becomes a retryable FetchTransport. */
   timeoutMs?: number
+  /**
+   * The document body budget (issue #218): stall window, whole-attempt cap
+   * and byte cap for fetchDocument. Partial on purpose — unspecified bounds
+   * fall to the measured DEFAULT_DOCUMENT_* constants. Injectable so tests
+   * shrink the windows; production never overrides them.
+   */
+  documentBudget?: Partial<DocumentBodyBudget>
   sleep?: (ms: number) => Promise<void>
   log?: (message: string) => void
   /**
@@ -190,6 +314,66 @@ export interface CreateFetcherOptions {
 /** Default per-attempt timeout for page/image fetches (C5: no hung daily job). */
 export const DEFAULT_FETCH_TIMEOUT_MS = 30_000
 
+/**
+ * The document (brochure PDF) body budget (issue #218), sized from measured
+ * evidence rather than guessed. Measured 2026-11-23, one full GET per orig.pdf
+ * on the live host: the fleet's seven grosir editions run 7.76–13.19 MiB and
+ * complete in 1.1–3.4 s from this box (2.5–8 MiB/s; the host ignores Range and
+ * sends no Content-Length, so only a full read learns a size). The nightly's
+ * own evidence bounds the VPS from below: the 2026-11-22 fetch leg fetched the
+ * hub, downloaded the 9.2 MiB SBS edition, parsed it AND started the next
+ * 10.1 MiB edition inside its 57.7 s, so the box sustains ≥170 KiB/s against
+ * this host. 120 s covers the largest observed PDF at ≥113 KiB/s — above that
+ * demonstrated floor with margin, while staying an order under the stall
+ * evidence (a body that drips slower than ~113 KiB/s for its whole length is
+ * indistinguishable from a wedged peer and SHOULD be retried fresh). The
+ * per-attempt timeout above does not serve this path: `AbortSignal.timeout`
+ * governs the body read too (issue #190's finding), so a 30 s all-in bound
+ * kills a healthy multi-MiB download mid-read — exactly the production
+ * failure. A stall window bounds a frozen peer, a total bound caps a slow
+ * drip, a byte cap bounds memory; the whole attempt rides the existing
+ * bounded retry ladder.
+ */
+
+/**
+ * Whole-attempt wall-clock cap for one document download (headers + body).
+ * The per-attempt DEFAULT_FETCH_TIMEOUT_MS is deliberately not applied here:
+ * it would fire mid-body (see the sizing note above) and reintroduce #218.
+ */
+export const DEFAULT_DOCUMENT_TIMEOUT_MS = 120_000
+
+/**
+ * No-progress window for a document body read: headers and every received
+ * chunk count as progress and re-arm it, so a slow-but-moving body survives
+ * while a frozen one fails within this window instead of at the total cap.
+ */
+export const DEFAULT_DOCUMENT_STALL_MS = 30_000
+
+/**
+ * Hard byte cap on one document download — a memory guard, not a bandwidth
+ * budget (the bytes buffer in memory before the renderer sees them), and a
+ * DOWNLOAD-INPUT bound: it caps the one fetch, never the render. Kept
+ * deliberately separate from util/pdf.ts PDF_MAX_OUTPUT_BYTES (the
+ * render-OUTPUT budget, sized from per-page PNG math) — conceptually
+ * distinct budgets that happen to share the 512 MiB value; that constant
+ * carries the reverse reference. The value is a round headroom pick, not
+ * derived arithmetic: the largest observed brochure is 13.19 MiB (~38×
+ * margin), and maxPages 40 of that edition is the output budget's concern.
+ * A crafted huge body fails typed (DocumentTooLarge, fatal — a bigger body
+ * never shrinks on retry) instead of exhausting the box.
+ */
+export const DOCUMENT_MAX_BYTES = 512 * 1024 * 1024
+
+/** The three bounds one document download is read under (see notes above). */
+export interface DocumentBodyBudget {
+  /** Max ms without any progress (headers count); re-armed per chunk. */
+  stallMs: number
+  /** Whole-attempt wall-clock cap, headers + body. */
+  totalMs: number
+  /** Hard byte cap; beyond it the download fails typed, never buffers. */
+  maxBytes: number
+}
+
 export function createFetcher(
   store: StoreConfig,
   options: CreateFetcherOptions = {}
@@ -198,6 +382,11 @@ export function createFetcher(
   const retries = options.retries ?? 3
   const backoffMs = options.backoffMs ?? 2000
   const timeoutMs = options.timeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS
+  const documentBudget: DocumentBodyBudget = {
+    stallMs: options.documentBudget?.stallMs ?? DEFAULT_DOCUMENT_STALL_MS,
+    totalMs: options.documentBudget?.totalMs ?? DEFAULT_DOCUMENT_TIMEOUT_MS,
+    maxBytes: options.documentBudget?.maxBytes ?? DOCUMENT_MAX_BYTES,
+  }
   const sleep = options.sleep ?? ((ms: number) => new Promise((resolve) => setTimeout(resolve, ms)))
   const log = options.log ?? (() => {})
   // `null` is the explicit-direct sentinel (issue #179): the caller decided
@@ -207,19 +396,20 @@ export function createFetcher(
   const signal = options.signal
   const jar: CookieJar = { jars: new Map() }
   /**
-   * The one request body every tier-1 capability composes (issue #25:
-   * generalized with an optional POST override). The GET call sites pass
-   * nothing, so their composed headers/init are byte-identical to the
-   * pre-#25 shape; `post` adds method/body plus the extra headers AFTER the
-   * store overrides — the per-request Accept stays the `accept` argument
+   * The one wire shape every tier-1 capability composes: realistic Chrome
+   * headers + store overrides, the warmed cookie jar, redirect-following and
+   * the tier's proxy. `post` adds method/body plus the extra headers AFTER
+   * the store overrides — the per-request Accept stays the `accept` argument
    * (fetchAction passes text/x-component), and a store headerOverride can
-   * never shadow the action's own headers.
+   * never shadow the action's own headers. Signal composition is the CALLER's
+   * (request() bounds the attempt with DEFAULT_FETCH_TIMEOUT_MS; the document
+   * attempt composes its own body budget, issue #218).
    */
-  const request = (
+  const buildInit = (
     url: string,
     accept: string,
     post?: { body: string; extraHeaders: Record<string, string> }
-  ): Effect.Effect<Response, FetchTransport | FetchHttpStatus> => {
+  ): RequestInit & { proxy?: string } => {
     const headers: Record<string, string> = {
       ...DEFAULT_HEADERS,
       ...store.headerOverrides,
@@ -234,6 +424,15 @@ export function createFetcher(
       ...(post ? { method: 'POST', body: post.body } : {}),
     }
     if (proxyUrl) init.proxy = proxyUrl
+    return init
+  }
+
+  const request = (
+    url: string,
+    accept: string,
+    post?: { body: string; extraHeaders: Record<string, string> }
+  ): Effect.Effect<Response, FetchTransport | FetchHttpStatus> => {
+    const init = buildInit(url, accept, post)
     return Effect.tryPromise({
       // The signal is created inside the attempt body so every retry gets a
       // fresh timeout window — an already-aborted shared signal would fail
@@ -278,6 +477,61 @@ export function createFetcher(
         }),
       Effect.tap((response) => Effect.sync(() => storeCookies(jar, url, response)))
     )
+  }
+
+  /**
+   * The document attempt (issue #218): one bounded whole-attempt unit —
+   * fetch, status gate, progress-aware body read — riding the SAME retry
+   * ladder the other capabilities use. Before #218 the ladder wrapped only
+   * fetch+status, so a body cut at the 30 s all-in bound failed the store
+   * with zero retries; now the abort-classified body-read failure is
+   * retryable and each attempt composes a FRESH total-cap signal and stall
+   * timer. The store-deadline signal, by contrast, is the SHARED run signal:
+   * once it has fired, AbortSignal.any aborts every later attempt instantly
+   * (only the backoff sleeps elapse between them) — pre-existing request()
+   * semantics, deliberately unchanged. Permanent 4xx and the byte cap stay
+   * fatal: a wrong status or an oversize body cannot change on retry.
+   */
+  const documentRequest = (url: string): Effect.Effect<DownloadedImage, FetchError> => {
+    const attempt = Effect.tryPromise({
+      try: async (): Promise<DownloadedImage> => {
+        const stall = armStallTimer(documentBudget.stallMs)
+        try {
+          const response = await fetchFn(url, {
+            ...buildInit(url, 'application/pdf,*/*'),
+            signal: signal
+              ? AbortSignal.any([AbortSignal.timeout(documentBudget.totalMs), stall.signal, signal])
+              : AbortSignal.any([AbortSignal.timeout(documentBudget.totalMs), stall.signal]),
+          })
+          stall.touch() // the headers arrived: progress
+          if (!response.ok) {
+            throw new FetchHttpStatus({
+              url,
+              status: response.status,
+              statusText: response.statusText,
+              message: `HTTP ${response.status} ${response.statusText} for ${url}`,
+            })
+          }
+          return {
+            bytes: await readDocumentBody(url, response, stall, documentBudget),
+            contentType: response.headers.get('content-type'),
+          }
+        } finally {
+          stall.dispose()
+        }
+      },
+      catch: (cause: unknown) => documentFailure(url, cause, documentBudget),
+    })
+    return withRetries(attempt, {
+      retries,
+      backoffMs,
+      sleep,
+      log,
+      context: `fetch document ${url}`,
+      isFatal: (error) =>
+        (error instanceof FetchHttpStatus && isPermanentClientStatus(error.status)) ||
+        error instanceof DocumentTooLarge,
+    })
   }
 
   const fetchHtmlEffect = (url: string): Effect.Effect<string, FetchError> =>
@@ -360,6 +614,9 @@ export function createFetcher(
     // option is deliberately ignored: a plain GET has nothing to wait for.
     fetchRendered: (url) => fetchHtmlEffect(url),
     fetchBytes(url: string): Effect.Effect<DownloadedImage, FetchError> {
+      // Deliberately NOT the #218 document budget: brochure images are small
+      // (KiB each) and have never shown a slow-body failure, so they keep the
+      // plain attempt bound. The budget exists for the multi-MiB PDF path.
       return request(url, '*/*').pipe(
         Effect.flatMap(
           (response): Effect.Effect<DownloadedImage, NonImageContent | FetchTransport> => {
@@ -397,29 +654,17 @@ export function createFetcher(
     fetchDocument(url: string): Effect.Effect<DownloadedImage, FetchError> {
       // application/pdf is just another content type here: no image gate —
       // fetchBytes' NonImageContent guard must not reject a document fetch.
-      return request(url, 'application/pdf,*/*').pipe(
-        Effect.flatMap((response) =>
-          Effect.tryPromise({
-            try: async () => ({
-              bytes: new Uint8Array(await response.arrayBuffer()),
-              contentType: response.headers.get('content-type'),
-            }),
-            catch: (cause: unknown) =>
-              new FetchTransport({
-                url,
-                cause,
-                message: `Body read failed for ${url}: ${String(cause)}`,
-              }),
-          })
-        ),
-        // Magic-byte sanity (design-arch §1.2): these bytes flow straight to
-        // pdftoppm, and a 200 HTML challenge page served for the PDF URL
-        // (Cloudflare fronts indomaret.co.id) would otherwise surface as a
-        // misleading poppler "Syntax Error". The leading %PDF marker is
-        // checked on the bytes, not the declared header, so a real PDF with
-        // a wrong content-type still renders; anything else fails typed,
-        // naming what was actually received. Fatal by construction: wrong
-        // content never succeeds on retry.
+      // The attempt rides the #218 document body budget (stall window, total
+      // cap, byte cap) with the whole attempt inside the bounded retry
+      // ladder; the magic-byte sanity below stays OUTSIDE it (design-arch
+      // §1.2): a 200 HTML challenge page served for the PDF URL (Cloudflare
+      // fronts indomaret.co.id) would otherwise surface as a misleading
+      // poppler "Syntax Error". The leading %PDF marker is checked on the
+      // bytes, not the declared header, so a real PDF with a wrong
+      // content-type still renders; anything else fails typed, naming what
+      // was actually received. Fatal by construction: wrong content never
+      // succeeds on retry.
+      return documentRequest(url).pipe(
         Effect.flatMap((downloaded) => {
           if (isPdfBytes(downloaded.bytes)) return Effect.succeed(downloaded)
           return Effect.fail(

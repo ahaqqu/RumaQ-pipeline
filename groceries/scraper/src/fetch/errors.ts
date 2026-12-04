@@ -113,6 +113,23 @@ export class MaxPagesExceeded extends Data.TaggedError('MaxPagesExceeded')<{
   message: string
 }> {}
 
+/**
+ * A document (brochure PDF) download whose body outgrew the fetch ladder's
+ * hard byte cap (issue #218). A larger-than-cap body is deterministic — it
+ * never shrinks on retry — so this is fatal by construction, like
+ * NotPdfContent: the ladder fails fast instead of re-reading megabytes four
+ * times to reach the same verdict. The cap is a memory guard (the bytes
+ * buffer in memory before the renderer ever sees them), not a bandwidth
+ * budget; the sized budget that decides slow-vs-hung is the document body
+ * budget (fetch/strategy.ts DEFAULT_DOCUMENT_*).
+ */
+export class DocumentTooLarge extends Data.TaggedError('DocumentTooLarge')<{
+  url: string
+  bytes: number
+  maxBytes: number
+  message: string
+}> {}
+
 export type FetchError =
   | BrowserTierRequired
   | AntiBotChallenge
@@ -123,3 +140,4 @@ export type FetchError =
   | ScrapeStructureError
   | PdfRenderError
   | MaxPagesExceeded
+  | DocumentTooLarge
