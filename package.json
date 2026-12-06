@@ -4,6 +4,7 @@
   "private": true,
   "workspaces": [
     "contract",
+    "contract-v2",
     "groceries/*"
   ],
   "type": "module",

@@ -34,6 +34,7 @@ case "$TARGET" in
     VPS_DEPLOY_PATHSPECS=(
       'groceries'
       'contract'
+      'contract-v2'
       'package.json'
       'bun.lock'
       'scripts/'

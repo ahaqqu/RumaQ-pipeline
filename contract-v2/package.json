@@ -1,0 +1,12 @@
+{
+  "name": "@rumaq/contract-v2",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./index.ts"
+  },
+  "dependencies": {
+    "valibot": "1.5.0"
+  }
+}

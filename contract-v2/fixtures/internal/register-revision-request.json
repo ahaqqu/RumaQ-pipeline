@@ -1,0 +1,17 @@
+{
+  "runId": "018f0000-0000-7000-8000-000000000001",
+  "storeSourceId": "01930000-0000-7000-8000-000000000201",
+  "sourceCampaignRef": "superindo:jabodetabek-palembang:katalog-super-hemat:campaign-a",
+  "title": "Katalog Super Hemat — Jabodetabek & Palembang",
+  "validDuring": {
+    "lower": "2026-12-03",
+    "upper": "2026-12-10"
+  },
+  "discoveredPages": 11,
+  "manifestSha256Hex": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  "manifest": {
+    "schemaVersion": 1,
+    "hubSlug": "katalog-super-hemat",
+    "parsedSlideCount": 11
+  }
+}

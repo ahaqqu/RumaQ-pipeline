@@ -1,0 +1,17 @@
+{
+  "storeSourceId": "01930000-0000-7000-8000-000000000201",
+  "storeCode": "superindo-jabodetabek-palembang",
+  "name": "Superindo (Jabodetabek-Palembang)",
+  "pluginSlug": "superindo",
+  "retailerId": "01930000-0000-7000-8000-000000000001",
+  "retailerSlug": "superindo",
+  "retailerName": "Superindo",
+  "regionId": "01930000-0000-7000-8000-000000000101",
+  "regionCode": "jabodetabek-palembang",
+  "regionName": "Jabodetabek-Palembang",
+  "runMode": "manual_only",
+  "publicVisibility": "hidden",
+  "certificationState": "uncertified",
+  "runnable": true,
+  "version": 1
+}

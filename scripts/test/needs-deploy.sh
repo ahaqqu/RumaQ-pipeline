@@ -62,10 +62,11 @@ git init -q -b main "$WORK/repo"
 git -C "$WORK/repo" config user.email needs-deploy-test@invalid
 git -C "$WORK/repo" config user.name needs-deploy-test
 git -C "$WORK/repo" config commit.gpgsign false
-mkdir -p "$WORK/repo/groceries" "$WORK/repo/contract" "$WORK/repo/scripts" "$WORK/repo/docs" \
-  "$WORK/repo/.github/workflows"
+mkdir -p "$WORK/repo/groceries" "$WORK/repo/contract" "$WORK/repo/contract-v2" \
+  "$WORK/repo/scripts" "$WORK/repo/docs" "$WORK/repo/.github/workflows"
 printf 'export const scrape = () => []\n' >"$WORK/repo/groceries/main.ts"
 printf 'export const contract = true\n' >"$WORK/repo/contract/index.ts"
+printf 'export const contractV2 = true\n' >"$WORK/repo/contract-v2/index.ts"
 printf '{ "name": "rumaq-pipeline" }\n' >"$WORK/repo/package.json"
 printf 'lockfile\n' >"$WORK/repo/bun.lock"
 printf '#!/usr/bin/env bash\n' >"$WORK/repo/scripts/tool.sh"
@@ -138,6 +139,12 @@ printf 'export const contract = "v2"\n' >contract/index.ts
 git add -A
 git commit -q -m contract
 expect_true "a contract change is true" "$BASE" "$(git rev-parse HEAD)"
+
+git checkout -q -B c-contract-v2 "$BASE"
+printf 'export const contractV2 = "updated"\n' >contract-v2/index.ts
+git add -A
+git commit -q -m contract-v2
+expect_true "a contract-v2 change is true" "$BASE" "$(git rev-parse HEAD)"
 
 git checkout -q -B c-package-json "$BASE"
 printf '{ "name": "rumaq-pipeline", "x": 1 }\n' >package.json
@@ -264,7 +271,7 @@ DIFF_ARGV="$(grep -m1 '^diff ' "$WORK/git-argv.log" || true)"
   fail "the gate's diff must be --name-only, got: '$DIFF_ARGV'"
 [[ "$DIFF_ARGV" == *' --no-renames '* ]] ||
   fail "the gate's diff dropped --no-renames (#171): a rename could collapse the changed set, got: '$DIFF_ARGV'"
-[[ "$DIFF_ARGV" == *' -- groceries contract package.json bun.lock scripts/' ]] ||
+[[ "$DIFF_ARGV" == *' -- groceries contract contract-v2 package.json bun.lock scripts/' ]] ||
   fail "the gate's diff lost the deploy pathspecs, got: '$DIFF_ARGV'"
 pass "the diff carries --name-only --no-renames and the deploy pathspecs (drop the flag and this fails)"
 
