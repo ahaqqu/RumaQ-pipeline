@@ -670,4 +670,42 @@ describe('gold corpus schema & fail-closed validator', () => {
     expect(parsed.ok).toBe(true)
     expect(parsed.report.totals.pages).toBe(3)
   })
+
+  it('fails closed when ocrCallsUsed is omitted on a page (A1)', () => {
+    const pages = makeSyntheticPages() as unknown as Array<Record<string, unknown>>
+    delete pages[0]!.ocrCallsUsed
+    expect(safeParse(goldPageSchema, pages[0]).success).toBe(false)
+    const dir = writeSyntheticCorpus({ pages })
+    expectFailureCode(dir, 'PAGE_SCHEMA_INVALID')
+  })
+
+  it('fails closed when a page has empty regions: [] (A2)', () => {
+    const pages = makeSyntheticPages() as unknown as Array<Record<string, unknown>>
+    pages[1]!.regions = []
+    expect(safeParse(goldPageSchema, pages[1]).success).toBe(false)
+    const dir = writeSyntheticCorpus({ pages })
+    expectFailureCode(dir, 'PAGE_SCHEMA_INVALID')
+  })
+
+  it('fails closed on non-null expectedReasonCode for accepted tile or non-snake_case reason code (A3)', () => {
+    const acceptedWithReason = makeSyntheticPages()
+    const acceptedTile = acceptedWithReason[0]!.regions[1]!
+    if (acceptedTile.kind !== 'priced_tile') throw new Error('expected priced_tile')
+    acceptedTile.expectedReasonCode = 'stale_reason'
+    expect(safeParse(goldPageSchema, acceptedWithReason[0]).success).toBe(false)
+    const dirAcceptedReason = writeSyntheticCorpus({
+      pages: acceptedWithReason as unknown as Array<Record<string, unknown>>,
+    })
+    expectFailureCode(dirAcceptedReason, 'PAGE_SCHEMA_INVALID')
+
+    const nonSnakePages = makeSyntheticPages()
+    const quarantinedTile = nonSnakePages[1]!.regions[0]!
+    if (quarantinedTile.kind !== 'priced_tile') throw new Error('expected priced_tile')
+    quarantinedTile.expectedReasonCode = 'HargaMulai-Unresolved'
+    expect(safeParse(goldPageSchema, nonSnakePages[1]).success).toBe(false)
+    const dirNonSnake = writeSyntheticCorpus({
+      pages: nonSnakePages as unknown as Array<Record<string, unknown>>,
+    })
+    expectFailureCode(dirNonSnake, 'PAGE_SCHEMA_INVALID')
+  })
 })

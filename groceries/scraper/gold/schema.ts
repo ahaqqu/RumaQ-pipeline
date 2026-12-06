@@ -255,6 +255,11 @@ export const validDatesSchema = v.pipe(
 )
 export type ValidDates = v.InferOutput<typeof validDatesSchema>
 
+export const reasonCodeSchema = v.pipe(
+  v.string(),
+  v.regex(/^[a-z][a-z0-9_]*$/, 'expectedReasonCode must be snake_case')
+)
+
 export const pricedTileSchema = v.pipe(
   v.strictObject({
     kind: v.literal('priced_tile'),
@@ -274,7 +279,7 @@ export const pricedTileSchema = v.pipe(
     validDates: v.nullable(validDatesSchema),
     expectedDisposition: expectedDispositionSchema,
     expectedIdentityDisposition: expectedIdentityDispositionSchema,
-    expectedReasonCode: v.nullable(nonEmptyStringSchema),
+    expectedReasonCode: v.nullable(reasonCodeSchema),
     notes: v.nullable(v.string()),
   }),
   v.check(
@@ -288,6 +293,10 @@ export const pricedTileSchema = v.pipe(
   v.check(
     (tile) => tile.expectedDisposition === 'accepted' || tile.expectedReasonCode !== null,
     'non-accepted priced_tile must have a non-null expectedReasonCode'
+  ),
+  v.check(
+    (tile) => tile.expectedDisposition !== 'accepted' || tile.expectedReasonCode === null,
+    'accepted priced_tile must have expectedReasonCode: null'
   )
 )
 export type PricedTile = v.InferOutput<typeof pricedTileSchema>
@@ -329,11 +338,14 @@ export const goldPageSchema = v.strictObject({
   imageHeight: positiveIntSchema,
   pageType: pageTypeSchema,
   printedPageValidity: v.nullable(printedPageValiditySchema),
-  ocrCallsUsed: v.optional(v.literal(0), 0),
+  ocrCallsUsed: v.literal(0),
   labeledBy: nonEmptyStringSchema,
   labeledAt: isoTimestampSchema,
   adjudicationStatus: adjudicationStatusSchema,
-  regions: v.array(goldRegionSchema),
+  regions: v.pipe(
+    v.array(goldRegionSchema),
+    v.minLength(1, 'Page must account for at least one region')
+  ),
 })
 export type GoldPage = v.InferOutput<typeof goldPageSchema>
 
