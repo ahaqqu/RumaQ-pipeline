@@ -1,4 +1,12 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
@@ -13,6 +21,7 @@ import {
   replayFreezeBundle,
   ReplayIntegrityError,
 } from '../../src/discovery/replay.js'
+import { DiscoverySentinelError } from '../../src/discovery/sentinels.js'
 import { runDiscover } from '../../src/discovery/run-discover.js'
 import { SUPERINDO_KATALOG_URL, SUPERINDO_KORAN_URL } from '../../src/discovery/superindo-v2.js'
 import { loadSuperindoHtmlFixture, makeSyntheticJpeg } from './fixtures.js'
@@ -136,5 +145,43 @@ describe('freeze bundle & deterministic offline replay', () => {
     await expect(replayFreezeBundle({ replayDir: symlinkDir })).rejects.toThrow(
       ReplayIntegrityError
     )
+
+    const symlinkParentDir = await createValidFreezeDir()
+    const realPages = makeTempDir('p4-real-pages-')
+    renameSync(path.join(symlinkParentDir, 'pages'), path.join(realPages, 'pages'))
+    symlinkSync(path.join(realPages, 'pages'), path.join(symlinkParentDir, 'pages'))
+    await expect(replayFreezeBundle({ replayDir: symlinkParentDir })).rejects.toThrow(
+      ReplayIntegrityError
+    )
+
+    const symlinkRoot = path.join(makeTempDir('p4-sym-root-'), 'linked-bundle')
+    symlinkSync(await createValidFreezeDir(), symlinkRoot)
+    await expect(replayFreezeBundle({ replayDir: symlinkRoot })).rejects.toThrow(
+      ReplayIntegrityError
+    )
+  })
+
+  it('supports caller campaign-ref and maxPagesBudget overrides on replay without breaking determinism', async () => {
+    const freezeDir = await createValidFreezeDir()
+    const replayed = await replayFreezeBundle({
+      replayDir: freezeDir,
+      campaignRefKatalog: 'superindo:jabodetabek-palembang:katalog-super-hemat:campaign-a',
+      campaignRefKoran: 'superindo:jabodetabek-palembang:promo-koran:campaign-a',
+      maxPagesBudget: 25,
+    })
+    expect(replayed.manifest.maxPagesBudget).toBe(25)
+    expect(replayed.manifest.hubs[0]!.sourceCampaignRef).toBe(
+      'superindo:jabodetabek-palembang:katalog-super-hemat:campaign-a'
+    )
+    expect(replayed.manifest.hubs[1]!.sourceCampaignRef).toBe(
+      'superindo:jabodetabek-palembang:promo-koran:campaign-a'
+    )
+
+    await expect(
+      replayFreezeBundle({
+        replayDir: freezeDir,
+        maxPagesBudget: 5,
+      })
+    ).rejects.toThrow(DiscoverySentinelError)
   })
 })

@@ -577,6 +577,11 @@ describe('end-to-end replay against local fake /internal/v1 server', () => {
     ).rejects.toThrow(/coverage_incomplete/)
     expect(existsSync(discoveryStatePath(stateDir2, SUPERINDO_STORE_CODE))).toBe(false)
     expect([...confirmState.runs.values()][0]!.status).toBe('failed')
+    // Partial confirm_captured cleanup: BOTH hub revisions must be coverage_failed
+    // (hub 0 must NOT stay orphaned in capturing when hub 1 fails confirm_captured)
+    const confirmRevs = [...confirmState.revisions.values()]
+    expect(confirmRevs).toHaveLength(2)
+    expect(confirmRevs.map((r) => r.coverageState)).toEqual(['coverage_failed', 'coverage_failed'])
   })
 
   it('marks promo-koran review_required on validity_ambiguous while preserving bytes and keeping state untouched', async () => {

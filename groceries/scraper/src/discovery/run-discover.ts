@@ -5,6 +5,7 @@
 //   verified page capture + confirm_captured for both hubs.
 
 import { randomUUID } from 'node:crypto'
+import path from 'node:path'
 
 import type { DiscoverySentinelCode } from '@rumaq/contract-v2'
 import type { PlainFetcher } from '../fetch/plain.js'
@@ -418,7 +419,9 @@ export async function runDiscover(options: DiscoverOptions = {}): Promise<Discov
     }
 
     // Both-hub atomic confirmation gate (D2 Option A + D3 Option A: run remains in 'capturing'
-    // with discovery.completed event appended by the server).
+    // with discovery.completed event appended by the server). Note: confirm_captured keeps
+    // coverage_state = 'capturing', so `settled` is marked only AFTER all hubs confirm so a
+    // failure on hub 1 still marks hub 0 `coverage_failed` in the catch block.
     const confirmedHubs: DiscoverHubResult[] = []
     for (let i = 0; i < openRevisions.length; i++) {
       const rev = openRevisions[i]!
@@ -428,7 +431,6 @@ export async function runDiscover(options: DiscoverOptions = {}): Promise<Discov
         runId: activeRunId,
         expectedVersion: rev.version,
       })
-      rev.settled = true
       confirmedHubs.push({
         hubSlug: rev.hubSlug,
         sourceCampaignRef: rev.sourceCampaignRef,
@@ -439,6 +441,9 @@ export async function runDiscover(options: DiscoverOptions = {}): Promise<Discov
         capturedPages: coverage.capturedPages,
         validity,
       })
+    }
+    for (const rev of openRevisions) {
+      rev.settled = true
     }
 
     // Novelty-after-ack invariant: state.json is written ONLY after both hubs are
@@ -518,7 +523,7 @@ export async function runDiscover(options: DiscoverOptions = {}): Promise<Discov
 
 function pathResolvedDifferent(a: string, b: string | undefined): boolean {
   if (!b) return true
-  return a.replace(/\/+$/, '') !== b.replace(/\/+$/, '')
+  return path.resolve(a) !== path.resolve(b)
 }
 
 /** CLI entrypoint invoked dynamically from main.ts when command === 'discover'. */
