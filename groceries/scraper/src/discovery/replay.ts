@@ -134,12 +134,42 @@ function assertSafeRelativePath(relPath: string): void {
   }
 }
 
+async function assertNoSymlinkSubdir(dirPath: string, label: string): Promise<boolean> {
+  let st: Awaited<ReturnType<typeof lstat>>
+  try {
+    st = await lstat(dirPath)
+  } catch {
+    return false
+  }
+  if (st.isSymbolicLink() || !st.isDirectory()) {
+    throw new ReplayIntegrityError(`Freeze bundle directory must not be a symlink: ${label}`)
+  }
+  return true
+}
+
 async function readRegularFileVerified(
   rootDir: string,
   relPath: string
 ): Promise<{ bytes: Uint8Array; sha256Hex: string }> {
   assertSafeRelativePath(relPath)
   const resolvedRoot = path.resolve(rootDir)
+  const segments = relPath.split('/')
+  let cur = resolvedRoot
+  for (let i = 0; i < segments.length - 1; i++) {
+    cur = path.join(cur, segments[i]!)
+    let dirStat: Awaited<ReturnType<typeof lstat>>
+    try {
+      dirStat = await lstat(cur)
+    } catch (cause) {
+      throw new ReplayIntegrityError(
+        `Missing freeze bundle directory for ${relPath}: ${String(cause)}`
+      )
+    }
+    if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
+      throw new ReplayIntegrityError(`Symlink or non-directory parent in freeze bundle: ${relPath}`)
+    }
+  }
+
   const target = path.resolve(resolvedRoot, relPath)
   if (!target.startsWith(`${resolvedRoot}${path.sep}`)) {
     throw new ReplayIntegrityError(`Escaped root path in freeze bundle: ${relPath}`)
@@ -158,6 +188,9 @@ async function readRegularFileVerified(
 }
 
 async function listRelativeFiles(dir: string, prefix: string): Promise<string[]> {
+  if (!(await assertNoSymlinkSubdir(dir, prefix))) {
+    return []
+  }
   let entries: string[]
   try {
     entries = await readdir(dir)
@@ -199,6 +232,16 @@ export async function replayFreezeBundle(options: {
 }): Promise<ReplayExecutionResult> {
   const fetcher = options.fetcher ?? createForbiddenNetworkFetcher()
   const { replayDir } = options
+
+  let rootStat: Awaited<ReturnType<typeof lstat>>
+  try {
+    rootStat = await lstat(replayDir)
+  } catch (cause) {
+    throw new ReplayIntegrityError(`Missing replayDir ${replayDir}: ${String(cause)}`)
+  }
+  if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
+    throw new ReplayIntegrityError(`replayDir must be a non-symlink directory: ${replayDir}`)
+  }
 
   const sumsFile = await readRegularFileVerified(replayDir, 'SHA256SUMS')
   const sumsText = Buffer.from(sumsFile.bytes).toString('utf8')
@@ -349,28 +392,26 @@ export async function replayFreezeBundle(options: {
   const koranHtmlText = Buffer.from(
     (await readRegularFileVerified(replayDir, koranEntry.htmlPath)).bytes
   ).toString('utf8')
-  const maxPagesBudget = options.maxPagesBudget ?? bundle.maxPagesBudget
-  validateParsedHubs(
-    parseKatalogHub(katalogHtmlText, katalogEntry.hubUrl),
-    parsePromoKoranHub(koranHtmlText, koranEntry.hubUrl),
-    maxPagesBudget
-  )
+  const parsedKatalog = parseKatalogHub(katalogHtmlText, katalogEntry.hubUrl)
+  const parsedKoran = parsePromoKoranHub(koranHtmlText, koranEntry.hubUrl)
+  validateParsedHubs(parsedKatalog, parsedKoran, bundle.maxPagesBudget)
 
   const katalog = await loadHubFromBundle(katalogEntry, 0)
   const koran = await loadHubFromBundle(koranEntry, katalog.pages.length)
 
-  const commonManifestOpts = {
+  const frozenManifestOpts = {
     katalog,
     koran,
     capturedAtUtc: bundle.capturedAtUtc,
     capturedDateWib: bundle.capturedDateWib,
     pipelineReleaseRef: bundle.pipelineReleaseRef,
-    maxPagesBudget,
-    campaignRefKatalog: options.campaignRefKatalog ?? katalogEntry.sourceCampaignRef,
-    campaignRefKoran: options.campaignRefKoran ?? koranEntry.sourceCampaignRef,
+    maxPagesBudget: bundle.maxPagesBudget,
+    campaignRefKatalog: katalogEntry.sourceCampaignRef,
+    campaignRefKoran: koranEntry.sourceCampaignRef,
   }
 
-  // If manifest.json is part of the bundle, verify byte-identical determinism against it.
+  // Verify byte-identical determinism against disk manifest.json using the
+  // bundle's frozen parameters BEFORE applying caller overrides.
   if (checksums.has('manifest.json')) {
     const diskManifestBytes = (await readRegularFileVerified(replayDir, 'manifest.json')).bytes
     const diskManifestText = Buffer.from(diskManifestBytes).toString('utf8')
@@ -384,7 +425,7 @@ export async function replayFreezeBundle(options: {
       throw new ReplayIntegrityError(`Invalid JSON in manifest.json: ${String(cause)}`)
     }
     const deterministicCheck = buildDiscoveryManifest({
-      ...commonManifestOpts,
+      ...frozenManifestOpts,
       replayMode: diskReplayMode,
     })
     const rebuiltText = prettyCanonicalJsonString(deterministicCheck.manifest)
@@ -395,8 +436,20 @@ export async function replayFreezeBundle(options: {
     }
   }
 
+  const effectiveMaxPagesBudget = options.maxPagesBudget ?? bundle.maxPagesBudget
+  if (effectiveMaxPagesBudget !== bundle.maxPagesBudget) {
+    validateParsedHubs(parsedKatalog, parsedKoran, effectiveMaxPagesBudget)
+  }
+
   const built = buildDiscoveryManifest({
-    ...commonManifestOpts,
+    katalog,
+    koran,
+    capturedAtUtc: bundle.capturedAtUtc,
+    capturedDateWib: bundle.capturedDateWib,
+    pipelineReleaseRef: bundle.pipelineReleaseRef,
+    maxPagesBudget: effectiveMaxPagesBudget,
+    campaignRefKatalog: options.campaignRefKatalog ?? katalogEntry.sourceCampaignRef,
+    campaignRefKoran: options.campaignRefKoran ?? koranEntry.sourceCampaignRef,
     replayMode: true,
   })
 
