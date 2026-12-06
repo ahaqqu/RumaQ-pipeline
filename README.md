@@ -147,10 +147,14 @@ the run makes.
 ## Layout
 
 ```
-contract/           @rumaq/contract — vendored synced copy of the publish
+contract/           @rumaq/contract — vendored synced copy of the legacy v1 publish
                     contract, schemas and shared fixtures (public source in
                     RumaQ, pinned by CONTRACT_SOURCE_SHA, CI-checked against
                     the pinned tree byte-for-byte; never edit here)
+contract-v2/        @rumaq/contract-v2 — vendored synced copy of RumaQ's v2
+                    internal wire contract (server/src/contract/, minus
+                    *.test.ts; pinned by CONTRACT_SOURCE_SHA, CI-checked
+                    byte-for-byte; never edit here)
 groceries/scraper/  rumaq-scraper — the grocery price pipeline (moved
                     verbatim from RumaQ scraper/; Effect-TS, Bun, per-store
                     plugins: superindo, lotte-grosir/lotte-mart (one per
@@ -260,10 +264,12 @@ contract's only dependency, and the contract gate refuses a hand-edited
 
 ## Contract flow
 
-`contract/` is a vendored, pinned copy of RumaQ's public `contract/` workspace
-package — the whole tree, including `contract/fixtures/`. Contract changes are
-PR'd in RumaQ first, then synced here with `./scripts/sync-contract.sh <sha>` —
-a deliberate PR, never a floating upgrade. The pinned CI gate downloads the
-source archive at `CONTRACT_SOURCE_SHA` and compares every file (so a fixture
+`contract/` is a vendored, pinned copy of RumaQ's frozen legacy `contract/`
+workspace package, and `contract-v2/` is a vendored, pinned copy of RumaQ's v2
+`server/src/contract/` package (excluding `*.test.ts`), including
+`fixtures/internal/`. Contract changes are PR'd in RumaQ first, then synced here
+with `./scripts/sync-contract.sh <sha>` (or `--v2 <sha>` / `--all <sha>`) — a
+deliberate PR, never a floating upgrade. The pinned CI gate downloads the source
+archive at each `CONTRACT_SOURCE_SHA` and compares every file (so a fixture
 deleted, added or edited by hand fails); the weekly drift job lists the
-added/removed/changed files against RumaQ main.
+added/removed/changed files against RumaQ main across both packages.

@@ -1,0 +1,7 @@
+{
+  "eventType": "discovery.hub_parsed",
+  "payload": {
+    "hubSlug": "katalog-super-hemat",
+    "parsedSlideCount": 11
+  }
+}

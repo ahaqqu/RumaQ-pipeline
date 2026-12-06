@@ -1,0 +1,5 @@
+{
+  "commandKind": "discover",
+  "pipelineReleaseRef": "pipeline-fixture@1",
+  "config": { "probe": "fixture", "pages": 2 }
+}
