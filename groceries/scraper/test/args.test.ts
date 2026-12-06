@@ -76,3 +76,48 @@ describe('parseArgs --command-id (issue #56: the run reports its own finish)', (
     expect(parseArgs(['--publish', '--state-dir=/srv/state']).commandId).toBeUndefined()
   })
 })
+
+describe('parseArgs discover subcommand', () => {
+  it('parses discover flags, defaults store, and ignores ambient RUMAQ_PUBLISH=true', () => {
+    const args = parseArgs(
+      [
+        'discover',
+        '--offline',
+        '--freeze-dir=/tmp/freeze',
+        '--replay=/tmp/replay',
+        '--state-dir=/tmp/state',
+        '--campaign-ref-katalog=ref-k',
+        '--campaign-ref-koran=ref-r',
+      ],
+      { RUMAQ_PUBLISH: 'true' }
+    )
+    expect(args.command).toBe('discover')
+    expect(args.publish).toBe(false)
+    expect(args.discoverError).toBeUndefined()
+    expect(args.discover).toEqual({
+      storeCode: 'superindo-jabodetabek-palembang',
+      stateDir: '/tmp/state',
+      freezeDir: '/tmp/freeze',
+      replayDir: '/tmp/replay',
+      campaignRefKatalog: 'ref-k',
+      campaignRefKoran: 'ref-r',
+      offline: true,
+    })
+  })
+
+  it('hard-refuses explicit --publish flag on discover', () => {
+    const args = parseArgs(['discover', '--offline', '--publish'])
+    expect(args.command).toBe('discover')
+    expect(args.publish).toBe(false)
+    expect(args.discover).toBeUndefined()
+    expect(args.discoverError).toContain('--publish is forbidden')
+  })
+
+  it('rejects unknown flags and empty flag values on discover', () => {
+    expect(parseArgs(['discover', '--stores=superindo']).discoverError).toContain(
+      'unknown discover'
+    )
+    expect(parseArgs(['discover', '--store=']).discoverError).toContain('requires a non-empty')
+    expect(parseArgs(['discover', '--max-pages=0']).discoverError).toContain('positive integer')
+  })
+})
