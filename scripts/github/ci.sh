@@ -89,6 +89,12 @@ echo "=== CI: repair-catalog script tests ==="
 # No network, no box.
 bash "$ROOT_DIR/scripts/test/repair-catalog.sh"
 
+echo "=== CI: v2-discover-vps script tests ==="
+# Offline fixtures for the Phase 4 Superindo v2 discovery VPS wrapper (#235):
+# flag validation, --publish refusal, D4 off-git guard, --dry-run plan + zero
+# secrets, and stubbed ssh/rsync end-to-end verification. No network, no box.
+bash "$ROOT_DIR/scripts/test/v2-discover-vps.sh"
+
 echo "=== CI: audit ==="
 bun audit --audit-level=critical
 

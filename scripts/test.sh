@@ -7,6 +7,7 @@
 #   ./scripts/test.sh contract-sync [args…]
 #   ./scripts/test.sh tmp-dirs [args…]
 #   ./scripts/test.sh repair-catalog [args…]
+#   ./scripts/test.sh v2-discover-vps [args…]
 #   ./scripts/test.sh needs-deploy [args…]
 #
 # Temp-dir hygiene (RumaQ-pipeline issue #70). Every invocation runs inside ONE
@@ -40,9 +41,9 @@ SUITE="${1:-unit}"
 shift || true
 
 case "$SUITE" in
-  unit | decision-bench | bench | deploy-artifact | contract-sync | tmp-dirs | repair-catalog | ci-scope | needs-deploy) ;;
+  unit | decision-bench | bench | deploy-artifact | contract-sync | tmp-dirs | repair-catalog | v2-discover-vps | ci-scope | needs-deploy) ;;
   *)
-    echo "Usage: $0 [unit [groceries-scraper]|decision-bench|bench|deploy-artifact|contract-sync|tmp-dirs|repair-catalog|ci-scope|needs-deploy]"
+    echo "Usage: $0 [unit [groceries-scraper]|decision-bench|bench|deploy-artifact|contract-sync|tmp-dirs|repair-catalog|v2-discover-vps|ci-scope|needs-deploy]"
     exit 1
     ;;
 esac
@@ -100,6 +101,13 @@ case "$SUITE" in
     # verification, the no-op, every guard refusal, and the --remote assembly
     # against a stubbed ssh. No network, no box.
     bash "$ROOT_DIR/scripts/test/repair-catalog.sh" "$@"
+    ;;
+  v2-discover-vps)
+    # Offline tests for the Phase 4 Superindo v2 discovery VPS wrapper (#235):
+    # --help, --publish refusal, slug & host validation, D4 off-git guard,
+    # --local-dir non-empty safety, --dry-run plan + zero secrets, and stubbed
+    # ssh/rsync end-to-end verification. No network, no box.
+    bash "$ROOT_DIR/scripts/test/v2-discover-vps.sh" "$@"
     ;;
   ci-scope)
     # Offline fixture tests for the CI scope classifier (#143): docs-only and
