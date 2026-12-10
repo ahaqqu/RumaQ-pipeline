@@ -708,4 +708,106 @@ describe('gold corpus schema & fail-closed validator', () => {
     })
     expectFailureCode(dirNonSnake, 'PAGE_SCHEMA_INVALID')
   })
+
+  it('supports v1.1 ai_draft_human_verified provenance with optional/nullable evidenceBbox and verifiedTileCount', () => {
+    const manifest = {
+      ...makeSyntheticManifest(),
+      labelingGuideVersion: 'v1.1',
+      provenance: 'ai_draft_human_verified',
+      draftModel: 'gemini-4-hydrogen',
+      draftThinkingLevel: 'high',
+      ocrCallsUsed: 3,
+      paidSpendUsd: 0.045,
+    }
+    const pages = makeSyntheticPages().map((page) => {
+      const pricedCount = page.regions.filter((r) => r.kind === 'priced_tile').length
+      return {
+        ...page,
+        labelingGuideVersion: 'v1.1',
+        provenance: 'ai_draft_human_verified',
+        draftModel: 'gemini-4-hydrogen',
+        draftThinkingLevel: 'high',
+        verifiedTileCount: pricedCount,
+        ocrCallsUsed: 1,
+        regions: page.regions.map((region) => ({
+          ...region,
+          evidenceBbox: region.kind === 'no_price_region' ? undefined : null,
+        })),
+      }
+    })
+
+    const dir = writeSyntheticCorpus({
+      manifest: manifest as unknown as Record<string, unknown>,
+      pages: pages as unknown as Array<Record<string, unknown>>,
+    })
+
+    const result = verifyGoldCorpus(dir, { writeReport: true })
+    expect(result.report.provenance).toBe('ai_draft_human_verified')
+    expect(result.report.labelingGuideVersion).toBe('v1.1')
+    expect(result.report.attestation).toEqual({
+      ocrCallsUsed: 3,
+      paidSpendUsd: 0.045,
+      gateC2Signed: false,
+      zeroAiAssistanceAttested: false,
+    })
+    expect(result.markdown).toContain('`provenance` | `ai_draft_human_verified`')
+  })
+
+  it('fails closed when adjudicated ai_draft_human_verified page omits or mismatches verifiedTileCount', () => {
+    const baseManifest = {
+      ...makeSyntheticManifest(),
+      labelingGuideVersion: 'v1.1',
+      provenance: 'ai_draft_human_verified',
+      draftModel: 'gemini-4-hydrogen',
+      draftThinkingLevel: 'high',
+      ocrCallsUsed: 3,
+      paidSpendUsd: 0.03,
+    }
+    const basePages = makeSyntheticPages().map((page) => ({
+      ...page,
+      labelingGuideVersion: 'v1.1',
+      provenance: 'ai_draft_human_verified',
+      draftModel: 'gemini-4-hydrogen',
+      draftThinkingLevel: 'high',
+      verifiedTileCount: page.regions.filter((r) => r.kind === 'priced_tile').length,
+      ocrCallsUsed: 1,
+    }))
+
+    const missingCountPages = structuredClone(basePages) as Array<Record<string, unknown>>
+    missingCountPages[0]!.verifiedTileCount = null
+    expect(safeParse(goldPageSchema, missingCountPages[0]).success).toBe(false)
+    const dirMissing = writeSyntheticCorpus({
+      manifest: baseManifest as unknown as Record<string, unknown>,
+      pages: missingCountPages,
+    })
+    expectFailureCode(dirMissing, 'PAGE_SCHEMA_INVALID')
+
+    const mismatchPages = structuredClone(basePages) as Array<Record<string, unknown>>
+    mismatchPages[0]!.verifiedTileCount = 99
+    expect(safeParse(goldPageSchema, mismatchPages[0]).success).toBe(false)
+    const dirMismatch = writeSyntheticCorpus({
+      manifest: baseManifest as unknown as Record<string, unknown>,
+      pages: mismatchPages,
+    })
+    expectFailureCode(dirMismatch, 'PAGE_SCHEMA_INVALID')
+  })
+
+  it('prevents ai_draft_human_verified pages from sneaking into a manual_zero_ai corpus', () => {
+    const pages = makeSyntheticPages().map((page, index) =>
+      index === 0
+        ? {
+            ...page,
+            provenance: 'ai_draft_human_verified',
+            draftModel: 'gemini-4-hydrogen',
+            draftThinkingLevel: 'high',
+            verifiedTileCount: page.regions.filter((r) => r.kind === 'priced_tile').length,
+            ocrCallsUsed: 1,
+          }
+        : page
+    )
+    const dir = writeSyntheticCorpus({
+      pages: pages as unknown as Array<Record<string, unknown>>,
+    })
+    expectFailureCode(dir, 'PROVENANCE_MISMATCH')
+  })
 })

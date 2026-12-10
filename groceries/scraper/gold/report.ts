@@ -113,6 +113,7 @@ export function buildCoverageReport(
   let totalPricedTiles = 0
   let totalNoPriceRegions = 0
   let totalDeliberateOmissions = 0
+  let totalPageOcrCalls = 0
 
   for (const hub of manifest.hubs) {
     let hubAdjudicated = 0
@@ -123,6 +124,7 @@ export function buildCoverageReport(
     for (const manifestPage of hub.pages) {
       const page = pagesByNo.get(manifestPage.pageNo)
       if (!page) continue
+      totalPageOcrCalls += page.ocrCallsUsed
 
       if (page.adjudicationStatus === 'adjudicated') {
         adjudicatedPages += 1
@@ -192,17 +194,25 @@ export function buildCoverageReport(
 
   pageSummaries.sort((a, b) => a.pageNo - b.pageNo)
 
+  const provenance = manifest.provenance ?? 'manual_zero_ai'
+  const totalOcrCalls =
+    provenance === 'manual_zero_ai' ? 0 : Math.max(manifest.ocrCallsUsed, totalPageOcrCalls)
+  const paidSpendUsd = provenance === 'manual_zero_ai' ? 0 : (manifest.paidSpendUsd ?? 0)
+  const zeroAiAssistanceAttested =
+    provenance === 'manual_zero_ai' && totalOcrCalls === 0 && paidSpendUsd === 0
+
   const report: CoverageReport = {
     schemaVersion: 1,
     storeCode: manifest.storeCode,
     campaignIdRef: manifest.campaignIdRef,
     labelingGuideVersion: manifest.labelingGuideVersion,
+    provenance,
     manifestSha256Hex,
     attestation: {
-      ocrCallsUsed: 0,
-      paidSpendUsd: 0,
+      ocrCallsUsed: totalOcrCalls,
+      paidSpendUsd,
       gateC2Signed: false,
-      zeroAiAssistanceAttested: true,
+      zeroAiAssistanceAttested,
     },
     totals: {
       hubs: manifest.hubs.length,
@@ -239,6 +249,7 @@ export function renderCoverageReportMarkdown(report: CoverageReport): string {
   lines.push('')
   lines.push('| Metric | Value |')
   lines.push('| --- | --- |')
+  lines.push(`| \`provenance\` | \`${report.provenance ?? 'manual_zero_ai'}\` |`)
   lines.push(`| \`ocrCallsUsed\` | \`${report.attestation.ocrCallsUsed}\` |`)
   lines.push(`| \`paidSpendUsd\` | \`${report.attestation.paidSpendUsd}\` |`)
   lines.push(`| \`gateC2Signed\` | \`${report.attestation.gateC2Signed}\` |`)
