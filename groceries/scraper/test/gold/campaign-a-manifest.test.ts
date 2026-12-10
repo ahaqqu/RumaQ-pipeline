@@ -7,9 +7,12 @@ import * as v from 'valibot'
 import { describe, expect, it } from 'vite-plus/test'
 
 import {
+  draftThinkingLevelSchema,
+  goldProvenanceSchema,
   hubValiditySchema,
   isoDateSchema,
   isoTimestampSchema,
+  labelingGuideVersionSchema,
   mimeTypeSchema,
   nonEmptyStringSchema,
   positiveIntSchema,
@@ -20,7 +23,18 @@ import { prettyCanonicalJsonString, type DiscoveryManifest } from '../../src/dis
 
 const CAMPAIGN_A_DIR = fileURLToPath(new URL('../../gold/superindo/campaign-a', import.meta.url))
 const MANIFEST_PATH = path.join(CAMPAIGN_A_DIR, 'manifest.json')
+const GOLD_SUBSET_6_PATH = path.join(CAMPAIGN_A_DIR, 'gold-subset-6.json')
 const EXPECTED_MANIFEST_SHA256 = '7c49fce52d5ed4272feb663f95782984e75c4a1d711cd7cd6a2d0114fa07e961'
+const EXPECTED_SUBSET_PAGE_HUBS: ReadonlyArray<
+  readonly [number, 'katalog-super-hemat' | 'promo-koran']
+> = [
+  [2, 'katalog-super-hemat'],
+  [3, 'katalog-super-hemat'],
+  [6, 'katalog-super-hemat'],
+  [8, 'katalog-super-hemat'],
+  [12, 'promo-koran'],
+  [13, 'promo-koran'],
+]
 
 const httpsSuperindoUrlSchema = v.pipe(
   nonEmptyStringSchema,
@@ -77,6 +91,38 @@ const discoveryManifestSchema = v.strictObject({
   maxPagesBudget: positiveIntSchema,
   sentinels: v.array(discoverySentinelCodeSchema),
   hubs: v.pipe(v.array(discoveryManifestHubSchema), v.minLength(1)),
+})
+
+const goldSubset6PageSchema = v.strictObject({
+  pageNo: positiveIntSchema,
+  hubPageNo: positiveIntSchema,
+  hubSlug: v.picklist(['katalog-super-hemat', 'promo-koran']),
+  sourceCampaignRef: nonEmptyStringSchema,
+  goldFile: nonEmptyStringSchema,
+  sourceUrl: httpsSuperindoUrlSchema,
+  imageUrl: httpsSuperindoUrlSchema,
+  attribution: nonEmptyStringSchema,
+  sha256Hex: sha256HexSchema,
+  sizeBytes: positiveIntSchema,
+  mimeType: mimeTypeSchema,
+  width: positiveIntSchema,
+  height: positiveIntSchema,
+  caption: v.nullable(v.string()),
+})
+
+const goldSubset6Schema = v.strictObject({
+  schemaVersion: v.literal(1),
+  campaignIdRef: v.literal('superindo-campaign-a-gold-subset-6'),
+  storeCode: storeCodeSchema,
+  retailerSlug: nonEmptyStringSchema,
+  regionCode: nonEmptyStringSchema,
+  manifestSha256Hex: sha256HexSchema,
+  labelingGuideVersion: labelingGuideVersionSchema,
+  provenance: goldProvenanceSchema,
+  draftModel: nonEmptyStringSchema,
+  draftThinkingLevel: draftThinkingLevelSchema,
+  totalPages: v.literal(6),
+  pages: v.pipe(v.array(goldSubset6PageSchema), v.length(6)),
 })
 
 function collectDirEntries(dir: string, prefix = ''): string[] {
@@ -164,13 +210,65 @@ describe('superindo campaign-a frozen discovery manifest (D4/D5)', () => {
 
   it('enforces public-repo D4 hygiene (JSON-only, zero copyrighted binary assets)', () => {
     const entries = collectDirEntries(CAMPAIGN_A_DIR)
-    expect(entries).toEqual(['manifest.json'])
+    expect(entries).toEqual(['gold-subset-6.json', 'manifest.json'])
 
     for (const entry of entries) {
       expect(entry.endsWith('.json')).toBe(true)
       expect(entry).not.toMatch(/\.(?:jpe?g|png|webp|html)$/i)
       expect(path.basename(entry)).not.toBe('SHA256SUMS')
       expect(path.basename(entry)).not.toBe('bundle.json')
+    }
+  })
+
+  it('pins gold-subset-6.json 100% to the 6 owner-chosen Campaign A pages in manifest.json', () => {
+    const manifest: DiscoveryManifest = v.parse(discoveryManifestSchema, parsedJson)
+    const subsetRawText = readFileSync(GOLD_SUBSET_6_PATH, 'utf8')
+    const subsetJson: unknown = JSON.parse(subsetRawText)
+    const subset = v.parse(goldSubset6Schema, subsetJson)
+
+    expect(prettyCanonicalJsonString(subset)).toBe(subsetRawText)
+    expect(subset.storeCode).toBe(manifest.storeCode)
+    expect(subset.retailerSlug).toBe(manifest.retailerSlug)
+    expect(subset.regionCode).toBe(manifest.regionCode)
+    expect(subset.manifestSha256Hex).toBe(EXPECTED_MANIFEST_SHA256)
+    expect(subset.labelingGuideVersion).toBe('v1.1')
+    expect(subset.provenance).toBe('ai_draft_human_verified')
+    expect(subset.draftModel).toBe('gemini-4-hydrogen')
+    expect(subset.draftThinkingLevel).toBe('high')
+
+    const manifestByPageNo = new Map(
+      manifest.hubs.flatMap((hub) =>
+        hub.pages.map((page) => [
+          page.pageNo,
+          { hubSlug: hub.hubSlug, sourceCampaignRef: hub.sourceCampaignRef, page },
+        ])
+      )
+    )
+
+    expect(subset.pages.map((page) => [page.pageNo, page.hubSlug])).toEqual(
+      EXPECTED_SUBSET_PAGE_HUBS
+    )
+
+    for (const subsetPage of subset.pages) {
+      const expected = manifestByPageNo.get(subsetPage.pageNo)
+      expect(expected).toBeDefined()
+      if (!expected) continue
+
+      expect(subsetPage.hubSlug).toBe(expected.hubSlug)
+      expect(subsetPage.sourceCampaignRef).toBe(expected.sourceCampaignRef)
+      expect(subsetPage.hubPageNo).toBe(expected.page.hubPageNo)
+      expect(subsetPage.sha256Hex).toBe(expected.page.sha256Hex)
+      expect(subsetPage.sizeBytes).toBe(expected.page.sizeBytes)
+      expect(subsetPage.mimeType).toBe(expected.page.mimeType)
+      expect(subsetPage.width).toBe(expected.page.width)
+      expect(subsetPage.height).toBe(expected.page.height)
+      expect(subsetPage.sourceUrl).toBe(expected.page.sourceUrl)
+      expect(subsetPage.imageUrl).toBe(expected.page.imageUrl)
+      expect(subsetPage.attribution).toBe(expected.page.attribution)
+      expect(subsetPage.caption).toBe(expected.page.caption)
+      expect(subsetPage.goldFile).toBe(
+        `labels/page-${String(subsetPage.pageNo).padStart(2, '0')}.gold.json`
+      )
     }
   })
 })

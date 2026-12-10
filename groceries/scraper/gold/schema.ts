@@ -78,6 +78,12 @@ export type GoldPageType = v.InferOutput<typeof pageTypeSchema>
 export const adjudicationStatusSchema = v.picklist(['pending', 'adjudicated'])
 export type AdjudicationStatus = v.InferOutput<typeof adjudicationStatusSchema>
 
+export const goldProvenanceSchema = v.picklist(['manual_zero_ai', 'ai_draft_human_verified'])
+export type GoldProvenance = v.InferOutput<typeof goldProvenanceSchema>
+
+export const draftThinkingLevelSchema = v.picklist(['low', 'medium', 'high', 'xhigh'])
+export type DraftThinkingLevel = v.InferOutput<typeof draftThinkingLevelSchema>
+
 export const priceBasisSchema = v.picklist(['shelf', 'member'])
 export type GoldPriceBasis = v.InferOutput<typeof priceBasisSchema>
 
@@ -159,20 +165,35 @@ export const goldManifestHubSchema = v.strictObject({
 })
 export type GoldManifestHub = v.InferOutput<typeof goldManifestHubSchema>
 
-export const goldManifestSchema = v.strictObject({
-  schemaVersion: v.literal(1),
-  storeCode: storeCodeSchema,
-  retailerSlug: nonEmptyStringSchema,
-  regionCode: nonEmptyStringSchema,
-  campaignIdRef: nonEmptyStringSchema,
-  capturedAtUtc: isoTimestampSchema,
-  capturedDateWib: isoDateSchema,
-  labelingGuideVersion: labelingGuideVersionSchema,
-  ocrCallsUsed: v.literal(0),
-  paidSpendUsd: v.optional(v.literal(0), 0),
-  totalDiscoveredPages: v.optional(positiveIntSchema),
-  hubs: v.pipe(v.array(goldManifestHubSchema), v.minLength(1)),
-})
+export const goldManifestSchema = v.pipe(
+  v.strictObject({
+    schemaVersion: v.literal(1),
+    storeCode: storeCodeSchema,
+    retailerSlug: nonEmptyStringSchema,
+    regionCode: nonEmptyStringSchema,
+    campaignIdRef: nonEmptyStringSchema,
+    capturedAtUtc: isoTimestampSchema,
+    capturedDateWib: isoDateSchema,
+    labelingGuideVersion: labelingGuideVersionSchema,
+    provenance: v.optional(goldProvenanceSchema),
+    draftModel: v.optional(v.nullable(nonEmptyStringSchema)),
+    draftThinkingLevel: v.optional(v.nullable(draftThinkingLevelSchema)),
+    ocrCallsUsed: nonNegativeIntSchema,
+    paidSpendUsd: v.optional(v.pipe(v.number(), v.finite(), v.minValue(0)), 0),
+    totalDiscoveredPages: v.optional(positiveIntSchema),
+    hubs: v.pipe(v.array(goldManifestHubSchema), v.minLength(1)),
+  }),
+  v.check(
+    (manifest) =>
+      (manifest.provenance ?? 'manual_zero_ai') !== 'manual_zero_ai' || manifest.ocrCallsUsed === 0,
+    'manual_zero_ai manifest must have ocrCallsUsed === 0'
+  ),
+  v.check(
+    (manifest) =>
+      (manifest.provenance ?? 'manual_zero_ai') !== 'manual_zero_ai' || manifest.paidSpendUsd === 0,
+    'manual_zero_ai manifest must have paidSpendUsd === 0'
+  )
+)
 export type GoldManifest = v.InferOutput<typeof goldManifestSchema>
 
 export const printedPageValiditySchema = v.pipe(
@@ -264,7 +285,7 @@ export const pricedTileSchema = v.pipe(
   v.strictObject({
     kind: v.literal('priced_tile'),
     tileNo: positiveIntSchema,
-    evidenceBbox: evidenceBboxSchema,
+    evidenceBbox: v.optional(v.nullable(evidenceBboxSchema)),
     name: nonEmptyStringSchema,
     brand: v.nullable(nonEmptyStringSchema),
     size: v.nullable(productSizeSchema),
@@ -304,7 +325,7 @@ export type PricedTile = v.InferOutput<typeof pricedTileSchema>
 export const noPriceRegionSchema = v.strictObject({
   kind: v.literal('no_price_region'),
   regionNo: positiveIntSchema,
-  evidenceBbox: evidenceBboxSchema,
+  evidenceBbox: v.optional(v.nullable(evidenceBboxSchema)),
   category: noPriceRegionCategorySchema,
   literalText: nonEmptyStringSchema,
 })
@@ -313,7 +334,7 @@ export type NoPriceRegion = v.InferOutput<typeof noPriceRegionSchema>
 export const deliberateOmissionSchema = v.strictObject({
   kind: v.literal('deliberate_omission'),
   omissionNo: positiveIntSchema,
-  evidenceBbox: evidenceBboxSchema,
+  evidenceBbox: v.optional(v.nullable(evidenceBboxSchema)),
   literalText: nonEmptyStringSchema,
   omissionCode: omissionCodeSchema,
   rationale: nonEmptyStringSchema,
@@ -327,26 +348,51 @@ export const goldRegionSchema = v.variant('kind', [
 ])
 export type GoldRegion = v.InferOutput<typeof goldRegionSchema>
 
-export const goldPageSchema = v.strictObject({
-  schemaVersion: v.literal(1),
-  labelingGuideVersion: labelingGuideVersionSchema,
-  campaignIdRef: nonEmptyStringSchema,
-  hubSlug: nonEmptyStringSchema,
-  pageNo: positiveIntSchema,
-  evidenceSha256Hex: sha256HexSchema,
-  imageWidth: positiveIntSchema,
-  imageHeight: positiveIntSchema,
-  pageType: pageTypeSchema,
-  printedPageValidity: v.nullable(printedPageValiditySchema),
-  ocrCallsUsed: v.literal(0),
-  labeledBy: nonEmptyStringSchema,
-  labeledAt: isoTimestampSchema,
-  adjudicationStatus: adjudicationStatusSchema,
-  regions: v.pipe(
-    v.array(goldRegionSchema),
-    v.minLength(1, 'Page must account for at least one region')
+export const goldPageSchema = v.pipe(
+  v.strictObject({
+    schemaVersion: v.literal(1),
+    labelingGuideVersion: labelingGuideVersionSchema,
+    campaignIdRef: nonEmptyStringSchema,
+    hubSlug: nonEmptyStringSchema,
+    pageNo: positiveIntSchema,
+    evidenceSha256Hex: sha256HexSchema,
+    imageWidth: positiveIntSchema,
+    imageHeight: positiveIntSchema,
+    pageType: pageTypeSchema,
+    printedPageValidity: v.nullable(printedPageValiditySchema),
+    provenance: v.optional(goldProvenanceSchema),
+    draftModel: v.optional(v.nullable(nonEmptyStringSchema)),
+    draftThinkingLevel: v.optional(v.nullable(draftThinkingLevelSchema)),
+    verifiedTileCount: v.optional(v.nullable(nonNegativeIntSchema)),
+    ocrCallsUsed: nonNegativeIntSchema,
+    labeledBy: nonEmptyStringSchema,
+    labeledAt: isoTimestampSchema,
+    adjudicationStatus: adjudicationStatusSchema,
+    regions: v.pipe(
+      v.array(goldRegionSchema),
+      v.minLength(1, 'Page must account for at least one region')
+    ),
+  }),
+  v.check(
+    (page) => (page.provenance ?? 'manual_zero_ai') !== 'manual_zero_ai' || page.ocrCallsUsed === 0,
+    'manual_zero_ai page must have ocrCallsUsed === 0'
   ),
-})
+  v.check(
+    (page) =>
+      page.provenance !== 'ai_draft_human_verified' ||
+      page.adjudicationStatus !== 'adjudicated' ||
+      (page.verifiedTileCount !== null && page.verifiedTileCount !== undefined),
+    'adjudicated ai_draft_human_verified page must specify verifiedTileCount'
+  ),
+  v.check(
+    (page) =>
+      page.provenance !== 'ai_draft_human_verified' ||
+      page.adjudicationStatus !== 'adjudicated' ||
+      page.verifiedTileCount ===
+        page.regions.filter((region) => region.kind === 'priced_tile').length,
+    'adjudicated ai_draft_human_verified verifiedTileCount must match priced_tile count'
+  )
+)
 export type GoldPage = v.InferOutput<typeof goldPageSchema>
 
 export const adjudicationEntrySchema = v.strictObject({
@@ -386,62 +432,73 @@ export const coveragePageSummarySchema = v.strictObject({
 })
 export type CoveragePageSummary = v.InferOutput<typeof coveragePageSummarySchema>
 
-export const coverageReportSchema = v.strictObject({
-  schemaVersion: v.literal(1),
-  storeCode: storeCodeSchema,
-  campaignIdRef: nonEmptyStringSchema,
-  labelingGuideVersion: labelingGuideVersionSchema,
-  manifestSha256Hex: sha256HexSchema,
-  attestation: v.strictObject({
-    ocrCallsUsed: v.literal(0),
-    paidSpendUsd: v.literal(0),
-    gateC2Signed: v.literal(false),
-    zeroAiAssistanceAttested: v.literal(true),
+export const coverageReportSchema = v.pipe(
+  v.strictObject({
+    schemaVersion: v.literal(1),
+    storeCode: storeCodeSchema,
+    campaignIdRef: nonEmptyStringSchema,
+    labelingGuideVersion: labelingGuideVersionSchema,
+    provenance: v.optional(goldProvenanceSchema),
+    manifestSha256Hex: sha256HexSchema,
+    attestation: v.strictObject({
+      ocrCallsUsed: nonNegativeIntSchema,
+      paidSpendUsd: v.pipe(v.number(), v.finite(), v.minValue(0)),
+      gateC2Signed: v.boolean(),
+      zeroAiAssistanceAttested: v.boolean(),
+    }),
+    totals: v.strictObject({
+      hubs: nonNegativeIntSchema,
+      pages: nonNegativeIntSchema,
+      adjudicatedPages: nonNegativeIntSchema,
+      pendingPages: nonNegativeIntSchema,
+      regions: nonNegativeIntSchema,
+      pricedTiles: nonNegativeIntSchema,
+      noPriceRegions: nonNegativeIntSchema,
+      deliberateOmissions: nonNegativeIntSchema,
+      adjudications: nonNegativeIntSchema,
+    }),
+    hubs: v.array(coverageHubSummarySchema),
+    expectedDispositionCounts: v.strictObject({
+      accepted: nonNegativeIntSchema,
+      rejected: nonNegativeIntSchema,
+      blocker: nonNegativeIntSchema,
+      quarantined: nonNegativeIntSchema,
+    }),
+    expectedIdentityDispositionCounts: v.strictObject({
+      new_product_requires_approval: nonNegativeIntSchema,
+      attach_existing_approved: nonNegativeIntSchema,
+      ambiguous_requires_review: nonNegativeIntSchema,
+      multi_variant_quarantine: nonNegativeIntSchema,
+      not_applicable: nonNegativeIntSchema,
+    }),
+    dispositionMatrix: v.record(
+      expectedDispositionSchema,
+      v.record(expectedIdentityDispositionSchema, nonNegativeIntSchema)
+    ),
+    specialConditionCounts: v.strictObject({
+      memberPrice: nonNegativeIntSchema,
+      originalPrice: nonNegativeIntSchema,
+      multiBuy: nonNegativeIntSchema,
+      quantityLimit: nonNegativeIntSchema,
+      per100g: nonNegativeIntSchema,
+    }),
+    omissionCodeCounts: v.strictObject({
+      percent_discount_only_no_price: nonNegativeIntSchema,
+      harga_mulai_multi_sku: nonNegativeIntSchema,
+      bundle_without_unit_clarity: nonNegativeIntSchema,
+      non_grocery_service: nonNegativeIntSchema,
+      out_of_region_callout: nonNegativeIntSchema,
+      illegible_source_print: nonNegativeIntSchema,
+    }),
+    pageSummaries: v.array(coveragePageSummarySchema),
   }),
-  totals: v.strictObject({
-    hubs: nonNegativeIntSchema,
-    pages: nonNegativeIntSchema,
-    adjudicatedPages: nonNegativeIntSchema,
-    pendingPages: nonNegativeIntSchema,
-    regions: nonNegativeIntSchema,
-    pricedTiles: nonNegativeIntSchema,
-    noPriceRegions: nonNegativeIntSchema,
-    deliberateOmissions: nonNegativeIntSchema,
-    adjudications: nonNegativeIntSchema,
-  }),
-  hubs: v.array(coverageHubSummarySchema),
-  expectedDispositionCounts: v.strictObject({
-    accepted: nonNegativeIntSchema,
-    rejected: nonNegativeIntSchema,
-    blocker: nonNegativeIntSchema,
-    quarantined: nonNegativeIntSchema,
-  }),
-  expectedIdentityDispositionCounts: v.strictObject({
-    new_product_requires_approval: nonNegativeIntSchema,
-    attach_existing_approved: nonNegativeIntSchema,
-    ambiguous_requires_review: nonNegativeIntSchema,
-    multi_variant_quarantine: nonNegativeIntSchema,
-    not_applicable: nonNegativeIntSchema,
-  }),
-  dispositionMatrix: v.record(
-    expectedDispositionSchema,
-    v.record(expectedIdentityDispositionSchema, nonNegativeIntSchema)
-  ),
-  specialConditionCounts: v.strictObject({
-    memberPrice: nonNegativeIntSchema,
-    originalPrice: nonNegativeIntSchema,
-    multiBuy: nonNegativeIntSchema,
-    quantityLimit: nonNegativeIntSchema,
-    per100g: nonNegativeIntSchema,
-  }),
-  omissionCodeCounts: v.strictObject({
-    percent_discount_only_no_price: nonNegativeIntSchema,
-    harga_mulai_multi_sku: nonNegativeIntSchema,
-    bundle_without_unit_clarity: nonNegativeIntSchema,
-    non_grocery_service: nonNegativeIntSchema,
-    out_of_region_callout: nonNegativeIntSchema,
-    illegible_source_print: nonNegativeIntSchema,
-  }),
-  pageSummaries: v.array(coveragePageSummarySchema),
-})
+  v.check(
+    (report) =>
+      (report.provenance ?? 'manual_zero_ai') !== 'manual_zero_ai' ||
+      (report.attestation.ocrCallsUsed === 0 &&
+        report.attestation.paidSpendUsd === 0 &&
+        report.attestation.zeroAiAssistanceAttested === true),
+    'manual_zero_ai report must attest zero OCR calls and zero paid spend'
+  )
+)
 export type CoverageReport = v.InferOutput<typeof coverageReportSchema>

@@ -150,6 +150,8 @@ function checkRawZeroOcrAndSpend(
 ): void {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return
   const record = raw as Record<string, unknown>
+  const provenance = record.provenance ?? 'manual_zero_ai'
+  if (provenance !== 'manual_zero_ai') return
   if ('ocrCallsUsed' in record && record.ocrCallsUsed !== 0) {
     issues.push({
       code: 'NON_ZERO_OCR_CALLS',
@@ -549,8 +551,35 @@ export function verifyGoldCorpus(
           message: `Page adjudicationStatus must be 'adjudicated', got '${page.adjudicationStatus}'`,
         })
       }
+      const manifestProvenance = manifest.provenance ?? 'manual_zero_ai'
+      const pageProvenance = page.provenance ?? 'manual_zero_ai'
+      if (manifestProvenance === 'manual_zero_ai' && pageProvenance !== 'manual_zero_ai') {
+        issues.push({
+          code: 'PROVENANCE_MISMATCH',
+          path: relGoldFile,
+          message: `manual_zero_ai manifest cannot include page with provenance '${pageProvenance}'`,
+        })
+      }
 
-      validatePageRegions(page, relGoldFile, issues)
+      const { pricedTiles } = validatePageRegions(page, relGoldFile, issues)
+      if (
+        page.provenance === 'ai_draft_human_verified' &&
+        page.adjudicationStatus === 'adjudicated'
+      ) {
+        if (page.verifiedTileCount === null || page.verifiedTileCount === undefined) {
+          issues.push({
+            code: 'MISSING_VERIFIED_TILE_COUNT',
+            path: relGoldFile,
+            message: 'Adjudicated ai_draft_human_verified page requires verifiedTileCount',
+          })
+        } else if (page.verifiedTileCount !== pricedTiles.length) {
+          issues.push({
+            code: 'VERIFIED_TILE_COUNT_MISMATCH',
+            path: relGoldFile,
+            message: `verifiedTileCount (${page.verifiedTileCount}) does not match priced_tile count (${pricedTiles.length})`,
+          })
+        }
+      }
       pagesByNo.set(page.pageNo, page)
       orderedPages.push(page)
     }
@@ -701,7 +730,7 @@ export function runGoldVerifyCli(argv: readonly string[], io: CliIo = DEFAULT_IO
     } else {
       const { totals } = result.report
       io.stdout(
-        `OK: ${result.report.campaignIdRef} (${totals.pages} pages, ${totals.pricedTiles} priced tiles, ${totals.noPriceRegions} no-price regions, ${totals.deliberateOmissions} omissions, ${totals.adjudications} adjudications, ocrCallsUsed=0)\n`
+        `OK: ${result.report.campaignIdRef} (${totals.pages} pages, ${totals.pricedTiles} priced tiles, ${totals.noPriceRegions} no-price regions, ${totals.deliberateOmissions} omissions, ${totals.adjudications} adjudications, ocrCallsUsed=${result.report.attestation.ocrCallsUsed}, provenance=${result.report.provenance})\n`
       )
       if (writeReport) {
         io.stdout(
