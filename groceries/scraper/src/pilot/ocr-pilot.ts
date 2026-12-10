@@ -19,7 +19,7 @@ import {
   type ThinkingLevel,
 } from '../ai/ports.js'
 import { createExtractionProvider } from '../ai/registry.js'
-import type { GoldPage } from '../../gold/schema.js'
+import { goldPageSchema, type GoldPage } from '../../gold/schema.js'
 import {
   loadSubsetAndManifest,
   matchTileLists,
@@ -144,6 +144,7 @@ export interface OcrPilotOptions {
   subsetPath?: string
   manifestPath?: string
   budgetGuard?: BudgetGuard
+  overwriteAdjudicated?: boolean
   now?: () => Date
 }
 
@@ -154,6 +155,7 @@ export interface OcrPilotResult {
   outputs: OcrArmPageOutput[]
   draftPaths: string[]
   draftPages: GoldPage[]
+  skippedAdjudicatedPages: number[]
   diff: OcrHighVsMediumDiff | null
   diffJsonPath: string | null
   diffMdPath: string | null
@@ -525,6 +527,7 @@ export async function runOcrPilot(options: OcrPilotOptions): Promise<OcrPilotRes
   const outputs: OcrArmPageOutput[] = []
   const draftPaths: string[] = []
   const draftPages: GoldPage[] = []
+  const skippedAdjudicatedPages: number[] = []
 
   const sortedPages = [...subset.pages].sort((a, b) => a.pageNo - b.pageNo)
 
@@ -583,24 +586,40 @@ export async function runOcrPilot(options: OcrPilotOptions): Promise<OcrPilotRes
       outputs.push(armOutput)
 
       if (armName === 'ocr-high') {
-        const draft = extractionToDraftGoldPage(result.payload, {
-          campaignIdRef: subset.campaignIdRef,
-          hubSlug: page.hubSlug,
-          pageNo: page.pageNo,
-          evidenceSha256Hex: page.sha256Hex,
-          imageWidth: page.width,
-          imageHeight: page.height,
-          labelingGuideVersion: subset.labelingGuideVersion,
-          draftModel: result.model,
-          draftThinkingLevel: 'high',
-          ocrCallsUsed: 1,
-          labeledAt: extractedAt,
-          coverValidity: draftCover,
-        })
         const draftPath = path.join(outDir, 'labels', `page-${padPageNo(page.pageNo)}.gold.json`)
-        writeFileAtomicSync(draftPath, `${JSON.stringify(draft, null, 2)}\n`)
-        draftPaths.push(draftPath)
-        draftPages.push(draft)
+        let preserveAdjudicated = false
+        if (!options.overwriteAdjudicated && existsSync(draftPath)) {
+          const existing = readAndValidateJson(
+            draftPath,
+            goldPageSchema,
+            `labels/page-${padPageNo(page.pageNo)}.gold.json`
+          ).parsed
+          if (existing.adjudicationStatus === 'adjudicated') {
+            preserveAdjudicated = true
+          }
+        }
+
+        if (preserveAdjudicated) {
+          skippedAdjudicatedPages.push(page.pageNo)
+        } else {
+          const draft = extractionToDraftGoldPage(result.payload, {
+            campaignIdRef: subset.campaignIdRef,
+            hubSlug: page.hubSlug,
+            pageNo: page.pageNo,
+            evidenceSha256Hex: page.sha256Hex,
+            imageWidth: page.width,
+            imageHeight: page.height,
+            labelingGuideVersion: subset.labelingGuideVersion,
+            draftModel: result.model,
+            draftThinkingLevel: 'high',
+            ocrCallsUsed: 1,
+            labeledAt: extractedAt,
+            coverValidity: draftCover,
+          })
+          writeFileAtomicSync(draftPath, `${JSON.stringify(draft, null, 2)}\n`)
+          draftPaths.push(draftPath)
+          draftPages.push(draft)
+        }
       }
     }
   }
@@ -635,6 +654,7 @@ export async function runOcrPilot(options: OcrPilotOptions): Promise<OcrPilotRes
     outputs,
     draftPaths,
     draftPages,
+    skippedAdjudicatedPages,
     diff,
     diffJsonPath,
     diffMdPath,

@@ -12,12 +12,15 @@ import type { ExtractedPagePayload, ExtractedPricedTile } from '../ai/ports.js'
 import { ocrArmPageOutputSchema, type OcrArmPageOutput, type SingleOcrArm } from './ocr-pilot.js'
 import {
   assertNonSymlinkDirectory,
+  DEFAULT_MANIFEST_PATH,
   matchTileLists,
   normalizeMatchText,
   padPageNo,
   percentile,
+  pilotDiscoveryManifestSchema,
   readAndValidateJson,
   writeFileAtomicSync,
+  type CoverValidityInfo,
 } from './shared.js'
 
 export interface OcrScorePageMetrics {
@@ -80,6 +83,7 @@ export interface ScoreOcrOptions {
   outDir: string
   labelsDir?: string
   ocrDir?: string
+  manifestPath?: string
   now?: () => Date
 }
 
@@ -118,7 +122,8 @@ function normalizeSize(size: ProductSize | null): string {
 
 function resolvePredEffectiveDates(
   tile: ExtractedPricedTile,
-  payload: ExtractedPagePayload
+  payload: ExtractedPagePayload,
+  coverValidity: CoverValidityInfo | null
 ): Pick<ValidDates, 'validFrom' | 'validUntilInclusive'> | null {
   if (tile.validDates !== null) {
     return {
@@ -132,7 +137,43 @@ function resolvePredEffectiveDates(
       validUntilInclusive: payload.printedPageValidity.validUntilInclusive,
     }
   }
+  if (coverValidity !== null) {
+    return {
+      validFrom: coverValidity.validFrom,
+      validUntilInclusive: coverValidity.validUntilInclusive,
+    }
+  }
   return null
+}
+
+function loadHubValidityMap(manifestPath: string): ReadonlyMap<string, CoverValidityInfo | null> {
+  const map = new Map<string, CoverValidityInfo | null>()
+  if (!existsSync(manifestPath)) return map
+  const { parsed } = readAndValidateJson(
+    manifestPath,
+    pilotDiscoveryManifestSchema,
+    'manifest.json'
+  )
+  for (const hub of parsed.hubs) {
+    const validity = hub.validity
+    if (
+      validity &&
+      validity.status === 'parsed' &&
+      validity.validFrom &&
+      validity.validUntilInclusive &&
+      validity.rawText
+    ) {
+      map.set(hub.hubSlug, {
+        rawText: validity.rawText,
+        literalText: validity.rawText,
+        validFrom: validity.validFrom,
+        validUntilInclusive: validity.validUntilInclusive,
+      })
+    } else {
+      map.set(hub.hubSlug, null)
+    }
+  }
+  return map
 }
 
 function datesEqual(
@@ -151,7 +192,8 @@ function rate(hits: number, total: number): number {
 function scoreSingleArm(
   arm: SingleOcrArm,
   adjudicatedPages: readonly GoldPage[],
-  armOutputsByPage: ReadonlyMap<number, OcrArmPageOutput>
+  armOutputsByPage: ReadonlyMap<number, OcrArmPageOutput>,
+  hubValidityBySlug: ReadonlyMap<string, CoverValidityInfo | null>
 ): OcrArmScorecard {
   const perPage: OcrScorePageMetrics[] = []
   let model: string | null = null
@@ -224,7 +266,16 @@ function scoreSingleArm(
       if ((predTile.memberPrice?.amountIdr ?? null) === (goldTile.memberPrice?.amountIdr ?? null)) {
         memberPriceMatches += 1
       }
-      if (datesEqual(resolvePredEffectiveDates(predTile, predOut.payload), goldTile.validDates)) {
+      if (
+        datesEqual(
+          resolvePredEffectiveDates(
+            predTile,
+            predOut.payload,
+            hubValidityBySlug.get(goldPage.hubSlug) ?? null
+          ),
+          goldTile.validDates
+        )
+      ) {
         validDatesMatches += 1
       }
       if (predTile.expectedDisposition === goldTile.expectedDisposition) {
@@ -389,6 +440,7 @@ export function scoreOcrPilot(options: ScoreOcrOptions): ScoreOcrResult {
     )
   }
 
+  const hubValidityBySlug = loadHubValidityMap(options.manifestPath ?? DEFAULT_MANIFEST_PATH)
   const arms: Partial<Record<SingleOcrArm, OcrArmScorecard>> = {}
 
   for (const armName of ['ocr-high', 'ocr-medium'] as const) {
@@ -409,7 +461,7 @@ export function scoreOcrPilot(options: ScoreOcrOptions): ScoreOcrResult {
     }
 
     if (armOutputs.size > 0) {
-      arms[armName] = scoreSingleArm(armName, adjudicatedPages, armOutputs)
+      arms[armName] = scoreSingleArm(armName, adjudicatedPages, armOutputs, hubValidityBySlug)
     }
   }
 

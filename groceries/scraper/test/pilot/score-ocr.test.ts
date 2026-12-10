@@ -41,7 +41,10 @@ describe('score-ocr (Gate C2 scorecard against adjudicated gold pages)', () => {
       writeFileSync(draftPath, `${JSON.stringify(adjudicated, null, 2)}\n`, 'utf8')
     }
 
-    const { scorecard, jsonPath, mdPath } = scoreOcrPilot({ outDir: fx.outDir })
+    const { scorecard, jsonPath, mdPath } = scoreOcrPilot({
+      outDir: fx.outDir,
+      manifestPath: fx.manifestPath,
+    })
 
     expect(existsSync(jsonPath)).toBe(true)
     expect(existsSync(mdPath)).toBe(true)
@@ -58,6 +61,7 @@ describe('score-ocr (Gate C2 scorecard against adjudicated gold pages)', () => {
     expect(high.sizeMatchRate).toBe(1)
     expect(high.originalPriceMatchRate).toBe(1)
     expect(high.memberPriceMatchRate).toBe(1)
+    expect(high.validDatesMatchRate).toBe(1)
     expect(high.costPerPageUsd).toBeGreaterThan(0)
     expect(high.p50LatencyMs).not.toBeNull()
 

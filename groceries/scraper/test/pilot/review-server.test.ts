@@ -64,6 +64,7 @@ describe('review-server (127.0.0.1 Side-by-Side HTML Verification Studio)', () =
     expect(htmlResp.headers.get('content-security-policy')).toContain("default-src 'self'")
     const html = await htmlResp.text()
     expect(html).toContain('RumaQ Verification Studio')
+    expect(html).toContain('tile.size?.value ?? null')
     expect(html).not.toMatch(/https?:\/\/cdn/i)
     expect(html).not.toMatch(/<script[^>]+src=/i)
     expect(html).not.toMatch(/<link[^>]+href=/i)

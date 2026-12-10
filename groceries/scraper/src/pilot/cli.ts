@@ -212,14 +212,14 @@ export function parsePilotArgs(argv: readonly string[]): ParsedPilotArgs {
     throw new Error(`Unknown option or argument: ${arg}`)
   }
 
-  if (dryRunFlag && executeFlag) {
-    throw new Error('Cannot combine --dry-run and --execute')
-  }
-  if (serveReview && executeFlag) {
-    throw new Error('Cannot combine --serve-review and --execute')
-  }
-  if (scoreVerified && executeFlag) {
-    throw new Error('Cannot combine --score-verified and --execute')
+  const modeFlags = [
+    dryRunFlag ? '--dry-run' : null,
+    executeFlag ? '--execute' : null,
+    serveReview ? '--serve-review' : null,
+    scoreVerified ? '--score-verified' : null,
+  ].filter((flag): flag is string => flag !== null)
+  if (modeFlags.length > 1) {
+    throw new Error(`Cannot combine mode flags: ${modeFlags.join(', ')}`)
   }
 
   return {
@@ -300,7 +300,10 @@ export async function runPilotCli(
     }
 
     if (parsed.scoreVerified) {
-      const scored = scoreOcrPilot({ outDir: parsed.outDir })
+      const scored = scoreOcrPilot({
+        outDir: parsed.outDir,
+        manifestPath: parsed.manifestPath,
+      })
       stdout(
         `OCR Scorecard written: ${scored.jsonPath} and ${scored.mdPath} (adjudicated pages: ${scored.scorecard.adjudicatedPageNos.join(', ')})\n`
       )
@@ -367,8 +370,12 @@ export async function runPilotCli(
         subsetPath: parsed.subsetPath,
         manifestPath: parsed.manifestPath,
       })
+      const skippedSuffix =
+        ocrResult.skippedAdjudicatedPages.length > 0
+          ? `, preservedAdjudicated=[${ocrResult.skippedAdjudicatedPages.join(',')}]`
+          : ''
       stdout(
-        `[pilot] OCR complete: arms=${ocrResult.armsRun.join(',')}, calls=${ocrResult.budget.callsUsed}, spend=$${ocrResult.budget.spendUsd.toFixed(6)}, drafts=${ocrResult.draftPaths.length}\n`
+        `[pilot] OCR complete: arms=${ocrResult.armsRun.join(',')}, calls=${ocrResult.budget.callsUsed}, spend=$${ocrResult.budget.spendUsd.toFixed(6)}, drafts=${ocrResult.draftPaths.length}${skippedSuffix}\n`
       )
     }
 

@@ -594,12 +594,15 @@ export function renderReviewStudioHtml(bootstrap: ReviewStudioBootstrap): string
             makeInput('Variant', tile.variant, (v) => { tile.variant = nullIfBlank(v); sync(); })
           ]));
 
-          const size = tile.size || { raw: '', value: null, unit: null };
           card.appendChild(el('div', { className: 'grid' }, [
             makeInput('Size Raw', tile.size ? tile.size.raw : '', (v) => {
               const raw = nullIfBlank(v);
               if (!raw) tile.size = null;
-              else tile.size = { raw, value: size.value ?? null, unit: size.unit ?? null };
+              else tile.size = {
+                raw,
+                value: tile.size?.value ?? null,
+                unit: tile.size?.unit ?? null
+              };
               sync();
             }),
             makeInput('Size Value', tile.size && tile.size.value !== null ? tile.size.value : '', (v) => {

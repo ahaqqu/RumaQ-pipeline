@@ -167,4 +167,47 @@ describe('ocr-pilot (Gate C2 6-page micro-pilot)', () => {
     // Each mock call costs ~$0.0234, so 2nd call succeeds ($0.0468 > $0.03) and 3rd aborts pre-call
     expect(calls2.length).toBeLessThan(6)
   })
+
+  it('preserves existing adjudicated labels instead of overwriting them on re-run', async () => {
+    const fx = await createSyntheticPilotFixture()
+    const { provider: provider1 } = createMockExtractionProvider()
+
+    await runOcrPilot({
+      freezeDir: fx.freezeDir,
+      outDir: fx.outDir,
+      arm: 'ocr-high',
+      provider: provider1,
+      subsetPath: fx.subsetPath,
+      manifestPath: fx.manifestPath,
+    })
+
+    // Mark page 2 as owner-adjudicated with a custom labeledBy marker
+    const page2Path = path.join(fx.outDir, 'labels', 'page-02.gold.json')
+    const page2 = v.parse(goldPageSchema, JSON.parse(readFileSync(page2Path, 'utf8')))
+    const tileCount = page2.regions.filter((r) => r.kind === 'priced_tile').length
+    const adjudicatedPage2 = v.parse(goldPageSchema, {
+      ...page2,
+      adjudicationStatus: 'adjudicated',
+      verifiedTileCount: tileCount,
+      labeledBy: 'owner-preserved',
+    })
+    writeFileSync(page2Path, `${JSON.stringify(adjudicatedPage2, null, 2)}\n`, 'utf8')
+
+    // Re-run ocr-high: page 2 adjudicated file must not be overwritten, pending pages 3..13 update
+    const { provider: provider2 } = createMockExtractionProvider()
+    const rerun = await runOcrPilot({
+      freezeDir: fx.freezeDir,
+      outDir: fx.outDir,
+      arm: 'ocr-high',
+      provider: provider2,
+      subsetPath: fx.subsetPath,
+      manifestPath: fx.manifestPath,
+    })
+
+    expect(rerun.skippedAdjudicatedPages).toEqual([2])
+    expect(rerun.draftPaths).toHaveLength(5)
+    const afterRerun = v.parse(goldPageSchema, JSON.parse(readFileSync(page2Path, 'utf8')))
+    expect(afterRerun.adjudicationStatus).toBe('adjudicated')
+    expect(afterRerun.labeledBy).toBe('owner-preserved')
+  })
 })

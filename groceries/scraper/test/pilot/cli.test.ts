@@ -64,7 +64,7 @@ describe('pilot CLI', () => {
     expect(output).toContain('totalPlannedCalls:       72')
   })
 
-  it('hard-refuses --publish and --publish=true with exit code 2', async () => {
+  it('hard-refuses --publish and conflicting mode flag combinations with exit code 2', async () => {
     for (const flag of ['--publish', '--publish=true']) {
       const io = createBufferStreams()
       const { exitCode } = await runPilotCli([flag], {
@@ -73,6 +73,23 @@ describe('pilot CLI', () => {
       })
       expect(exitCode).toBe(2)
       expect(io.getErr()).toContain('never publishes')
+    }
+
+    for (const combo of [
+      ['--dry-run', '--execute'],
+      ['--serve-review', '--execute'],
+      ['--score-verified', '--execute'],
+      ['--serve-review', '--dry-run'],
+      ['--score-verified', '--dry-run'],
+      ['--serve-review', '--score-verified'],
+    ]) {
+      const io = createBufferStreams()
+      const { exitCode } = await runPilotCli(combo, {
+        stdout: io.stdout,
+        stderr: io.stderr,
+      })
+      expect(exitCode).toBe(2)
+      expect(io.getErr()).toContain('Cannot combine mode flags')
     }
   })
 
@@ -128,10 +145,13 @@ describe('pilot CLI', () => {
     }
 
     const scoreIo = createBufferStreams()
-    const scoreResult = await runPilotCli(['--score-verified', `--out-dir=${fx.outDir}`], {
-      stdout: scoreIo.stdout,
-      stderr: scoreIo.stderr,
-    })
+    const scoreResult = await runPilotCli(
+      ['--score-verified', `--out-dir=${fx.outDir}`, `--manifest=${fx.manifestPath}`],
+      {
+        stdout: scoreIo.stdout,
+        stderr: scoreIo.stderr,
+      }
+    )
 
     expect(scoreResult.exitCode).toBe(0)
     expect(existsSync(path.join(fx.outDir, 'ocr-scorecard.json'))).toBe(true)

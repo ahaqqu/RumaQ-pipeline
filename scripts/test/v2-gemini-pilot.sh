@@ -65,7 +65,12 @@ pass "-h and --help exit 0 and print usage"
 expect_exit "--publish is refused" 2 "never publishes" --publish
 expect_exit "--publish=true is refused" 2 "never publishes" --publish=true
 expect_exit "--publish=false is refused" 2 "never publishes" --publish=false
-expect_exit "--dry-run + --execute refused" 2 "cannot combine" --dry-run --execute
+expect_exit "--dry-run + --execute refused" 2 "cannot combine mode flags" --dry-run --execute
+expect_exit "--serve-review + --execute refused" 2 "cannot combine mode flags" --serve-review --execute
+expect_exit "--score-verified + --execute refused" 2 "cannot combine mode flags" --score-verified --execute
+expect_exit "--serve-review + --dry-run refused" 2 "cannot combine mode flags" --serve-review --dry-run
+expect_exit "--score-verified + --dry-run refused" 2 "cannot combine mode flags" --score-verified --dry-run
+expect_exit "--serve-review + --score-verified refused" 2 "cannot combine mode flags" --serve-review --score-verified
 expect_exit "unknown flag --bogus refused" 2 "unknown flag" --bogus
 expect_exit "positional arg refused" 2 "unknown flag" superindo
 

@@ -127,8 +127,9 @@ while [ "$#" -gt 0 ]; do
   shift
 done
 
-if [ "$DRY_RUN_FLAG" = "1" ] && [ "$EXECUTE_FLAG" = "1" ]; then
-  die 2 "cannot combine --dry-run and --execute"
+MODE_COUNT=$((DRY_RUN_FLAG + EXECUTE_FLAG + SERVE_REVIEW_FLAG + SCORE_VERIFIED_FLAG))
+if [ "$MODE_COUNT" -gt 1 ]; then
+  die 2 "cannot combine mode flags (--dry-run, --execute, --serve-review, --score-verified)"
 fi
 
 [ -n "$FREEZE_DIR" ] || die 2 "--freeze-dir must not be empty"
