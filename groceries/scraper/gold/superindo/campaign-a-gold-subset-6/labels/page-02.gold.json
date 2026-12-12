@@ -1,0 +1,1207 @@
+{
+  "schemaVersion": 1,
+  "labelingGuideVersion": "v1.1",
+  "campaignIdRef": "superindo-campaign-a-gold-subset-6",
+  "hubSlug": "katalog-super-hemat",
+  "pageNo": 2,
+  "evidenceSha256Hex": "5be71c821b8533f1c6407317400a61222c654a25ffb77b661071d350f18d87f1",
+  "imageWidth": 800,
+  "imageHeight": 1131,
+  "pageType": "product_grid",
+  "printedPageValidity": {
+    "rawText": "EDISI 49, BERLAKU 3 - 9 DESEMBER 2026",
+    "validFrom": "2026-12-03",
+    "validUntilInclusive": "2026-12-09"
+  },
+  "provenance": "ai_draft_human_verified",
+  "draftModel": "gemini-4-hydrogen",
+  "draftThinkingLevel": "high",
+  "verifiedTileCount": 25,
+  "ocrCallsUsed": 1,
+  "labeledBy": "gemini-4-hydrogen",
+  "labeledAt": "2026-12-12T01:20:19.224Z",
+  "adjudicationStatus": "adjudicated",
+  "regions": [
+    {
+      "kind": "priced_tile",
+      "tileNo": 1,
+      "evidenceBbox": null,
+      "name": "KIWI GOLD 4'S PCK",
+      "brand": "Zespri",
+      "size": {
+        "raw": "4'S",
+        "value": 4,
+        "unit": "pcs"
+      },
+      "pack": "pck",
+      "form": null,
+      "variant": null,
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 69900,
+          "literalPriceText": "69.900",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 89900,
+        "literalPriceText": "89.900",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["SUPER FRESH"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": null,
+      "validDates": {
+        "validFrom": "2026-12-03",
+        "validUntilInclusive": "2026-12-09",
+        "literalText": "EDISI 49, BERLAKU 3 - 9 DESEMBER 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "accepted",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": null,
+      "notes": null
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 2,
+      "evidenceBbox": null,
+      "name": "PEAR GOLDEN",
+      "brand": null,
+      "size": {
+        "raw": "100g",
+        "value": 100,
+        "unit": "g"
+      },
+      "pack": "100g",
+      "form": null,
+      "variant": null,
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 4990,
+          "literalPriceText": "4.990",
+          "perUnitBasis": "100g"
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 6390,
+        "literalPriceText": "6.390",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["SUPER FRESH"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": null,
+      "validDates": {
+        "validFrom": "2026-12-03",
+        "validUntilInclusive": "2026-12-09",
+        "literalText": "EDISI 49, BERLAKU 3 - 9 DESEMBER 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "accepted",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": null,
+      "notes": null
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 3,
+      "evidenceBbox": null,
+      "name": "LEMON IMPORT",
+      "brand": null,
+      "size": {
+        "raw": "100g",
+        "value": 100,
+        "unit": "g"
+      },
+      "pack": "100g",
+      "form": null,
+      "variant": null,
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 4990,
+          "literalPriceText": "4.990",
+          "perUnitBasis": "100g"
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 6990,
+        "literalPriceText": "6.990",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["SUPER FRESH"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": null,
+      "validDates": {
+        "validFrom": "2026-12-03",
+        "validUntilInclusive": "2026-12-09",
+        "literalText": "EDISI 49, BERLAKU 3 - 9 DESEMBER 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "accepted",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": null,
+      "notes": null
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 4,
+      "evidenceBbox": null,
+      "name": "SEMANGKA KUNING",
+      "brand": null,
+      "size": {
+        "raw": "100g",
+        "value": 100,
+        "unit": "g"
+      },
+      "pack": "100g",
+      "form": null,
+      "variant": null,
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 1980,
+          "literalPriceText": "1.980",
+          "perUnitBasis": "100g"
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 2390,
+        "literalPriceText": "2.390",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["SUPER FRESH"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": null,
+      "validDates": {
+        "validFrom": "2026-12-03",
+        "validUntilInclusive": "2026-12-09",
+        "literalText": "EDISI 49, BERLAKU 3 - 9 DESEMBER 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "accepted",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": null,
+      "notes": null
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 5,
+      "evidenceBbox": null,
+      "name": "NATURALLY FRESH NANAS KELUD PCS",
+      "brand": "Naturally Fresh",
+      "size": null,
+      "pack": "pcs",
+      "form": null,
+      "variant": null,
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 16800,
+          "literalPriceText": "16.800",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 18900,
+        "literalPriceText": "18.900",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["SUPER FRESH"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": null,
+      "validDates": {
+        "validFrom": "2026-12-03",
+        "validUntilInclusive": "2026-12-09",
+        "literalText": "EDISI 49, BERLAKU 3 - 9 DESEMBER 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "accepted",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": null,
+      "notes": null
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 6,
+      "evidenceBbox": null,
+      "name": "SALAK PONDOH",
+      "brand": null,
+      "size": {
+        "raw": "100g",
+        "value": 100,
+        "unit": "g"
+      },
+      "pack": "100g",
+      "form": null,
+      "variant": null,
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 1980,
+          "literalPriceText": "1.980",
+          "perUnitBasis": "100g"
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 2190,
+        "literalPriceText": "2.190",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["SUPER FRESH"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": null,
+      "validDates": {
+        "validFrom": "2026-12-03",
+        "validUntilInclusive": "2026-12-09",
+        "literalText": "EDISI 49, BERLAKU 3 - 9 DESEMBER 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "accepted",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": null,
+      "notes": null
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 7,
+      "evidenceBbox": null,
+      "name": "365 BAWANG MERAH PCK 500GR",
+      "brand": "365",
+      "size": {
+        "raw": "500GR",
+        "value": 500,
+        "unit": "g"
+      },
+      "pack": "pck",
+      "form": null,
+      "variant": null,
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 24900,
+          "literalPriceText": "24.900",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 39900,
+        "literalPriceText": "39.900",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["SUPER FRESH"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": null,
+      "validDates": {
+        "validFrom": "2026-12-03",
+        "validUntilInclusive": "2026-12-09",
+        "literalText": "EDISI 49, BERLAKU 3 - 9 DESEMBER 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "accepted",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": null,
+      "notes": null
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 8,
+      "evidenceBbox": null,
+      "name": "KOL PUTIH",
+      "brand": null,
+      "size": {
+        "raw": "100g",
+        "value": 100,
+        "unit": "g"
+      },
+      "pack": "100g",
+      "form": null,
+      "variant": null,
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 1990,
+          "literalPriceText": "1.990",
+          "perUnitBasis": "100g"
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 2290,
+        "literalPriceText": "2.290",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["SUPER FRESH"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": null,
+      "validDates": {
+        "validFrom": "2026-12-03",
+        "validUntilInclusive": "2026-12-09",
+        "literalText": "EDISI 49, BERLAKU 3 - 9 DESEMBER 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "accepted",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": null,
+      "notes": null
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 9,
+      "evidenceBbox": null,
+      "name": "JAGUNG MANIS KULIT, JAGUNG MANIS KUPAS",
+      "brand": null,
+      "size": {
+        "raw": "100g",
+        "value": 100,
+        "unit": "g"
+      },
+      "pack": "100g",
+      "form": null,
+      "variant": null,
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 1890,
+          "literalPriceText": "1.890",
+          "perUnitBasis": "100g"
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 2390,
+        "literalPriceText": "2.390",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["SUPER FRESH", "Harga Mulai"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": null,
+      "validDates": {
+        "validFrom": "2026-12-03",
+        "validUntilInclusive": "2026-12-09",
+        "literalText": "EDISI 49, BERLAKU 3 - 9 DESEMBER 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "quarantined",
+      "expectedIdentityDisposition": "multi_variant_quarantine",
+      "expectedReasonCode": "harga_mulai_unresolved_variant",
+      "notes": "Tile quotes Harga Mulai 1.890 across two variants (Jagung Manis Kulit, Jagung Manis Kupas) without individual variant prices."
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 10,
+      "evidenceBbox": null,
+      "name": "NATURALLY FRESH ALPUKAT PANGERAN",
+      "brand": "Naturally Fresh",
+      "size": {
+        "raw": "100g",
+        "value": 100,
+        "unit": "g"
+      },
+      "pack": "100g",
+      "form": null,
+      "variant": "PANGERAN",
+      "priceRoles": [
+        {
+          "basis": "member",
+          "amountIdr": 2890,
+          "literalPriceText": "2.890",
+          "perUnitBasis": "100g"
+        }
+      ],
+      "memberPrice": {
+        "amountIdr": 2890,
+        "literalPriceText": "2.890",
+        "program": "My Super Indo"
+      },
+      "originalPrice": {
+        "amountIdr": 5990,
+        "literalPriceText": "5.990",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["TAP TAP BELANJA MANTAP", "DISKON 50% EKSTRA STIKER", "EKSTRA DISKON!"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": "My Super Indo",
+        "regionalNote": null
+      },
+      "quantityLimit": null,
+      "validDates": {
+        "validFrom": "2026-12-03",
+        "validUntilInclusive": "2026-12-09",
+        "literalText": "EDISI 49, BERLAKU 3 - 9 DESEMBER 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "quarantined",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": "member_only_no_shelf_price",
+      "notes": "Member-only promo price 2.890 with struck-through original price 5.990 and no active non-member shelf promo price."
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 11,
+      "evidenceBbox": null,
+      "name": "SUFARM TAUGE MOYASI PCK 200GR",
+      "brand": "Sufarm",
+      "size": {
+        "raw": "200GR",
+        "value": 200,
+        "unit": "g"
+      },
+      "pack": "pck",
+      "form": null,
+      "variant": null,
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 9900,
+          "literalPriceText": "9.900",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 13900,
+        "literalPriceText": "13.900",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["SUPER FRESH"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": null,
+      "validDates": {
+        "validFrom": "2026-12-03",
+        "validUntilInclusive": "2026-12-09",
+        "literalText": "EDISI 49, BERLAKU 3 - 9 DESEMBER 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "accepted",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": null,
+      "notes": null
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 12,
+      "evidenceBbox": null,
+      "name": "DAUN BAWANG IKT 150GR",
+      "brand": null,
+      "size": {
+        "raw": "150GR",
+        "value": 150,
+        "unit": "g"
+      },
+      "pack": "ikt",
+      "form": null,
+      "variant": null,
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 5900,
+          "literalPriceText": "5.900",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 8900,
+        "literalPriceText": "8.900",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["SUPER FRESH"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": null,
+      "validDates": {
+        "validFrom": "2026-12-03",
+        "validUntilInclusive": "2026-12-09",
+        "literalText": "EDISI 49, BERLAKU 3 - 9 DESEMBER 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "accepted",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": null,
+      "notes": null
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 13,
+      "evidenceBbox": null,
+      "name": "IKAN MAKAREL",
+      "brand": null,
+      "size": {
+        "raw": "100g",
+        "value": 100,
+        "unit": "g"
+      },
+      "pack": "100g",
+      "form": null,
+      "variant": null,
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 8890,
+          "literalPriceText": "8.890",
+          "perUnitBasis": "100g"
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 9950,
+        "literalPriceText": "9.950",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["GRATIS"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": null,
+      "validDates": {
+        "validFrom": "2026-12-03",
+        "validUntilInclusive": "2026-12-09",
+        "literalText": "EDISI 49, BERLAKU 3 - 9 DESEMBER 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "accepted",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": null,
+      "notes": null
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 14,
+      "evidenceBbox": null,
+      "name": "IKAN GABUS",
+      "brand": null,
+      "size": {
+        "raw": "100g",
+        "value": 100,
+        "unit": "g"
+      },
+      "pack": "100g",
+      "form": null,
+      "variant": null,
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 8990,
+          "literalPriceText": "8.990",
+          "perUnitBasis": "100g"
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 9795,
+        "literalPriceText": "9.795",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["GRATIS"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": null,
+      "validDates": {
+        "validFrom": "2026-12-03",
+        "validUntilInclusive": "2026-12-09",
+        "literalText": "EDISI 49, BERLAKU 3 - 9 DESEMBER 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "accepted",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": null,
+      "notes": null
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 15,
+      "evidenceBbox": null,
+      "name": "IKAN BARONANG",
+      "brand": null,
+      "size": {
+        "raw": "100g",
+        "value": 100,
+        "unit": "g"
+      },
+      "pack": "100g",
+      "form": null,
+      "variant": null,
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 7990,
+          "literalPriceText": "7.990",
+          "perUnitBasis": "100g"
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 9150,
+        "literalPriceText": "9.150",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["GRATIS"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": null,
+      "validDates": {
+        "validFrom": "2026-12-03",
+        "validUntilInclusive": "2026-12-09",
+        "literalText": "EDISI 49, BERLAKU 3 - 9 DESEMBER 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "accepted",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": null,
+      "notes": null
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 16,
+      "evidenceBbox": null,
+      "name": "IKAN BANDENG SUPER",
+      "brand": null,
+      "size": {
+        "raw": "100g",
+        "value": 100,
+        "unit": "g"
+      },
+      "pack": "100g",
+      "form": null,
+      "variant": "SUPER",
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 5290,
+          "literalPriceText": "5.290",
+          "perUnitBasis": "100g"
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 6490,
+        "literalPriceText": "6.490",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["GRATIS"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": null,
+      "validDates": {
+        "validFrom": "2026-12-03",
+        "validUntilInclusive": "2026-12-09",
+        "literalText": "EDISI 49, BERLAKU 3 - 9 DESEMBER 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "accepted",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": null,
+      "notes": null
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 17,
+      "evidenceBbox": null,
+      "name": "IKAN BELANAK",
+      "brand": null,
+      "size": {
+        "raw": "100g",
+        "value": 100,
+        "unit": "g"
+      },
+      "pack": "100g",
+      "form": null,
+      "variant": null,
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 5990,
+          "literalPriceText": "5.990",
+          "perUnitBasis": "100g"
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 7990,
+        "literalPriceText": "7.990",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["GRATIS"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": null,
+      "validDates": {
+        "validFrom": "2026-12-03",
+        "validUntilInclusive": "2026-12-09",
+        "literalText": "EDISI 49, BERLAKU 3 - 9 DESEMBER 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "accepted",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": null,
+      "notes": null
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 18,
+      "evidenceBbox": null,
+      "name": "UDANG JERBUNG AK 55-60",
+      "brand": null,
+      "size": {
+        "raw": "100g",
+        "value": 100,
+        "unit": "g"
+      },
+      "pack": "100g",
+      "form": null,
+      "variant": "AK 55-60",
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 11890,
+          "literalPriceText": "11.890",
+          "perUnitBasis": "100g"
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 13290,
+        "literalPriceText": "13.290",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["SUPER FRESH"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": null,
+      "validDates": {
+        "validFrom": "2026-12-03",
+        "validUntilInclusive": "2026-12-09",
+        "literalText": "EDISI 49, BERLAKU 3 - 9 DESEMBER 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "accepted",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": null,
+      "notes": null
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 19,
+      "evidenceBbox": null,
+      "name": "KERANG DAGING KERANG DARAH FRESH",
+      "brand": null,
+      "size": {
+        "raw": "100g",
+        "value": 100,
+        "unit": "g"
+      },
+      "pack": "100g",
+      "form": null,
+      "variant": "FRESH",
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 7590,
+          "literalPriceText": "7.590",
+          "perUnitBasis": "100g"
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 8590,
+        "literalPriceText": "8.590",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["SUPER FRESH"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": null,
+      "validDates": {
+        "validFrom": "2026-12-03",
+        "validUntilInclusive": "2026-12-09",
+        "literalText": "EDISI 49, BERLAKU 3 - 9 DESEMBER 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "accepted",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": null,
+      "notes": null
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 20,
+      "evidenceBbox": null,
+      "name": "AYAM KAMPUNG JUMBO PCS",
+      "brand": null,
+      "size": null,
+      "pack": "pcs",
+      "form": null,
+      "variant": "JUMBO",
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 75900,
+          "literalPriceText": "75.900",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 79900,
+        "literalPriceText": "79.900",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["SEGAR"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": null,
+      "validDates": {
+        "validFrom": "2026-12-03",
+        "validUntilInclusive": "2026-12-09",
+        "literalText": "EDISI 49, BERLAKU 3 - 9 DESEMBER 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "accepted",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": null,
+      "notes": null
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 21,
+      "evidenceBbox": null,
+      "name": "AYAM DADA SLICE PCK 300GR",
+      "brand": null,
+      "size": {
+        "raw": "300GR",
+        "value": 300,
+        "unit": "g"
+      },
+      "pack": "pck",
+      "form": "SLICE",
+      "variant": null,
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 45500,
+          "literalPriceText": "45.500",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 48500,
+        "literalPriceText": "48.500",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["SEGAR"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": null,
+      "validDates": {
+        "validFrom": "2026-12-03",
+        "validUntilInclusive": "2026-12-09",
+        "literalText": "EDISI 49, BERLAKU 3 - 9 DESEMBER 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "accepted",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": null,
+      "notes": null
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 22,
+      "evidenceBbox": null,
+      "name": "PAHA AYAM BAWAH",
+      "brand": null,
+      "size": {
+        "raw": "100g",
+        "value": 100,
+        "unit": "g"
+      },
+      "pack": "100g",
+      "form": null,
+      "variant": null,
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 5990,
+          "literalPriceText": "5.990",
+          "perUnitBasis": "100g"
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 6490,
+        "literalPriceText": "6.490",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["SEGAR"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": null,
+      "validDates": {
+        "validFrom": "2026-12-03",
+        "validUntilInclusive": "2026-12-09",
+        "literalText": "EDISI 49, BERLAKU 3 - 9 DESEMBER 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "accepted",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": null,
+      "notes": null
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 23,
+      "evidenceBbox": null,
+      "name": "AYAM SAYAP AYAM MARINASI SPICY",
+      "brand": null,
+      "size": {
+        "raw": "100g",
+        "value": 100,
+        "unit": "g"
+      },
+      "pack": "100g",
+      "form": null,
+      "variant": "MARINASI SPICY",
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 6390,
+          "literalPriceText": "6.390",
+          "perUnitBasis": "100g"
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 8590,
+        "literalPriceText": "8.590",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["SEGAR"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": null,
+      "validDates": {
+        "validFrom": "2026-12-03",
+        "validUntilInclusive": "2026-12-09",
+        "literalText": "EDISI 49, BERLAKU 3 - 9 DESEMBER 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "accepted",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": null,
+      "notes": null
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 24,
+      "evidenceBbox": null,
+      "name": "DAGING AYAM GILING",
+      "brand": null,
+      "size": {
+        "raw": "100g",
+        "value": 100,
+        "unit": "g"
+      },
+      "pack": "100g",
+      "form": "GILING",
+      "variant": null,
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 8490,
+          "literalPriceText": "8.490",
+          "perUnitBasis": "100g"
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 8890,
+        "literalPriceText": "8.890",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["SEGAR"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": null,
+      "validDates": {
+        "validFrom": "2026-12-03",
+        "validUntilInclusive": "2026-12-09",
+        "literalText": "EDISI 49, BERLAKU 3 - 9 DESEMBER 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "accepted",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": null,
+      "notes": null
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 25,
+      "evidenceBbox": null,
+      "name": "AYAM KULIT",
+      "brand": null,
+      "size": {
+        "raw": "100g",
+        "value": 100,
+        "unit": "g"
+      },
+      "pack": "100g",
+      "form": null,
+      "variant": null,
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 5190,
+          "literalPriceText": "5.190",
+          "perUnitBasis": "100g"
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 5690,
+        "literalPriceText": "5.690",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["SEGAR"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": null,
+      "validDates": {
+        "validFrom": "2026-12-03",
+        "validUntilInclusive": "2026-12-09",
+        "literalText": "EDISI 49, BERLAKU 3 - 9 DESEMBER 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "accepted",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": null,
+      "notes": null
+    },
+    {
+      "kind": "no_price_region",
+      "regionNo": 1,
+      "evidenceBbox": null,
+      "category": "masthead",
+      "literalText": "Fresh Deals Lebih Hemat, Lebih Segar"
+    },
+    {
+      "kind": "no_price_region",
+      "regionNo": 2,
+      "evidenceBbox": null,
+      "category": "brand_banner",
+      "literalText": "Beli produk segar dan dapatkan EKSTRA 1 STICKER khusus member My Super Indo"
+    },
+    {
+      "kind": "no_price_region",
+      "regionNo": 3,
+      "evidenceBbox": null,
+      "category": "decorative",
+      "literalText": "Dari Kulit hingga Jantung: 7 Manfaat Nanas yang Jarang Diketahui 1. Menjaga Kesehatan Kulit dari Dalam 2. Meningkatkan Daya Tahan Tubuh 3. Mendukung Kesehatan Otak 4. Melindungi Kesehatan Jantung 5. Melancarkan Pencernaan 6. Mengurangi Peradangan dan Nyeri Sendi 7. Membantu Menurunkan Berat Badan Sumber: https://www.mandjur.co.id/blogs/news/dari-kulit-hingga-jantung-7-manfaat-nanas-yang-jarang-diketahui?srsltid"
+    },
+    {
+      "kind": "no_price_region",
+      "regionNo": 4,
+      "evidenceBbox": null,
+      "category": "validity_header",
+      "literalText": "2 EDISI 49, BERLAKU 3 - 9 DESEMBER 2026 KHUSUS JABODETABEK & PALEMBANG"
+    },
+    {
+      "kind": "no_price_region",
+      "regionNo": 5,
+      "evidenceBbox": null,
+      "category": "decorative",
+      "literalText": "CORPORATE IMAGE AWARD TOP BRAND SQ SOCIAL MEDIA AWARD"
+    }
+  ]
+}

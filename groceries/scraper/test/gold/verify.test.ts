@@ -810,4 +810,115 @@ describe('gold corpus schema & fail-closed validator', () => {
     })
     expectFailureCode(dir, 'PROVENANCE_MISMATCH')
   })
+
+  it('supports pinned subset manifests (sourceManifestSha256Hex) with non-contiguous page numbers', () => {
+    const baseManifest = makeSyntheticManifest()
+    const subsetManifest: GoldManifest = {
+      ...baseManifest,
+      sourceManifestSha256Hex: sha256Of('pinned-full-discovery-manifest'),
+      totalDiscoveredPages: 5,
+      hubs: [
+        {
+          ...baseManifest.hubs[0]!,
+          pages: [baseManifest.hubs[0]!.pages[1]!],
+        },
+        {
+          ...baseManifest.hubs[1]!,
+          pages: [
+            {
+              ...baseManifest.hubs[1]!.pages[0]!,
+              pageNo: 5,
+              goldFile: 'labels/page-05.gold.json',
+            },
+          ],
+        },
+      ],
+    }
+
+    const allPages = makeSyntheticPages()
+    const subsetPages = [
+      allPages[1]!,
+      {
+        ...allPages[2]!,
+        pageNo: 5,
+      },
+    ]
+
+    const dir = writeSyntheticCorpus({
+      manifest: subsetManifest as unknown as Record<string, unknown>,
+      pages: subsetPages as unknown as Array<Record<string, unknown>>,
+    })
+
+    const result = verifyGoldCorpus(dir, { writeReport: true })
+    expect(result.report.totals.pages).toBe(2)
+    expect(result.report.pageSummaries.map((p) => p.pageNo)).toEqual([2, 5])
+  })
+
+  it('fails closed when a pinned subset manifest has pageNo exceeding totalDiscoveredPages', () => {
+    const baseManifest = makeSyntheticManifest()
+    const badSubsetManifest: GoldManifest = {
+      ...baseManifest,
+      sourceManifestSha256Hex: sha256Of('pinned-full-discovery-manifest'),
+      totalDiscoveredPages: 3,
+      hubs: [
+        baseManifest.hubs[0]!,
+        {
+          ...baseManifest.hubs[1]!,
+          pages: [
+            {
+              ...baseManifest.hubs[1]!.pages[0]!,
+              pageNo: 4,
+              goldFile: 'labels/page-04.gold.json',
+            },
+          ],
+        },
+      ],
+    }
+
+    const allPages = makeSyntheticPages()
+    const pages = [
+      allPages[0]!,
+      allPages[1]!,
+      {
+        ...allPages[2]!,
+        pageNo: 4,
+      },
+    ]
+
+    const dir = writeSyntheticCorpus({
+      manifest: badSubsetManifest as unknown as Record<string, unknown>,
+      pages: pages as unknown as Array<Record<string, unknown>>,
+    })
+    expectFailureCode(dir, 'SUBSET_PAGE_NO_OUT_OF_RANGE')
+  })
+
+  it('keeps fail-closed totalDiscoveredPages and contiguous pageNo checks when sourceManifestSha256Hex is omitted', () => {
+    const baseManifest = makeSyntheticManifest()
+    const mismatchTotalManifest: GoldManifest = {
+      ...baseManifest,
+      totalDiscoveredPages: 5,
+    }
+    const dirMismatch = writeSyntheticCorpus({
+      manifest: mismatchTotalManifest as unknown as Record<string, unknown>,
+    })
+    expectFailureCode(dirMismatch, 'TOTAL_PAGES_MISMATCH')
+
+    const nonContiguousManifest: GoldManifest = {
+      ...baseManifest,
+      totalDiscoveredPages: 2,
+      hubs: [
+        {
+          ...baseManifest.hubs[0]!,
+          pages: [baseManifest.hubs[0]!.pages[1]!],
+        },
+        baseManifest.hubs[1]!,
+      ],
+    }
+    const allPages = makeSyntheticPages()
+    const dirNonContiguous = writeSyntheticCorpus({
+      manifest: nonContiguousManifest as unknown as Record<string, unknown>,
+      pages: [allPages[1]!, allPages[2]!] as unknown as Array<Record<string, unknown>>,
+    })
+    expectFailureCode(dirNonContiguous, 'NON_CONTIGUOUS_MANIFEST_PAGE_NO')
+  })
 })

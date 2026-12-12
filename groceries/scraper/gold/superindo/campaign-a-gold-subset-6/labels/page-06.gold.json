@@ -1,0 +1,1175 @@
+{
+  "schemaVersion": 1,
+  "labelingGuideVersion": "v1.1",
+  "campaignIdRef": "superindo-campaign-a-gold-subset-6",
+  "hubSlug": "katalog-super-hemat",
+  "pageNo": 6,
+  "evidenceSha256Hex": "1e64363ba01ec83a876c0b0b6aadb92b3ec607a96904b70c48ce6d86b4cb125b",
+  "imageWidth": 800,
+  "imageHeight": 1131,
+  "pageType": "product_grid",
+  "printedPageValidity": {
+    "rawText": "EDISI 49, BERLAKU 3 - 9 DESEMBER 2026",
+    "validFrom": "2026-12-03",
+    "validUntilInclusive": "2026-12-09"
+  },
+  "provenance": "ai_draft_human_verified",
+  "draftModel": "gemini-4-hydrogen",
+  "draftThinkingLevel": "high",
+  "verifiedTileCount": 25,
+  "ocrCallsUsed": 1,
+  "labeledBy": "gemini-4-hydrogen",
+  "labeledAt": "2026-12-12T01:33:36.317Z",
+  "adjudicationStatus": "adjudicated",
+  "regions": [
+    {
+      "kind": "priced_tile",
+      "tileNo": 1,
+      "evidenceBbox": null,
+      "name": "WARDAH SHAMPOO BTL 170ML",
+      "brand": "WARDAH",
+      "size": {
+        "raw": "170ML",
+        "value": 170,
+        "unit": "ml"
+      },
+      "pack": "btl",
+      "form": "shampoo",
+      "variant": "SEMUA JENIS",
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 25600,
+          "literalPriceText": "BELI 1 Rp 25.600",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 31990,
+        "literalPriceText": "31.990",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["SEMUA JENIS", "2 Lebih HEMAT"],
+        "multiBuy": {
+          "quantity": 2,
+          "basis": "per_unit",
+          "amountIdr": 22400,
+          "literalText": "Beli 2 Harga Satuan Harga Mulai 22.400"
+        },
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": null,
+      "validDates": {
+        "validFrom": "2026-12-03",
+        "validUntilInclusive": "2026-12-09",
+        "literalText": "EDISI 49, BERLAKU 3 - 9 DESEMBER 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "quarantined",
+      "expectedIdentityDisposition": "multi_variant_quarantine",
+      "expectedReasonCode": "harga_mulai_unresolved_variant",
+      "notes": "Single unit shelf price Rp 25.600 with Beli 2 Harga Satuan quoting Harga Mulai Rp 22.400."
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 2,
+      "evidenceBbox": null,
+      "name": "MAKARIZO SHAMPOO HAIR ENERGY BTL 330ML",
+      "brand": "MAKARIZO",
+      "size": {
+        "raw": "330ML",
+        "value": 330,
+        "unit": "ml"
+      },
+      "pack": "btl",
+      "form": "shampoo",
+      "variant": "HAIR ENERGY",
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 38500,
+          "literalPriceText": "Rp/btl 38.500",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 48490,
+        "literalPriceText": "48.490",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["SEMUA JENIS", "DISKON 20%", "PRODUK BARU"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": null,
+      "validDates": {
+        "validFrom": "2026-12-03",
+        "validUntilInclusive": "2026-12-09",
+        "literalText": "EDISI 49, BERLAKU 3 - 9 DESEMBER 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "accepted",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": null,
+      "notes": null
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 3,
+      "evidenceBbox": null,
+      "name": "GIV BODY WASH CHARMING PEACH PCH 800ML",
+      "brand": "GIV",
+      "size": {
+        "raw": "800ML",
+        "value": 800,
+        "unit": "ml"
+      },
+      "pack": "pch",
+      "form": "body wash",
+      "variant": "CHARMING PEACH",
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 29890,
+          "literalPriceText": "Rp/pch 29.890",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 39890,
+        "literalPriceText": "39.890",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["50% LEBIH HEMAT", "DISKON 25%", "PRODUK BARU"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": null,
+      "validDates": {
+        "validFrom": "2026-12-03",
+        "validUntilInclusive": "2026-12-09",
+        "literalText": "EDISI 49, BERLAKU 3 - 9 DESEMBER 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "accepted",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": null,
+      "notes": null
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 4,
+      "evidenceBbox": null,
+      "name": "KOJIC PLANKTON BRIGHT & GLOW SOAP BAR 90 GR, PLANKTON FACE & BODY SCRUB BTL 150GR",
+      "brand": "KOJIC PLANKTON",
+      "size": null,
+      "pack": null,
+      "form": null,
+      "variant": null,
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 25200,
+          "literalPriceText": "Rp/pcs Harga Mulai 25.200",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 33190,
+        "literalPriceText": "33.190",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["DISKON 15%"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": null,
+      "validDates": {
+        "validFrom": "2026-12-03",
+        "validUntilInclusive": "2026-12-09",
+        "literalText": "EDISI 49, BERLAKU 3 - 9 DESEMBER 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "quarantined",
+      "expectedIdentityDisposition": "multi_variant_quarantine",
+      "expectedReasonCode": "harga_mulai_unresolved_variant",
+      "notes": "Two distinct products (90 GR soap bar and 150GR scrub btl) sharing one tile with Harga Mulai pricing."
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 5,
+      "evidenceBbox": null,
+      "name": "OCTARINE EAU DE PARFUM BTL 50ML",
+      "brand": "OCTARINE",
+      "size": {
+        "raw": "50ML",
+        "value": 50,
+        "unit": "ml"
+      },
+      "pack": "btl",
+      "form": "eau de parfum",
+      "variant": "SEMUA JENIS",
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 69990,
+          "literalPriceText": "Rp/btl Harga Mulai 69.990",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 82490,
+        "literalPriceText": "82.490",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["SEMUA JENIS", "DISKON 15%"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": null,
+      "validDates": {
+        "validFrom": "2026-12-03",
+        "validUntilInclusive": "2026-12-09",
+        "literalText": "EDISI 49, BERLAKU 3 - 9 DESEMBER 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "quarantined",
+      "expectedIdentityDisposition": "multi_variant_quarantine",
+      "expectedReasonCode": "harga_mulai_unresolved_variant",
+      "notes": null
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 6,
+      "evidenceBbox": null,
+      "name": "ARIELA EAU DE PERFUM AMAGNOLIA BTL 50ML, VIVELLE EAU DE TOILETTE ADORE BTL 100ML",
+      "brand": null,
+      "size": null,
+      "pack": "btl",
+      "form": null,
+      "variant": null,
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 34590,
+          "literalPriceText": "Rp/btl Harga Mulai 34.590",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 39590,
+        "literalPriceText": "39.590",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["HARGA SPESIAL"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": null,
+      "validDates": {
+        "validFrom": "2026-12-03",
+        "validUntilInclusive": "2026-12-09",
+        "literalText": "EDISI 49, BERLAKU 3 - 9 DESEMBER 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "quarantined",
+      "expectedIdentityDisposition": "multi_variant_quarantine",
+      "expectedReasonCode": "harga_mulai_unresolved_variant",
+      "notes": "Two distinct brands (ARIELA 50ML and VIVELLE 100ML) sharing one tile with Harga Mulai pricing."
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 7,
+      "evidenceBbox": null,
+      "name": "HIMALAYA FACE WASH TURMERIC DARK SPOT, GENTLE EXFOLIATING DAILY TUB 100ML",
+      "brand": "HIMALAYA",
+      "size": {
+        "raw": "100ML",
+        "value": 100,
+        "unit": "ml"
+      },
+      "pack": "tub",
+      "form": "face wash",
+      "variant": "TURMERIC DARK SPOT, GENTLE EXFOLIATING DAILY",
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 25700,
+          "literalPriceText": "Rp/tub Harga Mulai 25.700",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 39490,
+        "literalPriceText": "39.490",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["DISKON 35%"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": null,
+      "validDates": {
+        "validFrom": "2026-12-03",
+        "validUntilInclusive": "2026-12-09",
+        "literalText": "EDISI 49, BERLAKU 3 - 9 DESEMBER 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "quarantined",
+      "expectedIdentityDisposition": "multi_variant_quarantine",
+      "expectedReasonCode": "harga_mulai_unresolved_variant",
+      "notes": null
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 8,
+      "evidenceBbox": null,
+      "name": "GLAD2GLOW BRIGHTENING CLEANSER MILK AMINO ACIDS BTL 80GR",
+      "brand": "GLAD2GLOW",
+      "size": {
+        "raw": "80GR",
+        "value": 80,
+        "unit": "g"
+      },
+      "pack": "btl",
+      "form": "cleanser",
+      "variant": "BRIGHTENING MILK AMINO ACIDS",
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 35390,
+          "literalPriceText": "Rp/btl 35.390",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 44390,
+        "literalPriceText": "44.390",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["DISKON 20%"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": null,
+      "validDates": {
+        "validFrom": "2026-12-03",
+        "validUntilInclusive": "2026-12-09",
+        "literalText": "EDISI 49, BERLAKU 3 - 9 DESEMBER 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "accepted",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": null,
+      "notes": null
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 9,
+      "evidenceBbox": null,
+      "name": "SCHICK EXACTA 2 SENSITIVE 2'S, ALOE VERA FOR WOMEN 2'S PCK",
+      "brand": "SCHICK",
+      "size": {
+        "raw": "2'S",
+        "value": 2,
+        "unit": "pcs"
+      },
+      "pack": "pck",
+      "form": null,
+      "variant": "EXACTA 2 SENSITIVE, ALOE VERA FOR WOMEN",
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 18390,
+          "literalPriceText": "Rp/pck Harga Mulai 18.390",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 26190,
+        "literalPriceText": "26.190",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["DISKON 30%"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": null,
+      "validDates": {
+        "validFrom": "2026-12-03",
+        "validUntilInclusive": "2026-12-09",
+        "literalText": "EDISI 49, BERLAKU 3 - 9 DESEMBER 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "quarantined",
+      "expectedIdentityDisposition": "multi_variant_quarantine",
+      "expectedReasonCode": "harga_mulai_unresolved_variant",
+      "notes": null
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 10,
+      "evidenceBbox": null,
+      "name": "SANGOBION OBAT TAMBAH DARAH 10'S STR",
+      "brand": "SANGOBION",
+      "size": {
+        "raw": "10'S",
+        "value": 10,
+        "unit": "pcs"
+      },
+      "pack": "str",
+      "form": null,
+      "variant": "OBAT TAMBAH DARAH",
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 20990,
+          "literalPriceText": "Rp/str 20.990",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 24990,
+        "literalPriceText": "24.990",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["DISKON 15%"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": null,
+      "validDates": {
+        "validFrom": "2026-12-03",
+        "validUntilInclusive": "2026-12-09",
+        "literalText": "EDISI 49, BERLAKU 3 - 9 DESEMBER 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "accepted",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": null,
+      "notes": null
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 11,
+      "evidenceBbox": null,
+      "name": "CDR SUPLEMEN MAKANAN 20'S JERUK BOX",
+      "brand": "CDR",
+      "size": {
+        "raw": "20'S",
+        "value": 20,
+        "unit": "pcs"
+      },
+      "pack": "box",
+      "form": null,
+      "variant": "JERUK",
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 97490,
+          "literalPriceText": "Rp/box 97.490",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 129990,
+        "literalPriceText": "129.990",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["DISKON 25%"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": null,
+      "validDates": {
+        "validFrom": "2026-12-03",
+        "validUntilInclusive": "2026-12-09",
+        "literalText": "EDISI 49, BERLAKU 3 - 9 DESEMBER 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "accepted",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": null,
+      "notes": null
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 12,
+      "evidenceBbox": null,
+      "name": "HADA ANGIN SIRUP HERBAL BOX 5X15ML",
+      "brand": "HADA ANGIN",
+      "size": {
+        "raw": "5X15ML",
+        "value": 75,
+        "unit": "ml"
+      },
+      "pack": "box",
+      "form": "sirup",
+      "variant": "HERBAL",
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 10990,
+          "literalPriceText": "Rp/box 10.990",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 15990,
+        "literalPriceText": "15.990",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["DISKON 30%"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": null,
+      "validDates": {
+        "validFrom": "2026-12-03",
+        "validUntilInclusive": "2026-12-09",
+        "literalText": "EDISI 49, BERLAKU 3 - 9 DESEMBER 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "accepted",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": null,
+      "notes": null
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 13,
+      "evidenceBbox": null,
+      "name": "SALONPAS GEL SAKIT OTOT&KESELEO TUB 30GR, CREAM TUB 30GR",
+      "brand": "SALONPAS",
+      "size": {
+        "raw": "30GR",
+        "value": 30,
+        "unit": "g"
+      },
+      "pack": "tub",
+      "form": "gel, cream",
+      "variant": "SAKIT OTOT&KESELEO",
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 17990,
+          "literalPriceText": "Rp/tub 17.990",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 25990,
+        "literalPriceText": "25.990",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["DISKON 30%"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": null,
+      "validDates": {
+        "validFrom": "2026-12-03",
+        "validUntilInclusive": "2026-12-09",
+        "literalText": "EDISI 49, BERLAKU 3 - 9 DESEMBER 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "accepted",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": null,
+      "notes": null
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 14,
+      "evidenceBbox": null,
+      "name": "OTO ADULT DIAPER PANTS PCK M8'S, L8'S, XL8'S",
+      "brand": "OTO",
+      "size": {
+        "raw": "M8'S, L8'S, XL8'S",
+        "value": 8,
+        "unit": "pcs"
+      },
+      "pack": "pck",
+      "form": "pants",
+      "variant": "M8'S, L8'S, XL8'S",
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 46490,
+          "literalPriceText": "Rp/pck Harga Mulai 46.490",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 92990,
+        "literalPriceText": "92.990",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["DISKON 50%"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": null,
+      "validDates": {
+        "validFrom": "2026-12-03",
+        "validUntilInclusive": "2026-12-09",
+        "literalText": "EDISI 49, BERLAKU 3 - 9 DESEMBER 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "quarantined",
+      "expectedIdentityDisposition": "multi_variant_quarantine",
+      "expectedReasonCode": "harga_mulai_unresolved_variant",
+      "notes": null
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 15,
+      "evidenceBbox": null,
+      "name": "LISTERINE MOUTHWASH ANTISEPTIC ZERO, COOL MINT & GREEN TEA BTL 250ML",
+      "brand": "LISTERINE",
+      "size": {
+        "raw": "250ML",
+        "value": 250,
+        "unit": "ml"
+      },
+      "pack": "btl",
+      "form": "mouthwash",
+      "variant": "ANTISEPTIC ZERO, COOL MINT & GREEN TEA",
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 22900,
+          "literalPriceText": "Rp/btl 22.900",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 28590,
+        "literalPriceText": "28.590",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["DISKON 20%"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": null,
+      "validDates": {
+        "validFrom": "2026-12-03",
+        "validUntilInclusive": "2026-12-09",
+        "literalText": "EDISI 49, BERLAKU 3 - 9 DESEMBER 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "accepted",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": null,
+      "notes": null
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 16,
+      "evidenceBbox": null,
+      "name": "PIGEON PERISTALTIC NIPPLE 3'S Y SLIM NECK PCK",
+      "brand": "PIGEON",
+      "size": {
+        "raw": "3'S",
+        "value": 3,
+        "unit": "pcs"
+      },
+      "pack": "pck",
+      "form": null,
+      "variant": "Y SLIM NECK",
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 44490,
+          "literalPriceText": "Rp/pck 44.490",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 63990,
+        "literalPriceText": "63.990",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["DISKON 30%"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": null,
+      "validDates": {
+        "validFrom": "2026-12-03",
+        "validUntilInclusive": "2026-12-09",
+        "literalText": "EDISI 49, BERLAKU 3 - 9 DESEMBER 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "accepted",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": null,
+      "notes": null
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 17,
+      "evidenceBbox": null,
+      "name": "JORDAN KIDS TOOTH PASTE STEP 1 STRAWBERRY, KIDS TOOTHPASTE 6-12 YEARS GRAPE TUB 75GR",
+      "brand": "JORDAN",
+      "size": {
+        "raw": "75GR",
+        "value": 75,
+        "unit": "g"
+      },
+      "pack": "tub",
+      "form": "tooth paste",
+      "variant": "STEP 1 STRAWBERRY, 6-12 YEARS GRAPE",
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 32490,
+          "literalPriceText": "Rp/tub 32.490",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 41890,
+        "literalPriceText": "41.890",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["DISKON 20%"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": null,
+      "validDates": {
+        "validFrom": "2026-12-03",
+        "validUntilInclusive": "2026-12-09",
+        "literalText": "EDISI 49, BERLAKU 3 - 9 DESEMBER 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "accepted",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": null,
+      "notes": null
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 18,
+      "evidenceBbox": null,
+      "name": "CHARMI COTTON BUDS EAR PICK PCK 36'S",
+      "brand": "CHARMI",
+      "size": {
+        "raw": "36'S",
+        "value": 36,
+        "unit": "pcs"
+      },
+      "pack": "pck",
+      "form": null,
+      "variant": "EAR PICK",
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 13990,
+          "literalPriceText": "13.990",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 27980,
+        "literalPriceText": "2 Seharga 27.980",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["1 GRATIS 1"],
+        "multiBuy": {
+          "quantity": 2,
+          "basis": "total",
+          "amountIdr": 13990,
+          "literalText": "1 GRATIS 1 13.990"
+        },
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": null,
+      "validDates": {
+        "validFrom": "2026-12-03",
+        "validUntilInclusive": "2026-12-09",
+        "literalText": "EDISI 49, BERLAKU 3 - 9 DESEMBER 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "accepted",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": null,
+      "notes": null
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 19,
+      "evidenceBbox": null,
+      "name": "WATERU BABY WIPES 8'S ANTIBACTERIAL",
+      "brand": "WATERU",
+      "size": {
+        "raw": "8'S",
+        "value": 8,
+        "unit": "pcs"
+      },
+      "pack": "pck",
+      "form": "wipes",
+      "variant": "ANTIBACTERIAL",
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 21990,
+          "literalPriceText": "Rp/pck 21.990",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 25990,
+        "literalPriceText": "25.990",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["DISKON 15%", "PRODUK BARU"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": null,
+      "validDates": {
+        "validFrom": "2026-12-03",
+        "validUntilInclusive": "2026-12-09",
+        "literalText": "EDISI 49, BERLAKU 3 - 9 DESEMBER 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "accepted",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": null,
+      "notes": null
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 20,
+      "evidenceBbox": null,
+      "name": "365 BABY DIAPERS PANTS PCK M30'S, L28'S, XL26'S",
+      "brand": "365",
+      "size": {
+        "raw": "M30'S, L28'S, XL26'S",
+        "value": null,
+        "unit": "pcs"
+      },
+      "pack": "pck",
+      "form": "pants",
+      "variant": "M30'S, L28'S, XL26'S",
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 46900,
+          "literalPriceText": "Rp/pck 46.900",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 56990,
+        "literalPriceText": "56.990",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["DISKON 15%", "EXTRA STIKER"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": null,
+      "validDates": {
+        "validFrom": "2026-12-03",
+        "validUntilInclusive": "2026-12-09",
+        "literalText": "EDISI 49, BERLAKU 3 - 9 DESEMBER 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "accepted",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": null,
+      "notes": null
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 21,
+      "evidenceBbox": null,
+      "name": "CARASUN UV LIGHT SUNSCREEN SOLAR SMART TUB 30GR",
+      "brand": "CARASUN",
+      "size": {
+        "raw": "30GR",
+        "value": 30,
+        "unit": "g"
+      },
+      "pack": "tub",
+      "form": "sunscreen",
+      "variant": "UV LIGHT SOLAR SMART",
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 38990,
+          "literalPriceText": "Rp/tub 38.990",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": null,
+      "promoConditions": {
+        "promoLabels": ["GRATIS! 1 YAKULT MINUMAN FERMENTASI LIGHT PCK 5X65ML"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": null,
+      "validDates": {
+        "validFrom": "2026-12-03",
+        "validUntilInclusive": "2026-12-09",
+        "literalText": "EDISI 49, BERLAKU 3 - 9 DESEMBER 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "accepted",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": null,
+      "notes": null
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 22,
+      "evidenceBbox": null,
+      "name": "STIMUNO FORTE KAPSUL 30'S BTL",
+      "brand": "STIMUNO",
+      "size": {
+        "raw": "30'S",
+        "value": 30,
+        "unit": "pcs"
+      },
+      "pack": "btl",
+      "form": "kapsul",
+      "variant": "FORTE",
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 113500,
+          "literalPriceText": "Rp/btl 113.500",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": null,
+      "promoConditions": {
+        "promoLabels": ["GRATIS! 1 FILMA MINYAK GORENG PCH 1000ML"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": null,
+      "validDates": {
+        "validFrom": "2026-12-03",
+        "validUntilInclusive": "2026-12-09",
+        "literalText": "EDISI 49, BERLAKU 3 - 9 DESEMBER 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "accepted",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": null,
+      "notes": null
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 23,
+      "evidenceBbox": null,
+      "name": "DOWNY LONG WEAR PERFUME SUNSHINE RADIANCE, MIDNIGHT OPULENCE BDD 3X500ML",
+      "brand": "DOWNY",
+      "size": {
+        "raw": "3X500ML",
+        "value": 1500,
+        "unit": "ml"
+      },
+      "pack": "bdd",
+      "form": null,
+      "variant": "LONG WEAR PERFUME SUNSHINE RADIANCE, MIDNIGHT OPULENCE",
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 83490,
+          "literalPriceText": "Rp/bdd 83.490",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": null,
+      "promoConditions": {
+        "promoLabels": ["GRATIS! 1 TROPICAL MINYAK GORENG PCH 1L"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": null,
+      "validDates": {
+        "validFrom": "2026-12-03",
+        "validUntilInclusive": "2026-12-09",
+        "literalText": "EDISI 49, BERLAKU 3 - 9 DESEMBER 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "accepted",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": null,
+      "notes": null
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 24,
+      "evidenceBbox": null,
+      "name": "THERA BREATH ORAL RINSE MILD MINT, ICY MINT BTL 473ML",
+      "brand": "THERA BREATH",
+      "size": {
+        "raw": "473ML",
+        "value": 473,
+        "unit": "ml"
+      },
+      "pack": "btl",
+      "form": "oral rinse",
+      "variant": "MILD MINT, ICY MINT",
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 199990,
+          "literalPriceText": "Rp/btl 199.990",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": null,
+      "promoConditions": {
+        "promoLabels": ["GRATIS! 1 KANZLER CHICKEN NUGGET CRISPY PCK 450GR"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": null,
+      "validDates": {
+        "validFrom": "2026-12-03",
+        "validUntilInclusive": "2026-12-09",
+        "literalText": "EDISI 49, BERLAKU 3 - 9 DESEMBER 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "accepted",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": null,
+      "notes": null
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 25,
+      "evidenceBbox": null,
+      "name": "3M SCOTCH BRITE PEL STRIP REFILL PCS",
+      "brand": "3M SCOTCH BRITE",
+      "size": null,
+      "pack": "pcs",
+      "form": null,
+      "variant": "PEL STRIP REFILL",
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 91690,
+          "literalPriceText": "Rp/pcs 91.690",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": null,
+      "promoConditions": {
+        "promoLabels": ["GRATIS! 1 GRATIS BANGO KECAP MANIS PCH 685GR"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": null,
+      "validDates": {
+        "validFrom": "2026-12-03",
+        "validUntilInclusive": "2026-12-09",
+        "literalText": "EDISI 49, BERLAKU 3 - 9 DESEMBER 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "accepted",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": null,
+      "notes": null
+    },
+    {
+      "kind": "no_price_region",
+      "regionNo": 1,
+      "evidenceBbox": null,
+      "category": "masthead",
+      "literalText": "Beauty Deals Super Hemat"
+    },
+    {
+      "kind": "no_price_region",
+      "regionNo": 2,
+      "evidenceBbox": null,
+      "category": "masthead",
+      "literalText": "Belanja Dapat Gratisan!"
+    },
+    {
+      "kind": "no_price_region",
+      "regionNo": 3,
+      "evidenceBbox": null,
+      "category": "validity_header",
+      "literalText": "6 EDISI 49, BERLAKU 3 - 9 DESEMBER 2026 KHUSUS JABODETABEK & PALEMBANG"
+    }
+  ]
+}

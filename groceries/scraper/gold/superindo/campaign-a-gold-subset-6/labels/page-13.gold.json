@@ -1,0 +1,2358 @@
+{
+  "schemaVersion": 1,
+  "labelingGuideVersion": "v1.1",
+  "campaignIdRef": "superindo-campaign-a-gold-subset-6",
+  "hubSlug": "promo-koran",
+  "pageNo": 13,
+  "evidenceSha256Hex": "feaddcb1fa272bc8a373eaeec87fdad9208f81cac83198253ca11cb4e4bc812d",
+  "imageWidth": 2300,
+  "imageHeight": 2959,
+  "pageType": "promo_koran",
+  "printedPageValidity": {
+    "rawText": "Berlaku 07 - 10 DES 2026",
+    "validFrom": "2026-12-07",
+    "validUntilInclusive": "2026-12-10"
+  },
+  "provenance": "ai_draft_human_verified",
+  "draftModel": "gemini-4-hydrogen",
+  "draftThinkingLevel": "high",
+  "verifiedTileCount": 45,
+  "ocrCallsUsed": 1,
+  "labeledBy": "gemini-4-hydrogen",
+  "labeledAt": "2026-12-12T01:52:40.290Z",
+  "adjudicationStatus": "adjudicated",
+  "regions": [
+    {
+      "kind": "priced_tile",
+      "tileNo": 1,
+      "evidenceBbox": null,
+      "name": "ASTOR WAFER STICK DOUBLE COKLAT KLG 330GR",
+      "brand": "ASTOR",
+      "size": {
+        "raw": "330GR",
+        "value": 330,
+        "unit": "g"
+      },
+      "pack": "klg",
+      "form": "wafer stick",
+      "variant": "DOUBLE COKLAT",
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 34900,
+          "literalPriceText": "Rp/klg 34.900",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 39990,
+        "literalPriceText": "39.990",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["HARGA SPESIAL"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": {
+        "maxQty": 4,
+        "unit": "klg",
+        "scope": "unspecified",
+        "literalText": "maks. 4 klg"
+      },
+      "validDates": {
+        "validFrom": "2026-12-08",
+        "validUntilInclusive": "2026-12-08",
+        "literalText": "8 DESEMBER PROMO 1 HARI!",
+        "source": "page_header"
+      },
+      "expectedDisposition": "accepted",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": null,
+      "notes": null
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 2,
+      "evidenceBbox": null,
+      "name": "NISSIN BISCUIT ASSORTED YELLOW KLG 650GR",
+      "brand": "NISSIN",
+      "size": {
+        "raw": "650GR",
+        "value": 650,
+        "unit": "g"
+      },
+      "pack": "klg",
+      "form": "biscuit",
+      "variant": "ASSORTED YELLOW",
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 55900,
+          "literalPriceText": "Rp/klg 55.900",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 65390,
+        "literalPriceText": "65.390",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["HARGA SPESIAL"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": {
+        "maxQty": 4,
+        "unit": "klg",
+        "scope": "unspecified",
+        "literalText": "maks. 4 klg"
+      },
+      "validDates": {
+        "validFrom": "2026-12-08",
+        "validUntilInclusive": "2026-12-08",
+        "literalText": "8 DESEMBER PROMO 1 HARI!",
+        "source": "page_header"
+      },
+      "expectedDisposition": "accepted",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": null,
+      "notes": null
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 3,
+      "evidenceBbox": null,
+      "name": "OVALTINE SUSU UHT COKLAT MALT TPK 200ML, 1000ML",
+      "brand": "OVALTINE",
+      "size": {
+        "raw": "200ML, 1000ML",
+        "value": null,
+        "unit": "ml"
+      },
+      "pack": "tpk",
+      "form": "susu uht",
+      "variant": "COKLAT MALT",
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 5290,
+          "literalPriceText": "Rp/tpk HARGA MULAI 5.290",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 5790,
+        "literalPriceText": "5.790",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["HARGA SPESIAL", "HARGA MULAI"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": {
+        "maxQty": 4,
+        "unit": "tpk",
+        "scope": "unspecified",
+        "literalText": "maks. 4 tpk"
+      },
+      "validDates": {
+        "validFrom": "2026-12-07",
+        "validUntilInclusive": "2026-12-10",
+        "literalText": "Berlaku 07 - 10 DES 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "quarantined",
+      "expectedIdentityDisposition": "multi_variant_quarantine",
+      "expectedReasonCode": "harga_mulai_unresolved_variant",
+      "notes": null
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 4,
+      "evidenceBbox": null,
+      "name": "FORTUNE MINYAK GORENG PCH 2L",
+      "brand": "FORTUNE",
+      "size": {
+        "raw": "2L",
+        "value": 2,
+        "unit": "l"
+      },
+      "pack": "pch",
+      "form": "minyak goreng",
+      "variant": null,
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 40900,
+          "literalPriceText": "Rp/pch 40.900",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 43990,
+        "literalPriceText": "43.990",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["SUPER PROMO!"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": {
+        "maxQty": 2,
+        "unit": "pch",
+        "scope": "unspecified",
+        "literalText": "maks. 2 pch"
+      },
+      "validDates": {
+        "validFrom": "2026-12-07",
+        "validUntilInclusive": "2026-12-10",
+        "literalText": "Berlaku 07 - 10 DES 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "accepted",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": null,
+      "notes": null
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 5,
+      "evidenceBbox": null,
+      "name": "HARPIC PEMBERSIH TOILET POWER PLUS ORIGINAL, MAX CLEAN CITRUS BTL 750ML",
+      "brand": "HARPIC",
+      "size": {
+        "raw": "750ML",
+        "value": 750,
+        "unit": "ml"
+      },
+      "pack": "btl",
+      "form": "pembersih toilet",
+      "variant": "POWER PLUS ORIGINAL, MAX CLEAN CITRUS",
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 34900,
+          "literalPriceText": "Rp/btl 34.900",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 47790,
+        "literalPriceText": "47.790",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["SEMUA JENIS", "DISKON 20%", "HARGA PROMO 7, 9, 10 DES 36.900"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": null,
+      "validDates": {
+        "validFrom": "2026-12-07",
+        "validUntilInclusive": "2026-12-10",
+        "literalText": "Berlaku 07 - 10 DES 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "accepted",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": null,
+      "notes": "Tile also prints 'HARGA PROMO 7, 9, 10 DES 36.900'; 34.900 applies on 8 Des."
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 6,
+      "evidenceBbox": null,
+      "name": "365 MINYAK GORENG PCH 2L",
+      "brand": "365",
+      "size": {
+        "raw": "2L",
+        "value": 2,
+        "unit": "l"
+      },
+      "pack": "pch",
+      "form": "minyak goreng",
+      "variant": null,
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 38900,
+          "literalPriceText": "Rp/pch 38.900",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 42950,
+        "literalPriceText": "42.950",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["SUPER PROMO!"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": {
+        "maxQty": 2,
+        "unit": "pch",
+        "scope": "unspecified",
+        "literalText": "maks. 2 pch"
+      },
+      "validDates": {
+        "validFrom": "2026-12-07",
+        "validUntilInclusive": "2026-12-10",
+        "literalText": "Berlaku 07 - 10 DES 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "accepted",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": null,
+      "notes": null
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 7,
+      "evidenceBbox": null,
+      "name": "FIESTA KARAGE, SPICY KARAGE PCK 400GR",
+      "brand": "FIESTA",
+      "size": {
+        "raw": "400GR",
+        "value": 400,
+        "unit": "g"
+      },
+      "pack": "pck",
+      "form": "karage",
+      "variant": "KARAGE, SPICY KARAGE",
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 39900,
+          "literalPriceText": "Rp/pck 39.900",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 57890,
+        "literalPriceText": "57.890",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["DISKON 30%"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": null,
+      "validDates": {
+        "validFrom": "2026-12-07",
+        "validUntilInclusive": "2026-12-10",
+        "literalText": "Berlaku 07 - 10 DES 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "accepted",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": null,
+      "notes": null
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 8,
+      "evidenceBbox": null,
+      "name": "INDOMILK KENTAL MANIS PLAIN, SWISS CHOCO PCH 535GR",
+      "brand": "INDOMILK",
+      "size": {
+        "raw": "535GR",
+        "value": 535,
+        "unit": "g"
+      },
+      "pack": "pch",
+      "form": "kental manis",
+      "variant": "PLAIN, SWISS CHOCO",
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 14900,
+          "literalPriceText": "Rp/pch 14.900",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 17690,
+        "literalPriceText": "17.690",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["DISKON 15%", "KEMASAN EKONOMIS"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": {
+        "maxQty": 4,
+        "unit": "pch",
+        "scope": "unspecified",
+        "literalText": "maks. 4 pch"
+      },
+      "validDates": {
+        "validFrom": "2026-12-07",
+        "validUntilInclusive": "2026-12-10",
+        "literalText": "Berlaku 07 - 10 DES 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "accepted",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": null,
+      "notes": null
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 9,
+      "evidenceBbox": null,
+      "name": "365 COCONUT OIL PCH 1000ML",
+      "brand": "365",
+      "size": {
+        "raw": "1000ML",
+        "value": 1000,
+        "unit": "ml"
+      },
+      "pack": "pch",
+      "form": "coconut oil",
+      "variant": null,
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 54900,
+          "literalPriceText": "Rp/pch 54.900",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 57990,
+        "literalPriceText": "57.990",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["HARGA SPESIAL"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": {
+        "maxQty": 4,
+        "unit": "pch",
+        "scope": "unspecified",
+        "literalText": "maks. 4 pch"
+      },
+      "validDates": {
+        "validFrom": "2026-12-07",
+        "validUntilInclusive": "2026-12-10",
+        "literalText": "Berlaku 07 - 10 DES 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "accepted",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": null,
+      "notes": null
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 10,
+      "evidenceBbox": null,
+      "name": "CHITATO LITE SNACK POTATO CHIPS PCK 60GR",
+      "brand": "CHITATO LITE",
+      "size": {
+        "raw": "60GR",
+        "value": 60,
+        "unit": "g"
+      },
+      "pack": "pck",
+      "form": "snack potato chips",
+      "variant": null,
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 8950,
+          "literalPriceText": "Beli 2 Harga satuan 8.950",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 11690,
+        "literalPriceText": "11.690",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["SEMUA RASA", "2 Lebih HEMAT"],
+        "multiBuy": {
+          "quantity": 2,
+          "basis": "per_unit",
+          "amountIdr": 8950,
+          "literalText": "Beli 2 Harga satuan 8.950"
+        },
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": null,
+      "validDates": {
+        "validFrom": "2026-12-07",
+        "validUntilInclusive": "2026-12-10",
+        "literalText": "Berlaku 07 - 10 DES 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "accepted",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": null,
+      "notes": null
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 11,
+      "evidenceBbox": null,
+      "name": "AICE MOCHI ES KRIM 6'S VANILLA, CHOCOLATE BOX",
+      "brand": "AICE",
+      "size": {
+        "raw": "6'S",
+        "value": 6,
+        "unit": "pcs"
+      },
+      "pack": "box",
+      "form": "es krim",
+      "variant": "MOCHI VANILLA, CHOCOLATE",
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 29990,
+          "literalPriceText": "2 seharga 29.990",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 59980,
+        "literalPriceText": "59.980",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["1 GRATIS 1"],
+        "multiBuy": {
+          "quantity": 2,
+          "basis": "total",
+          "amountIdr": 29990,
+          "literalText": "1 GRATIS 1 / 2 seharga 29.990"
+        },
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": null,
+      "validDates": {
+        "validFrom": "2026-12-07",
+        "validUntilInclusive": "2026-12-10",
+        "literalText": "Berlaku 07 - 10 DES 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "accepted",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": null,
+      "notes": "Beli 1 Gratis 1 promo: 2 boxes for 29.990 (single-unit reference price 29.990, 2-box original 59.980)."
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 12,
+      "evidenceBbox": null,
+      "name": "GROUU EATSY MEAL BUBUR SOTO AYAM PCK 120GR",
+      "brand": "GROUU",
+      "size": {
+        "raw": "120GR",
+        "value": 120,
+        "unit": "g"
+      },
+      "pack": "pck",
+      "form": "bubur",
+      "variant": "EATSY MEAL SOTO AYAM",
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 26900,
+          "literalPriceText": "Rp/pck 26.900",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 31990,
+        "literalPriceText": "31.990",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["DISKON 15%"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": null,
+      "validDates": {
+        "validFrom": "2026-12-07",
+        "validUntilInclusive": "2026-12-10",
+        "literalText": "Berlaku 07 - 10 DES 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "accepted",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": null,
+      "notes": null
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 13,
+      "evidenceBbox": null,
+      "name": "HEAVENLY BLUSH YOGHURT DRINK TPK 180ML",
+      "brand": "HEAVENLY BLUSH",
+      "size": {
+        "raw": "180ML",
+        "value": 180,
+        "unit": "ml"
+      },
+      "pack": "tpk",
+      "form": "yoghurt drink",
+      "variant": null,
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 9900,
+          "literalPriceText": "Rp/tpk 9.900",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 13990,
+        "literalPriceText": "13.990",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["SEMUA RASA", "DISKON 25%"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": null,
+      "validDates": {
+        "validFrom": "2026-12-07",
+        "validUntilInclusive": "2026-12-10",
+        "literalText": "Berlaku 07 - 10 DES 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "accepted",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": null,
+      "notes": null
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 14,
+      "evidenceBbox": null,
+      "name": "365 CHICKEN NUGGET ANIMAL PCK 400GR, CHICKEN EGG ROLL PCK 350GR, CHICKEN KARAAGE PCK 450GR",
+      "brand": "365",
+      "size": {
+        "raw": "400GR, 350GR, 450GR",
+        "value": null,
+        "unit": "g"
+      },
+      "pack": "pck",
+      "form": "frozen food",
+      "variant": "CHICKEN NUGGET ANIMAL, CHICKEN EGG ROLL, CHICKEN KARAAGE",
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 34900,
+          "literalPriceText": "Rp/pck HARGA MULAI 34.900",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 42900,
+        "literalPriceText": "42.900",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["DISKON 15%", "HARGA MULAI"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": {
+        "maxQty": 4,
+        "unit": "pck",
+        "scope": "unspecified",
+        "literalText": "maks. 4 pck"
+      },
+      "validDates": {
+        "validFrom": "2026-12-07",
+        "validUntilInclusive": "2026-12-10",
+        "literalText": "Berlaku 07 - 10 DES 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "quarantined",
+      "expectedIdentityDisposition": "multi_variant_quarantine",
+      "expectedReasonCode": "harga_mulai_unresolved_variant",
+      "notes": null
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 15,
+      "evidenceBbox": null,
+      "name": "CIMORY YOGURT SQUEEZE PCH 120GR",
+      "brand": "CIMORY",
+      "size": {
+        "raw": "120GR",
+        "value": 120,
+        "unit": "g"
+      },
+      "pack": "pch",
+      "form": "yogurt",
+      "variant": "SQUEEZE",
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 7900,
+          "literalPriceText": "Beli 2 Harga satuan 7.900",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 9990,
+        "literalPriceText": "9.990",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["SEMUA RASA", "2 Lebih HEMAT"],
+        "multiBuy": {
+          "quantity": 2,
+          "basis": "per_unit",
+          "amountIdr": 7900,
+          "literalText": "Beli 2 Harga satuan 7.900"
+        },
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": {
+        "maxQty": 4,
+        "unit": "pch",
+        "scope": "unspecified",
+        "literalText": "maks. 4 pch"
+      },
+      "validDates": {
+        "validFrom": "2026-12-07",
+        "validUntilInclusive": "2026-12-10",
+        "literalText": "Berlaku 07 - 10 DES 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "accepted",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": null,
+      "notes": null
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 16,
+      "evidenceBbox": null,
+      "name": "SEDAAP MIE INSTANT PCK 71GR (RASA TERTENTU)",
+      "brand": "SEDAAP",
+      "size": {
+        "raw": "71GR",
+        "value": 71,
+        "unit": "g"
+      },
+      "pack": "pck",
+      "form": "mie instant",
+      "variant": "RASA TERTENTU",
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 2850,
+          "literalPriceText": "Beli 3 Harga satuan 2.850",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 3190,
+        "literalPriceText": "3.190",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["SUPER PROMO!", "3 Lebih HEMAT"],
+        "multiBuy": {
+          "quantity": 3,
+          "basis": "per_unit",
+          "amountIdr": 2850,
+          "literalText": "Beli 3 Harga satuan 2.850"
+        },
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": {
+        "maxQty": 4,
+        "unit": "krt",
+        "scope": "unspecified",
+        "literalText": "maks. 4 krt"
+      },
+      "validDates": {
+        "validFrom": "2026-12-07",
+        "validUntilInclusive": "2026-12-10",
+        "literalText": "Berlaku 07 - 10 DES 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "accepted",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": null,
+      "notes": null
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 17,
+      "evidenceBbox": null,
+      "name": "PRONAS CORNED BEEF KLG 198GR",
+      "brand": "PRONAS",
+      "size": {
+        "raw": "198GR",
+        "value": 198,
+        "unit": "g"
+      },
+      "pack": "klg",
+      "form": "corned beef",
+      "variant": null,
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 25500,
+          "literalPriceText": "Rp/klg 25.500",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 28890,
+        "literalPriceText": "28.890",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["HARGA SPESIAL"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": {
+        "maxQty": 4,
+        "unit": "klg",
+        "scope": "unspecified",
+        "literalText": "maks. 4 klg"
+      },
+      "validDates": {
+        "validFrom": "2026-12-07",
+        "validUntilInclusive": "2026-12-10",
+        "literalText": "Berlaku 07 - 10 DES 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "accepted",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": null,
+      "notes": null
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 18,
+      "evidenceBbox": null,
+      "name": "THAI FARMER BERAS SAK 5000GR",
+      "brand": "THAI FARMER",
+      "size": {
+        "raw": "5000GR",
+        "value": 5000,
+        "unit": "g"
+      },
+      "pack": "sak",
+      "form": "beras",
+      "variant": null,
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 164900,
+          "literalPriceText": "Rp/sak 164.900",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 179900,
+        "literalPriceText": "179.900",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["HARGA SPESIAL"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": {
+        "maxQty": 4,
+        "unit": "sak",
+        "scope": "unspecified",
+        "literalText": "maks. 4 sak"
+      },
+      "validDates": {
+        "validFrom": "2026-12-07",
+        "validUntilInclusive": "2026-12-10",
+        "literalText": "Berlaku 07 - 10 DES 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "accepted",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": null,
+      "notes": null
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 19,
+      "evidenceBbox": null,
+      "name": "365 OATMEAL INSTAN PCK 200GR, 365 MUESLI PCK 500GR",
+      "brand": "365",
+      "size": {
+        "raw": "200GR, 500GR",
+        "value": null,
+        "unit": "g"
+      },
+      "pack": "pck",
+      "form": null,
+      "variant": "OATMEAL INSTAN, MUESLI",
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 9900,
+          "literalPriceText": "Rp/pck HARGA MULAI 9.900",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 11900,
+        "literalPriceText": "11.900",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["SEMUA RASA", "DISKON 15%", "HARGA MULAI"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": {
+        "maxQty": 4,
+        "unit": "pck",
+        "scope": "unspecified",
+        "literalText": "maks. 4 pck"
+      },
+      "validDates": {
+        "validFrom": "2026-12-07",
+        "validUntilInclusive": "2026-12-10",
+        "literalText": "Berlaku 07 - 10 DES 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "quarantined",
+      "expectedIdentityDisposition": "multi_variant_quarantine",
+      "expectedReasonCode": "harga_mulai_unresolved_variant",
+      "notes": null
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 20,
+      "evidenceBbox": null,
+      "name": "365 BAKSO SAPI, BAKSO URAT PCK 360GR",
+      "brand": "365",
+      "size": {
+        "raw": "360GR",
+        "value": 360,
+        "unit": "g"
+      },
+      "pack": "pck",
+      "form": "bakso",
+      "variant": "BAKSO SAPI, BAKSO URAT",
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 41900,
+          "literalPriceText": "Rp/pck 41.900",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 55900,
+        "literalPriceText": "55.900",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["DISKON 25%"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": {
+        "maxQty": 4,
+        "unit": "pck",
+        "scope": "unspecified",
+        "literalText": "maks. 4 pck"
+      },
+      "validDates": {
+        "validFrom": "2026-12-07",
+        "validUntilInclusive": "2026-12-10",
+        "literalText": "Berlaku 07 - 10 DES 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "accepted",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": null,
+      "notes": null
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 21,
+      "evidenceBbox": null,
+      "name": "INDOMIE MI GORENG JUMBO PCK 129GR",
+      "brand": "INDOMIE",
+      "size": {
+        "raw": "129GR",
+        "value": 129,
+        "unit": "g"
+      },
+      "pack": "pck",
+      "form": "mi goreng",
+      "variant": "JUMBO",
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 3970,
+          "literalPriceText": "Beli 3 Harga satuan 3.970",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 4290,
+        "literalPriceText": "4.290",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["3 Lebih HEMAT"],
+        "multiBuy": {
+          "quantity": 3,
+          "basis": "per_unit",
+          "amountIdr": 3970,
+          "literalText": "Beli 3 Harga satuan 3.970"
+        },
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": {
+        "maxQty": 4,
+        "unit": "krt",
+        "scope": "unspecified",
+        "literalText": "maks. 4 krt"
+      },
+      "validDates": {
+        "validFrom": "2026-12-07",
+        "validUntilInclusive": "2026-12-10",
+        "literalText": "Berlaku 07 - 10 DES 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "accepted",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": null,
+      "notes": null
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 22,
+      "evidenceBbox": null,
+      "name": "INDOMIE MI INSTANT SOTO KOYA NAGIH, PEDAS DOWER PCK 76GR",
+      "brand": "INDOMIE",
+      "size": {
+        "raw": "76GR",
+        "value": 76,
+        "unit": "g"
+      },
+      "pack": "pck",
+      "form": "mi instant",
+      "variant": "SOTO KOYA NAGIH, PEDAS DOWER",
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 2970,
+          "literalPriceText": "Beli 3 Harga satuan 2.970",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 3190,
+        "literalPriceText": "3.190",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["3 Lebih HEMAT"],
+        "multiBuy": {
+          "quantity": 3,
+          "basis": "per_unit",
+          "amountIdr": 2970,
+          "literalText": "Beli 3 Harga satuan 2.970"
+        },
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": {
+        "maxQty": 4,
+        "unit": "krt",
+        "scope": "unspecified",
+        "literalText": "maks. 4 krt"
+      },
+      "validDates": {
+        "validFrom": "2026-12-07",
+        "validUntilInclusive": "2026-12-10",
+        "literalText": "Berlaku 07 - 10 DES 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "accepted",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": null,
+      "notes": null
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 23,
+      "evidenceBbox": null,
+      "name": "VIVA WHITENING CREAM TUB 40GR",
+      "brand": "VIVA",
+      "size": {
+        "raw": "40GR",
+        "value": 40,
+        "unit": "g"
+      },
+      "pack": "tub",
+      "form": "whitening cream",
+      "variant": null,
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 17900,
+          "literalPriceText": "Rp/tub 17.900",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 26490,
+        "literalPriceText": "26.490",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["DISKON 30%"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": {
+        "maxQty": 4,
+        "unit": "tub",
+        "scope": "unspecified",
+        "literalText": "maks. 4 tub"
+      },
+      "validDates": {
+        "validFrom": "2026-12-07",
+        "validUntilInclusive": "2026-12-10",
+        "literalText": "Berlaku 07 - 10 DES 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "accepted",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": null,
+      "notes": null
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 24,
+      "evidenceBbox": null,
+      "name": "BETADINE CLEAR ANTISEPTIC SPRAY BTL 30ML",
+      "brand": "BETADINE",
+      "size": {
+        "raw": "30ML",
+        "value": 30,
+        "unit": "ml"
+      },
+      "pack": "btl",
+      "form": "antiseptic spray",
+      "variant": "CLEAR",
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 28900,
+          "literalPriceText": "Rp/btl 28.900",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 36990,
+        "literalPriceText": "36.990",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["DISKON 20%"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": {
+        "maxQty": 4,
+        "unit": "btl",
+        "scope": "unspecified",
+        "literalText": "maks. 4 btl"
+      },
+      "validDates": {
+        "validFrom": "2026-12-07",
+        "validUntilInclusive": "2026-12-10",
+        "literalText": "Berlaku 07 - 10 DES 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "accepted",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": null,
+      "notes": null
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 25,
+      "evidenceBbox": null,
+      "name": "EDO MINI PUFF PASTRY SHEET BOX 5X75GR",
+      "brand": "EDO",
+      "size": {
+        "raw": "5X75GR",
+        "value": null,
+        "unit": "g"
+      },
+      "pack": "box",
+      "form": "mini puff pastry sheet",
+      "variant": null,
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 29900,
+          "literalPriceText": "Rp/box 29.900",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 34490,
+        "literalPriceText": "34.490",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["HARGA SPESIAL"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": null,
+      "validDates": {
+        "validFrom": "2026-12-07",
+        "validUntilInclusive": "2026-12-10",
+        "literalText": "Berlaku 07 - 10 DES 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "accepted",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": null,
+      "notes": null
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 26,
+      "evidenceBbox": null,
+      "name": "365 KAPAS WAJAH PCK 50GR, ROUND COTTON PAD 60'S",
+      "brand": "365",
+      "size": {
+        "raw": "50GR, 60'S",
+        "value": null,
+        "unit": null
+      },
+      "pack": "pck",
+      "form": "kapas wajah",
+      "variant": "KAPAS WAJAH, ROUND COTTON PAD",
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 8900,
+          "literalPriceText": "Rp/pcs HARGA MULAI 8.900",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 10490,
+        "literalPriceText": "10.490",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["DISKON 15%", "HARGA MULAI"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": {
+        "maxQty": 4,
+        "unit": "pcs",
+        "scope": "unspecified",
+        "literalText": "maks. 4 pcs"
+      },
+      "validDates": {
+        "validFrom": "2026-12-07",
+        "validUntilInclusive": "2026-12-10",
+        "literalText": "Berlaku 07 - 10 DES 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "quarantined",
+      "expectedIdentityDisposition": "multi_variant_quarantine",
+      "expectedReasonCode": "harga_mulai_unresolved_variant",
+      "notes": null
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 27,
+      "evidenceBbox": null,
+      "name": "365 FACIAL TISSUE BDD 2X180'S",
+      "brand": "365",
+      "size": {
+        "raw": "2X180'S",
+        "value": null,
+        "unit": "pcs"
+      },
+      "pack": "bdd",
+      "form": "facial tissue",
+      "variant": null,
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 14900,
+          "literalPriceText": "Rp/bdd 14.900",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 17990,
+        "literalPriceText": "17.990",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["DISKON 15%"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": {
+        "maxQty": 4,
+        "unit": "bdd",
+        "scope": "unspecified",
+        "literalText": "maks. 4 bdd"
+      },
+      "validDates": {
+        "validFrom": "2026-12-07",
+        "validUntilInclusive": "2026-12-10",
+        "literalText": "Berlaku 07 - 10 DES 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "accepted",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": null,
+      "notes": null
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 28,
+      "evidenceBbox": null,
+      "name": "ASTOR WAFER STICK CHOCOLATE BOX 80GR",
+      "brand": "ASTOR",
+      "size": {
+        "raw": "80GR",
+        "value": 80,
+        "unit": "g"
+      },
+      "pack": "box",
+      "form": "wafer stick",
+      "variant": "CHOCOLATE",
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 9900,
+          "literalPriceText": "Rp/box 9.900",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 15690,
+        "literalPriceText": "15.690",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["DISKON 25%"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": {
+        "maxQty": 4,
+        "unit": "box",
+        "scope": "unspecified",
+        "literalText": "maks. 4 box"
+      },
+      "validDates": {
+        "validFrom": "2026-12-07",
+        "validUntilInclusive": "2026-12-10",
+        "literalText": "Berlaku 07 - 10 DES 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "accepted",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": null,
+      "notes": null
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 29,
+      "evidenceBbox": null,
+      "name": "SUPERSTAR WAFER TRIPLE CHOCOLATE BOX 6X16GR",
+      "brand": "SUPERSTAR",
+      "size": {
+        "raw": "6X16GR",
+        "value": null,
+        "unit": "g"
+      },
+      "pack": "box",
+      "form": "wafer",
+      "variant": "TRIPLE CHOCOLATE",
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 6500,
+          "literalPriceText": "Rp/box 6.500",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 8790,
+        "literalPriceText": "8.790",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["DISKON 25%"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": {
+        "maxQty": 4,
+        "unit": "box",
+        "scope": "unspecified",
+        "literalText": "maks. 4 box"
+      },
+      "validDates": {
+        "validFrom": "2026-12-07",
+        "validUntilInclusive": "2026-12-10",
+        "literalText": "Berlaku 07 - 10 DES 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "accepted",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": null,
+      "notes": null
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 30,
+      "evidenceBbox": null,
+      "name": "LOTTE CHOCO PIE 6'S, STRAWBERRY BOX 156GR",
+      "brand": "LOTTE",
+      "size": {
+        "raw": "6'S, 156GR",
+        "value": 156,
+        "unit": "g"
+      },
+      "pack": "box",
+      "form": "choco pie",
+      "variant": "CHOCO PIE 6'S, STRAWBERRY",
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 14900,
+          "literalPriceText": "Rp/box 14.900",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 19290,
+        "literalPriceText": "19.290",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["DISKON 20%"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": {
+        "maxQty": 4,
+        "unit": "box",
+        "scope": "unspecified",
+        "literalText": "maks. 4 box"
+      },
+      "validDates": {
+        "validFrom": "2026-12-07",
+        "validUntilInclusive": "2026-12-10",
+        "literalText": "Berlaku 07 - 10 DES 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "accepted",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": null,
+      "notes": null
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 31,
+      "evidenceBbox": null,
+      "name": "BELLAGIO DEODORANT SPRAY (BLUE) VENTURA KLG 175ML",
+      "brand": "BELLAGIO",
+      "size": {
+        "raw": "175ML",
+        "value": 175,
+        "unit": "ml"
+      },
+      "pack": "klg",
+      "form": "deodorant spray",
+      "variant": "(BLUE) VENTURA",
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 35900,
+          "literalPriceText": "Rp/klg 35.900",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 45990,
+        "literalPriceText": "45.990",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["DISKON 20%"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": {
+        "maxQty": 4,
+        "unit": "klg",
+        "scope": "unspecified",
+        "literalText": "maks. 4 klg"
+      },
+      "validDates": {
+        "validFrom": "2026-12-07",
+        "validUntilInclusive": "2026-12-10",
+        "literalText": "Berlaku 07 - 10 DES 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "accepted",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": null,
+      "notes": null
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 32,
+      "evidenceBbox": null,
+      "name": "MAKUKU AIR SAP DIAPERS COMFORT FIT PANT'S M 42+4'S, L 40+4'S BAG",
+      "brand": "MAKUKU",
+      "size": {
+        "raw": "M 42+4'S, L 40+4'S",
+        "value": null,
+        "unit": "pcs"
+      },
+      "pack": "bag",
+      "form": "diapers pants",
+      "variant": "AIR SAP COMFORT FIT PANT'S",
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 77900,
+          "literalPriceText": "Rp/bag HARGA MULAI 77.900",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 90990,
+        "literalPriceText": "90.990",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["HARGA SPESIAL", "EXTRA +4 pcs", "HARGA MULAI"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": {
+        "maxQty": 6,
+        "unit": "bag",
+        "scope": "unspecified",
+        "literalText": "maks. 6 bag"
+      },
+      "validDates": {
+        "validFrom": "2026-12-07",
+        "validUntilInclusive": "2026-12-10",
+        "literalText": "Berlaku 07 - 10 DES 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "quarantined",
+      "expectedIdentityDisposition": "multi_variant_quarantine",
+      "expectedReasonCode": "harga_mulai_unresolved_variant",
+      "notes": null
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 33,
+      "evidenceBbox": null,
+      "name": "365 HAND TOWEL 150'S PCK",
+      "brand": "365",
+      "size": {
+        "raw": "150'S",
+        "value": 150,
+        "unit": "pcs"
+      },
+      "pack": "pck",
+      "form": "hand towel",
+      "variant": null,
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 10900,
+          "literalPriceText": "Rp/pck 10.900",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 12990,
+        "literalPriceText": "12.990",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["DISKON 15%"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": {
+        "maxQty": 4,
+        "unit": "pck",
+        "scope": "unspecified",
+        "literalText": "maks. 4 pck"
+      },
+      "validDates": {
+        "validFrom": "2026-12-07",
+        "validUntilInclusive": "2026-12-10",
+        "literalText": "Berlaku 07 - 10 DES 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "accepted",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": null,
+      "notes": null
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 34,
+      "evidenceBbox": null,
+      "name": "365 PEMBERSIH LANTAI SEREH JERUK PCH 750ML, 1400ML",
+      "brand": "365",
+      "size": {
+        "raw": "750ML, 1400ML",
+        "value": null,
+        "unit": "ml"
+      },
+      "pack": "pch",
+      "form": "pembersih lantai",
+      "variant": "SEREH JERUK",
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 7900,
+          "literalPriceText": "Rp/pch HARGA MULAI 7.900",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 12990,
+        "literalPriceText": "12.990",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["DISKON 30%", "HARGA MULAI"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": {
+        "maxQty": 4,
+        "unit": "pch",
+        "scope": "unspecified",
+        "literalText": "maks. 4 pch"
+      },
+      "validDates": {
+        "validFrom": "2026-12-07",
+        "validUntilInclusive": "2026-12-10",
+        "literalText": "Berlaku 07 - 10 DES 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "quarantined",
+      "expectedIdentityDisposition": "multi_variant_quarantine",
+      "expectedReasonCode": "harga_mulai_unresolved_variant",
+      "notes": null
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 35,
+      "evidenceBbox": null,
+      "name": "ATTACK JAZ 1 DETERJEN BUBUK SOFTENER ROSE BERRY PCK 1200GR",
+      "brand": "ATTACK",
+      "size": {
+        "raw": "1200GR",
+        "value": 1200,
+        "unit": "g"
+      },
+      "pack": "pck",
+      "form": "deterjen bubuk",
+      "variant": "JAZ 1 SOFTENER ROSE BERRY",
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 23500,
+          "literalPriceText": "Rp/pck 23.500",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 28590,
+        "literalPriceText": "28.590",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["SUPER PROMO!", "DISKON 15%", "UKURAN BESAR"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": {
+        "maxQty": 6,
+        "unit": "pck",
+        "scope": "unspecified",
+        "literalText": "maks. 6 pck"
+      },
+      "validDates": {
+        "validFrom": "2026-12-07",
+        "validUntilInclusive": "2026-12-10",
+        "literalText": "Berlaku 07 - 10 DES 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "accepted",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": null,
+      "notes": null
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 36,
+      "evidenceBbox": null,
+      "name": "SO SOFT DETERJEN CAIR ROSE & WATERLILY, SWEET PEONY PCH 1.5LT",
+      "brand": "SO SOFT",
+      "size": {
+        "raw": "1.5LT",
+        "value": 1.5,
+        "unit": "l"
+      },
+      "pack": "pch",
+      "form": "deterjen cair",
+      "variant": "ROSE & WATERLILY, SWEET PEONY",
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 19990,
+          "literalPriceText": "Rp/pch 19.990",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 36990,
+        "literalPriceText": "36.990",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["DISKON 45%", "JUMBO PACK! 1,5L", "UKURAN BESAR"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": {
+        "maxQty": 6,
+        "unit": "pch",
+        "scope": "unspecified",
+        "literalText": "maks. 6 pch"
+      },
+      "validDates": {
+        "validFrom": "2026-12-07",
+        "validUntilInclusive": "2026-12-10",
+        "literalText": "Berlaku 07 - 10 DES 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "accepted",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": null,
+      "notes": null
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 37,
+      "evidenceBbox": null,
+      "name": "MAKARIZO HAIR ENERGY SCENSATION BTL 100ML",
+      "brand": "MAKARIZO",
+      "size": {
+        "raw": "100ML",
+        "value": 100,
+        "unit": "ml"
+      },
+      "pack": "btl",
+      "form": "hair energy scensation",
+      "variant": null,
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 24490,
+          "literalPriceText": "Rp/btl HARGA MULAI 24.490",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 31990,
+        "literalPriceText": "31.990",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["SEMUA JENIS", "DISKON 15%", "HARGA MULAI"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": {
+        "maxQty": 4,
+        "unit": "btl",
+        "scope": "unspecified",
+        "literalText": "maks. 4 btl"
+      },
+      "validDates": {
+        "validFrom": "2026-12-07",
+        "validUntilInclusive": "2026-12-10",
+        "literalText": "Berlaku 07 - 10 DES 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "quarantined",
+      "expectedIdentityDisposition": "multi_variant_quarantine",
+      "expectedReasonCode": "harga_mulai_unresolved_variant",
+      "notes": null
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 38,
+      "evidenceBbox": null,
+      "name": "ALEXANDER DEODORANT SPRAY BTL 3.7 OZ",
+      "brand": "ALEXANDER",
+      "size": {
+        "raw": "3.7 OZ",
+        "value": 3.7,
+        "unit": "oz"
+      },
+      "pack": "btl",
+      "form": "deodorant spray",
+      "variant": null,
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 69900,
+          "literalPriceText": "Rp/btl HARGA MULAI 69.900",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 77790,
+        "literalPriceText": "77.790",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["SEMUA JENIS", "HARGA SPESIAL", "HARGA MULAI"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": {
+        "maxQty": 4,
+        "unit": "btl",
+        "scope": "unspecified",
+        "literalText": "maks. 4 btl"
+      },
+      "validDates": {
+        "validFrom": "2026-12-07",
+        "validUntilInclusive": "2026-12-10",
+        "literalText": "Berlaku 07 - 10 DES 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "quarantined",
+      "expectedIdentityDisposition": "multi_variant_quarantine",
+      "expectedReasonCode": "harga_mulai_unresolved_variant",
+      "notes": null
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 39,
+      "evidenceBbox": null,
+      "name": "BAYGON ANTI NYAMUK KLG 750ML",
+      "brand": "BAYGON",
+      "size": {
+        "raw": "750ML",
+        "value": 750,
+        "unit": "ml"
+      },
+      "pack": "klg",
+      "form": "anti nyamuk",
+      "variant": null,
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 45900,
+          "literalPriceText": "Rp/klg HARGA MULAI 45.900",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 54990,
+        "literalPriceText": "54.990",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["SEMUA JENIS", "DISKON 15%", "HARGA MULAI"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": {
+        "maxQty": 6,
+        "unit": "klg",
+        "scope": "unspecified",
+        "literalText": "maks. 6 klg"
+      },
+      "validDates": {
+        "validFrom": "2026-12-07",
+        "validUntilInclusive": "2026-12-10",
+        "literalText": "Berlaku 07 - 10 DES 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "quarantined",
+      "expectedIdentityDisposition": "multi_variant_quarantine",
+      "expectedReasonCode": "harga_mulai_unresolved_variant",
+      "notes": null
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 40,
+      "evidenceBbox": null,
+      "name": "SWALLOW TOILET COLOUR BALL S-109 (5'S) PCK",
+      "brand": "SWALLOW",
+      "size": {
+        "raw": "5'S",
+        "value": 5,
+        "unit": "pcs"
+      },
+      "pack": "pck",
+      "form": "toilet colour ball",
+      "variant": "S-109",
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 29600,
+          "literalPriceText": "Rp/pck 29.600",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 31790,
+        "literalPriceText": "31.790",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["HARGA SPESIAL"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": {
+        "maxQty": 4,
+        "unit": "pck",
+        "scope": "unspecified",
+        "literalText": "maks. 4 pck"
+      },
+      "validDates": {
+        "validFrom": "2026-12-07",
+        "validUntilInclusive": "2026-12-10",
+        "literalText": "Berlaku 07 - 10 DES 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "accepted",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": null,
+      "notes": null
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 41,
+      "evidenceBbox": null,
+      "name": "MAMA LEMON CAIRAN PENCUCI PIRING JERUK NIPIS PCH 950ML, CHARCOAL PCH 950GR",
+      "brand": "MAMA LEMON",
+      "size": {
+        "raw": "950ML, 950GR",
+        "value": null,
+        "unit": null
+      },
+      "pack": "pch",
+      "form": "cairan pencuci piring",
+      "variant": "JERUK NIPIS, CHARCOAL",
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 10000,
+          "literalPriceText": "Rp/pch 10.000",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 13990,
+        "literalPriceText": "13.990",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["DISKON 25%", "920 g HEMAT 30%"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": {
+        "maxQty": 6,
+        "unit": "pch",
+        "scope": "unspecified",
+        "literalText": "maks. 6 pch"
+      },
+      "validDates": {
+        "validFrom": "2026-12-07",
+        "validUntilInclusive": "2026-12-10",
+        "literalText": "Berlaku 07 - 10 DES 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "accepted",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": null,
+      "notes": null
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 42,
+      "evidenceBbox": null,
+      "name": "VIXAL PEMBERSIH PORSELIN BLUE, GREEN BTL 750ML",
+      "brand": "VIXAL",
+      "size": {
+        "raw": "750ML",
+        "value": 750,
+        "unit": "ml"
+      },
+      "pack": "btl",
+      "form": "pembersih porselin",
+      "variant": "BLUE, GREEN",
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 12900,
+          "literalPriceText": "Rp/btl 12.900",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 16690,
+        "literalPriceText": "16.690",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["DISKON 20%"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": {
+        "maxQty": 6,
+        "unit": "btl",
+        "scope": "unspecified",
+        "literalText": "maks. 6 btl"
+      },
+      "validDates": {
+        "validFrom": "2026-12-07",
+        "validUntilInclusive": "2026-12-10",
+        "literalText": "Berlaku 07 - 10 DES 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "accepted",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": null,
+      "notes": null
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 43,
+      "evidenceBbox": null,
+      "name": "BARBARA HAIR STYLING MOUSSE WALDEN CONDITIONER, EXTRA HOLD BTL 168ML, 180ML",
+      "brand": "BARBARA",
+      "size": {
+        "raw": "168ML, 180ML",
+        "value": null,
+        "unit": "ml"
+      },
+      "pack": "btl",
+      "form": "hair styling mousse",
+      "variant": "WALDEN CONDITIONER, EXTRA HOLD",
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 62190,
+          "literalPriceText": "Rp/btl HARGA MULAI 62.190",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 65490,
+        "literalPriceText": "65.490",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["HARGA SPESIAL", "HARGA MULAI"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": {
+        "maxQty": 4,
+        "unit": "btl",
+        "scope": "unspecified",
+        "literalText": "maks. 4 btl"
+      },
+      "validDates": {
+        "validFrom": "2026-12-07",
+        "validUntilInclusive": "2026-12-10",
+        "literalText": "Berlaku 07 - 10 DES 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "quarantined",
+      "expectedIdentityDisposition": "multi_variant_quarantine",
+      "expectedReasonCode": "harga_mulai_unresolved_variant",
+      "notes": null
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 44,
+      "evidenceBbox": null,
+      "name": "CONFIDENCE DIAPERS ADULT SLIM & FIT PANTS XL6'S, L8'S",
+      "brand": "CONFIDENCE",
+      "size": {
+        "raw": "XL6'S, L8'S",
+        "value": null,
+        "unit": "pcs"
+      },
+      "pack": "pck",
+      "form": "diapers adult pants",
+      "variant": "SLIM & FIT",
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 35900,
+          "literalPriceText": "Rp/pck 35.900",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 43990,
+        "literalPriceText": "43.990",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["DISKON 15%"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": {
+        "maxQty": 6,
+        "unit": "pck",
+        "scope": "unspecified",
+        "literalText": "maks. 6 pck"
+      },
+      "validDates": {
+        "validFrom": "2026-12-07",
+        "validUntilInclusive": "2026-12-10",
+        "literalText": "Berlaku 07 - 10 DES 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "accepted",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": null,
+      "notes": null
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 45,
+      "evidenceBbox": null,
+      "name": "MAMY POKO BABY DIAPERS PANTS EXTRA KERING M48'S, L42, XL 38, XXL34",
+      "brand": "MAMY POKO",
+      "size": {
+        "raw": "M48'S, L42, XL 38, XXL34",
+        "value": null,
+        "unit": "pcs"
+      },
+      "pack": "bag",
+      "form": "baby diapers pants",
+      "variant": "EXTRA KERING",
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 71900,
+          "literalPriceText": "Rp/bag HARGA MULAI 71.900",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 94990,
+        "literalPriceText": "94.990",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["DISKON 20%", "HARGA MULAI"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": "My Super Indo",
+        "regionalNote": null
+      },
+      "quantityLimit": {
+        "maxQty": 6,
+        "unit": "bag",
+        "scope": "unspecified",
+        "literalText": "maks. 6 bag"
+      },
+      "validDates": {
+        "validFrom": "2026-12-07",
+        "validUntilInclusive": "2026-12-10",
+        "literalText": "Berlaku 07 - 10 DES 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "quarantined",
+      "expectedIdentityDisposition": "multi_variant_quarantine",
+      "expectedReasonCode": "harga_mulai_unresolved_variant",
+      "notes": "Member-only price (My Super Indo badge) with no shelf price printed and HARGA MULAI across multiple sizes."
+    },
+    {
+      "kind": "no_price_region",
+      "regionNo": 1,
+      "evidenceBbox": null,
+      "category": "validity_header",
+      "literalText": "8 DESEMBER PROMO 1 HARI!"
+    },
+    {
+      "kind": "no_price_region",
+      "regionNo": 2,
+      "evidenceBbox": null,
+      "category": "masthead",
+      "literalText": "PESTA DISKON AKHIR TAHUN"
+    },
+    {
+      "kind": "no_price_region",
+      "regionNo": 3,
+      "evidenceBbox": null,
+      "category": "masthead",
+      "literalText": "SUPER INDO"
+    },
+    {
+      "kind": "no_price_region",
+      "regionNo": 4,
+      "evidenceBbox": null,
+      "category": "validity_header",
+      "literalText": "Berlaku 07 - 10 DES 2026"
+    },
+    {
+      "kind": "no_price_region",
+      "regionNo": 5,
+      "evidenceBbox": null,
+      "category": "decorative",
+      "literalText": "Beli Banyak LEBIH HEMAT!"
+    },
+    {
+      "kind": "no_price_region",
+      "regionNo": 6,
+      "evidenceBbox": null,
+      "category": "brand_banner",
+      "literalText": "365 SUPER INDO LEBIH HEMAT BERKUALITAS SETIAP HARI"
+    }
+  ]
+}

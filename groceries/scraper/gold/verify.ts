@@ -585,24 +585,54 @@ export function verifyGoldCorpus(
     }
   }
 
-  if (
-    manifest.totalDiscoveredPages !== undefined &&
-    manifest.totalDiscoveredPages !== manifestPageTotal
-  ) {
-    issues.push({
-      code: 'TOTAL_PAGES_MISMATCH',
-      path: 'manifest.json',
-      message: `totalDiscoveredPages (${manifest.totalDiscoveredPages}) does not match actual manifest pages (${manifestPageTotal})`,
-    })
-  }
-
-  for (let expectedNo = 1; expectedNo <= manifestPageTotal; expectedNo += 1) {
-    if (!seenPageNos.has(expectedNo)) {
+  if (manifest.sourceManifestSha256Hex !== undefined) {
+    if (manifestPageTotal < 1) {
       issues.push({
-        code: 'NON_CONTIGUOUS_MANIFEST_PAGE_NO',
+        code: 'EMPTY_SUBSET_MANIFEST',
         path: 'manifest.json',
-        message: `Manifest pageNo sequence must be contiguous 1..${manifestPageTotal}; missing page ${expectedNo}`,
+        message: 'Subset manifest must contain at least 1 page',
       })
+    }
+    if (
+      manifest.totalDiscoveredPages !== undefined &&
+      manifestPageTotal > manifest.totalDiscoveredPages
+    ) {
+      issues.push({
+        code: 'TOTAL_PAGES_MISMATCH',
+        path: 'manifest.json',
+        message: `Subset manifest pages (${manifestPageTotal}) exceed totalDiscoveredPages (${manifest.totalDiscoveredPages})`,
+      })
+    }
+    const maxAllowedPageNo = manifest.totalDiscoveredPages ?? Number.MAX_SAFE_INTEGER
+    for (const pageNo of seenPageNos) {
+      if (pageNo > maxAllowedPageNo) {
+        issues.push({
+          code: 'SUBSET_PAGE_NO_OUT_OF_RANGE',
+          path: `manifest.json#page-${pageNo}`,
+          message: `Subset manifest pageNo (${pageNo}) exceeds totalDiscoveredPages (${maxAllowedPageNo})`,
+        })
+      }
+    }
+  } else {
+    if (
+      manifest.totalDiscoveredPages !== undefined &&
+      manifest.totalDiscoveredPages !== manifestPageTotal
+    ) {
+      issues.push({
+        code: 'TOTAL_PAGES_MISMATCH',
+        path: 'manifest.json',
+        message: `totalDiscoveredPages (${manifest.totalDiscoveredPages}) does not match actual manifest pages (${manifestPageTotal})`,
+      })
+    }
+
+    for (let expectedNo = 1; expectedNo <= manifestPageTotal; expectedNo += 1) {
+      if (!seenPageNos.has(expectedNo)) {
+        issues.push({
+          code: 'NON_CONTIGUOUS_MANIFEST_PAGE_NO',
+          path: 'manifest.json',
+          message: `Manifest pageNo sequence must be contiguous 1..${manifestPageTotal}; missing page ${expectedNo}`,
+        })
+      }
     }
   }
 

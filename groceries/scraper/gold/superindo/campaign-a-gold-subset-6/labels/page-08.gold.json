@@ -1,0 +1,1442 @@
+{
+  "schemaVersion": 1,
+  "labelingGuideVersion": "v1.1",
+  "campaignIdRef": "superindo-campaign-a-gold-subset-6",
+  "hubSlug": "katalog-super-hemat",
+  "pageNo": 8,
+  "evidenceSha256Hex": "d29f520f5934d6707cad149f18ffbf1b100af000a80b4e081591c96f7c673666",
+  "imageWidth": 800,
+  "imageHeight": 1170,
+  "pageType": "promo_koran",
+  "printedPageValidity": {
+    "rawText": "Ed. 49, Berlaku 3 - 9 Desember 2026 Khusus Jabodetabek & Palembang",
+    "validFrom": "2026-12-03",
+    "validUntilInclusive": "2026-12-09"
+  },
+  "provenance": "ai_draft_human_verified",
+  "draftModel": "gemini-4-hydrogen",
+  "draftThinkingLevel": "high",
+  "verifiedTileCount": 27,
+  "ocrCallsUsed": 1,
+  "labeledBy": "gemini-4-hydrogen",
+  "labeledAt": "2026-12-12T01:43:44.712Z",
+  "adjudicationStatus": "adjudicated",
+  "regions": [
+    {
+      "kind": "priced_tile",
+      "tileNo": 1,
+      "evidenceBbox": null,
+      "name": "GLASS FOOD CONTAINER 1800ML WITH GLASS LID AND DRAIN BASKET",
+      "brand": "Carl Schmidt Sohn",
+      "size": {
+        "raw": "1800ML",
+        "value": 1800,
+        "unit": "ml"
+      },
+      "pack": null,
+      "form": "food container",
+      "variant": "1800ml with glass lid and drain basket",
+      "priceRoles": [
+        {
+          "basis": "member",
+          "amountIdr": 129900,
+          "literalPriceText": "RP 129.900",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": {
+        "amountIdr": 129900,
+        "literalPriceText": "RP 129.900",
+        "program": "My Super Indo Digital Stiker"
+      },
+      "originalPrice": null,
+      "promoConditions": {
+        "promoLabels": ["TEBUS MURAH"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": "5 DIGITAL STIKER",
+        "regionalNote": null
+      },
+      "quantityLimit": null,
+      "validDates": {
+        "validFrom": "2026-09-24",
+        "validUntilInclusive": "2026-12-23",
+        "literalText": "24 September - 23 Desember 2026",
+        "source": "tile"
+      },
+      "expectedDisposition": "quarantined",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": "member_only_no_shelf_price",
+      "notes": "Tebus murah loyalty digital sticker redemption item"
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 2,
+      "evidenceBbox": null,
+      "name": "DAGING PAHA",
+      "brand": null,
+      "size": {
+        "raw": "100g",
+        "value": 100,
+        "unit": "g"
+      },
+      "pack": "100g",
+      "form": null,
+      "variant": null,
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 16890,
+          "literalPriceText": "Rp/100gr 16.890",
+          "perUnitBasis": "100g"
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 17690,
+        "literalPriceText": "17.690",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["HARGA SPESIAL", "EKSTRA STIKER"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": null,
+      "validDates": {
+        "validFrom": "2026-12-03",
+        "validUntilInclusive": "2026-12-09",
+        "literalText": "Ed. 49, Berlaku 3 - 9 Desember 2026 Khusus Jabodetabek & Palembang",
+        "source": "page_header"
+      },
+      "expectedDisposition": "accepted",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": null,
+      "notes": null
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 3,
+      "evidenceBbox": null,
+      "name": "DAGING SANDUNG LAMUR/BRISKET",
+      "brand": null,
+      "size": {
+        "raw": "100g",
+        "value": 100,
+        "unit": "g"
+      },
+      "pack": "100g",
+      "form": null,
+      "variant": null,
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 16690,
+          "literalPriceText": "Rp/100gr 16.690",
+          "perUnitBasis": "100g"
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 17190,
+        "literalPriceText": "17.190",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["HARGA SPESIAL", "EKSTRA STIKER"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": null,
+      "validDates": {
+        "validFrom": "2026-12-03",
+        "validUntilInclusive": "2026-12-09",
+        "literalText": "Ed. 49, Berlaku 3 - 9 Desember 2026 Khusus Jabodetabek & Palembang",
+        "source": "page_header"
+      },
+      "expectedDisposition": "accepted",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": null,
+      "notes": null
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 4,
+      "evidenceBbox": null,
+      "name": "DAGING OSENG",
+      "brand": null,
+      "size": {
+        "raw": "100g",
+        "value": 100,
+        "unit": "g"
+      },
+      "pack": "100g",
+      "form": null,
+      "variant": null,
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 17290,
+          "literalPriceText": "Rp/100gr 17.290",
+          "perUnitBasis": "100g"
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 17990,
+        "literalPriceText": "17.990",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["HARGA SPESIAL", "EKSTRA STIKER"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": null,
+      "validDates": {
+        "validFrom": "2026-12-03",
+        "validUntilInclusive": "2026-12-09",
+        "literalText": "Ed. 49, Berlaku 3 - 9 Desember 2026 Khusus Jabodetabek & Palembang",
+        "source": "page_header"
+      },
+      "expectedDisposition": "accepted",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": null,
+      "notes": null
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 5,
+      "evidenceBbox": null,
+      "name": "365 BEEF SLICED PCK 300GR",
+      "brand": "365",
+      "size": {
+        "raw": "300GR",
+        "value": 300,
+        "unit": "g"
+      },
+      "pack": "pck",
+      "form": "sliced",
+      "variant": null,
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 66900,
+          "literalPriceText": "Rp/pck 66.900",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 71900,
+        "literalPriceText": "71.900",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["HARGA SPESIAL", "EKSTRA STIKER"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": null,
+      "validDates": {
+        "validFrom": "2026-12-03",
+        "validUntilInclusive": "2026-12-09",
+        "literalText": "Ed. 49, Berlaku 3 - 9 Desember 2026 Khusus Jabodetabek & Palembang",
+        "source": "page_header"
+      },
+      "expectedDisposition": "accepted",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": null,
+      "notes": null
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 6,
+      "evidenceBbox": null,
+      "name": "HATI SAPI/LIVER",
+      "brand": null,
+      "size": {
+        "raw": "100g",
+        "value": 100,
+        "unit": "g"
+      },
+      "pack": "100g",
+      "form": null,
+      "variant": null,
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 5690,
+          "literalPriceText": "Rp/100gr 5.690",
+          "perUnitBasis": "100g"
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 5890,
+        "literalPriceText": "5.890",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["HARGA SPESIAL", "EKSTRA STIKER"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": null,
+      "validDates": {
+        "validFrom": "2026-12-03",
+        "validUntilInclusive": "2026-12-09",
+        "literalText": "Ed. 49, Berlaku 3 - 9 Desember 2026 Khusus Jabodetabek & Palembang",
+        "source": "page_header"
+      },
+      "expectedDisposition": "accepted",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": null,
+      "notes": null
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 7,
+      "evidenceBbox": null,
+      "name": "BAP SIRLOIN STEAK PCK 200GR",
+      "brand": "BAP",
+      "size": {
+        "raw": "200GR",
+        "value": 200,
+        "unit": "g"
+      },
+      "pack": "pck",
+      "form": "steak",
+      "variant": "Sirloin",
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 54900,
+          "literalPriceText": "Rp/pck 54.900",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 64900,
+        "literalPriceText": "64.900",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["DISKON 15%", "EKSTRA STIKER"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": null,
+      "validDates": {
+        "validFrom": "2026-12-03",
+        "validUntilInclusive": "2026-12-09",
+        "literalText": "Ed. 49, Berlaku 3 - 9 Desember 2026 Khusus Jabodetabek & Palembang",
+        "source": "page_header"
+      },
+      "expectedDisposition": "accepted",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": null,
+      "notes": null
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 8,
+      "evidenceBbox": null,
+      "name": "REXONA DEODORANT ROLL-ON BTL 45ML (JENIS TERTENTU) ",
+      "brand": "REXONA",
+      "size": {
+        "raw": "45ML",
+        "value": 45,
+        "unit": "ml"
+      },
+      "pack": "btl",
+      "form": "roll-on",
+      "variant": "JENIS TERTENTU",
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 15000,
+          "literalPriceText": "Rp/btl 15.000",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 23990,
+        "literalPriceText": "23.990",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["SUPER DEAL MINGGU ini!", "DISKON 35%"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": null,
+      "validDates": {
+        "validFrom": "2026-12-03",
+        "validUntilInclusive": "2026-12-09",
+        "literalText": "Ed. 49, Berlaku 3 - 9 Desember 2026 Khusus Jabodetabek & Palembang",
+        "source": "page_header"
+      },
+      "expectedDisposition": "accepted",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": null,
+      "notes": null
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 9,
+      "evidenceBbox": null,
+      "name": "WOSHI WOSHI PENCUCI PIRING LEMON BASIL, GREEN TEA PCH 500+200ML",
+      "brand": "WOSHI WOSHI",
+      "size": {
+        "raw": "500+200ML",
+        "value": 700,
+        "unit": "ml"
+      },
+      "pack": "pch",
+      "form": null,
+      "variant": "LEMON BASIL, GREEN TEA",
+      "priceRoles": [],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 27980,
+        "literalPriceText": "27.980",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["SUPER DEAL MINGGU ini!", "2 Lebih HEMAT"],
+        "multiBuy": {
+          "quantity": 2,
+          "basis": "total",
+          "amountIdr": 15000,
+          "literalText": "2 Seharga 15.000"
+        },
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": null,
+      "validDates": {
+        "validFrom": "2026-12-03",
+        "validUntilInclusive": "2026-12-09",
+        "literalText": "Ed. 49, Berlaku 3 - 9 Desember 2026 Khusus Jabodetabek & Palembang",
+        "source": "page_header"
+      },
+      "expectedDisposition": "quarantined",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": "ambiguous_multi_buy",
+      "notes": "Total-only multi-buy (2 Seharga 15.000) without a single-unit shelf price"
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 10,
+      "evidenceBbox": null,
+      "name": "BEBEK PCS",
+      "brand": null,
+      "size": null,
+      "pack": "pcs",
+      "form": null,
+      "variant": null,
+      "priceRoles": [
+        {
+          "basis": "member",
+          "amountIdr": 49900,
+          "literalPriceText": "Rp/pcs 49.900 Member",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": {
+        "amountIdr": 49900,
+        "literalPriceText": "Rp/pcs 49.900 Member",
+        "program": "My Super Indo"
+      },
+      "originalPrice": {
+        "amountIdr": 62900,
+        "literalPriceText": "62.900",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["SUPER FRESH", "DISKON 25%", "EKSTRA STIKER", "EKSTRA DISKON"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": null,
+      "validDates": {
+        "validFrom": "2026-12-03",
+        "validUntilInclusive": "2026-12-09",
+        "literalText": "Ed. 49, Berlaku 3 - 9 Desember 2026 Khusus Jabodetabek & Palembang",
+        "source": "page_header"
+      },
+      "expectedDisposition": "quarantined",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": "member_only_no_shelf_price",
+      "notes": "Member-only price without shelf price"
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 11,
+      "evidenceBbox": null,
+      "name": "NATURALLY FRESH ALPUKAT PANGERAN",
+      "brand": "NATURALLY FRESH",
+      "size": {
+        "raw": "100g",
+        "value": 100,
+        "unit": "g"
+      },
+      "pack": "100g",
+      "form": null,
+      "variant": null,
+      "priceRoles": [
+        {
+          "basis": "member",
+          "amountIdr": 2890,
+          "literalPriceText": "Rp/100gr 2.890 Member",
+          "perUnitBasis": "100g"
+        }
+      ],
+      "memberPrice": {
+        "amountIdr": 2890,
+        "literalPriceText": "Rp/100gr 2.890 Member",
+        "program": "My Super Indo"
+      },
+      "originalPrice": {
+        "amountIdr": 5990,
+        "literalPriceText": "5.990",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["SUPER FRESH", "DISKON 50%"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": null,
+      "validDates": {
+        "validFrom": "2026-12-03",
+        "validUntilInclusive": "2026-12-09",
+        "literalText": "Ed. 49, Berlaku 3 - 9 Desember 2026 Khusus Jabodetabek & Palembang",
+        "source": "page_header"
+      },
+      "expectedDisposition": "quarantined",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": "member_only_no_shelf_price",
+      "notes": "Member-only price without shelf price"
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 12,
+      "evidenceBbox": null,
+      "name": "KENTANG",
+      "brand": null,
+      "size": {
+        "raw": "100g",
+        "value": 100,
+        "unit": "g"
+      },
+      "pack": "100g",
+      "form": null,
+      "variant": null,
+      "priceRoles": [
+        {
+          "basis": "member",
+          "amountIdr": 1990,
+          "literalPriceText": "Rp/100gr 1.990 Member",
+          "perUnitBasis": "100g"
+        }
+      ],
+      "memberPrice": {
+        "amountIdr": 1990,
+        "literalPriceText": "Rp/100gr 1.990 Member",
+        "program": "My Super Indo"
+      },
+      "originalPrice": {
+        "amountIdr": 3290,
+        "literalPriceText": "3.290",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["DISKON 40%"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": null,
+      "validDates": {
+        "validFrom": "2026-12-03",
+        "validUntilInclusive": "2026-12-09",
+        "literalText": "Ed. 49, Berlaku 3 - 9 Desember 2026 Khusus Jabodetabek & Palembang",
+        "source": "page_header"
+      },
+      "expectedDisposition": "quarantined",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": "member_only_no_shelf_price",
+      "notes": "Member-only price without shelf price"
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 13,
+      "evidenceBbox": null,
+      "name": "KRAFT CHEDDAR CHEESE BOX 150GR",
+      "brand": "KRAFT",
+      "size": {
+        "raw": "150GR",
+        "value": 150,
+        "unit": "g"
+      },
+      "pack": "box",
+      "form": null,
+      "variant": "Cheddar",
+      "priceRoles": [
+        {
+          "basis": "member",
+          "amountIdr": 19500,
+          "literalPriceText": "Rp/box 19.500 Member",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": {
+        "amountIdr": 19500,
+        "literalPriceText": "Rp/box 19.500 Member",
+        "program": "My Super Indo"
+      },
+      "originalPrice": {
+        "amountIdr": 26990,
+        "literalPriceText": "26.990",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["DISKON 25%", "EKSTRA DISKON"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": null,
+      "validDates": {
+        "validFrom": "2026-12-03",
+        "validUntilInclusive": "2026-12-09",
+        "literalText": "Ed. 49, Berlaku 3 - 9 Desember 2026 Khusus Jabodetabek & Palembang",
+        "source": "page_header"
+      },
+      "expectedDisposition": "quarantined",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": "member_only_no_shelf_price",
+      "notes": "Member-only price without shelf price"
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 14,
+      "evidenceBbox": null,
+      "name": "IKAN FILLET PANGASIUS/DORI PCS",
+      "brand": null,
+      "size": null,
+      "pack": null,
+      "form": "fillet",
+      "variant": "PANGASIUS/DORI",
+      "priceRoles": [
+        {
+          "basis": "member",
+          "amountIdr": 12500,
+          "literalPriceText": "Rp/pcs 12.500 Member",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": {
+        "amountIdr": 12500,
+        "literalPriceText": "Rp/pcs 12.500 Member",
+        "program": "My Super Indo"
+      },
+      "originalPrice": {
+        "amountIdr": 17500,
+        "literalPriceText": "17.500",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["SUPER FRESH", "DISKON 25%", "EKSTRA STIKER"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": null,
+      "validDates": {
+        "validFrom": "2026-12-03",
+        "validUntilInclusive": "2026-12-09",
+        "literalText": "Ed. 49, Berlaku 3 - 9 Desember 2026 Khusus Jabodetabek & Palembang",
+        "source": "page_header"
+      },
+      "expectedDisposition": "quarantined",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": "member_only_no_shelf_price",
+      "notes": "Member-only price without shelf price; priced per 100gr despite PCS in title"
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 15,
+      "evidenceBbox": null,
+      "name": "365 UDANG POPCORN LAPIS TEPUNG BOX 350GR, UDANG LAPIS TEPUNG 10'S PCK 130GR",
+      "brand": "365",
+      "size": null,
+      "pack": null,
+      "form": null,
+      "variant": "UDANG POPCORN LAPIS TEPUNG BOX 350GR, UDANG LAPIS TEPUNG 10'S PCK 130GR",
+      "priceRoles": [
+        {
+          "basis": "member",
+          "amountIdr": 26900,
+          "literalPriceText": "Rp/pck Harga Mulai 26.900 Member",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": {
+        "amountIdr": 26900,
+        "literalPriceText": "Rp/pck Harga Mulai 26.900 Member",
+        "program": "My Super Indo"
+      },
+      "originalPrice": {
+        "amountIdr": 34900,
+        "literalPriceText": "34.900",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["DISKON 20%", "Harga Mulai"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": {
+        "maxQty": 4,
+        "unit": "pcs",
+        "scope": "unspecified",
+        "literalText": "maks. 4 pcs"
+      },
+      "validDates": {
+        "validFrom": "2026-12-03",
+        "validUntilInclusive": "2026-12-09",
+        "literalText": "Ed. 49, Berlaku 3 - 9 Desember 2026 Khusus Jabodetabek & Palembang",
+        "source": "page_header"
+      },
+      "expectedDisposition": "quarantined",
+      "expectedIdentityDisposition": "multi_variant_quarantine",
+      "expectedReasonCode": "harga_mulai_unresolved_variant",
+      "notes": "Harga Mulai across multiple variants/sizes; also member-only"
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 16,
+      "evidenceBbox": null,
+      "name": "PEDIASURE PEPTIGRO MINUMAN BUBUK KLG 800GR",
+      "brand": "PEDIASURE",
+      "size": {
+        "raw": "800GR",
+        "value": 800,
+        "unit": "g"
+      },
+      "pack": "klg",
+      "form": "bubuk",
+      "variant": "PEPTIGRO; SEMUA RASA",
+      "priceRoles": [
+        {
+          "basis": "member",
+          "amountIdr": 329900,
+          "literalPriceText": "Rp/klg 329.900 Member",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": {
+        "amountIdr": 329900,
+        "literalPriceText": "Rp/klg 329.900 Member",
+        "program": "My Super Indo"
+      },
+      "originalPrice": {
+        "amountIdr": 375990,
+        "literalPriceText": "375.990",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["SEMUA RASA", "HARGA SPESIAL", "EKSTRA DISKON"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": {
+        "maxQty": 4,
+        "unit": "klg",
+        "scope": "unspecified",
+        "literalText": "maks. 4 klg"
+      },
+      "validDates": {
+        "validFrom": "2026-12-03",
+        "validUntilInclusive": "2026-12-09",
+        "literalText": "Ed. 49, Berlaku 3 - 9 Desember 2026 Khusus Jabodetabek & Palembang",
+        "source": "page_header"
+      },
+      "expectedDisposition": "quarantined",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": "member_only_no_shelf_price",
+      "notes": "Member-only price without shelf price"
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 17,
+      "evidenceBbox": null,
+      "name": "SUNNY GOLD CHICKEN NUGGET PCK 500 GR, CHICKEN TEMPURA PCK 400GR",
+      "brand": "SUNNY GOLD",
+      "size": null,
+      "pack": "pck",
+      "form": null,
+      "variant": "CHICKEN NUGGET PCK 500 GR, CHICKEN TEMPURA PCK 400GR",
+      "priceRoles": [
+        {
+          "basis": "member",
+          "amountIdr": 33900,
+          "literalPriceText": "Rp/pck 33.900 Member",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": {
+        "amountIdr": 33900,
+        "literalPriceText": "Rp/pck 33.900 Member",
+        "program": "My Super Indo"
+      },
+      "originalPrice": {
+        "amountIdr": 59790,
+        "literalPriceText": "59.790",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["DISKON 40%", "EKSTRA DISKON"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": null,
+      "validDates": {
+        "validFrom": "2026-12-03",
+        "validUntilInclusive": "2026-12-09",
+        "literalText": "Ed. 49, Berlaku 3 - 9 Desember 2026 Khusus Jabodetabek & Palembang",
+        "source": "page_header"
+      },
+      "expectedDisposition": "quarantined",
+      "expectedIdentityDisposition": "multi_variant_quarantine",
+      "expectedReasonCode": "multi_variant_requires_split",
+      "notes": "Two distinct products with different sizes sharing one member-only tile"
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 18,
+      "evidenceBbox": null,
+      "name": "FIESTA EBI FRY PCK 160GR",
+      "brand": "FIESTA",
+      "size": {
+        "raw": "160GR",
+        "value": 160,
+        "unit": "g"
+      },
+      "pack": "pck",
+      "form": null,
+      "variant": null,
+      "priceRoles": [
+        {
+          "basis": "member",
+          "amountIdr": 27900,
+          "literalPriceText": "Rp/pck 27.900 Member",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": {
+        "amountIdr": 27900,
+        "literalPriceText": "Rp/pck 27.900 Member",
+        "program": "My Super Indo"
+      },
+      "originalPrice": {
+        "amountIdr": 48900,
+        "literalPriceText": "48.900",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["DISKON 40%", "EKSTRA DISKON"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": null,
+      "validDates": {
+        "validFrom": "2026-12-03",
+        "validUntilInclusive": "2026-12-09",
+        "literalText": "Ed. 49, Berlaku 3 - 9 Desember 2026 Khusus Jabodetabek & Palembang",
+        "source": "page_header"
+      },
+      "expectedDisposition": "quarantined",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": "member_only_no_shelf_price",
+      "notes": "Member-only price without shelf price"
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 19,
+      "evidenceBbox": null,
+      "name": "SASA BUMBU PADAT KARI JEPANG ORIGINAL & PEDAS PCK 80GR",
+      "brand": "SASA",
+      "size": {
+        "raw": "80GR",
+        "value": 80,
+        "unit": "g"
+      },
+      "pack": "pck",
+      "form": "padat",
+      "variant": "ORIGINAL & PEDAS",
+      "priceRoles": [
+        {
+          "basis": "member",
+          "amountIdr": 12900,
+          "literalPriceText": "Rp/pck 12.900 Member",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": {
+        "amountIdr": 12900,
+        "literalPriceText": "Rp/pck 12.900 Member",
+        "program": "My Super Indo"
+      },
+      "originalPrice": {
+        "amountIdr": 18990,
+        "literalPriceText": "18.990",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["DISKON 30%"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": {
+        "maxQty": 4,
+        "unit": "pcs",
+        "scope": "unspecified",
+        "literalText": "maks. 4 pcs"
+      },
+      "validDates": {
+        "validFrom": "2026-12-03",
+        "validUntilInclusive": "2026-12-09",
+        "literalText": "Ed. 49, Berlaku 3 - 9 Desember 2026 Khusus Jabodetabek & Palembang",
+        "source": "page_header"
+      },
+      "expectedDisposition": "quarantined",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": "member_only_no_shelf_price",
+      "notes": "Member-only price without shelf price"
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 20,
+      "evidenceBbox": null,
+      "name": "WHISKAS CAT FOOD PCH 80GR",
+      "brand": "WHISKAS",
+      "size": {
+        "raw": "80GR",
+        "value": 80,
+        "unit": "g"
+      },
+      "pack": "pch",
+      "form": null,
+      "variant": "SEMUA RASA",
+      "priceRoles": [
+        {
+          "basis": "member",
+          "amountIdr": 6100,
+          "literalPriceText": "Rp/pch 6.100 Member",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": {
+        "amountIdr": 6100,
+        "literalPriceText": "Rp/pch 6.100 Member",
+        "program": "My Super Indo"
+      },
+      "originalPrice": {
+        "amountIdr": 7790,
+        "literalPriceText": "7.790",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["SEMUA RASA", "3 Lebih HEMAT"],
+        "multiBuy": {
+          "quantity": 3,
+          "basis": "per_unit",
+          "amountIdr": 6100,
+          "literalText": "Beli 3 Lebih Hemat Rp/pch 6.100"
+        },
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": {
+        "maxQty": 6,
+        "unit": "pch",
+        "scope": "unspecified",
+        "literalText": "maks. 6 pch"
+      },
+      "validDates": {
+        "validFrom": "2026-12-03",
+        "validUntilInclusive": "2026-12-09",
+        "literalText": "Ed. 49, Berlaku 3 - 9 Desember 2026 Khusus Jabodetabek & Palembang",
+        "source": "page_header"
+      },
+      "expectedDisposition": "quarantined",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": "member_only_no_shelf_price",
+      "notes": "Member-only multi-buy per_unit price without shelf price"
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 21,
+      "evidenceBbox": null,
+      "name": "TAO KAE NOI GRILLED SEAWEED BIG ROLL PCK 3.6GR",
+      "brand": "TAO KAE NOI",
+      "size": {
+        "raw": "3.6GR",
+        "value": 3.6,
+        "unit": "g"
+      },
+      "pack": "pck",
+      "form": null,
+      "variant": "SEMUA RASA",
+      "priceRoles": [
+        {
+          "basis": "member",
+          "amountIdr": 3970,
+          "literalPriceText": "Rp/pck 3.970 Member",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": {
+        "amountIdr": 3970,
+        "literalPriceText": "Rp/pck 3.970 Member",
+        "program": "My Super Indo"
+      },
+      "originalPrice": {
+        "amountIdr": 6690,
+        "literalPriceText": "6.690",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["SEMUA RASA", "3 Lebih HEMAT"],
+        "multiBuy": {
+          "quantity": 3,
+          "basis": "per_unit",
+          "amountIdr": 3970,
+          "literalText": "Beli 3 Lebih Hemat Rp/pck 3.970"
+        },
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": {
+        "maxQty": 12,
+        "unit": "pck",
+        "scope": "unspecified",
+        "literalText": "maks. 12 pck"
+      },
+      "validDates": {
+        "validFrom": "2026-12-03",
+        "validUntilInclusive": "2026-12-09",
+        "literalText": "Ed. 49, Berlaku 3 - 9 Desember 2026 Khusus Jabodetabek & Palembang",
+        "source": "page_header"
+      },
+      "expectedDisposition": "quarantined",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": "member_only_no_shelf_price",
+      "notes": "Member-only multi-buy per_unit price without shelf price"
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 22,
+      "evidenceBbox": null,
+      "name": "BIORE BODY FOAM PCH 750ML, 800ML, 850ML",
+      "brand": "BIORE",
+      "size": null,
+      "pack": "pch",
+      "form": "foam",
+      "variant": "750ML, 800ML, 850ML",
+      "priceRoles": [
+        {
+          "basis": "member",
+          "amountIdr": 29890,
+          "literalPriceText": "Rp/pch 29.890 Member",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": {
+        "amountIdr": 29890,
+        "literalPriceText": "Rp/pch 29.890 Member",
+        "program": "My Super Indo"
+      },
+      "originalPrice": {
+        "amountIdr": 42990,
+        "literalPriceText": "42.990",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["DISKON 30%"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": {
+        "maxQty": 4,
+        "unit": "pch",
+        "scope": "unspecified",
+        "literalText": "maks. 4 pch"
+      },
+      "validDates": {
+        "validFrom": "2026-12-03",
+        "validUntilInclusive": "2026-12-09",
+        "literalText": "Ed. 49, Berlaku 3 - 9 Desember 2026 Khusus Jabodetabek & Palembang",
+        "source": "page_header"
+      },
+      "expectedDisposition": "quarantined",
+      "expectedIdentityDisposition": "multi_variant_quarantine",
+      "expectedReasonCode": "multi_variant_requires_split",
+      "notes": "Multiple sizes (750ml, 800ml, 850ml) sharing one member-only tile"
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 23,
+      "evidenceBbox": null,
+      "name": "CLEAR SHAMPOO ANTI KETOMBE BTL 300ML",
+      "brand": "CLEAR",
+      "size": {
+        "raw": "300ML",
+        "value": 300,
+        "unit": "ml"
+      },
+      "pack": "btl",
+      "form": null,
+      "variant": "ANTI KETOMBE",
+      "priceRoles": [
+        {
+          "basis": "member",
+          "amountIdr": 38490,
+          "literalPriceText": "Rp/btl 38.490 Member",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": {
+        "amountIdr": 38490,
+        "literalPriceText": "Rp/btl 38.490 Member",
+        "program": "My Super Indo"
+      },
+      "originalPrice": {
+        "amountIdr": 64990,
+        "literalPriceText": "64.990",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["DISKON 40%"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": {
+        "maxQty": 4,
+        "unit": "btl",
+        "scope": "unspecified",
+        "literalText": "maks. 4 btl"
+      },
+      "validDates": {
+        "validFrom": "2026-12-03",
+        "validUntilInclusive": "2026-12-09",
+        "literalText": "Ed. 49, Berlaku 3 - 9 Desember 2026 Khusus Jabodetabek & Palembang",
+        "source": "page_header"
+      },
+      "expectedDisposition": "quarantined",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": "member_only_no_shelf_price",
+      "notes": "Member-only price without shelf price"
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 24,
+      "evidenceBbox": null,
+      "name": "COLGATE TOOTH PASTE OPTIC WHITE EXFOLIATING & TOOTH PASTE OPTIC WHITE PURPLE TUB 100GR",
+      "brand": "COLGATE",
+      "size": {
+        "raw": "100GR",
+        "value": 100,
+        "unit": "g"
+      },
+      "pack": "tub",
+      "form": null,
+      "variant": "OPTIC WHITE EXFOLIATING & OPTIC WHITE PURPLE",
+      "priceRoles": [
+        {
+          "basis": "member",
+          "amountIdr": 36900,
+          "literalPriceText": "Rp/tub 36.900 Member",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": {
+        "amountIdr": 36900,
+        "literalPriceText": "Rp/tub 36.900 Member",
+        "program": "My Super Indo"
+      },
+      "originalPrice": {
+        "amountIdr": 54590,
+        "literalPriceText": "54.590",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["DISKON 30%"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": {
+        "maxQty": 4,
+        "unit": "tub",
+        "scope": "unspecified",
+        "literalText": "maks. 4 tub"
+      },
+      "validDates": {
+        "validFrom": "2026-12-03",
+        "validUntilInclusive": "2026-12-09",
+        "literalText": "Ed. 49, Berlaku 3 - 9 Desember 2026 Khusus Jabodetabek & Palembang",
+        "source": "page_header"
+      },
+      "expectedDisposition": "quarantined",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": "member_only_no_shelf_price",
+      "notes": "Member-only price without shelf price"
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 25,
+      "evidenceBbox": null,
+      "name": "LIFREE POPOK PEREKAT ADULT BAG M17'S, L15'S & XL13'S",
+      "brand": "LIFREE",
+      "size": null,
+      "pack": "bag",
+      "form": "popok perekat",
+      "variant": "M17'S, L15'S & XL13'S",
+      "priceRoles": [
+        {
+          "basis": "member",
+          "amountIdr": 80900,
+          "literalPriceText": "Rp/bag 80.900 Member",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": {
+        "amountIdr": 80900,
+        "literalPriceText": "Rp/bag 80.900 Member",
+        "program": "My Super Indo"
+      },
+      "originalPrice": {
+        "amountIdr": 103990,
+        "literalPriceText": "103.990",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["DISKON 20%"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": {
+        "maxQty": 4,
+        "unit": "bag",
+        "scope": "unspecified",
+        "literalText": "maks. 4 bag"
+      },
+      "validDates": {
+        "validFrom": "2026-12-03",
+        "validUntilInclusive": "2026-12-09",
+        "literalText": "Ed. 49, Berlaku 3 - 9 Desember 2026 Khusus Jabodetabek & Palembang",
+        "source": "page_header"
+      },
+      "expectedDisposition": "quarantined",
+      "expectedIdentityDisposition": "multi_variant_quarantine",
+      "expectedReasonCode": "multi_variant_requires_split",
+      "notes": "Multiple sizes/counts sharing one member-only tile"
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 26,
+      "evidenceBbox": null,
+      "name": "CHARM PEMBALUT WANITA SAFE NIGHT WING PCK (JENIS TERTENTU) ",
+      "brand": "CHARM",
+      "size": null,
+      "pack": "pck",
+      "form": null,
+      "variant": "SAFE NIGHT WING (JENIS TERTENTU) ",
+      "priceRoles": [
+        {
+          "basis": "member",
+          "amountIdr": 13490,
+          "literalPriceText": "Rp/pck Harga Mulai 13.490 Member",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": {
+        "amountIdr": 13490,
+        "literalPriceText": "Rp/pck Harga Mulai 13.490 Member",
+        "program": "My Super Indo"
+      },
+      "originalPrice": {
+        "amountIdr": 21490,
+        "literalPriceText": "21.490",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["DISKON 35%", "Harga Mulai"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": {
+        "maxQty": 4,
+        "unit": "pck",
+        "scope": "unspecified",
+        "literalText": "maks. 4 pck"
+      },
+      "validDates": {
+        "validFrom": "2026-12-03",
+        "validUntilInclusive": "2026-12-09",
+        "literalText": "Ed. 49, Berlaku 3 - 9 Desember 2026 Khusus Jabodetabek & Palembang",
+        "source": "page_header"
+      },
+      "expectedDisposition": "quarantined",
+      "expectedIdentityDisposition": "multi_variant_quarantine",
+      "expectedReasonCode": "harga_mulai_unresolved_variant",
+      "notes": "Harga Mulai across multiple variants; also member-only"
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 27,
+      "evidenceBbox": null,
+      "name": "MERRIES BABY DIAPERS GOOD SKIN PANTS BAG NB-S40'S, M32+2'S, L28'S, XL26'S",
+      "brand": "MERRIES",
+      "size": null,
+      "pack": "bag",
+      "form": "pants",
+      "variant": "NB-S40'S, M32+2'S, L28'S, XL26'S",
+      "priceRoles": [
+        {
+          "basis": "member",
+          "amountIdr": 56900,
+          "literalPriceText": "Rp/bag 56.900 Member",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": {
+        "amountIdr": 56900,
+        "literalPriceText": "Rp/bag 56.900 Member",
+        "program": "My Super Indo"
+      },
+      "originalPrice": {
+        "amountIdr": 79990,
+        "literalPriceText": "79.990",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["DISKON 25%", "EKSTRA DISKON"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": {
+        "maxQty": 6,
+        "unit": "bag",
+        "scope": "unspecified",
+        "literalText": "maks. 6 bag"
+      },
+      "validDates": {
+        "validFrom": "2026-12-03",
+        "validUntilInclusive": "2026-12-09",
+        "literalText": "Ed. 49, Berlaku 3 - 9 Desember 2026 Khusus Jabodetabek & Palembang",
+        "source": "page_header"
+      },
+      "expectedDisposition": "quarantined",
+      "expectedIdentityDisposition": "multi_variant_quarantine",
+      "expectedReasonCode": "multi_variant_requires_split",
+      "notes": "Multiple sizes/counts sharing one member-only tile"
+    },
+    {
+      "kind": "no_price_region",
+      "regionNo": 1,
+      "evidenceBbox": null,
+      "category": "validity_header",
+      "literalText": "Ed. 49, Berlaku 3 - 9 Desember 2026 Khusus Jabodetabek & Palembang"
+    },
+    {
+      "kind": "no_price_region",
+      "regionNo": 2,
+      "evidenceBbox": null,
+      "category": "brand_banner",
+      "literalText": "My Super Indo Dua Warna SEJUTA RASA Koleksi kebutuhan dapur praktis! 1. DOWNLOAD Download Aplikasi MY SUPER INDO 2. BELANJA Total belanja min. Rp 75.000 dapat 1 digital sticker *Berlaku kelipatan 3. TUKARKAN TEBUS MURAH Peralatan Dapur Praktis Carl Schmidt Sohn"
+    },
+    {
+      "kind": "no_price_region",
+      "regionNo": 3,
+      "evidenceBbox": null,
+      "category": "validity_header",
+      "literalText": "24 September - 23 Desember 2026"
+    },
+    {
+      "kind": "no_price_region",
+      "regionNo": 4,
+      "evidenceBbox": null,
+      "category": "brand_banner",
+      "literalText": "SERBU PROMO SERBA DAGING SAPI"
+    },
+    {
+      "kind": "no_price_region",
+      "regionNo": 5,
+      "evidenceBbox": null,
+      "category": "payment_banner",
+      "literalText": "Potongan 20.000 APLIKASI ShopeePay *Min. Transaksi Rp 150.000 *1x/user/minggu *Berlaku Setiap Hari *Kuota Terbatas *Pembayaran menggunakan ShopeePay, SPayLater dan Seabank Bayar Instan Periode: Hingga 30 Desember 2026"
+    },
+    {
+      "kind": "no_price_region",
+      "regionNo": 6,
+      "evidenceBbox": null,
+      "category": "brand_banner",
+      "literalText": "SUPER DEAL MINGGU ini! 15.000"
+    },
+    {
+      "kind": "no_price_region",
+      "regionNo": 7,
+      "evidenceBbox": null,
+      "category": "brand_banner",
+      "literalText": "MEMBER DEALS MINGGU INI BELANJA DI TOKO ATAU ONLINE!"
+    },
+    {
+      "kind": "no_price_region",
+      "regionNo": 8,
+      "evidenceBbox": null,
+      "category": "brand_banner",
+      "literalText": "Scan atau download di : Google Play App Store"
+    },
+    {
+      "kind": "no_price_region",
+      "regionNo": 9,
+      "evidenceBbox": null,
+      "category": "disclaimer",
+      "literalText": "8 *SUPER INDO TIDAK BERTANGGUNG JAWAB TERHADAP HARGA & PROGRAM PROMOSI DILUAR WEBSITE RESMI SUPER INDO."
+    },
+    {
+      "kind": "deliberate_omission",
+      "omissionNo": 1,
+      "evidenceBbox": null,
+      "literalText": "DAPATKAN mulai dari 5 DIGITAL STIKER + Rp 69.900",
+      "omissionCode": "harga_mulai_multi_sku",
+      "rationale": "General campaign banner quoting starting redemption price across multiple unnamed kitchenware items"
+    }
+  ]
+}

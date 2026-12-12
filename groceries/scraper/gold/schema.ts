@@ -158,6 +158,7 @@ export type GoldManifestPage = v.InferOutput<typeof goldManifestPageSchema>
 export const goldManifestHubSchema = v.strictObject({
   hubSlug: nonEmptyStringSchema,
   hubUrl: v.optional(nonEmptyStringSchema),
+  fancyboxFilter: v.optional(nonEmptyStringSchema),
   sourceCampaignRef: nonEmptyStringSchema,
   title: nonEmptyStringSchema,
   validity: v.optional(v.nullable(hubValiditySchema), null),
@@ -180,6 +181,7 @@ export const goldManifestSchema = v.pipe(
     draftThinkingLevel: v.optional(v.nullable(draftThinkingLevelSchema)),
     ocrCallsUsed: nonNegativeIntSchema,
     paidSpendUsd: v.optional(v.pipe(v.number(), v.finite(), v.minValue(0)), 0),
+    sourceManifestSha256Hex: v.optional(sha256HexSchema),
     totalDiscoveredPages: v.optional(positiveIntSchema),
     hubs: v.pipe(v.array(goldManifestHubSchema), v.minLength(1)),
   }),
