@@ -1,0 +1,1065 @@
+{
+  "schemaVersion": 1,
+  "labelingGuideVersion": "v1.1",
+  "campaignIdRef": "superindo-campaign-a-gold-subset-6",
+  "hubSlug": "katalog-super-hemat",
+  "pageNo": 3,
+  "evidenceSha256Hex": "b52121c1c3bb0be5f5267cf6cc99eb49f8f9af9ed73e6d1a8be5cf459a1f6a1a",
+  "imageWidth": 800,
+  "imageHeight": 1131,
+  "pageType": "product_grid",
+  "printedPageValidity": null,
+  "provenance": "ai_draft_human_verified",
+  "draftModel": "gemini-4-hydrogen",
+  "draftThinkingLevel": "high",
+  "verifiedTileCount": 25,
+  "ocrCallsUsed": 1,
+  "labeledBy": "gemini-4-hydrogen",
+  "labeledAt": "2026-12-12T01:27:14.306Z",
+  "adjudicationStatus": "adjudicated",
+  "regions": [
+    {
+      "kind": "priced_tile",
+      "tileNo": 1,
+      "evidenceBbox": null,
+      "name": "ROYAL SAUSAGE DAEGU ORIGINAL, JEJU CHEEZY RICH, NAMI FREAKIN HOT 55GR",
+      "brand": "ROYAL",
+      "size": {
+        "raw": "55GR",
+        "value": 55,
+        "unit": "g"
+      },
+      "pack": null,
+      "form": "sausage",
+      "variant": "DAEGU ORIGINAL, JEJU CHEEZY RICH, NAMI FREAKIN HOT",
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 16580,
+          "literalPriceText": "Harga Mulai 16.580",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 24870,
+        "literalPriceText": "24.870",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["2 GRATIS 1", "3 Seharga", "Harga Mulai"],
+        "multiBuy": {
+          "quantity": 3,
+          "basis": "total",
+          "amountIdr": 16580,
+          "literalText": "2 GRATIS 1 / 3 Seharga Harga Mulai 16.580"
+        },
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": null,
+      "validDates": null,
+      "expectedDisposition": "quarantined",
+      "expectedIdentityDisposition": "multi_variant_quarantine",
+      "expectedReasonCode": "harga_mulai_unresolved_variant",
+      "notes": "Multi-buy 2 Gratis 1 / 3 Seharga quoted with Harga Mulai 16.580 and no page validity dates."
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 2,
+      "evidenceBbox": null,
+      "name": "GREENFIELDS YOGURT PCH 110GR",
+      "brand": "GREENFIELDS",
+      "size": {
+        "raw": "110GR",
+        "value": 110,
+        "unit": "g"
+      },
+      "pack": "pch",
+      "form": "yogurt",
+      "variant": "SEMUA RASA",
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 16900,
+          "literalPriceText": "16.900",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 20380,
+        "literalPriceText": "20.380",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["SEMUA RASA", "2 Lebih HEMAT", "2 Seharga"],
+        "multiBuy": {
+          "quantity": 2,
+          "basis": "total",
+          "amountIdr": 16900,
+          "literalText": "2 Lebih HEMAT 2 Seharga 16.900"
+        },
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": null,
+      "validDates": null,
+      "expectedDisposition": "quarantined",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": "ambiguous_multi_buy",
+      "notes": "Total multi-buy price for 2 pouches without single-unit shelf price and no page validity dates."
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 3,
+      "evidenceBbox": null,
+      "name": "SEMUA ITEM ANCHOR PCS",
+      "brand": "ANCHOR",
+      "size": null,
+      "pack": "pcs",
+      "form": null,
+      "variant": "SEMUA ITEM",
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 27990,
+          "literalPriceText": "Harga Mulai 27.990",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": null,
+      "promoConditions": {
+        "promoLabels": [
+          "POTONGAN Rp 12.000! SETIAP PEMBELIAN PRODUK ANCHOR JENIS APAPUN SENILAI Rp 100.000",
+          "Harga Mulai"
+        ],
+        "multiBuy": null,
+        "paymentOrChannelCondition": "SETIAP PEMBELIAN PRODUK ANCHOR JENIS APAPUN SENILAI Rp 100.000",
+        "regionalNote": null
+      },
+      "quantityLimit": null,
+      "validDates": null,
+      "expectedDisposition": "quarantined",
+      "expectedIdentityDisposition": "multi_variant_quarantine",
+      "expectedReasonCode": "harga_mulai_unresolved_variant",
+      "notes": "Broad brand SKU tile quoting Harga Mulai 27.990 across multiple Anchor dairy products."
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 4,
+      "evidenceBbox": null,
+      "name": "INDOMILK YOGURT KIDS PCH 70GR",
+      "brand": "INDOMILK",
+      "size": {
+        "raw": "70GR",
+        "value": 70,
+        "unit": "g"
+      },
+      "pack": "pch",
+      "form": "yogurt",
+      "variant": "SEMUA RASA",
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 5490,
+          "literalPriceText": "5.490",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 6490,
+        "literalPriceText": "6.490",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["SEMUA RASA", "DISKON 15%"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": "* TIDAK BERLAKU DI SUPER INDO EXPRESS"
+      },
+      "quantityLimit": null,
+      "validDates": null,
+      "expectedDisposition": "quarantined",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": "missing_validity",
+      "notes": "No date window printed on tile, page header/footer, or campaign cover."
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 5,
+      "evidenceBbox": null,
+      "name": "HEAVENLY BLUSH YOGURT DRINK GREEK B'FAST PEARL BARLEY & OATS BTL 150ML",
+      "brand": "HEAVENLY BLUSH",
+      "size": {
+        "raw": "150ML",
+        "value": 150,
+        "unit": "ml"
+      },
+      "pack": "btl",
+      "form": "yogurt drink",
+      "variant": "GREEK B'FAST PEARL BARLEY & OATS",
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 14250,
+          "literalPriceText": "14.250",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 17790,
+        "literalPriceText": "17.790",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["DISKON 20%"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": null,
+      "validDates": null,
+      "expectedDisposition": "quarantined",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": "missing_validity",
+      "notes": "No date window printed on tile, page header/footer, or campaign cover."
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 6,
+      "evidenceBbox": null,
+      "name": "GREENFIELDS SHREDDED CHEESE MOZZARELLA PCH 200GR",
+      "brand": "GREENFIELDS",
+      "size": {
+        "raw": "200GR",
+        "value": 200,
+        "unit": "g"
+      },
+      "pack": "pch",
+      "form": "shredded cheese",
+      "variant": "MOZZARELLA",
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 67900,
+          "literalPriceText": "67.900",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 75390,
+        "literalPriceText": "75.390",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["HARGA SPESIAL"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": null,
+      "validDates": null,
+      "expectedDisposition": "quarantined",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": "missing_validity",
+      "notes": "No date window printed on tile, page header/footer, or campaign cover."
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 7,
+      "evidenceBbox": null,
+      "name": "JONGGA MAT KIMCHI PCH 200GR",
+      "brand": "JONGGA",
+      "size": {
+        "raw": "200GR",
+        "value": 200,
+        "unit": "g"
+      },
+      "pack": "pch",
+      "form": "kimchi",
+      "variant": "MAT KIMCHI",
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 29100,
+          "literalPriceText": "29.100",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 38790,
+        "literalPriceText": "38.790",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["DISKON 25%"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": null,
+      "validDates": null,
+      "expectedDisposition": "quarantined",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": "missing_validity",
+      "notes": "No date window printed on tile, page header/footer, or campaign cover."
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 8,
+      "evidenceBbox": null,
+      "name": "ANEKA MUNIK BUMBU BOX",
+      "brand": "MUNIK",
+      "size": null,
+      "pack": "box",
+      "form": "bumbu",
+      "variant": "ANEKA",
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 23150,
+          "literalPriceText": "Harga Mulai 23.150",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 28890,
+        "literalPriceText": "28.890",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["DISKON 20%", "Harga Mulai"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": "* TIDAK BERLAKU DI SUPER INDO EXPRESS"
+      },
+      "quantityLimit": null,
+      "validDates": null,
+      "expectedDisposition": "quarantined",
+      "expectedIdentityDisposition": "multi_variant_quarantine",
+      "expectedReasonCode": "harga_mulai_unresolved_variant",
+      "notes": "Quotes Harga Mulai 23.150 across assorted variants without printed sizes."
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 9,
+      "evidenceBbox": null,
+      "name": "NYI ITEUNG TELUR AYAM KAMPUNG 6'S PCK, KABAYAN TELUR AYAM KAMPUNG MERAH LIAR PCK 6'S",
+      "brand": "NYI ITEUNG, KABAYAN",
+      "size": {
+        "raw": "6'S",
+        "value": 6,
+        "unit": "pcs"
+      },
+      "pack": "pck",
+      "form": "telur ayam kampung",
+      "variant": "MERAH LIAR",
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 27800,
+          "literalPriceText": "Harga Mulai 27.800",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 32690,
+        "literalPriceText": "32.690",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["DISKON 15%", "Harga Mulai"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": null,
+      "validDates": null,
+      "expectedDisposition": "quarantined",
+      "expectedIdentityDisposition": "multi_variant_quarantine",
+      "expectedReasonCode": "harga_mulai_unresolved_variant",
+      "notes": "Two distinct brands/SKUs sharing tile with Harga Mulai 27.800."
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 10,
+      "evidenceBbox": null,
+      "name": "JUST FRY FRENCH FRIES PCK 900GR",
+      "brand": "JUST FRY",
+      "size": {
+        "raw": "900GR",
+        "value": 900,
+        "unit": "g"
+      },
+      "pack": "pck",
+      "form": "french fries",
+      "variant": null,
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 27900,
+          "literalPriceText": "27.900",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 41990,
+        "literalPriceText": "41.990",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["DISKON 30%"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": null,
+      "validDates": null,
+      "expectedDisposition": "quarantined",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": "missing_validity",
+      "notes": "No date window printed on tile, page header/footer, or campaign cover."
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 11,
+      "evidenceBbox": null,
+      "name": "CEDEA FISH & CHICKEN NUGGET ORIGINAL, CHEESE PCK 500GR",
+      "brand": "CEDEA",
+      "size": {
+        "raw": "500GR",
+        "value": 500,
+        "unit": "g"
+      },
+      "pack": "pck",
+      "form": "nugget",
+      "variant": "ORIGINAL, CHEESE",
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 28900,
+          "literalPriceText": "28.900",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 46900,
+        "literalPriceText": "46.900",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["DISKON 35%"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": "* TIDAK BERLAKU DI SUPER INDO EXPRESS"
+      },
+      "quantityLimit": null,
+      "validDates": null,
+      "expectedDisposition": "quarantined",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": "missing_validity",
+      "notes": "No date window printed on tile, page header/footer, or campaign cover."
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 12,
+      "evidenceBbox": null,
+      "name": "BUMIFOOD HAKAU 12'S PCK 222GR",
+      "brand": "BUMIFOOD",
+      "size": {
+        "raw": "222GR",
+        "value": 222,
+        "unit": "g"
+      },
+      "pack": "pck",
+      "form": "hakau",
+      "variant": "12'S",
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 39900,
+          "literalPriceText": "39.900",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 57490,
+        "literalPriceText": "57.490",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["DISKON 30%"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": null,
+      "validDates": null,
+      "expectedDisposition": "quarantined",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": "missing_validity",
+      "notes": "No date window printed on tile, page header/footer, or campaign cover."
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 13,
+      "evidenceBbox": null,
+      "name": "RICHEESE FACTORY CHICKEN NUGGET PCK 400GR, 450GR",
+      "brand": "RICHEESE FACTORY",
+      "size": {
+        "raw": "400GR, 450GR",
+        "value": null,
+        "unit": "g"
+      },
+      "pack": "pck",
+      "form": "chicken nugget",
+      "variant": null,
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 38900,
+          "literalPriceText": "38.900",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 57900,
+        "literalPriceText": "57.900",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["DISKON 30%"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": null,
+      "validDates": null,
+      "expectedDisposition": "quarantined",
+      "expectedIdentityDisposition": "multi_variant_quarantine",
+      "expectedReasonCode": "multi_variant_requires_split",
+      "notes": "Single tile covers two pack weights (400GR, 450GR) and lacks page validity dates."
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 14,
+      "evidenceBbox": null,
+      "name": "GREEN PICK EDAMAME ORIGINAL, SALTED PCK 500GR",
+      "brand": "GREEN PICK",
+      "size": {
+        "raw": "500GR",
+        "value": 500,
+        "unit": "g"
+      },
+      "pack": "pck",
+      "form": "edamame",
+      "variant": "ORIGINAL, SALTED",
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 23900,
+          "literalPriceText": "23.900",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 28990,
+        "literalPriceText": "28.990",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["DISKON 15%", "PRODUK BARU"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": "* TIDAK BERLAKU DI SUPER INDO EXPRESS"
+      },
+      "quantityLimit": null,
+      "validDates": null,
+      "expectedDisposition": "quarantined",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": "missing_validity",
+      "notes": "No date window printed on tile, page header/footer, or campaign cover."
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 15,
+      "evidenceBbox": null,
+      "name": "READY TO EAT IKAN TERI GALER GORENG TEPUNG WHL",
+      "brand": null,
+      "size": {
+        "raw": "100g",
+        "value": 100,
+        "unit": "g"
+      },
+      "pack": "100g",
+      "form": "goreng tepung",
+      "variant": "WHL",
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 14445,
+          "literalPriceText": "14.445",
+          "perUnitBasis": "100g"
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 16995,
+        "literalPriceText": "16.995",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["DISKON 15%"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": "*Tersedia Di Toko Tertentu"
+      },
+      "quantityLimit": null,
+      "validDates": null,
+      "expectedDisposition": "quarantined",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": "missing_validity",
+      "notes": "Per-100g pricing; no date window printed on tile, page header/footer, or campaign cover."
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 16,
+      "evidenceBbox": null,
+      "name": "HAILAI HOKKAIDO MILK BREAD PCK 235G",
+      "brand": "HAILAI",
+      "size": {
+        "raw": "235G",
+        "value": 235,
+        "unit": "g"
+      },
+      "pack": "pck",
+      "form": "milk bread",
+      "variant": "HOKKAIDO",
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 7490,
+          "literalPriceText": "7.490",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 10000,
+        "literalPriceText": "10.000",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["DISKON 25%"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": null,
+      "validDates": null,
+      "expectedDisposition": "quarantined",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": "missing_validity",
+      "notes": "No date window printed on tile, page header/footer, or campaign cover."
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 17,
+      "evidenceBbox": null,
+      "name": "5 DAYS CROISSANT PCK 60GR",
+      "brand": "5 DAYS",
+      "size": {
+        "raw": "60GR",
+        "value": 60,
+        "unit": "g"
+      },
+      "pack": "pck",
+      "form": "croissant",
+      "variant": "SEMUA RASA",
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 5500,
+          "literalPriceText": "5.500",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 7200,
+        "literalPriceText": "7.200",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["SEMUA RASA", "DISKON 20%"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": null,
+      "validDates": null,
+      "expectedDisposition": "quarantined",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": "missing_validity",
+      "notes": "No date window printed on tile, page header/footer, or campaign cover."
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 18,
+      "evidenceBbox": null,
+      "name": "MY ROTI SOBEK ISI COKELAT, COKELAT KEJU PCK 225GR",
+      "brand": "MY ROTI",
+      "size": {
+        "raw": "225GR",
+        "value": 225,
+        "unit": "g"
+      },
+      "pack": "pck",
+      "form": "roti sobek",
+      "variant": "ISI COKELAT, COKELAT KEJU",
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 15500,
+          "literalPriceText": "15.500",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 17500,
+        "literalPriceText": "17.500",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["HARGA SPESIAL"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": null,
+      "validDates": null,
+      "expectedDisposition": "quarantined",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": "missing_validity",
+      "notes": "No date window printed on tile, page header/footer, or campaign cover."
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 19,
+      "evidenceBbox": null,
+      "name": "READY TO EAT PAHA AYAM BAWAH GORENG TEPUNG PCS",
+      "brand": null,
+      "size": null,
+      "pack": "pcs",
+      "form": "goreng tepung",
+      "variant": "PAHA AYAM BAWAH",
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 15490,
+          "literalPriceText": "15.490",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 17800,
+        "literalPriceText": "17.800",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["2 Lebih HEMAT", "2 Seharga"],
+        "multiBuy": {
+          "quantity": 2,
+          "basis": "total",
+          "amountIdr": 15490,
+          "literalText": "2 Lebih HEMAT 2 Seharga 15.490"
+        },
+        "paymentOrChannelCondition": null,
+        "regionalNote": "*Tersedia Di Toko Tertentu"
+      },
+      "quantityLimit": null,
+      "validDates": null,
+      "expectedDisposition": "quarantined",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": "ambiguous_multi_buy",
+      "notes": "Total multi-buy price for 2 pcs without single-unit shelf price and no page validity dates."
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 20,
+      "evidenceBbox": null,
+      "name": "NATURALLY FRESH JERUK POMELO MADU PCS",
+      "brand": "NATURALLY FRESH",
+      "size": null,
+      "pack": "pcs",
+      "form": "buah",
+      "variant": "JERUK POMELO MADU",
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 26900,
+          "literalPriceText": "26.900",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 29900,
+        "literalPriceText": "29.900",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["HARGA SPESIAL", "EKSTRA STIKER"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": null,
+      "validDates": null,
+      "expectedDisposition": "quarantined",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": "missing_validity",
+      "notes": "No date window printed on tile, page header/footer, or campaign cover."
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 21,
+      "evidenceBbox": null,
+      "name": "NATURALLY FRESH BUAH POTONG SEMANGKA, MELON SUPER, PEPAYA PCK",
+      "brand": "NATURALLY FRESH",
+      "size": null,
+      "pack": "pck",
+      "form": "buah potong",
+      "variant": "SEMANGKA, MELON SUPER, PEPAYA",
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 7500,
+          "literalPriceText": "Harga Mulai 7.500",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 8900,
+        "literalPriceText": "8.900",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["DISKON 15%", "EKSTRA STIKER", "Harga Mulai"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": null,
+      "validDates": null,
+      "expectedDisposition": "quarantined",
+      "expectedIdentityDisposition": "multi_variant_quarantine",
+      "expectedReasonCode": "harga_mulai_unresolved_variant",
+      "notes": "Quotes Harga Mulai 7.500 across multiple cut fruit variants."
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 22,
+      "evidenceBbox": null,
+      "name": "NATURALLY FRESH BUAH CAMPUR LOKAL, NATURALLY FRESH BUAH CAMPUR PREMIUM PCK",
+      "brand": "NATURALLY FRESH",
+      "size": null,
+      "pack": "pck",
+      "form": "buah campur",
+      "variant": "LOKAL, PREMIUM",
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 16900,
+          "literalPriceText": "Harga Mulai 16.900",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 19900,
+        "literalPriceText": "19.900",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["DISKON 15%", "Harga Mulai"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": null,
+      "validDates": null,
+      "expectedDisposition": "quarantined",
+      "expectedIdentityDisposition": "multi_variant_quarantine",
+      "expectedReasonCode": "harga_mulai_unresolved_variant",
+      "notes": "Quotes Harga Mulai 16.900 across Lokal and Premium variants."
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 23,
+      "evidenceBbox": null,
+      "name": "NATURALLY FRESH SELADA KERITING HIDROPONIK PCK 250GR",
+      "brand": "NATURALLY FRESH",
+      "size": {
+        "raw": "250GR",
+        "value": 250,
+        "unit": "g"
+      },
+      "pack": "pck",
+      "form": "sayur hidroponik",
+      "variant": "SELADA KERITING",
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 13900,
+          "literalPriceText": "13.900",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 14900,
+        "literalPriceText": "14.900",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["HARGA SPESIAL", "EKSTRA STIKER"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": null,
+      "validDates": null,
+      "expectedDisposition": "quarantined",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": "missing_validity",
+      "notes": "No date window printed on tile, page header/footer, or campaign cover."
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 24,
+      "evidenceBbox": null,
+      "name": "NATURALLY FRESH KENTANG RENDANG PCK 500GR",
+      "brand": "NATURALLY FRESH",
+      "size": {
+        "raw": "500GR",
+        "value": 500,
+        "unit": "g"
+      },
+      "pack": "pck",
+      "form": "kentang",
+      "variant": "RENDANG",
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 17900,
+          "literalPriceText": "17.900",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 25190,
+        "literalPriceText": "25.190",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["DISKON 25%"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": null,
+      "validDates": null,
+      "expectedDisposition": "quarantined",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": "missing_validity",
+      "notes": "No date window printed on tile, page header/footer, or campaign cover."
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 25,
+      "evidenceBbox": null,
+      "name": "NATURALLY FRESH KACANG TANAH LURIK PCK 500GR",
+      "brand": "NATURALLY FRESH",
+      "size": {
+        "raw": "500GR",
+        "value": 500,
+        "unit": "g"
+      },
+      "pack": "pck",
+      "form": "kacang tanah",
+      "variant": "LURIK",
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 24900,
+          "literalPriceText": "24.900",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 28900,
+        "literalPriceText": "28.900",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["HARGA SPESIAL", "EKSTRA STIKER"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": null,
+      "validDates": null,
+      "expectedDisposition": "quarantined",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": "missing_validity",
+      "notes": "No date window printed on tile, page header/footer, or campaign cover."
+    },
+    {
+      "kind": "no_price_region",
+      "regionNo": 1,
+      "evidenceBbox": null,
+      "category": "decorative",
+      "literalText": "BELI BANYAK LEBIH UNTUNG!"
+    },
+    {
+      "kind": "no_price_region",
+      "regionNo": 2,
+      "evidenceBbox": null,
+      "category": "brand_banner",
+      "literalText": "Segarnya Juara Dipilih Pakai Hati Naturally Fresh"
+    },
+    {
+      "kind": "no_price_region",
+      "regionNo": 3,
+      "evidenceBbox": null,
+      "category": "brand_banner",
+      "literalText": "Naturally Fresh Kacang Lurik GURIH & RENYAH Gurih Alami, Renyahnya Bikin Nagih!"
+    },
+    {
+      "kind": "no_price_region",
+      "regionNo": 4,
+      "evidenceBbox": null,
+      "category": "disclaimer",
+      "literalText": "* TIDAK BERLAKU DI SUPER INDO EXPRESS | *SUPER INDO BERHAK MELAKUKAN PEMBATASAN PEMBELIAN"
+    }
+  ]
+}

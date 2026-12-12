@@ -1,0 +1,788 @@
+{
+  "schemaVersion": 1,
+  "labelingGuideVersion": "v1.1",
+  "campaignIdRef": "superindo-campaign-a-gold-subset-6",
+  "hubSlug": "promo-koran",
+  "pageNo": 12,
+  "evidenceSha256Hex": "58ab8ea343c1b3a8be1f1a87f38f5ed4a20f2aa68a42ff628fe1019eae0bc6bb",
+  "imageWidth": 2400,
+  "imageHeight": 2631,
+  "pageType": "promo_koran",
+  "printedPageValidity": {
+    "rawText": "Berlaku 07 - 10 DES 2026",
+    "validFrom": "2026-12-08",
+    "validUntilInclusive": "2026-12-08"
+  },
+  "provenance": "ai_draft_human_verified",
+  "draftModel": "gemini-4-hydrogen",
+  "draftThinkingLevel": "high",
+  "verifiedTileCount": 16,
+  "ocrCallsUsed": 1,
+  "labeledBy": "gemini-4-hydrogen",
+  "labeledAt": "2026-12-12T01:48:53.077Z",
+  "adjudicationStatus": "adjudicated",
+  "regions": [
+    {
+      "kind": "priced_tile",
+      "tileNo": 1,
+      "evidenceBbox": null,
+      "name": "HAPPY EGG TELUR AYAM NEGRI DAILY FRESH 10'S PCK",
+      "brand": "HAPPY EGG",
+      "size": {
+        "raw": "10'S",
+        "value": 10,
+        "unit": "pcs"
+      },
+      "pack": "pck",
+      "form": null,
+      "variant": "DAILY FRESH",
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 17500,
+          "literalPriceText": "17.500",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 28690,
+        "literalPriceText": "28.690",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["PROMO 1 HARI!", "DISKON 35%", "HARGA PROMO 7, 9 & 10 DES 18.500"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": null,
+      "validDates": {
+        "validFrom": "2026-12-08",
+        "validUntilInclusive": "2026-12-08",
+        "literalText": "8 DESEMBER PROMO 1 HARI!",
+        "source": "tile"
+      },
+      "expectedDisposition": "accepted",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": null,
+      "notes": "Also prints HARGA PROMO 7, 9 & 10 DES 18.500 for non-8 Dec dates in the 7-10 Dec window."
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 2,
+      "evidenceBbox": null,
+      "name": "DAGING RENDANG",
+      "brand": null,
+      "size": {
+        "raw": "100g",
+        "value": 100,
+        "unit": "g"
+      },
+      "pack": "100g",
+      "form": null,
+      "variant": null,
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 15990,
+          "literalPriceText": "15.990",
+          "perUnitBasis": "100g"
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 17250,
+        "literalPriceText": "17.250",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["HARGA SPESIAL", "SEGAR TIDAK BEKU"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": null,
+      "validDates": {
+        "validFrom": "2026-12-07",
+        "validUntilInclusive": "2026-12-10",
+        "literalText": "Berlaku 07 - 10 DES 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "accepted",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": null,
+      "notes": null
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 3,
+      "evidenceBbox": null,
+      "name": "HATI SAPI",
+      "brand": null,
+      "size": {
+        "raw": "100g",
+        "value": 100,
+        "unit": "g"
+      },
+      "pack": "100g",
+      "form": null,
+      "variant": null,
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 4890,
+          "literalPriceText": "4.890",
+          "perUnitBasis": "100g"
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 5890,
+        "literalPriceText": "5.890",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["DISKON 15%"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": "SEMARANG & JATIM : HATI SAPI LOKAL"
+      },
+      "quantityLimit": null,
+      "validDates": {
+        "validFrom": "2026-12-07",
+        "validUntilInclusive": "2026-12-10",
+        "literalText": "Berlaku 07 - 10 DES 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "accepted",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": null,
+      "notes": null
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 4,
+      "evidenceBbox": null,
+      "name": "AYAM KAMPUNG",
+      "brand": null,
+      "size": null,
+      "pack": "pcs",
+      "form": null,
+      "variant": null,
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 46900,
+          "literalPriceText": "46.900",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 54900,
+        "literalPriceText": "54.900",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["HARGA SPESIAL", "SEGAR TIDAK BEKU"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": "JATENG & JATIM Rp 42.900"
+      },
+      "quantityLimit": null,
+      "validDates": {
+        "validFrom": "2026-12-07",
+        "validUntilInclusive": "2026-12-10",
+        "literalText": "Berlaku 07 - 10 DES 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "accepted",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": null,
+      "notes": null
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 5,
+      "evidenceBbox": null,
+      "name": "365 TELUR OMEGA 9 10'S PCK",
+      "brand": "365",
+      "size": {
+        "raw": "10'S",
+        "value": 10,
+        "unit": "pcs"
+      },
+      "pack": "pck",
+      "form": null,
+      "variant": "OMEGA 9",
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 29900,
+          "literalPriceText": "29.900",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 34900,
+        "literalPriceText": "34.900",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["HARGA SPESIAL"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": {
+        "maxQty": 4,
+        "unit": "pck",
+        "scope": "unspecified",
+        "literalText": "maks. 4 pck"
+      },
+      "validDates": {
+        "validFrom": "2026-12-07",
+        "validUntilInclusive": "2026-12-10",
+        "literalText": "Berlaku 07 - 10 DES 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "accepted",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": null,
+      "notes": null
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 6,
+      "evidenceBbox": null,
+      "name": "IKAN TUNA FILLET SUPER",
+      "brand": null,
+      "size": {
+        "raw": "100g",
+        "value": 100,
+        "unit": "g"
+      },
+      "pack": "100g",
+      "form": "FILLET",
+      "variant": "SUPER",
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 8590,
+          "literalPriceText": "8.590",
+          "perUnitBasis": "100g"
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 12090,
+        "literalPriceText": "12.090",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["DISKON 25%"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": null,
+      "validDates": {
+        "validFrom": "2026-12-07",
+        "validUntilInclusive": "2026-12-10",
+        "literalText": "Berlaku 07 - 10 DES 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "accepted",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": null,
+      "notes": null
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 7,
+      "evidenceBbox": null,
+      "name": "IKAN GURAME",
+      "brand": null,
+      "size": {
+        "raw": "100g",
+        "value": 100,
+        "unit": "g"
+      },
+      "pack": "100g",
+      "form": null,
+      "variant": null,
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 6590,
+          "literalPriceText": "6.590",
+          "perUnitBasis": "100g"
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 8290,
+        "literalPriceText": "8.290",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["DISKON 20%", "GRATIS BAKAR / GORENG"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": "SUMATERA & JATIM Rp 5.690; JATENG Rp 5.990"
+      },
+      "quantityLimit": null,
+      "validDates": {
+        "validFrom": "2026-12-07",
+        "validUntilInclusive": "2026-12-10",
+        "literalText": "Berlaku 07 - 10 DES 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "accepted",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": null,
+      "notes": null
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 8,
+      "evidenceBbox": null,
+      "name": "DADA & PAHA AYAM TANPA TULANG",
+      "brand": null,
+      "size": {
+        "raw": "100g",
+        "value": 100,
+        "unit": "g"
+      },
+      "pack": "100g",
+      "form": "TANPA TULANG",
+      "variant": null,
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 5990,
+          "literalPriceText": "5.990",
+          "perUnitBasis": "100g"
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 7490,
+        "literalPriceText": "7.490",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["DISKON 20%", "SEGAR TIDAK BEKU"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": null,
+      "validDates": {
+        "validFrom": "2026-12-07",
+        "validUntilInclusive": "2026-12-10",
+        "literalText": "Berlaku 07 - 10 DES 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "accepted",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": null,
+      "notes": "Covers both boneless chicken breast (Dada) and thigh (Paha) cuts at the same per-100g price."
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 9,
+      "evidenceBbox": null,
+      "name": "MELON RED SWEET",
+      "brand": null,
+      "size": {
+        "raw": "100g",
+        "value": 100,
+        "unit": "g"
+      },
+      "pack": "100g",
+      "form": null,
+      "variant": "RED SWEET",
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 1790,
+          "literalPriceText": "1.790",
+          "perUnitBasis": "100g"
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 2790,
+        "literalPriceText": "2.790",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["FRESH DEALS!", "DISKON 35%"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": "JATIM Rp 1.480"
+      },
+      "quantityLimit": null,
+      "validDates": {
+        "validFrom": "2026-12-07",
+        "validUntilInclusive": "2026-12-10",
+        "literalText": "Berlaku 07 - 10 DES 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "accepted",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": null,
+      "notes": null
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 10,
+      "evidenceBbox": null,
+      "name": "PEAR CENTURY",
+      "brand": null,
+      "size": {
+        "raw": "100g",
+        "value": 100,
+        "unit": "g"
+      },
+      "pack": "100g",
+      "form": null,
+      "variant": "CENTURY",
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 2490,
+          "literalPriceText": "2.490",
+          "perUnitBasis": "100g"
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 3990,
+        "literalPriceText": "3.990",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["FRESH DEALS!", "DISKON 35%"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": "JABAR Rp 2.390"
+      },
+      "quantityLimit": null,
+      "validDates": {
+        "validFrom": "2026-12-07",
+        "validUntilInclusive": "2026-12-10",
+        "literalText": "Berlaku 07 - 10 DES 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "accepted",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": null,
+      "notes": null
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 11,
+      "evidenceBbox": null,
+      "name": "BAWANG PUTIH",
+      "brand": null,
+      "size": {
+        "raw": "100g",
+        "value": 100,
+        "unit": "g"
+      },
+      "pack": "100g",
+      "form": null,
+      "variant": null,
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 3690,
+          "literalPriceText": "3.690",
+          "perUnitBasis": "100g"
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 5390,
+        "literalPriceText": "5.390",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["DISKON 30%"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": null,
+      "validDates": {
+        "validFrom": "2026-12-07",
+        "validUntilInclusive": "2026-12-10",
+        "literalText": "Berlaku 07 - 10 DES 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "accepted",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": null,
+      "notes": null
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 12,
+      "evidenceBbox": null,
+      "name": "ANGGUR SHINE MUSCAT",
+      "brand": null,
+      "size": null,
+      "pack": "pck",
+      "form": null,
+      "variant": "SHINE MUSCAT",
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 29900,
+          "literalPriceText": "29.900",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 59900,
+        "literalPriceText": "59.900",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["FRESH DEALS!", "DISKON 50%"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": "JATENG : ANGGUR RED GLOBE Rp 4.490"
+      },
+      "quantityLimit": null,
+      "validDates": {
+        "validFrom": "2026-12-07",
+        "validUntilInclusive": "2026-12-10",
+        "literalText": "Berlaku 07 - 10 DES 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "accepted",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": null,
+      "notes": null
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 13,
+      "evidenceBbox": null,
+      "name": "HONI SUNPRIDE NANAS CROWN",
+      "brand": "SUNPRIDE",
+      "size": null,
+      "pack": "pcs",
+      "form": null,
+      "variant": "HONI CROWN",
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 18400,
+          "literalPriceText": "18.400",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 28900,
+        "literalPriceText": "28.900",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["FRESH DEALS!", "DISKON 35%"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": null,
+      "validDates": {
+        "validFrom": "2026-12-07",
+        "validUntilInclusive": "2026-12-10",
+        "literalText": "Berlaku 07 - 10 DES 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "accepted",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": null,
+      "notes": null
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 14,
+      "evidenceBbox": null,
+      "name": "APEL FUJI RRC BESAR",
+      "brand": null,
+      "size": {
+        "raw": "100g",
+        "value": 100,
+        "unit": "g"
+      },
+      "pack": "100g",
+      "form": null,
+      "variant": "FUJI RRC BESAR",
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 5780,
+          "literalPriceText": "5.780",
+          "perUnitBasis": "100g"
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 7490,
+        "literalPriceText": "7.490",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["FRESH DEALS!", "DISKON 20%"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": null,
+      "validDates": {
+        "validFrom": "2026-12-07",
+        "validUntilInclusive": "2026-12-10",
+        "literalText": "Berlaku 07 - 10 DES 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "accepted",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": null,
+      "notes": null
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 15,
+      "evidenceBbox": null,
+      "name": "KONG KEE TOFU PCK 140GR",
+      "brand": "KONG KEE",
+      "size": {
+        "raw": "140GR",
+        "value": 140,
+        "unit": "g"
+      },
+      "pack": "pck",
+      "form": null,
+      "variant": "SEMUA RASA",
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 7950,
+          "literalPriceText": "7.950",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 11990,
+        "literalPriceText": "11.990",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["SEMUA RASA", "2 Lebih HEMAT"],
+        "multiBuy": {
+          "quantity": 2,
+          "basis": "per_unit",
+          "amountIdr": 7950,
+          "literalText": "Beli 2 Harga Satuan 7.950"
+        },
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": null,
+      "validDates": {
+        "validFrom": "2026-12-07",
+        "validUntilInclusive": "2026-12-10",
+        "literalText": "Berlaku 07 - 10 DES 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "accepted",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": null,
+      "notes": null
+    },
+    {
+      "kind": "priced_tile",
+      "tileNo": 16,
+      "evidenceBbox": null,
+      "name": "NATURALLY FRESH TOMAT CERI MERAH HIDROPONIK PCK 250GR",
+      "brand": "NATURALLY FRESH",
+      "size": {
+        "raw": "250GR",
+        "value": 250,
+        "unit": "g"
+      },
+      "pack": "pck",
+      "form": null,
+      "variant": "MERAH HIDROPONIK",
+      "priceRoles": [
+        {
+          "basis": "shelf",
+          "amountIdr": 9900,
+          "literalPriceText": "9.900",
+          "perUnitBasis": null
+        }
+      ],
+      "memberPrice": null,
+      "originalPrice": {
+        "amountIdr": 19900,
+        "literalPriceText": "19.900",
+        "referenceBasis": "printed_original"
+      },
+      "promoConditions": {
+        "promoLabels": ["DISKON 50%", "SUPER INDO Naturally Fresh"],
+        "multiBuy": null,
+        "paymentOrChannelCondition": null,
+        "regionalNote": null
+      },
+      "quantityLimit": null,
+      "validDates": {
+        "validFrom": "2026-12-07",
+        "validUntilInclusive": "2026-12-10",
+        "literalText": "Berlaku 07 - 10 DES 2026",
+        "source": "page_header"
+      },
+      "expectedDisposition": "accepted",
+      "expectedIdentityDisposition": "ambiguous_requires_review",
+      "expectedReasonCode": null,
+      "notes": null
+    },
+    {
+      "kind": "no_price_region",
+      "regionNo": 1,
+      "evidenceBbox": null,
+      "category": "validity_header",
+      "literalText": "8 DESEMBER PROMO 1 HARI!"
+    },
+    {
+      "kind": "no_price_region",
+      "regionNo": 2,
+      "evidenceBbox": null,
+      "category": "masthead",
+      "literalText": "PESTA DISKON AKHIR TAHUN"
+    },
+    {
+      "kind": "no_price_region",
+      "regionNo": 3,
+      "evidenceBbox": null,
+      "category": "brand_banner",
+      "literalText": "SUPER INDO"
+    },
+    {
+      "kind": "no_price_region",
+      "regionNo": 4,
+      "evidenceBbox": null,
+      "category": "validity_header",
+      "literalText": "Berlaku 07 - 10 DES 2026"
+    }
+  ]
+}

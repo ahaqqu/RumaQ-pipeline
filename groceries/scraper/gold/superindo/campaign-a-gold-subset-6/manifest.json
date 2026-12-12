@@ -1,0 +1,135 @@
+{
+  "schemaVersion": 1,
+  "storeCode": "superindo-jabodetabek-palembang",
+  "retailerSlug": "superindo",
+  "regionCode": "jabodetabek-palembang",
+  "campaignIdRef": "superindo-campaign-a-gold-subset-6",
+  "capturedAtUtc": "2026-12-08T11:45:31.303Z",
+  "capturedDateWib": "2026-12-08",
+  "labelingGuideVersion": "v1.1",
+  "provenance": "ai_draft_human_verified",
+  "draftModel": "gemini-4-hydrogen",
+  "draftThinkingLevel": "high",
+  "ocrCallsUsed": 6,
+  "paidSpendUsd": 0.958373,
+  "sourceManifestSha256Hex": "7c49fce52d5ed4272feb663f95782984e75c4a1d711cd7cd6a2d0114fa07e961",
+  "totalDiscoveredPages": 13,
+  "hubs": [
+    {
+      "hubSlug": "katalog-super-hemat",
+      "hubUrl": "https://www.superindo.co.id/promosi/katalog-super-hemat/",
+      "fancyboxFilter": "jabodetabek-palembang",
+      "sourceCampaignRef": "superindo:jabodetabek-palembang:katalog-super-hemat:edisi-49-2026",
+      "title": "Katalog Super Hemat — Jabodetabek & Palembang",
+      "validity": {
+        "rawText": null,
+        "reason": "katalog HTML omits validity dates; printed on brochure pages",
+        "status": "missing",
+        "validFrom": null,
+        "validUntilInclusive": null
+      },
+      "pages": [
+        {
+          "pageNo": 2,
+          "hubPageNo": 2,
+          "goldFile": "labels/page-02.gold.json",
+          "sha256Hex": "5be71c821b8533f1c6407317400a61222c654a25ffb77b661071d350f18d87f1",
+          "sizeBytes": 265380,
+          "mimeType": "image/jpeg",
+          "width": 800,
+          "height": 1131,
+          "sourceUrl": "https://www.superindo.co.id/promosi/katalog-super-hemat/",
+          "imageUrl": "https://www.superindo.co.id/images/katalog/6b0f7e7f73530HEMAT_E_49_(2)_DKI.jpg",
+          "attribution": "Superindo Indonesia",
+          "caption": null
+        },
+        {
+          "pageNo": 3,
+          "hubPageNo": 3,
+          "goldFile": "labels/page-03.gold.json",
+          "sha256Hex": "b52121c1c3bb0be5f5267cf6cc99eb49f8f9af9ed73e6d1a8be5cf459a1f6a1a",
+          "sizeBytes": 312134,
+          "mimeType": "image/jpeg",
+          "width": 800,
+          "height": 1131,
+          "sourceUrl": "https://www.superindo.co.id/promosi/katalog-super-hemat/",
+          "imageUrl": "https://www.superindo.co.id/images/katalog/6b0f7e7f73ce8HEMAT_E_49_(3)_DKI.jpg",
+          "attribution": "Superindo Indonesia",
+          "caption": null
+        },
+        {
+          "pageNo": 6,
+          "hubPageNo": 6,
+          "goldFile": "labels/page-06.gold.json",
+          "sha256Hex": "1e64363ba01ec83a876c0b0b6aadb92b3ec607a96904b70c48ce6d86b4cb125b",
+          "sizeBytes": 290874,
+          "mimeType": "image/jpeg",
+          "width": 800,
+          "height": 1131,
+          "sourceUrl": "https://www.superindo.co.id/promosi/katalog-super-hemat/",
+          "imageUrl": "https://www.superindo.co.id/images/katalog/6b0f7e7f75563HEMAT_E_49_(6)_DKI.jpg",
+          "attribution": "Superindo Indonesia",
+          "caption": null
+        },
+        {
+          "pageNo": 8,
+          "hubPageNo": 8,
+          "goldFile": "labels/page-08.gold.json",
+          "sha256Hex": "d29f520f5934d6707cad149f18ffbf1b100af000a80b4e081591c96f7c673666",
+          "sizeBytes": 297155,
+          "mimeType": "image/jpeg",
+          "width": 800,
+          "height": 1170,
+          "sourceUrl": "https://www.superindo.co.id/promosi/katalog-super-hemat/",
+          "imageUrl": "https://www.superindo.co.id/images/katalog/6b0f7e7f75fa4HEMAT_E_49_(8)_DKI.jpg",
+          "attribution": "Superindo Indonesia",
+          "caption": null
+        }
+      ]
+    },
+    {
+      "hubSlug": "promo-koran",
+      "hubUrl": "https://www.superindo.co.id/promosi/promo-koran/",
+      "fancyboxFilter": "promo-koran",
+      "sourceCampaignRef": "superindo:jabodetabek-palembang:promo-koran:4127-ssrk-7-10-des-1-2026",
+      "title": "Promo Koran — Superindo",
+      "validity": {
+        "rawText": "SSRK 7-10 des 1",
+        "reason": null,
+        "status": "parsed",
+        "validFrom": "2026-12-07",
+        "validUntilInclusive": "2026-12-10"
+      },
+      "pages": [
+        {
+          "pageNo": 12,
+          "hubPageNo": 1,
+          "goldFile": "labels/page-12.gold.json",
+          "sha256Hex": "58ab8ea343c1b3a8be1f1a87f38f5ed4a20f2aa68a42ff628fe1019eae0bc6bb",
+          "sizeBytes": 1084815,
+          "mimeType": "image/jpeg",
+          "width": 2400,
+          "height": 2631,
+          "sourceUrl": "https://www.superindo.co.id/promosi/promo-koran/",
+          "imageUrl": "https://www.superindo.co.id/images/promosi-khusus/SSRK_7-10_des_1.jpg",
+          "attribution": "Superindo Indonesia",
+          "caption": "SSRK 7-10 des 1"
+        },
+        {
+          "pageNo": 13,
+          "hubPageNo": 2,
+          "goldFile": "labels/page-13.gold.json",
+          "sha256Hex": "feaddcb1fa272bc8a373eaeec87fdad9208f81cac83198253ca11cb4e4bc812d",
+          "sizeBytes": 2042510,
+          "mimeType": "image/jpeg",
+          "width": 2300,
+          "height": 2959,
+          "sourceUrl": "https://www.superindo.co.id/promosi/promo-koran/",
+          "imageUrl": "https://www.superindo.co.id/images/promosi-khusus/SSRK_7-10_des_2.jpg",
+          "attribution": "Superindo Indonesia",
+          "caption": "SSRK 7-10 des 2"
+        }
+      ]
+    }
+  ]
+}

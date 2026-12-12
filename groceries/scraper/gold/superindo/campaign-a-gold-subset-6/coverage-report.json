@@ -1,0 +1,165 @@
+{
+  "schemaVersion": 1,
+  "storeCode": "superindo-jabodetabek-palembang",
+  "campaignIdRef": "superindo-campaign-a-gold-subset-6",
+  "labelingGuideVersion": "v1.1",
+  "provenance": "ai_draft_human_verified",
+  "manifestSha256Hex": "1a3c5f90cd70bdad41bc82badbbe1a0c6b86ce9c8abd3b2818913ef743672a30",
+  "attestation": {
+    "ocrCallsUsed": 6,
+    "paidSpendUsd": 0.958373,
+    "gateC2Signed": false,
+    "zeroAiAssistanceAttested": false
+  },
+  "totals": {
+    "hubs": 2,
+    "pages": 6,
+    "adjudicatedPages": 6,
+    "pendingPages": 0,
+    "regions": 195,
+    "pricedTiles": 163,
+    "noPriceRegions": 31,
+    "deliberateOmissions": 1,
+    "adjudications": 2
+  },
+  "hubs": [
+    {
+      "hubSlug": "katalog-super-hemat",
+      "sourceCampaignRef": "superindo:jabodetabek-palembang:katalog-super-hemat:edisi-49-2026",
+      "pages": 4,
+      "adjudicatedPages": 4,
+      "pricedTiles": 102,
+      "noPriceRegions": 21,
+      "deliberateOmissions": 1
+    },
+    {
+      "hubSlug": "promo-koran",
+      "sourceCampaignRef": "superindo:jabodetabek-palembang:promo-koran:4127-ssrk-7-10-des-1-2026",
+      "pages": 2,
+      "adjudicatedPages": 2,
+      "pricedTiles": 61,
+      "noPriceRegions": 10,
+      "deliberateOmissions": 0
+    }
+  ],
+  "expectedDispositionCounts": {
+    "accepted": 98,
+    "rejected": 0,
+    "blocker": 0,
+    "quarantined": 65
+  },
+  "expectedIdentityDispositionCounts": {
+    "new_product_requires_approval": 0,
+    "attach_existing_approved": 0,
+    "ambiguous_requires_review": 131,
+    "multi_variant_quarantine": 32,
+    "not_applicable": 0
+  },
+  "dispositionMatrix": {
+    "accepted": {
+      "new_product_requires_approval": 0,
+      "attach_existing_approved": 0,
+      "ambiguous_requires_review": 98,
+      "multi_variant_quarantine": 0,
+      "not_applicable": 0
+    },
+    "rejected": {
+      "new_product_requires_approval": 0,
+      "attach_existing_approved": 0,
+      "ambiguous_requires_review": 0,
+      "multi_variant_quarantine": 0,
+      "not_applicable": 0
+    },
+    "blocker": {
+      "new_product_requires_approval": 0,
+      "attach_existing_approved": 0,
+      "ambiguous_requires_review": 0,
+      "multi_variant_quarantine": 0,
+      "not_applicable": 0
+    },
+    "quarantined": {
+      "new_product_requires_approval": 0,
+      "attach_existing_approved": 0,
+      "ambiguous_requires_review": 33,
+      "multi_variant_quarantine": 32,
+      "not_applicable": 0
+    }
+  },
+  "specialConditionCounts": {
+    "memberPrice": 20,
+    "originalPrice": 156,
+    "multiBuy": 15,
+    "quantityLimit": 50,
+    "per100g": 34
+  },
+  "omissionCodeCounts": {
+    "percent_discount_only_no_price": 0,
+    "harga_mulai_multi_sku": 1,
+    "bundle_without_unit_clarity": 0,
+    "non_grocery_service": 0,
+    "out_of_region_callout": 0,
+    "illegible_source_print": 0
+  },
+  "pageSummaries": [
+    {
+      "pageNo": 2,
+      "hubSlug": "katalog-super-hemat",
+      "pageType": "product_grid",
+      "evidenceSha256Hex": "5be71c821b8533f1c6407317400a61222c654a25ffb77b661071d350f18d87f1",
+      "adjudicationStatus": "adjudicated",
+      "pricedTiles": 25,
+      "noPriceRegions": 5,
+      "deliberateOmissions": 0
+    },
+    {
+      "pageNo": 3,
+      "hubSlug": "katalog-super-hemat",
+      "pageType": "product_grid",
+      "evidenceSha256Hex": "b52121c1c3bb0be5f5267cf6cc99eb49f8f9af9ed73e6d1a8be5cf459a1f6a1a",
+      "adjudicationStatus": "adjudicated",
+      "pricedTiles": 25,
+      "noPriceRegions": 4,
+      "deliberateOmissions": 0
+    },
+    {
+      "pageNo": 6,
+      "hubSlug": "katalog-super-hemat",
+      "pageType": "product_grid",
+      "evidenceSha256Hex": "1e64363ba01ec83a876c0b0b6aadb92b3ec607a96904b70c48ce6d86b4cb125b",
+      "adjudicationStatus": "adjudicated",
+      "pricedTiles": 25,
+      "noPriceRegions": 3,
+      "deliberateOmissions": 0
+    },
+    {
+      "pageNo": 8,
+      "hubSlug": "katalog-super-hemat",
+      "pageType": "promo_koran",
+      "evidenceSha256Hex": "d29f520f5934d6707cad149f18ffbf1b100af000a80b4e081591c96f7c673666",
+      "adjudicationStatus": "adjudicated",
+      "pricedTiles": 27,
+      "noPriceRegions": 9,
+      "deliberateOmissions": 1
+    },
+    {
+      "pageNo": 12,
+      "hubSlug": "promo-koran",
+      "pageType": "promo_koran",
+      "evidenceSha256Hex": "58ab8ea343c1b3a8be1f1a87f38f5ed4a20f2aa68a42ff628fe1019eae0bc6bb",
+      "adjudicationStatus": "adjudicated",
+      "pricedTiles": 16,
+      "noPriceRegions": 4,
+      "deliberateOmissions": 0
+    },
+    {
+      "pageNo": 13,
+      "hubSlug": "promo-koran",
+      "pageType": "promo_koran",
+      "evidenceSha256Hex": "feaddcb1fa272bc8a373eaeec87fdad9208f81cac83198253ca11cb4e4bc812d",
+      "adjudicationStatus": "adjudicated",
+      "pricedTiles": 45,
+      "noPriceRegions": 6,
+      "deliberateOmissions": 0
+    }
+  ]
+}
