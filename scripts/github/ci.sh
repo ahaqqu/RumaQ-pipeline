@@ -95,6 +95,12 @@ echo "=== CI: v2-discover-vps script tests ==="
 # secrets, and stubbed ssh/rsync end-to-end verification. No network, no box.
 bash "$ROOT_DIR/scripts/test/v2-discover-vps.sh"
 
+echo "=== CI: v2-extract-vps script tests ==="
+# Offline fixtures for the Phase 5 Superindo v2 extract/reprocess VPS wrapper (#250):
+# flag/UUID/slug/mode/freeze-dir/numeric/host validation, --publish refusal,
+# --plan-only zero secrets, and stubbed ssh/sudo E2E tests. No network, no box.
+bash "$ROOT_DIR/scripts/test/v2-extract-vps.sh"
+
 echo "=== CI: v2-gemini-pilot script tests ==="
 # Offline fixtures for the Phase 4 Gate C2 Gemini micro-pilot wrapper (#240):
 # --help, --publish refusal, D4 off-git --out-dir guard, default --dry-run

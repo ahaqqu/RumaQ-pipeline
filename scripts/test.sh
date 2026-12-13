@@ -8,6 +8,7 @@
 #   ./scripts/test.sh tmp-dirs [args…]
 #   ./scripts/test.sh repair-catalog [args…]
 #   ./scripts/test.sh v2-discover-vps [args…]
+#   ./scripts/test.sh v2-extract-vps [args…]
 #   ./scripts/test.sh v2-gemini-pilot [args…]
 #   ./scripts/test.sh needs-deploy [args…]
 #
@@ -42,9 +43,9 @@ SUITE="${1:-unit}"
 shift || true
 
 case "$SUITE" in
-  unit | decision-bench | bench | deploy-artifact | contract-sync | tmp-dirs | repair-catalog | v2-discover-vps | v2-gemini-pilot | ci-scope | needs-deploy) ;;
+  unit | decision-bench | bench | deploy-artifact | contract-sync | tmp-dirs | repair-catalog | v2-discover-vps | v2-extract-vps | v2-gemini-pilot | ci-scope | needs-deploy) ;;
   *)
-    echo "Usage: $0 [unit [groceries-scraper]|decision-bench|bench|deploy-artifact|contract-sync|tmp-dirs|repair-catalog|v2-discover-vps|v2-gemini-pilot|ci-scope|needs-deploy]"
+    echo "Usage: $0 [unit [groceries-scraper]|decision-bench|bench|deploy-artifact|contract-sync|tmp-dirs|repair-catalog|v2-discover-vps|v2-extract-vps|v2-gemini-pilot|ci-scope|needs-deploy]"
     exit 1
     ;;
 esac
@@ -109,6 +110,13 @@ case "$SUITE" in
     # --local-dir non-empty safety, --dry-run plan + zero secrets, and stubbed
     # ssh/rsync end-to-end verification. No network, no box.
     bash "$ROOT_DIR/scripts/test/v2-discover-vps.sh" "$@"
+    ;;
+  v2-extract-vps)
+    # Offline tests for the Phase 5 Superindo v2 extract/reprocess VPS wrapper (#250):
+    # --help, --publish refusal, flag/UUID/slug/mode/freeze-dir/numeric/host
+    # validation, --dry-run+--confirm-paid conflict, --run-id single-revision
+    # guard, --plan-only zero secrets, and stubbed ssh/sudo E2E tests.
+    bash "$ROOT_DIR/scripts/test/v2-extract-vps.sh" "$@"
     ;;
   v2-gemini-pilot)
     # Offline tests for the Phase 4 Gate C2 Gemini micro-pilot wrapper (#240):
