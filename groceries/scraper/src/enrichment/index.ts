@@ -39,55 +39,13 @@ export interface ProductImageEnrichmentResult {
   rejectedCandidates: RejectedCandidateFailure[]
 }
 
-/**
- * Runs D2 one-time new-product image enrichment:
- * 1. Open Food Facts search (free, 1 req/s, strict brand parity).
- * 2. Gemini Google Search grounding fallback ONLY when OFF returns 0 valid candidates
- *    and grounding cap / BudgetGuard permit.
- * 3. SSRF-safe download and binary validation for up to 3 candidates.
- */
-export async function enrichProductImages(
-  product: ImageEnrichmentProductInput,
+async function collectValidatedCandidates(
+  refs: readonly EnrichmentCandidateRef[],
+  validated: ValidatedProductImageCandidate[],
+  rejectedCandidates: RejectedCandidateFailure[],
+  maxCandidates: number,
   options: EnrichProductImagesOptions
-): Promise<ProductImageEnrichmentResult> {
-  const maxCandidates = options.maxCandidates ?? MAX_IMAGE_ENRICHMENT_CANDIDATES
-  const offResult = await options.openFoodFacts.searchProductImages(product, {
-    signal: options.signal,
-  })
-
-  let refs: EnrichmentCandidateRef[] = offResult.candidates
-  let usedGroundingFallback = false
-  let groundingSkippedReason: ProductImageEnrichmentResult['groundingSkippedReason'] =
-    refs.length > 0 ? 'off_had_candidates' : null
-  let groundingTelemetry: GroundingTelemetryRecord | null = null
-
-  if (refs.length === 0) {
-    if (!options.groundingProvider) {
-      groundingSkippedReason = 'no_provider'
-    } else if (options.groundingProvider.remainingCalls() <= 0) {
-      groundingSkippedReason = 'max_grounding_calls_reached'
-    } else {
-      try {
-        const grounding = await options.groundingProvider.findProductImages({
-          product,
-          signal: options.signal,
-        })
-        usedGroundingFallback = true
-        refs = grounding.candidates
-        groundingTelemetry = grounding.telemetry
-      } catch (error) {
-        if (error instanceof ImageGroundingLimitError) {
-          groundingSkippedReason = 'max_grounding_calls_reached'
-        } else {
-          throw error
-        }
-      }
-    }
-  }
-
-  const validated: ValidatedProductImageCandidate[] = []
-  const rejectedCandidates: RejectedCandidateFailure[] = []
-
+): Promise<void> {
   for (const ref of refs) {
     if (validated.length >= maxCandidates) break
     try {
@@ -104,6 +62,69 @@ export async function enrichProductImages(
         sourceUrl: ref.sourceUrl,
         reason: error instanceof Error ? error.message : String(error),
       })
+    }
+  }
+}
+
+/**
+ * Runs D2 one-time new-product image enrichment:
+ * 1. Open Food Facts search (free, 1 req/s, strict brand parity) + SSRF-safe validation.
+ * 2. Gemini Google Search grounding fallback ONLY when OFF yields 0 validated candidates
+ *    and grounding cap / BudgetGuard permit.
+ * 3. SSRF-safe download and binary validation for up to 3 grounding candidates.
+ */
+export async function enrichProductImages(
+  product: ImageEnrichmentProductInput,
+  options: EnrichProductImagesOptions
+): Promise<ProductImageEnrichmentResult> {
+  const maxCandidates = options.maxCandidates ?? MAX_IMAGE_ENRICHMENT_CANDIDATES
+  const offResult = await options.openFoodFacts.searchProductImages(product, {
+    signal: options.signal,
+  })
+
+  const validated: ValidatedProductImageCandidate[] = []
+  const rejectedCandidates: RejectedCandidateFailure[] = []
+
+  await collectValidatedCandidates(
+    offResult.candidates,
+    validated,
+    rejectedCandidates,
+    maxCandidates,
+    options
+  )
+
+  let usedGroundingFallback = false
+  let groundingSkippedReason: ProductImageEnrichmentResult['groundingSkippedReason'] =
+    validated.length > 0 ? 'off_had_candidates' : null
+  let groundingTelemetry: GroundingTelemetryRecord | null = null
+
+  if (validated.length === 0) {
+    if (!options.groundingProvider) {
+      groundingSkippedReason = 'no_provider'
+    } else if (options.groundingProvider.remainingCalls() <= 0) {
+      groundingSkippedReason = 'max_grounding_calls_reached'
+    } else {
+      try {
+        const grounding = await options.groundingProvider.findProductImages({
+          product,
+          signal: options.signal,
+        })
+        usedGroundingFallback = true
+        groundingTelemetry = grounding.telemetry
+        await collectValidatedCandidates(
+          grounding.candidates,
+          validated,
+          rejectedCandidates,
+          maxCandidates,
+          options
+        )
+      } catch (error) {
+        if (error instanceof ImageGroundingLimitError) {
+          groundingSkippedReason = 'max_grounding_calls_reached'
+        } else {
+          throw error
+        }
+      }
     }
   }
 

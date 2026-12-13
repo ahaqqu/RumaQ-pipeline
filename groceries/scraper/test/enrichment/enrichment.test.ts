@@ -248,6 +248,86 @@ describe('D2 Gemini Google Search grounding fallback & orchestrator', () => {
     )
   })
 
+  it('falls back to Gemini grounding when OFF candidate URLs all fail download or validation', async () => {
+    const guard = createBudgetGuard({ maxCalls: 5, maxSpendUsd: 1 })
+    const validPng = makeSyntheticPng(500, 500)
+    let groundingCalls = 0
+
+    const offWithBadUrls = createOpenFoodFactsClient({
+      sleep: async () => {},
+      fetch: async () =>
+        new Response(
+          JSON.stringify({
+            products: [
+              {
+                brands: 'Bango',
+                image_front_url: 'https://images.openfoodfacts.org/missing-404.png',
+              },
+              {
+                brands: 'Bango',
+                image_front_url: 'https://127.0.0.1/ssrf-blocked.png',
+              },
+            ],
+          }),
+          { status: 200 }
+        ),
+    })
+
+    const grounding = createGeminiImageGroundingProvider({
+      budgetGuard: guard,
+      client: {
+        models: {
+          async generateContent() {
+            groundingCalls += 1
+            return {
+              responseId: 'resp-off-fallback',
+              text: JSON.stringify({
+                candidates: [
+                  {
+                    url: 'https://cdn.example.id/bango-520ml.png',
+                    sourceBrand: 'Bango',
+                    attribution: 'Bango Official',
+                  },
+                ],
+              }),
+              usageMetadata: {
+                promptTokenCount: 100,
+                candidatesTokenCount: 25,
+                totalTokenCount: 125,
+              },
+            } as never
+          },
+        },
+      },
+    })
+
+    const result = await enrichProductImages(
+      { name: 'Kecap Manis 520ml', brand: 'Bango' },
+      {
+        openFoodFacts: offWithBadUrls,
+        groundingProvider: grounding,
+        downloadOptions: {
+          dnsLookup: publicDns,
+          fetch: async (url) => {
+            if (url.includes('missing-404')) {
+              return new Response(null, { status: 404 })
+            }
+            return bytesResponse(validPng, { status: 200 })
+          },
+        },
+      }
+    )
+
+    expect(groundingCalls).toBe(1)
+    expect(result.usedGroundingFallback).toBe(true)
+    expect(result.groundingSkippedReason).toBeNull()
+    expect(result.rejectedCandidates).toHaveLength(2)
+    expect(result.candidates).toHaveLength(1)
+    expect(result.candidates[0]!.source).toBe('gemini_search_grounding')
+    expect(result.candidates[0]!.sourceUrl).toBe('https://cdn.example.id/bango-520ml.png')
+    expect(result.candidates[0]!.mimeType).toBe('image/png')
+  })
+
   it('runs Gemini googleSearch grounding only on 0 OFF results, enforces brand/illustrative rules, BudgetGuard, and maxImageGroundingCalls', async () => {
     const capturedParams: unknown[] = []
     const guard = createBudgetGuard({ maxCalls: 5, maxSpendUsd: 1 })
