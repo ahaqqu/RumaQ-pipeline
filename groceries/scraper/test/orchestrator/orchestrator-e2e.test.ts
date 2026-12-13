@@ -49,11 +49,13 @@ import {
   SUPERINDO_STORE_CODE,
 } from '../../src/discovery/superindo-v2.js'
 import {
+  buildOpenFoodFactsSearchUrl,
   createOpenFoodFactsClient,
   type OpenFoodFactsClient,
 } from '../../src/enrichment/open-food-facts.js'
 import type { ImageGroundingProvider } from '../../src/enrichment/gemini-grounding.js'
 import type { PlainFetcher } from '../../src/fetch/plain.js'
+import { runEnrichImages, runEnrichImagesCli } from '../../src/orchestrator/run-enrich-images.js'
 import {
   ConfirmPaidRequiredError,
   ExtractionPageFailedError,
@@ -71,10 +73,14 @@ import {
   checkpointPath,
   enrichmentJsonSpoolPath,
   enrichmentShaSpoolPath,
+  loadAndVerifyRunSpool,
   pageRawSpoolPath,
   pageShaSpoolPath,
   quarantineRunDir,
+  saveSpoolCheckpoint,
+  sha256TextHex,
   SpoolQuarantineError,
+  writeSpooledEnrichment,
 } from '../../src/orchestrator/spool.js'
 import { loadSuperindoHtmlFixture, makeSyntheticJpeg } from '../discovery/fixtures.js'
 
@@ -1765,10 +1771,19 @@ describe('Phase 5 orchestrator E2E (offline, $0 AI spend)', () => {
         child.on('close', (code) => resolve({ code, stdout, stderr }))
       })
 
-    // Missing --confirm-paid exits with code 2
+    // Missing --confirm-paid exits with code 2 (extract and enrich-images)
     const extractRes = await runCliSubprocess(['extract', `--revision-id=${revId}`])
     expect(extractRes.code).toBe(2)
     expect(extractRes.stderr).toContain('--confirm-paid')
+    expect(state.requests).toHaveLength(0)
+
+    const enrichRes = await runCliSubprocess([
+      'enrich-images',
+      `--revision-id=${revId}`,
+      `--run-id=${makeUuid(901)}`,
+    ])
+    expect(enrichRes.code).toBe(2)
+    expect(enrichRes.stderr).toContain('--confirm-paid')
     expect(state.requests).toHaveLength(0)
 
     // Publish succeeds with ZERO AI keys in env
@@ -2196,5 +2211,479 @@ describe('Phase 5 orchestrator E2E (offline, $0 AI spend)', () => {
     // The 2 resumed categories ran BEFORE any of the 10 remaining images!
     expect(resumeOrder.slice(0, 2).every((e) => e.startsWith('category:'))).toBe(true)
     expect(resumeOrder.slice(2).every((e) => e.startsWith('image:'))).toBe(true)
+  })
+
+  it('enrich-images backfills missing image candidates on a verified spool ($0 duplicate OCR/category), enforces --confirm-paid, and keeps capped items retryable', async () => {
+    const token = 'enrich-images-token'
+    const { baseUrl, state } = await startMockV2Server(token)
+    const stateDir = makeTempDir('rumaq-p5-enrich-images-')
+
+    const disc = await runDiscover({
+      storeCode: SUPERINDO_STORE_CODE,
+      stateDir,
+      ingestUrl: baseUrl,
+      ingestToken: token,
+      fetcher: makeFixtureFetcher(),
+      now: () => new Date('2026-05-12T03:00:00.000Z'),
+    })
+    const katalogHub = disc.hubs.find((h) => h.hubSlug === 'katalog-super-hemat')!
+    const katalogRevId = katalogHub.revisionId!
+
+    let extractCalls = 0
+    let decisionCalls = 0
+    const pngBytes = makePngBytes(400, 400, 4096)
+    const pngSha = sha256Hex(pngBytes)
+
+    const extractionProvider: ExtractionProvider = {
+      provider: 'google-ai-studio',
+      model: 'gemini-4-hydrogen',
+      async extractPage() {
+        extractCalls += 1
+        const payload = samplePayload(`PRODUCT ${String(extractCalls).padStart(2, '0')}`, 'Bimoli')
+        return {
+          provider: 'google-ai-studio',
+          model: 'gemini-4-hydrogen',
+          promptVersion: 'superindo-extract-v2-1',
+          thinkingLevel: 'high',
+          payload,
+          usage: {
+            inputTokens: 400,
+            outputTokens: 80,
+            thinkingTokens: 80,
+            cachedInputTokens: 0,
+            totalTokens: 560,
+            estimatedCostUsd: 0.002,
+          },
+          rawText: JSON.stringify(payload),
+          interactionId: `int-ei-${extractCalls}`,
+        }
+      },
+    }
+
+    const decisionProvider: DecisionProvider = {
+      provider: 'google-ai-studio',
+      model: 'gemini-decision-1',
+      async decideChoice() {
+        decisionCalls += 1
+        return {
+          provider: 'google-ai-studio',
+          model: 'gemini-decision-1',
+          questionId: 'kategori',
+          choice: 'minyak-goreng',
+          confidence: 0.95,
+          probabilities: { 'minyak-goreng': 0.95 },
+          usage: {
+            inputTokens: 150,
+            outputTokens: 0,
+            thinkingTokens: 0,
+            cachedInputTokens: 0,
+            totalTokens: 150,
+            estimatedCostUsd: 0.000015,
+          },
+        }
+      },
+    }
+
+    // Initial extract run with --skip-image-enrichment so OCR & categories are done and we can seed
+    // a mixed spool state matching Campaign A (populated, attempted, failed/unpopulated, and pending).
+    const extRes = await runExtractOrReprocess({
+      commandKind: 'extract',
+      revisionId: katalogRevId,
+      stateDir,
+      ingestUrl: baseUrl,
+      ingestToken: token,
+      confirmPaid: true,
+      skipImageEnrichment: true,
+      extractionProvider,
+      decisionProvider,
+    })
+    const runId = extRes.runId!
+    expect(extractCalls).toBe(11)
+    expect(decisionCalls).toBe(11)
+
+    // Seed 4 image spool states in sorted spoolKey order:
+    // - img-item-...01: legacy spool WITHOUT rejectedCandidates/thinkingLevel, candidates present -> alreadyPopulated (skip!)
+    // - img-item-...02: legacy spool WITHOUT rejectedCandidates/thinkingLevel, 0 candidates + telemetry present -> alreadyAttempted (skip!)
+    // - img-item-...03: failed spool (0 candidates, groundingTelemetry: null) -> eligible #1
+    // - img-item-...04: failed spool (0 candidates, groundingTelemetry: null) -> eligible #2
+    // - img-item-...05: un-acked pendingEnrichmentTarget (not yet in enrichments/) -> eligible #3
+    const ext01 = makeUuid(5001)
+    const ext02 = makeUuid(5002)
+    const ext03 = makeUuid(5003)
+    const ext04 = makeUuid(5004)
+    const ext05 = makeUuid(5005)
+
+    const baseInput = {
+      name: 'Minyak Goreng 2L',
+      brand: 'Bimoli',
+      sizeLabel: '2L',
+      packLabel: 'pch',
+      variant: null,
+    }
+
+    // Write legacy spool #1 (no rejectedCandidates field) directly to prove backward compatibility
+    const legacyPopulated = {
+      schemaVersion: 1,
+      kind: 'image',
+      spoolKey: `img-item-${ext01}`,
+      runId,
+      targetType: 'extraction_item',
+      targetId: ext01,
+      productInput: { ...baseInput, name: 'Populated Item' },
+      candidates: [
+        {
+          source: 'open_food_facts',
+          sourceUrl: 'https://images.openfoodfacts.org/populated.png',
+          attribution: 'Open Food Facts contributors',
+          imageKind: 'exact_packshot',
+          brandMatchStatus: 'matched',
+          sourceBrand: 'Bimoli',
+          sha256Hex: pngSha,
+          mimeType: 'image/png',
+          sizeBytes: pngBytes.byteLength,
+          width: 400,
+          height: 400,
+          bytesBase64: Buffer.from(pngBytes).toString('base64'),
+        },
+      ],
+      usedGroundingFallback: false,
+      groundingSkippedReason: 'off_had_candidates',
+      groundingTelemetry: null,
+      recordedAtUtc: '2026-12-13T09:00:00.000Z',
+    }
+    const legacyPopJson = `${JSON.stringify(legacyPopulated, null, 2)}\n`
+    writeFileSync(enrichmentJsonSpoolPath(stateDir, runId, legacyPopulated.spoolKey), legacyPopJson)
+    writeFileSync(
+      enrichmentShaSpoolPath(stateDir, runId, legacyPopulated.spoolKey),
+      `${sha256TextHex(legacyPopJson)}\n`
+    )
+
+    // Write legacy spool #2 (no thinkingLevel, no rejectedCandidates, 0 candidates + telemetry present)
+    const legacyAttempted = {
+      schemaVersion: 1,
+      kind: 'image',
+      spoolKey: `img-item-${ext02}`,
+      runId,
+      targetType: 'extraction_item',
+      targetId: ext02,
+      productInput: { ...baseInput, name: 'Already Attempted Item' },
+      candidates: [],
+      usedGroundingFallback: true,
+      groundingSkippedReason: null,
+      groundingTelemetry: {
+        model: 'gemini-4-hydrogen',
+        externalInteractionId: 'int-old-attempted',
+        providerCall: {
+          externalInteractionId: 'int-old-attempted',
+          status: 'succeeded',
+          inputTokens: 100,
+          outputTokens: 20,
+          latencyMs: 50,
+          estimatedCostUsd: 0.0003,
+          pricingVersion: '2026-12-10',
+        },
+      },
+      recordedAtUtc: '2026-12-13T09:00:00.000Z',
+    }
+    const legacyAttJson = `${JSON.stringify(legacyAttempted, null, 2)}\n`
+    writeFileSync(enrichmentJsonSpoolPath(stateDir, runId, legacyAttempted.spoolKey), legacyAttJson)
+    writeFileSync(
+      enrichmentShaSpoolPath(stateDir, runId, legacyAttempted.spoolKey),
+      `${sha256TextHex(legacyAttJson)}\n`
+    )
+
+    // Write failed spools #3 & #4 using writeSpooledEnrichment
+    await writeSpooledEnrichment(stateDir, {
+      schemaVersion: 1,
+      kind: 'image',
+      spoolKey: `img-item-${ext03}`,
+      runId,
+      targetType: 'extraction_item',
+      targetId: ext03,
+      productInput: { ...baseInput, name: 'Eligible Item 03' },
+      candidates: [],
+      usedGroundingFallback: true,
+      groundingSkippedReason: null,
+      groundingTelemetry: null,
+      rejectedCandidates: [
+        { sourceUrl: 'gemini:google_search_grounding', reason: 'grounding_error: 404 retired' },
+      ],
+      recordedAtUtc: '2026-12-13T09:00:00.000Z',
+    })
+    await writeSpooledEnrichment(stateDir, {
+      schemaVersion: 1,
+      kind: 'image',
+      spoolKey: `img-item-${ext04}`,
+      runId,
+      targetType: 'extraction_item',
+      targetId: ext04,
+      productInput: { ...baseInput, name: 'Eligible Item 04' },
+      candidates: [],
+      usedGroundingFallback: true,
+      groundingSkippedReason: null,
+      groundingTelemetry: null,
+      recordedAtUtc: '2026-12-13T09:00:00.000Z',
+    })
+
+    // Update checkpoint with acked 1..4 and pending #5
+    const loadedBefore = await loadAndVerifyRunSpool({
+      stateDir,
+      runId,
+      revisionId: katalogRevId,
+    })
+    expect(loadedBefore.checkpoint).not.toBeNull()
+    await saveSpoolCheckpoint(stateDir, {
+      ...loadedBefore.checkpoint!,
+      ackedEnrichmentKeys: [
+        ...loadedBefore.checkpoint!.ackedEnrichmentKeys,
+        `img-item-${ext01}`,
+        `img-item-${ext02}`,
+        `img-item-${ext03}`,
+        `img-item-${ext04}`,
+      ].sort(),
+      pendingEnrichmentTargets: [
+        {
+          key: `img:extraction_item:${ext05}`,
+          spoolKey: `img-item-${ext05}`,
+          kind: 'image',
+          targetType: 'extraction_item',
+          targetId: ext05,
+          productInput: { ...baseInput, name: 'Pending Target 05' },
+        },
+      ],
+      updatedAtUtc: '2026-12-13T09:05:00.000Z',
+    })
+
+    // 1. Missing --confirm-paid fails closed (exit 2) before any network call
+    const reqCountBeforeGuard = state.requests.length
+    await expect(
+      runEnrichImages({
+        revisionId: katalogRevId,
+        runId,
+        stateDir,
+        ingestUrl: baseUrl,
+        ingestToken: token,
+      })
+    ).rejects.toBeInstanceOf(ConfirmPaidRequiredError)
+    expect(
+      await runEnrichImagesCli({
+        revisionId: katalogRevId,
+        runId,
+        stateDir,
+        ingestUrl: baseUrl,
+        ingestToken: token,
+      })
+    ).toBe(2)
+    expect(state.requests.length).toBe(reqCountBeforeGuard)
+
+    // 2. Missing checkpoint fails closed (exit 1)
+    expect(
+      await runEnrichImagesCli({
+        revisionId: katalogRevId,
+        runId: makeUuid(9999),
+        stateDir,
+        ingestUrl: baseUrl,
+        ingestToken: token,
+        confirmPaid: true,
+      })
+    ).toBe(1)
+
+    // 3. --dry-run counts eligibleTargets=3, alreadyPopulated=1, alreadyAttempted=1 at $0 spend
+    const dryLogs: string[] = []
+    const dryRes = await runEnrichImages({
+      revisionId: katalogRevId,
+      runId,
+      stateDir,
+      ingestUrl: baseUrl,
+      ingestToken: token,
+      dryRun: true,
+      maxCalls: 200,
+      maxSpendUsd: 4.5,
+      maxImageGroundingCalls: 2,
+      log: (m) => dryLogs.push(m),
+    })
+    expect(dryRes.dryRun).toBe(true)
+    expect(dryRes.eligibleTargets).toBe(3)
+    expect(dryRes.alreadyPopulated).toBe(1)
+    expect(dryRes.alreadyAttempted).toBe(1)
+    expect(dryRes.budget.spendUsd).toBe(0)
+    expect(dryLogs.join('\n')).toContain('eligibleTargets=3 alreadyPopulated=1 alreadyAttempted=1')
+
+    // 4. --confirm-paid with maxImageGroundingCalls=2:
+    //    - Item 03: OFF empty -> grounding #1 finds valid PNG -> uploaded with telemetry!
+    //    - Item 04: OFF 503 (recorded in rejectedCandidates) -> grounding #2 finds valid PNG -> uploaded with telemetry!
+    //    - Item 05: OFF empty -> capped by max_grounding_calls_reached -> groundingTelemetry stays null (retryable!)
+    const seenProducts: string[] = []
+    let offCalls = 0
+    let groundingCalls = 0
+
+    const makeMockOff = (): OpenFoodFactsClient => ({
+      async searchProductImages(product) {
+        offCalls += 1
+        seenProducts.push(product.name)
+        if (product.name === 'Eligible Item 04') {
+          throw new Error('HTTP 503')
+        }
+        return { query: product.name, candidates: [], filteredMismatches: 0 }
+      },
+    })
+
+    const makeCappedGrounding = (cap: number): ImageGroundingProvider => {
+      let used = 0
+      return {
+        model: 'gemini-4-hydrogen',
+        maxCalls: cap,
+        callsUsed: () => used,
+        remainingCalls: () => Math.max(0, cap - used),
+        async findProductImages(req) {
+          used += 1
+          groundingCalls += 1
+          return {
+            candidates: [
+              {
+                source: 'gemini_search_grounding',
+                sourceUrl: `https://cdn.example.id/${req.product.name.toLowerCase().replaceAll(' ', '-')}.png`,
+                attribution: 'Retail CDN',
+                imageKind: 'exact_packshot',
+                brandMatchStatus: 'matched',
+                sourceBrand: 'Bimoli',
+              },
+            ],
+            filteredMismatches: 0,
+            telemetry: {
+              model: 'gemini-4-hydrogen',
+              thinkingLevel: 'low',
+              externalInteractionId: `int-g-${groundingCalls}`,
+              providerCall: {
+                externalInteractionId: `int-g-${groundingCalls}`,
+                status: 'succeeded',
+                inputTokens: 120,
+                outputTokens: 30,
+                thinkingTokens: 10,
+                cachedInputTokens: 0,
+                latencyMs: 85,
+                estimatedCostUsd: 0.00048,
+                pricingVersion: '2026-12-10',
+              },
+            },
+          }
+        },
+      }
+    }
+
+    const cliOut: string[] = []
+    const cliCode = await runEnrichImagesCli(
+      {
+        revisionId: katalogRevId,
+        runId,
+        stateDir,
+        ingestUrl: baseUrl,
+        ingestToken: token,
+        confirmPaid: true,
+        maxImageGroundingCalls: 2,
+        openFoodFacts: makeMockOff(),
+        groundingProvider: makeCappedGrounding(2),
+        downloadOptions: {
+          dnsLookup: async () => [{ address: '93.184.216.34', family: 4 }],
+          fetch: async () =>
+            new Response(Buffer.from(pngBytes), {
+              status: 200,
+              headers: { 'content-type': 'image/png' },
+            }),
+        },
+      },
+      { stdout: (m) => cliOut.push(m) }
+    )
+    expect(cliCode).toBe(0)
+    expect(cliOut.join('')).toContain('[enrich-images] ok')
+    expect(extractCalls).toBe(11) // 0 duplicate OCR calls!
+    expect(decisionCalls).toBe(11) // 0 duplicate category calls!
+    expect(seenProducts).toEqual(['Eligible Item 03', 'Eligible Item 04', 'Pending Target 05'])
+    expect(offCalls).toBe(3)
+    expect(groundingCalls).toBe(2)
+    expect(state.imageCandidates).toHaveLength(2)
+
+    // Verify grounding model release was registered with thinkingLevel: 'low' and attached on candidate uploads
+    const groundingReleaseId = state.releases.modelReleases.get(
+      'google-ai-studio:gemini-4-hydrogen:low'
+    )
+    expect(groundingReleaseId).toBeTruthy()
+    expect(state.imageCandidates[0]!.headers['x-model-release-id']).toBe(groundingReleaseId)
+    expect(state.imageCandidates[0]!.headers['x-provider-input-tokens']).toBe('120')
+
+    // Verify run events only used valid runEventTypeSchema values
+    const runEvents = state.runs.get(runId)!.events.map((e) => e.eventType)
+    expect(runEvents).toContain('enrichment.started')
+    expect(runEvents).toContain('enrichment.image_staged')
+    expect(runEvents).toContain('enrichment.completed')
+
+    // Verify spool persistence for item 04 (rejectedCandidates) and item 05 (groundingTelemetry === null)
+    const verifiedAfterFirst = await loadAndVerifyRunSpool({
+      stateDir,
+      runId,
+      revisionId: katalogRevId,
+    })
+    const spooled04 = verifiedAfterFirst.enrichments.get(`img-item-${ext04}`)
+    expect(spooled04?.kind).toBe('image')
+    if (spooled04?.kind === 'image') {
+      expect(spooled04.candidates).toHaveLength(1)
+      expect(spooled04.groundingTelemetry?.thinkingLevel).toBe('low')
+      expect(spooled04.rejectedCandidates).toEqual([
+        {
+          sourceUrl: buildOpenFoodFactsSearchUrl({ ...baseInput, name: 'Eligible Item 04' }),
+          reason: 'off_error: HTTP 503',
+        },
+      ])
+    }
+    const spooled05 = verifiedAfterFirst.enrichments.get(`img-item-${ext05}`)
+    expect(spooled05?.kind).toBe('image')
+    if (spooled05?.kind === 'image') {
+      expect(spooled05.candidates).toEqual([])
+      expect(spooled05.groundingSkippedReason).toBe('max_grounding_calls_reached')
+      expect(spooled05.groundingTelemetry).toBeNull()
+    }
+    expect(verifiedAfterFirst.checkpoint?.groundingModelReleaseId).toBe(groundingReleaseId)
+    expect(verifiedAfterFirst.checkpoint?.pendingEnrichmentTargets).toEqual([])
+
+    // 5. Second enrich-images run retries ONLY capped item 05!
+    seenProducts.length = 0
+    const secondRes = await runEnrichImages({
+      revisionId: katalogRevId,
+      runId,
+      stateDir,
+      ingestUrl: baseUrl,
+      ingestToken: token,
+      confirmPaid: true,
+      maxImageGroundingCalls: 5,
+      openFoodFacts: makeMockOff(),
+      groundingProvider: makeCappedGrounding(5),
+      downloadOptions: {
+        dnsLookup: async () => [{ address: '93.184.216.34', family: 4 }],
+        fetch: async () =>
+          new Response(Buffer.from(pngBytes), {
+            status: 200,
+            headers: { 'content-type': 'image/png' },
+          }),
+      },
+    })
+    expect(secondRes.eligibleTargets).toBe(1)
+    expect(secondRes.alreadyPopulated).toBe(3)
+    expect(secondRes.alreadyAttempted).toBe(1)
+    expect(secondRes.candidatesUploadedCount).toBe(1)
+    expect(seenProducts).toEqual(['Pending Target 05'])
+    expect(state.imageCandidates).toHaveLength(3)
+
+    // 6. Third dry-run shows 0 eligible targets remaining
+    const thirdDry = await runEnrichImages({
+      revisionId: katalogRevId,
+      runId,
+      stateDir,
+      ingestUrl: baseUrl,
+      ingestToken: token,
+      dryRun: true,
+    })
+    expect(thirdDry.eligibleTargets).toBe(0)
+    expect(thirdDry.alreadyPopulated).toBe(4)
+    expect(thirdDry.alreadyAttempted).toBe(1)
   })
 })

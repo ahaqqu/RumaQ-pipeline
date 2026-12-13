@@ -140,7 +140,7 @@ describe('orchestrator import boundary (zero legacy ocr/match/categorize-classif
     expect(violations).toEqual([])
   })
 
-  it('main.ts routes discover/extract/reprocess/publish dynamically before legacy imports', () => {
+  it('main.ts routes discover/extract/reprocess/enrich-images/publish dynamically before legacy imports', () => {
     const mainSource = readFileSync(path.join(SRC_ROOT, 'main.ts'), 'utf8')
     const legacySectionStart = mainSource.indexOf('if (args.storesError')
     expect(legacySectionStart).toBeGreaterThan(0)
@@ -148,6 +148,7 @@ describe('orchestrator import boundary (zero legacy ocr/match/categorize-classif
 
     expect(v2Section).toContain("await import('./discovery/run-discover.js')")
     expect(v2Section).toContain("await import('./orchestrator/run-extract.js')")
+    expect(v2Section).toContain("await import('./orchestrator/run-enrich-images.js')")
     expect(v2Section).toContain("await import('./orchestrator/run-publish.js')")
 
     expect(v2Section).not.toContain('./pipeline')

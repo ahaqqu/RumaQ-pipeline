@@ -1,5 +1,5 @@
 // CLI entry — supports:
-//   1. v2 subcommands (`discover`, `extract`, `reprocess`, `publish` — dynamically imported so
+//   1. v2 subcommands (`discover`, `extract`, `reprocess`, `enrich-images`, `publish` — dynamically imported so
 //      they never load legacy ocr/, match/, categorize/classify.ts, or v1 publish/)
 //   2. legacy scrape/self-check pipeline (`bun src/main.ts [--publish] [--self-check] ...`)
 
@@ -35,6 +35,18 @@ if (args.command === 'reprocess') {
   }
   const { runReprocessCli } = await import('./orchestrator/run-extract.js')
   const exitCode = await runReprocessCli(args.reprocess)
+  process.exit(exitCode)
+}
+
+if (args.command === 'enrich-images') {
+  if (args.enrichImagesError || !args.enrichImages) {
+    process.stderr.write(
+      `[enrich-images] ${args.enrichImagesError ?? 'invalid enrich-images arguments'}\n`
+    )
+    process.exit(1)
+  }
+  const { runEnrichImagesCli } = await import('./orchestrator/run-enrich-images.js')
+  const exitCode = await runEnrichImagesCli(args.enrichImages)
   process.exit(exitCode)
 }
 

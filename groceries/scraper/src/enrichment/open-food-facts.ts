@@ -1,6 +1,7 @@
 import type { FetchLike } from '../fetch/plain.js'
 import {
   classifyBrandParity,
+  DEFAULT_ENRICHMENT_USER_AGENT,
   DEFAULT_OFF_MIN_INTERVAL_MS,
   DEFAULT_OFF_TIMEOUT_MS,
   MAX_IMAGE_ENRICHMENT_CANDIDATES,
@@ -10,8 +11,7 @@ import {
 
 export const OPEN_FOOD_FACTS_SEARCH_URL = 'https://world.openfoodfacts.org/cgi/search.pl'
 export const OPEN_FOOD_FACTS_ATTRIBUTION = 'Open Food Facts contributors'
-export const DEFAULT_OFF_USER_AGENT =
-  'RumaQ-Pipeline/2.0 (https://rumaq.ahaqqu.com; groceries image enrichment)'
+export const DEFAULT_OFF_USER_AGENT = DEFAULT_ENRICHMENT_USER_AGENT
 export const DEFAULT_OFF_MAX_RETRIES = 1
 export const DEFAULT_OFF_RETRY_BASE_DELAY_MS = 1_500
 export const DEFAULT_OFF_CIRCUIT_BREAKER_THRESHOLD = 3
@@ -252,6 +252,7 @@ export function createOpenFoodFactsClient(
               response = res
               break
             }
+            void res.body?.cancel()
             const httpError = new Error(`Open Food Facts search failed with HTTP ${res.status}`)
             if (!isTransientHttpStatus(res.status)) {
               throw httpError

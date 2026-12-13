@@ -4,8 +4,11 @@ import type {
   ImageKindWire,
   ImageSourceWire,
   ProviderCallTelemetry,
+  ThinkingLevelWire,
 } from '@rumaq/contract-v2'
 
+export const DEFAULT_ENRICHMENT_USER_AGENT =
+  'RumaQ-Pipeline/2.0 (https://rumaq.ahaqqu.com; groceries image enrichment)'
 export const MAX_IMAGE_ENRICHMENT_CANDIDATES = 3
 export const DEFAULT_MAX_IMAGE_GROUNDING_CALLS = 50
 export const DEFAULT_OFF_TIMEOUT_MS = 8_000
@@ -157,6 +160,7 @@ export function classifyBrandParity(
 
 export interface GroundingTelemetryRecord {
   model: string
+  thinkingLevel?: ThinkingLevelWire
   externalInteractionId: string | null
   providerCall: ProviderCallTelemetry
 }

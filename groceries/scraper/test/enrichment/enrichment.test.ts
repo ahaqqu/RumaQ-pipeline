@@ -4,12 +4,17 @@ import { describe, expect, it } from 'vite-plus/test'
 import { BudgetExceededError, createBudgetGuard } from '../../src/ai/ports.js'
 import {
   assertSafeRemoteImageUrl,
+  buildImageGroundingPrompt,
   buildOpenFoodFactsSearchUrl,
   classifyBrandParity,
   createGeminiImageGroundingProvider,
   createOpenFoodFactsClient,
+  DEFAULT_GEMINI_GROUNDING_MODEL,
+  DEFAULT_GEMINI_GROUNDING_THINKING_LEVEL,
+  DEFAULT_OFF_USER_AGENT,
   downloadAndValidateProductImage,
   enrichProductImages,
+  GROUNDING_RESPONSE_JSON_SCHEMA,
   ImageGroundingLimitError,
   isBlockedIpAddress,
   OpenFoodFactsCircuitOpenError,
@@ -310,6 +315,45 @@ describe('D2 brand parity & Open Food Facts client', () => {
     expect(calls400).toBe(1)
   })
 
+  it('cancels non-OK HTTP response bodies in Open Food Facts before retrying or throwing', async () => {
+    const cancelReasons: unknown[] = []
+
+    const makeBody = () =>
+      new ReadableStream<Uint8Array>({
+        cancel(reason) {
+          cancelReasons.push(reason)
+        },
+      })
+
+    let attempts = 0
+    const off503 = createOpenFoodFactsClient({
+      maxRetries: 1,
+      retryBaseDelayMs: 0,
+      minIntervalMs: 0,
+      sleep: async () => {},
+      fetch: async () => {
+        attempts += 1
+        if (attempts === 1) {
+          return new Response(makeBody(), { status: 503 })
+        }
+        return new Response(JSON.stringify({ products: [] }), { status: 200 })
+      },
+    })
+    await off503.searchProductImages({ name: 'Beras', brand: 'Ramos' })
+    expect(cancelReasons).toHaveLength(1)
+
+    const off404 = createOpenFoodFactsClient({
+      maxRetries: 1,
+      minIntervalMs: 0,
+      sleep: async () => {},
+      fetch: async () => new Response(makeBody(), { status: 404 }),
+    })
+    await expect(off404.searchProductImages({ name: 'Missing', brand: null })).rejects.toThrow(
+      /HTTP 404/
+    )
+    expect(cancelReasons).toHaveLength(2)
+  })
+
   it('opens circuit breaker after circuitBreakerThreshold consecutive 503 failures and closes after cooldown + 200', async () => {
     let fakeNowMs = 100_000
     let fetchCalls = 0
@@ -415,10 +459,14 @@ describe('D2 Gemini Google Search grounding fallback & orchestrator', () => {
     const grounding = createGeminiImageGroundingProvider({
       budgetGuard: guard,
       client: {
-        models: {
-          async generateContent() {
+        interactions: {
+          async create() {
             groundingSdkCalls += 1
-            return { text: '{"candidates":[]}' } as never
+            return {
+              id: 'int-unused',
+              status: 'completed',
+              output_text: '{"candidates":[]}',
+            } as never
           },
         },
       },
@@ -474,12 +522,13 @@ describe('D2 Gemini Google Search grounding fallback & orchestrator', () => {
     const grounding = createGeminiImageGroundingProvider({
       budgetGuard: guard,
       client: {
-        models: {
-          async generateContent() {
+        interactions: {
+          async create() {
             groundingCalls += 1
             return {
-              responseId: 'resp-off-fallback',
-              text: JSON.stringify({
+              id: 'int-off-fallback',
+              status: 'completed',
+              output_text: JSON.stringify({
                 candidates: [
                   {
                     url: 'https://cdn.example.id/bango-520ml.png',
@@ -488,10 +537,12 @@ describe('D2 Gemini Google Search grounding fallback & orchestrator', () => {
                   },
                 ],
               }),
-              usageMetadata: {
-                promptTokenCount: 100,
-                candidatesTokenCount: 25,
-                totalTokenCount: 125,
+              usage: {
+                total_input_tokens: 100,
+                total_output_tokens: 25,
+                total_thought_tokens: 0,
+                total_cached_tokens: 0,
+                total_tokens: 125,
               },
             } as never
           },
@@ -526,10 +577,17 @@ describe('D2 Gemini Google Search grounding fallback & orchestrator', () => {
     expect(result.candidates[0]!.mimeType).toBe('image/png')
   })
 
-  it('runs Gemini googleSearch grounding only on 0 OFF results, enforces brand/illustrative rules, BudgetGuard, and maxImageGroundingCalls', async () => {
-    const capturedParams: unknown[] = []
+  it('runs Gemini interactions.create google_search grounding with gemini-4-hydrogen, low thinking, JSON schema, BudgetGuard, and maxImageGroundingCalls', async () => {
+    const capturedParams: Array<{ params: Record<string, unknown>; options?: unknown }> = []
     const guard = createBudgetGuard({ maxCalls: 5, maxSpendUsd: 1 })
     const jpegBytes = makeSyntheticJpeg(500, 500)
+
+    expect(DEFAULT_GEMINI_GROUNDING_MODEL).toBe('gemini-4-hydrogen')
+    expect(DEFAULT_GEMINI_GROUNDING_THINKING_LEVEL).toBe('low')
+
+    const brandedPrompt = buildImageGroundingPrompt({ name: 'Mi Goreng 85g', brand: 'Indomie' })
+    expect(brandedPrompt).toContain('actually observed in Google Search results')
+    expect(brandedPrompt).toContain('NEVER return HTML product pages')
 
     const emptyOff = createOpenFoodFactsClient({
       sleep: async () => {},
@@ -537,14 +595,15 @@ describe('D2 Gemini Google Search grounding fallback & orchestrator', () => {
     })
 
     const fakeSdk: GoogleImageGroundingSdkClient = {
-      models: {
-        async generateContent(params) {
-          capturedParams.push(params)
-          const promptText = String(params.contents)
+      interactions: {
+        async create(params, options) {
+          capturedParams.push({ params: params as unknown as Record<string, unknown>, options })
+          const promptText = String(params.input)
           if (promptText.includes('Brand="Indomie"')) {
             return {
-              responseId: 'resp-indomie',
-              text: JSON.stringify({
+              id: 'int-indomie',
+              status: 'completed',
+              output_text: JSON.stringify({
                 candidates: [
                   {
                     url: 'https://retail.example.id/mie-sedaap.jpg',
@@ -558,20 +617,36 @@ describe('D2 Gemini Google Search grounding fallback & orchestrator', () => {
                   },
                 ],
               }),
-              usageMetadata: {
-                promptTokenCount: 150,
-                candidatesTokenCount: 40,
-                totalTokenCount: 190,
+              usage: {
+                total_input_tokens: 150,
+                total_output_tokens: 40,
+                total_thought_tokens: 20,
+                total_cached_tokens: 10,
+                total_tokens: 210,
               },
             } as never
           }
+          // Verify steps model_output fallback when output_text is absent
           return {
-            responseId: 'resp-unbranded',
-            text: '```json\n{"candidates":[{"url":"https://fresh.example.id/salmon.jpg","sourceBrand":null,"attribution":"Fresh Market"}]}\n```',
-            usageMetadata: {
-              promptTokenCount: 120,
-              candidatesTokenCount: 30,
-              totalTokenCount: 150,
+            id: 'int-unbranded',
+            status: 'completed',
+            steps: [
+              {
+                type: 'model_output',
+                content: [
+                  {
+                    type: 'text',
+                    text: '```json\n{"candidates":[{"url":"https://fresh.example.id/salmon.jpg","sourceBrand":null,"attribution":"Fresh Market"}]}\n```',
+                  },
+                ],
+              },
+            ],
+            usage: {
+              total_input_tokens: 120,
+              total_output_tokens: 30,
+              total_thought_tokens: 0,
+              total_cached_tokens: 0,
+              total_tokens: 150,
             },
           } as never
         },
@@ -601,7 +676,13 @@ describe('D2 Gemini Google Search grounding fallback & orchestrator', () => {
     expect(brandedRes.candidates[0]!.sourceUrl).toBe('https://retail.example.id/indomie-goreng.jpg')
     expect(brandedRes.candidates[0]!.imageKind).toBe('exact_packshot')
     expect(brandedRes.candidates[0]!.brandMatchStatus).toBe('matched')
+    expect(brandedRes.groundingTelemetry?.model).toBe('gemini-4-hydrogen')
+    expect(brandedRes.groundingTelemetry?.thinkingLevel).toBe('low')
+    expect(brandedRes.groundingTelemetry?.externalInteractionId).toBe('int-indomie')
     expect(brandedRes.groundingTelemetry?.providerCall.inputTokens).toBe(150)
+    expect(brandedRes.groundingTelemetry?.providerCall.thinkingTokens).toBe(20)
+    expect(brandedRes.groundingTelemetry?.providerCall.cachedInputTokens).toBe(10)
+    expect(brandedRes.groundingTelemetry?.providerCall.estimatedCostUsd).toBeGreaterThan(0)
 
     const unbrandedRes = await enrichProductImages(
       { name: 'Ikan Salmon Fillet Segar', brand: null },
@@ -619,10 +700,21 @@ describe('D2 Gemini Google Search grounding fallback & orchestrator', () => {
     expect(unbrandedRes.candidates[0]!.imageKind).toBe('illustrative_placeholder')
     expect(unbrandedRes.candidates[0]!.brandMatchStatus).toBe('unbranded_illustrative')
 
-    // Verify googleSearch tool was passed in @google/genai format.
-    expect((capturedParams[0] as { config: { tools: unknown[] } }).config.tools).toEqual([
-      { googleSearch: {} },
-    ])
+    // Verify interactions.create shape: model, store:false, tools:[{type:'google_search'}], generation_config, response_format, signal.
+    const firstCall = capturedParams[0]!
+    expect(firstCall.params.model).toBe('gemini-4-hydrogen')
+    expect(firstCall.params.store).toBe(false)
+    expect(firstCall.params.tools).toEqual([{ type: 'google_search' }])
+    expect(firstCall.params.generation_config).toEqual({
+      thinking_level: 'low',
+      temperature: 0,
+    })
+    expect(firstCall.params.response_format).toEqual({
+      type: 'text',
+      mime_type: 'application/json',
+      schema: GROUNDING_RESPONSE_JSON_SCHEMA,
+    })
+    expect((firstCall.options as { signal?: AbortSignal }).signal).toBeInstanceOf(AbortSignal)
 
     // 3rd call hits maxImageGroundingCalls=2: orchestrator skips without invoking SDK.
     const cappedRes = await enrichProductImages(
@@ -653,6 +745,98 @@ describe('D2 Gemini Google Search grounding fallback & orchestrator', () => {
     expect(capturedParams).toHaveLength(2)
   })
 
+  it('records BudgetGuard usage BEFORE checking failed/cancelled/incomplete interaction status and degrades gracefully', async () => {
+    const emptyOff = createOpenFoodFactsClient({
+      minIntervalMs: 0,
+      sleep: async () => {},
+      fetch: async () => new Response(JSON.stringify({ products: [] }), { status: 200 }),
+    })
+
+    const guard = createBudgetGuard({ maxCalls: 5, maxSpendUsd: 1 })
+    const failedInteractionGrounding = createGeminiImageGroundingProvider({
+      budgetGuard: guard,
+      thinkingLevel: 'minimal',
+      client: {
+        interactions: {
+          async create(params) {
+            expect(params.generation_config?.thinking_level).toBe('minimal')
+            return {
+              id: 'int-failed-status',
+              status: 'failed',
+              errors: [{ message: 'google_search internal error' }],
+              usage: {
+                total_input_tokens: 200,
+                total_output_tokens: 10,
+                total_thought_tokens: 5,
+                total_cached_tokens: 0,
+                total_tokens: 215,
+              },
+            } as never
+          },
+        },
+      },
+    })
+
+    const degraded = await enrichProductImages(
+      { name: 'Gula Pasir 1kg', brand: 'Gulaku' },
+      {
+        openFoodFacts: emptyOff,
+        groundingProvider: failedInteractionGrounding,
+      }
+    )
+    expect(guard.summary().callsUsed).toBe(1)
+    expect(guard.summary().spendUsd).toBeGreaterThan(0)
+    expect(degraded.candidates).toEqual([])
+    expect(degraded.usedGroundingFallback).toBe(true)
+    expect(degraded.groundingTelemetry).toBeNull()
+    expect(degraded.rejectedCandidates).toEqual([
+      {
+        sourceUrl: 'gemini:google_search_grounding',
+        reason:
+          'grounding_error: Gemini grounding interaction ended with status "failed": google_search internal error',
+      },
+    ])
+  })
+
+  it('propagates caller AbortSignal immediately inside collectValidatedCandidates without downloading remaining candidates', async () => {
+    const callerAbort = new AbortController()
+    let downloadFetchCalls = 0
+
+    const off = createOpenFoodFactsClient({
+      minIntervalMs: 0,
+      sleep: async () => {},
+      fetch: async () =>
+        new Response(
+          JSON.stringify({
+            products: [
+              { brands: 'Bango', image_front_url: 'https://cdn.example.id/1.jpg' },
+              { brands: 'Bango', image_front_url: 'https://cdn.example.id/2.jpg' },
+            ],
+          }),
+          { status: 200 }
+        ),
+    })
+
+    await expect(
+      enrichProductImages(
+        { name: 'Kecap Manis', brand: 'Bango' },
+        {
+          openFoodFacts: off,
+          signal: callerAbort.signal,
+          downloadOptions: {
+            dnsLookup: publicDns,
+            fetch: async () => {
+              downloadFetchCalls += 1
+              callerAbort.abort(new DOMException('Caller cancelled download', 'AbortError'))
+              throw new DOMException('Caller cancelled download', 'AbortError')
+            },
+          },
+        }
+      )
+    ).rejects.toThrow(/Caller cancelled download/)
+    expect(downloadFetchCalls).toBe(1)
+  })
+
   it('degrades gracefully when OFF throws 503, falls back to groundingProvider, and validates grounding image', async () => {
     const guard = createBudgetGuard({ maxCalls: 5, maxSpendUsd: 1 })
     const validPng = makeSyntheticPng(500, 500)
@@ -669,12 +853,13 @@ describe('D2 Gemini Google Search grounding fallback & orchestrator', () => {
     const grounding = createGeminiImageGroundingProvider({
       budgetGuard: guard,
       client: {
-        models: {
-          async generateContent() {
+        interactions: {
+          async create() {
             groundingCalls += 1
             return {
-              responseId: 'resp-off-503-fallback',
-              text: JSON.stringify({
+              id: 'int-off-503-fallback',
+              status: 'completed',
+              output_text: JSON.stringify({
                 candidates: [
                   {
                     url: 'https://cdn.example.id/bimoli-grounding.png',
@@ -683,10 +868,10 @@ describe('D2 Gemini Google Search grounding fallback & orchestrator', () => {
                   },
                 ],
               }),
-              usageMetadata: {
-                promptTokenCount: 80,
-                candidatesTokenCount: 20,
-                totalTokenCount: 100,
+              usage: {
+                total_input_tokens: 80,
+                total_output_tokens: 20,
+                total_tokens: 100,
               },
             } as never
           },
@@ -729,8 +914,8 @@ describe('D2 Gemini Google Search grounding fallback & orchestrator', () => {
     const transientGrounding = createGeminiImageGroundingProvider({
       budgetGuard: guard,
       client: {
-        models: {
-          async generateContent() {
+        interactions: {
+          async create() {
             throw new Error('Gemini 503 upstream timeout')
           },
         },
@@ -760,8 +945,8 @@ describe('D2 Gemini Google Search grounding fallback & orchestrator', () => {
     const budgetGrounding = createGeminiImageGroundingProvider({
       budgetGuard: exhaustedGuard,
       client: {
-        models: {
-          async generateContent() {
+        interactions: {
+          async create() {
             throw new Error('should not be called')
           },
         },
@@ -874,14 +1059,16 @@ describe('D2 SSRF-safe image downloader & negative matrix (zero real network cal
   it('re-validates every manual redirect hop (max 3 hops) and blocks SSRF redirects', async () => {
     const webpBytes = makeSyntheticWebp(400, 600)
 
-    // 3 safe redirects -> succeeds on 4th response.
+    // 3 safe redirects -> succeeds on 4th response, sending Accept and User-Agent headers.
     let hopCalls = 0
+    let seenHeaders: Headers | null = null
     const validRedirectRes = await downloadAndValidateProductImage(
       'https://cdn1.example.com/start.webp',
       {
         dnsLookup: publicDns,
-        fetch: async (url) => {
+        fetch: async (url, init) => {
           hopCalls += 1
+          seenHeaders = new Headers(init?.headers)
           if (hopCalls <= 3) {
             return new Response(null, {
               status: 302,
@@ -896,6 +1083,8 @@ describe('D2 SSRF-safe image downloader & negative matrix (zero real network cal
         },
       }
     )
+    expect(seenHeaders!.get('accept')).toBe('image/jpeg, image/png, image/webp;q=0.9')
+    expect(seenHeaders!.get('user-agent')).toBe(DEFAULT_OFF_USER_AGENT)
     expect(validRedirectRes.mimeType).toBe('image/webp')
     expect(validRedirectRes.width).toBe(400)
     expect(validRedirectRes.height).toBe(600)
