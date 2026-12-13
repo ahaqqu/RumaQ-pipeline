@@ -33,6 +33,8 @@ export interface AiUsage {
   estimatedCostUsd: number | null
 }
 
+export type Box2d = [number, number, number, number]
+
 export interface ExtractedPricedTile {
   name: string
   brand: string | null
@@ -49,6 +51,7 @@ export interface ExtractedPricedTile {
   expectedDisposition: ExpectedDisposition
   expectedReasonCode: string | null
   notes: string | null
+  box_2d?: Box2d | null
 }
 
 export interface ExtractedNoPriceRegion {
@@ -81,6 +84,7 @@ export interface ExtractionPageRequest {
   prompt: string
   promptVersion: string
   thinkingLevel?: ThinkingLevel
+  timeoutMs?: number
   signal?: AbortSignal
 }
 
@@ -92,6 +96,7 @@ export interface ExtractionPageResult {
   payload: ExtractedPagePayload
   usage: AiUsage
   rawText: string
+  interactionId?: string
 }
 
 /** Provider-agnostic interface for vision page extraction. */

@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vite-plus/test'
 import { goldPageSchema } from '../../gold/schema.js'
 import { verifyGoldCorpus } from '../../gold/verify.js'
 import {
+  box2dToEvidenceBbox,
   buildSuperindoExtractionPrompt,
   extractionToDraftGoldPage,
   SUPERINDO_EXTRACTION_JSON_SCHEMA,
@@ -158,13 +159,14 @@ function makeSampleExtractionPayload(): ExtractedPagePayload {
 }
 
 describe('superindo extraction schema, prompt builder, and GoldPage mapper', () => {
-  it('omits evidenceBbox / cropping fields from SUPERINDO_EXTRACTION_JSON_SCHEMA', () => {
+  it('exposes optional nullable box_2d while omitting evidenceBbox / bbox fields from SUPERINDO_EXTRACTION_JSON_SCHEMA', () => {
     const serialized = JSON.stringify(SUPERINDO_EXTRACTION_JSON_SCHEMA)
     expect(serialized).not.toContain('evidenceBbox')
     expect(serialized).not.toContain('bbox')
+    expect(serialized).toContain('"box_2d"')
   })
 
-  it('builds a versioned prompt aligned with labeling-guide-v1 rules', () => {
+  it('builds a versioned prompt aligned with labeling-guide-v1 rules and optional box_2d', () => {
     const prompt = buildSuperindoExtractionPrompt({
       hubSlug: 'katalog-super-hemat',
       pageNo: 2,
@@ -182,7 +184,8 @@ describe('superindo extraction schema, prompt builder, and GoldPage mapper', () 
     expect(prompt).toContain('My Super Indo')
     expect(prompt).toContain('originalPrice')
     expect(prompt).toContain('Harga Mulai')
-    expect(prompt).toContain('Do NOT output bounding boxes')
+    expect(prompt).toContain('Optional `box_2d`')
+    expect(prompt).toContain('[ymin, xmin, ymax, xmax]')
     expect(prompt).toContain('Page No: 2')
   })
 
@@ -335,5 +338,68 @@ describe('superindo extraction schema, prompt builder, and GoldPage mapper', () 
     expect(result.report.provenance).toBe('ai_draft_human_verified')
     expect(result.report.totals.pricedTiles).toBe(3)
     expect(result.report.attestation.ocrCallsUsed).toBe(1)
+  })
+
+  it('validates optional/nullable box_2d and deterministically converts to canonical evidenceBbox', () => {
+    expect(box2dToEvidenceBbox([100, 200, 450, 800])).toEqual([0.2, 0.1, 0.8, 0.45])
+    expect(box2dToEvidenceBbox([0, 0, 1000, 1000])).toEqual([0, 0, 1, 1])
+
+    // Null / missing / wrong shape
+    expect(box2dToEvidenceBbox(null)).toBeNull()
+    expect(box2dToEvidenceBbox(undefined)).toBeNull()
+    expect(box2dToEvidenceBbox([100, 200, 400])).toBeNull()
+    expect(box2dToEvidenceBbox([100, 200, 400, 500, 600])).toBeNull()
+
+    // Out of range or non-finite
+    expect(box2dToEvidenceBbox([-1, 200, 400, 500])).toBeNull()
+    expect(box2dToEvidenceBbox([100, -10, 400, 500])).toBeNull()
+    expect(box2dToEvidenceBbox([100, 200, 1001, 500])).toBeNull()
+    expect(box2dToEvidenceBbox([100, 200, 400, 1001])).toBeNull()
+    expect(box2dToEvidenceBbox([Number.NaN, 200, 400, 500])).toBeNull()
+    expect(box2dToEvidenceBbox([100, Number.POSITIVE_INFINITY, 400, 500])).toBeNull()
+    expect(box2dToEvidenceBbox([100, 200, Number.NEGATIVE_INFINITY, 500])).toBeNull()
+
+    // Inverted or degenerate (x2 <= x1 or y2 <= y1)
+    expect(box2dToEvidenceBbox([400, 200, 400, 500])).toBeNull()
+    expect(box2dToEvidenceBbox([500, 200, 400, 500])).toBeNull()
+    expect(box2dToEvidenceBbox([100, 500, 400, 500])).toBeNull()
+    expect(box2dToEvidenceBbox([100, 600, 400, 500])).toBeNull()
+
+    // Schema validation + GoldPage mapping with valid, null, and inverted box_2d
+    const payload = makeSampleExtractionPayload()
+    payload.regions.pricedTiles[0]!.box_2d = [120, 50, 480, 350]
+    payload.regions.pricedTiles[1]!.box_2d = null
+    payload.regions.pricedTiles[2]!.box_2d = [600, 200, 300, 500] // inverted -> null evidenceBbox
+
+    expect(v.safeParse(superindoExtractionSchema, payload).success).toBe(true)
+
+    const badOutOfRange = structuredClone(payload)
+    badOutOfRange.regions.pricedTiles[0]!.box_2d = [0, 0, 1005, 500]
+    expect(v.safeParse(superindoExtractionSchema, badOutOfRange).success).toBe(false)
+
+    const badFloat = structuredClone(payload)
+    badFloat.regions.pricedTiles[0]!.box_2d = [10.5, 20, 100, 200]
+    expect(v.safeParse(superindoExtractionSchema, badFloat).success).toBe(false)
+
+    const draft = extractionToDraftGoldPage(payload, {
+      campaignIdRef: 'superindo-campaign-a-gold-subset-6',
+      hubSlug: 'katalog-super-hemat',
+      pageNo: 2,
+      evidenceSha256Hex: SAMPLE_SHA256,
+      imageWidth: 800,
+      imageHeight: 1131,
+      labeledAt: '2026-12-10T01:00:00.000Z',
+    })
+
+    expect(v.safeParse(goldPageSchema, draft).success).toBe(true)
+    const t1 = draft.regions[0]!
+    const t2 = draft.regions[1]!
+    const t3 = draft.regions[2]!
+    if (t1.kind !== 'priced_tile' || t2.kind !== 'priced_tile' || t3.kind !== 'priced_tile') {
+      throw new Error('expected priced_tile')
+    }
+    expect(t1.evidenceBbox).toEqual([0.05, 0.12, 0.35, 0.48])
+    expect(t2.evidenceBbox).toBeNull()
+    expect(t3.evidenceBbox).toBeNull()
   })
 })

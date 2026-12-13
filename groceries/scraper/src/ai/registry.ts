@@ -22,6 +22,10 @@ export interface GoogleAiExtractionConfig {
   model?: string
   apiKey?: string
   defaultThinkingLevel?: ThinkingLevel
+  timeoutMs?: number
+  maxRetries?: number
+  retryBackoffMs?: number
+  sleep?: (ms: number, signal?: AbortSignal) => Promise<void>
   client?: GoogleExtractionSdkClient
 }
 
@@ -64,6 +68,10 @@ const EXTRACTION_PROVIDER_FACTORIES: Readonly<
       apiKey: config.apiKey,
       model: config.model,
       defaultThinkingLevel: config.defaultThinkingLevel,
+      timeoutMs: config.timeoutMs,
+      maxRetries: config.maxRetries,
+      retryBackoffMs: config.retryBackoffMs,
+      sleep: config.sleep,
       client: config.client,
     }),
 }

@@ -20,6 +20,7 @@ import {
   sha256HexSchema,
   validDatesSchema,
   type DraftThinkingLevel,
+  type EvidenceBbox,
   type ExpectedIdentityDisposition,
   type GoldPage,
   type GoldRegion,
@@ -28,6 +29,61 @@ import {
 import type { ExtractedPagePayload, ExtractedPricedTile } from './ports.js'
 
 export const SUPERINDO_EXTRACTION_PROMPT_VERSION = 'superindo-extract-v2-1'
+
+const box2dCoordinateSchema = v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(1000))
+
+export const box2dSchema = v.tuple([
+  box2dCoordinateSchema,
+  box2dCoordinateSchema,
+  box2dCoordinateSchema,
+  box2dCoordinateSchema,
+])
+
+/**
+ * Converts Gemini native `box_2d` (`[ymin, xmin, ymax, xmax]` in `0..1000`) to canonical
+ * `evidenceBbox` (`[x1, y1, x2, y2]` in `0..1`).
+ * Returns `null` for null/missing, out-of-range, non-finite, or inverted/degenerate inputs.
+ */
+export function box2dToEvidenceBbox(
+  box2d: readonly number[] | null | undefined
+): EvidenceBbox | null {
+  if (!Array.isArray(box2d) || box2d.length !== 4) return null
+  const [ymin, xmin, ymax, xmax] = box2d
+  if (
+    typeof ymin !== 'number' ||
+    typeof xmin !== 'number' ||
+    typeof ymax !== 'number' ||
+    typeof xmax !== 'number'
+  ) {
+    return null
+  }
+  if (
+    !Number.isFinite(ymin) ||
+    !Number.isFinite(xmin) ||
+    !Number.isFinite(ymax) ||
+    !Number.isFinite(xmax)
+  ) {
+    return null
+  }
+  if (
+    ymin < 0 ||
+    ymin > 1000 ||
+    xmin < 0 ||
+    xmin > 1000 ||
+    ymax < 0 ||
+    ymax > 1000 ||
+    xmax < 0 ||
+    xmax > 1000
+  ) {
+    return null
+  }
+  const x1 = xmin / 1000
+  const y1 = ymin / 1000
+  const x2 = xmax / 1000
+  const y2 = ymax / 1000
+  if (x2 <= x1 || y2 <= y1) return null
+  return [x1, y1, x2, y2]
+}
 
 export const extractedPricedTileSchema = v.pipe(
   v.strictObject({
@@ -46,6 +102,7 @@ export const extractedPricedTileSchema = v.pipe(
     expectedDisposition: expectedDispositionSchema,
     expectedReasonCode: v.nullable(reasonCodeSchema),
     notes: v.nullable(v.string()),
+    box_2d: v.optional(v.nullable(box2dSchema)),
   }),
   v.check(
     (tile) => tile.expectedDisposition !== 'accepted' || tile.priceRoles.length > 0,
@@ -257,6 +314,14 @@ export const SUPERINDO_EXTRACTION_JSON_SCHEMA: Record<string, unknown> = {
               },
               expectedReasonCode: { type: ['string', 'null'] },
               notes: { type: ['string', 'null'] },
+              box_2d: nullableSchema({
+                type: 'array',
+                items: { type: 'integer', minimum: 0, maximum: 1000 },
+                minItems: 4,
+                maxItems: 4,
+                description:
+                  'Optional product tile bounding box [ymin, xmin, ymax, xmax] as 4 integers in 0..1000',
+              }),
             },
           },
         },
@@ -323,7 +388,7 @@ export interface SuperindoExtractionPromptOptions {
 
 /**
  * Builds the versioned Superindo brochure extraction prompt aligned with
- * `gold/labeling-guide-v1.md` rules (zero bounding boxes / no image cropping).
+ * `gold/labeling-guide-v1.md` rules plus optional single-prompt `box_2d` coordinates.
  */
 export function buildSuperindoExtractionPrompt(options?: SuperindoExtractionPromptOptions): string {
   const contextLines: string[] = []
@@ -344,7 +409,7 @@ export function buildSuperindoExtractionPrompt(options?: SuperindoExtractionProm
     'You are extracting structured product promotions from a Superindo Indonesia brochure page image.',
     contextBlock,
     'Hard Rules (verbatim visual truth, zero invention):',
-    '1. Account for every visible block in strict top-to-bottom, left-to-right reading order under `regions.pricedTiles`, `regions.noPriceRegions`, and `regions.deliberateOmissions`. Do NOT output bounding boxes.',
+    '1. Account for every visible block in strict top-to-bottom, left-to-right reading order under `regions.pricedTiles`, `regions.noPriceRegions`, and `regions.deliberateOmissions`. Do NOT include bounding boxes on `noPriceRegions` or `deliberateOmissions`.',
     '2. `name`: transcribe the exact printed product title. `brand`: explicitly printed brand only, or `null` for unbranded fresh produce/meat/seafood/generic items.',
     '3. `size`, `pack`, `form`, `variant`: transcribe only what is printed (`pack` lowercase like `pch`, `btl`, `tpk`, `kaleng`, `pck`, `bag`, `100g`; `null` if absent).',
     '4. Per-100g fresh pricing (`/100g`, `/100gr`): record `size: { raw: "100g", value: 100, unit: "g" }`, `pack: "100g"`, and `perUnitBasis: "100g"` on each quoted `priceRoles` entry. NEVER multiply `/100g` by 10 to invent a `/kg` price.',
@@ -355,6 +420,7 @@ export function buildSuperindoExtractionPrompt(options?: SuperindoExtractionProm
     '9. `Harga Mulai` & multi-variant tiles: concrete tiles quoting `"Harga Mulai Rp ..."` across multiple sizes/SKUs with unprinted higher prices MUST be `pricedTiles` with `expectedDisposition: "quarantined"` and `expectedReasonCode: "harga_mulai_unresolved_variant"`. Distinct products/cuts sharing one tile with unresolved sizes use `expectedDisposition: "quarantined"` and `expectedReasonCode: "missing_size_on_multi_variant"` or `"multi_variant_requires_split"`.',
     '10. `expectedReasonCode`: MUST be `null` when `expectedDisposition === "accepted"`, and MUST be a snake_case code (`harga_mulai_unresolved_variant`, `ambiguous_multi_buy`, `missing_size_on_multi_variant`, `multi_variant_requires_split`, `missing_validity`, `illegible_price`, `member_only_no_shelf_price`) when non-`accepted`.',
     '11. `deliberateOmissions`: use `percent_discount_only_no_price`, `harga_mulai_multi_sku` (broad category/brand banner with no concrete SKU), `bundle_without_unit_clarity`, `non_grocery_service`, `out_of_region_callout`, or `illegible_source_print`.',
+    '12. Optional `box_2d`: on each `pricedTiles` item, you may optionally emit `box_2d: [ymin, xmin, ymax, xmax]` as 4 integers in `0..1000` framing that product tile (or `null` if uncertain).',
   ]
     .filter((line) => line !== '')
     .join('\n')
@@ -461,7 +527,7 @@ export function extractionToDraftGoldPage(
     regions.push({
       kind: 'priced_tile',
       tileNo: index + 1,
-      evidenceBbox: null,
+      evidenceBbox: box2dToEvidenceBbox(tile.box_2d),
       name: tile.name,
       brand: tile.brand,
       size: tile.size,

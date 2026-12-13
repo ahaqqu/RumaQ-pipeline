@@ -1,0 +1,17 @@
+{
+  "providerCallId": "01930000-0000-7000-8000-000000000502",
+  "results": [
+    {
+      "suggestionId": "01930000-0000-7000-8000-000000000602",
+      "productId": "01930000-0000-7000-8000-000000000601",
+      "extractionItemId": null,
+      "taxonomyVersion": "v0.4",
+      "suggestedSlug": "minyak-goreng",
+      "confidence": 0.96,
+      "lowConfidence": false,
+      "status": "pending",
+      "cached": false,
+      "reviewTaskOpened": false
+    }
+  ]
+}

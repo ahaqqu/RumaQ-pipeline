@@ -1,0 +1,11 @@
+{
+  "x-evidence-sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  "x-target-type": "product",
+  "x-target-id": "01930000-0000-7000-8000-000000000601",
+  "x-image-source": "open_food_facts",
+  "x-source-url": "https://world.openfoodfacts.org/images/products/bimoli-2l.webp",
+  "x-attribution": "Open Food Facts contributors",
+  "x-image-kind": "exact_packshot",
+  "x-brand-match-status": "matched",
+  "x-source-brand": "Bimoli"
+}

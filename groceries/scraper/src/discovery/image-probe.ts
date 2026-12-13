@@ -30,7 +30,7 @@ export function sha256BytesHex(bytes: Uint8Array): string {
   return createHash('sha256').update(bytes).digest('hex')
 }
 
-function sniffMagicMimeType(bytes: Uint8Array): EvidenceMimeType | null {
+export function sniffMagicMimeType(bytes: Uint8Array): EvidenceMimeType | null {
   if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
     return 'image/jpeg'
   }
@@ -95,6 +95,13 @@ function normalizeDeclaredMime(contentType: string | null | undefined): string |
   return normalized === 'image/jpg' ? 'image/jpeg' : normalized
 }
 
+export function probeAnyImageDimensions(
+  bytes: Uint8Array,
+  mimeType: EvidenceMimeType
+): { width: number; height: number } | null {
+  return mimeType === 'image/webp' ? probeWebpDimensions(bytes) : probeImageDimensions(bytes)
+}
+
 /**
  * Verify raw image bytes and probe dimensions fail-closed.
  * Throws DiscoverySentinelError('invalid_image_payload') on any violation.
@@ -138,8 +145,7 @@ export function verifyImagePayload(
     throw buildError(`declared content-type ${declaredMime} mismatches magic bytes ${sniffedMime}`)
   }
 
-  const dims =
-    sniffedMime === 'image/webp' ? probeWebpDimensions(bytes) : probeImageDimensions(bytes)
+  const dims = probeAnyImageDimensions(bytes, sniffedMime)
   if (!dims || dims.width <= 0 || dims.height <= 0) {
     throw buildError(`failed to probe image dimensions for ${sniffedMime}`)
   }

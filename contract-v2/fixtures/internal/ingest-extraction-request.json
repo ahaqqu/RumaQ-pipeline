@@ -1,0 +1,28 @@
+{
+  "runId": "018f0000-0000-7000-8000-000000000001",
+  "promptVersionId": "01930000-0000-7000-8000-000000000401",
+  "modelReleaseId": "01930000-0000-7000-8000-000000000402",
+  "pipelineReleaseId": "01930000-0000-7000-8000-000000000403",
+  "rawText": "{\"printedPageValidity\":{\"rawText\":\"Berlaku 3 - 9 Des 2026\",\"validFrom\":\"2026-12-03\",\"validUntilInclusive\":\"2026-12-09\"},\"pageType\":\"product_grid\",\"regions\":{\"pricedTiles\":[],\"noPriceRegions\":[{\"category\":\"masthead\",\"literalText\":\"KATALOG SUPER HEMAT\"}],\"deliberateOmissions\":[]}}",
+  "sha256Hex": "a2216d3e7aa0918b3f0e06e4cc2c0b6f261797e0be06b57f3ebbd7c13fb61941",
+  "mimeType": "application/json",
+  "parseStatus": "parsed",
+  "parseError": null,
+  "providerCall": {
+    "externalInteractionId": "int_123456",
+    "status": "succeeded",
+    "inputTokens": 1200,
+    "outputTokens": 350,
+    "thinkingTokens": 600,
+    "cachedInputTokens": 0,
+    "latencyMs": 1450,
+    "estimatedCostUsd": 0.0185,
+    "pricingVersion": "2026-12-v1"
+  },
+  "coverValidity": {
+    "rawText": "Berlaku 3 - 9 Des 2026",
+    "validFrom": "2026-12-03",
+    "validUntilInclusive": "2026-12-09"
+  },
+  "taxonomyVersion": "v0.4"
+}
