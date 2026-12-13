@@ -13,6 +13,7 @@ import {
 } from '../discovery/image-probe.js'
 import type { FetchLike } from '../fetch/plain.js'
 import {
+  DEFAULT_ENRICHMENT_USER_AGENT,
   DEFAULT_IMAGE_DOWNLOAD_TIMEOUT_MS,
   MAX_IMAGE_REDIRECT_HOPS,
   MAX_PRODUCT_IMAGE_ASPECT_RATIO,
@@ -435,6 +436,10 @@ export async function downloadAndValidateProductImage(
     const response = await fetchFn(validatedUrl.toString(), {
       method: 'GET',
       redirect: 'manual',
+      headers: {
+        Accept: 'image/jpeg, image/png, image/webp;q=0.9',
+        'User-Agent': DEFAULT_ENRICHMENT_USER_AGENT,
+      },
       signal: combinedSignal,
     })
 

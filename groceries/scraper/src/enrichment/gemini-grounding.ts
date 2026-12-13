@@ -1,11 +1,12 @@
 import {
   GoogleGenAI,
-  type GenerateContentParameters,
-  type GenerateContentResponse,
+  type GoogleGenAIInteraction,
+  type GoogleGenAIRequestOptions,
+  type Interactions,
 } from '@google/genai'
 import * as v from 'valibot'
 
-import type { BudgetGuard } from '../ai/ports.js'
+import type { BudgetGuard, ThinkingLevel } from '../ai/ports.js'
 import { AI_PRICING_VERSION, estimateCallCostUsd } from '../ai/pricing.js'
 import {
   classifyBrandParity,
@@ -16,7 +17,8 @@ import {
   type ImageEnrichmentProductInput,
 } from './types.js'
 
-export const DEFAULT_GEMINI_GROUNDING_MODEL = 'gemini-2.5-flash'
+export const DEFAULT_GEMINI_GROUNDING_MODEL = 'gemini-4-hydrogen'
+export const DEFAULT_GEMINI_GROUNDING_THINKING_LEVEL: ThinkingLevel = 'low'
 export const DEFAULT_GROUNDING_TIMEOUT_MS = 30_000
 
 export class ImageGroundingLimitError extends Error {
@@ -31,13 +33,14 @@ export class ImageGroundingLimitError extends Error {
   }
 }
 
-/** Structural subset of `@google/genai`'s `GoogleGenAI` for Google Search grounding. */
+/** Structural subset of `@google/genai`'s `GoogleGenAI` for `interactions.create` Google Search grounding. */
 export interface GoogleImageGroundingSdkClient {
-  models: {
-    generateContent(
-      params: GenerateContentParameters
+  interactions: {
+    create(
+      params: Interactions.InteractionCreateParams.CreateModelInteractionParamsNonStreaming,
+      options?: GoogleGenAIRequestOptions
     ): Promise<
-      Pick<GenerateContentResponse, 'text' | 'candidates' | 'usageMetadata' | 'responseId'>
+      Pick<GoogleGenAIInteraction, 'id' | 'status' | 'output_text' | 'steps' | 'usage' | 'errors'>
     >
   }
 }
@@ -64,11 +67,34 @@ export interface ImageGroundingProvider {
 export interface GeminiImageGroundingOptions {
   apiKey?: string
   model?: string
+  thinkingLevel?: ThinkingLevel
   budgetGuard: BudgetGuard
   maxImageGroundingCalls?: number
   pricingVersion?: string
   timeoutMs?: number
   client?: GoogleImageGroundingSdkClient
+}
+
+/** JSON Schema passed to Gemini Interactions `response_format` for Google Search image grounding. */
+export const GROUNDING_RESPONSE_JSON_SCHEMA: Record<string, unknown> = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['candidates'],
+  properties: {
+    candidates: {
+      type: 'array',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['url', 'sourceBrand', 'attribution'],
+        properties: {
+          url: { type: 'string' },
+          sourceBrand: { type: ['string', 'null'] },
+          attribution: { type: ['string', 'null'] },
+        },
+      },
+    },
+  },
 }
 
 const groundingCandidateSchema = v.object({
@@ -80,6 +106,25 @@ const groundingCandidateSchema = v.object({
 const groundingResponseSchema = v.object({
   candidates: v.array(groundingCandidateSchema),
 })
+
+function extractInteractionText(
+  interaction: Pick<GoogleGenAIInteraction, 'output_text' | 'steps'>
+): string {
+  if (typeof interaction.output_text === 'string' && interaction.output_text.trim().length > 0) {
+    return interaction.output_text
+  }
+
+  const chunks: string[] = []
+  for (const step of interaction.steps ?? []) {
+    if (step.type !== 'model_output') continue
+    for (const part of step.content ?? []) {
+      if (part.type === 'text' && typeof part.text === 'string') {
+        chunks.push(part.text)
+      }
+    }
+  }
+  return chunks.join('')
+}
 
 function stripJsonFences(raw: string): string {
   const trimmed = raw.trim()
@@ -115,31 +160,34 @@ export function buildImageGroundingPrompt(product: ImageEnrichmentProductInput):
   if (product.brand !== null && product.brand.trim().length > 0) {
     const brand = product.brand.trim()
     return [
-      'Use Google Search to find up to 3 direct HTTPS product packshot image URLs (.jpg, .jpeg, .png, or .webp) from Indonesian retail or manufacturer websites.',
+      'Use Google Search to find up to 3 direct public HTTPS product packshot image URLs (.jpg, .jpeg, .png, or .webp) from Indonesian retail or manufacturer websites.',
       `Target branded product: Brand="${brand}", Product="${descriptors}".`,
+      'URL rules: ONLY return direct public HTTPS image file URLs (.jpg, .jpeg, .png, or .webp) actually observed in Google Search results. NEVER fabricate or guess URLs, and NEVER return HTML product pages.',
       `Strict brand rule: ONLY return images whose product brand is an EXACT match for "${brand}". Do NOT substitute a competitor brand or different product.`,
       'Return ONLY valid JSON matching: {"candidates":[{"url":"https://...","sourceBrand":"...","attribution":"..."}]}',
-      'If no exact brand match image URL is found, return {"candidates":[]}.',
+      'If no exact brand match direct image URL is observed in search results, return {"candidates":[]}.',
     ].join('\n')
   }
 
   return [
-    'Use Google Search to find up to 3 direct HTTPS clean product photo URLs (.jpg, .jpeg, .png, or .webp) for an unbranded grocery item.',
+    'Use Google Search to find up to 3 direct public HTTPS clean product photo URLs (.jpg, .jpeg, .png, or .webp) for an unbranded grocery item.',
     `Target unbranded item: "${descriptors}".`,
     'These are illustrative generic product photos (not branded packaged goods).',
+    'URL rules: ONLY return direct public HTTPS image file URLs (.jpg, .jpeg, .png, or .webp) actually observed in Google Search results. NEVER fabricate or guess URLs, and NEVER return HTML product pages.',
     'Return ONLY valid JSON matching: {"candidates":[{"url":"https://...","sourceBrand":null,"attribution":"..."}]}',
-    'If no suitable image URL is found, return {"candidates":[]}.',
+    'If no suitable direct image URL is observed in search results, return {"candidates":[]}.',
   ].join('\n')
 }
 
 /**
  * Creates a Gemini Google Search grounding fallback provider backed by `@google/genai`
- * `models.generateContent` with the `googleSearch` tool under `BudgetGuard` and a hard call cap.
+ * `interactions.create` with the `google_search` tool under `BudgetGuard` and a hard call cap.
  */
 export function createGeminiImageGroundingProvider(
   options: GeminiImageGroundingOptions
 ): ImageGroundingProvider {
   const model = options.model?.trim() || DEFAULT_GEMINI_GROUNDING_MODEL
+  const thinkingLevel = options.thinkingLevel ?? DEFAULT_GEMINI_GROUNDING_THINKING_LEVEL
   const maxCalls = options.maxImageGroundingCalls ?? DEFAULT_MAX_IMAGE_GROUNDING_CALLS
   if (!Number.isInteger(maxCalls) || maxCalls < 0) {
     throw new RangeError(`maxImageGroundingCalls must be a non-negative integer, got ${maxCalls}`)
@@ -178,23 +226,32 @@ export function createGeminiImageGroundingProvider(
 
       const startedAt = Date.now()
       usedCalls += 1
-      const response = await client.models.generateContent({
-        model,
-        contents: buildImageGroundingPrompt(request.product),
-        config: {
-          tools: [{ googleSearch: {} }],
-          temperature: 0,
-          abortSignal,
+      const interaction = await client.interactions.create(
+        {
+          model,
+          store: false,
+          input: buildImageGroundingPrompt(request.product),
+          tools: [{ type: 'google_search' }],
+          generation_config: {
+            thinking_level: thinkingLevel,
+            temperature: 0,
+          },
+          response_format: {
+            type: 'text',
+            mime_type: 'application/json',
+            schema: GROUNDING_RESPONSE_JSON_SCHEMA,
+          },
         },
-      })
+        { signal: abortSignal }
+      )
       const latencyMs = Math.max(0, Date.now() - startedAt)
 
-      const inputTokens = response.usageMetadata?.promptTokenCount ?? 0
-      const outputTokens = response.usageMetadata?.candidatesTokenCount ?? 0
-      const thinkingTokens = response.usageMetadata?.thoughtsTokenCount ?? 0
-      const cachedInputTokens = response.usageMetadata?.cachedContentTokenCount ?? 0
+      const inputTokens = interaction.usage?.total_input_tokens ?? 0
+      const outputTokens = interaction.usage?.total_output_tokens ?? 0
+      const thinkingTokens = interaction.usage?.total_thought_tokens ?? 0
+      const cachedInputTokens = interaction.usage?.total_cached_tokens ?? 0
       const totalTokens =
-        response.usageMetadata?.totalTokenCount ?? inputTokens + outputTokens + thinkingTokens
+        interaction.usage?.total_tokens ?? inputTokens + outputTokens + thinkingTokens
       const estimatedCostUsd = estimateCallCostUsd(model, {
         inputTokens,
         outputTokens,
@@ -211,18 +268,29 @@ export function createGeminiImageGroundingProvider(
         estimatedCostUsd,
       })
 
-      const rawText =
-        response.text ??
-        response.candidates?.[0]?.content?.parts
-          ?.map((part) => (typeof part.text === 'string' ? part.text : ''))
-          .join('') ??
-        ''
+      if (
+        interaction.status === 'failed' ||
+        interaction.status === 'cancelled' ||
+        interaction.status === 'incomplete'
+      ) {
+        const faultDetails = interaction.errors
+          ?.map((err) => err.message)
+          .filter(Boolean)
+          .join('; ')
+        throw new Error(
+          `Gemini grounding interaction ended with status "${interaction.status}"${faultDetails ? `: ${faultDetails}` : ''}`
+        )
+      }
+
+      const rawText = extractInteractionText(interaction)
+      const externalInteractionId = typeof interaction.id === 'string' ? interaction.id : null
 
       const telemetry: GroundingTelemetryRecord = {
         model,
-        externalInteractionId: response.responseId ?? null,
+        thinkingLevel,
+        externalInteractionId,
         providerCall: {
-          externalInteractionId: response.responseId ?? null,
+          externalInteractionId,
           status: 'succeeded',
           inputTokens,
           outputTokens,

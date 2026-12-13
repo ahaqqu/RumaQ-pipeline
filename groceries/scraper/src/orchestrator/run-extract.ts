@@ -51,6 +51,7 @@ import {
 import {
   createGeminiImageGroundingProvider,
   createOpenFoodFactsClient,
+  DEFAULT_GEMINI_GROUNDING_THINKING_LEVEL,
   DEFAULT_MAX_IMAGE_GROUNDING_CALLS,
   enrichProductImages,
   type ImageGroundingProvider,
@@ -80,6 +81,7 @@ export const DEFAULT_ORCHESTRATOR_MAX_SPEND_USD = 25.0
 export const ESTIMATED_WORST_CASE_USD_PER_PAGE = 0.2
 
 export type ExtractCommandKind = 'extract' | 'reprocess'
+export type PaidCommandKind = ExtractCommandKind | 'enrich-images'
 
 export interface ExtractOrReprocessOptions {
   commandKind: ExtractCommandKind
@@ -129,7 +131,7 @@ export interface ExtractOrReprocessResult {
 export class ConfirmPaidRequiredError extends Error {
   readonly exitCode = 2
 
-  constructor(commandKind: ExtractCommandKind) {
+  constructor(commandKind: PaidCommandKind) {
     super(
       `[${commandKind}] refused: --confirm-paid is required before executing paid AI calls (pass --dry-run to preview without spend)`
     )
@@ -1111,6 +1113,10 @@ export async function runExtractOrReprocess(
         usedGroundingFallback: result.usedGroundingFallback,
         groundingSkippedReason: result.groundingSkippedReason,
         groundingTelemetry: result.groundingTelemetry,
+        rejectedCandidates: result.rejectedCandidates.map((r) => ({
+          sourceUrl: r.sourceUrl.trim() || '(empty)',
+          reason: r.reason.trim() || 'unknown error',
+        })),
         recordedAtUtc: now().toISOString(),
       }
       await writeSpooledEnrichment(stateDir, spooledImg)
@@ -1122,7 +1128,8 @@ export async function runExtractOrReprocess(
         modelRelease: {
           provider: GOOGLE_AI_STUDIO_PROVIDER,
           model: spooledImg.groundingTelemetry.model,
-          thinkingLevel: '',
+          thinkingLevel:
+            spooledImg.groundingTelemetry.thinkingLevel ?? DEFAULT_GEMINI_GROUNDING_THINKING_LEVEL,
           pricingVersion: AI_PRICING_VERSION,
         },
       })

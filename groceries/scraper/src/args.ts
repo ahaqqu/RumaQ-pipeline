@@ -41,6 +41,18 @@ export interface ReprocessCliArgs extends ExtractCliArgs {
   freezeDir?: string
 }
 
+export interface EnrichImagesCliArgs {
+  storeCode: string
+  stateDir: string
+  revisionId: string
+  runId: string
+  dryRun: boolean
+  confirmPaid: boolean
+  maxCalls?: number
+  maxSpendUsd?: number
+  maxImageGroundingCalls: number
+}
+
 export interface PublishCliArgs {
   batchId: string
   manifestSha256: string
@@ -49,7 +61,7 @@ export interface PublishCliArgs {
 }
 
 export type CliArgs = {
-  command: 'legacy' | 'discover' | 'extract' | 'reprocess' | 'publish'
+  command: 'legacy' | 'discover' | 'extract' | 'reprocess' | 'enrich-images' | 'publish'
   publish: boolean
   selfCheck: boolean
   stateDir: string
@@ -71,20 +83,27 @@ export type CliArgs = {
   extractError?: string
   reprocess?: ReprocessCliArgs
   reprocessError?: string
+  enrichImages?: EnrichImagesCliArgs
+  enrichImagesError?: string
   publishArgs?: PublishCliArgs
   publishError?: string
 }
 
 const DEFAULT_V2_STORE = 'superindo-jabodetabek-palembang'
 const DEFAULT_MAX_IMAGE_GROUNDING_CALLS = 50
-const V2_SUBCOMMANDS = new Set(['discover', 'extract', 'reprocess', 'publish'])
+type V2Subcommand = 'discover' | 'extract' | 'reprocess' | 'enrich-images' | 'publish'
+const V2_SUBCOMMANDS = new Set<V2Subcommand>([
+  'discover',
+  'extract',
+  'reprocess',
+  'enrich-images',
+  'publish',
+])
 
-function detectV2Subcommand(
-  argv: readonly string[]
-): 'discover' | 'extract' | 'reprocess' | 'publish' | null {
+function detectV2Subcommand(argv: readonly string[]): V2Subcommand | null {
   if (argv.length === 0) return null
-  if (V2_SUBCOMMANDS.has(argv[0]!)) {
-    return argv[0] as 'discover' | 'extract' | 'reprocess' | 'publish'
+  if (V2_SUBCOMMANDS.has(argv[0]! as V2Subcommand)) {
+    return argv[0] as V2Subcommand
   }
   for (let i = 0; i < argv.length; i++) {
     const token = argv[i]!
@@ -92,14 +111,14 @@ function detectV2Subcommand(
       // Skip value token if flag uses space-separated syntax (not `--flag=val` and not boolean flag)
       if (!token.includes('=') && i + 1 < argv.length && !argv[i + 1]!.startsWith('-')) {
         const next = argv[i + 1]!
-        if (!V2_SUBCOMMANDS.has(next)) {
+        if (!V2_SUBCOMMANDS.has(next as V2Subcommand)) {
           i += 1
         }
       }
       continue
     }
-    if (V2_SUBCOMMANDS.has(token)) {
-      return token as 'discover' | 'extract' | 'reprocess' | 'publish'
+    if (V2_SUBCOMMANDS.has(token as V2Subcommand)) {
+      return token as V2Subcommand
     }
     return null
   }
@@ -239,7 +258,7 @@ function readFlagValue(
 }
 
 function parseExtractOrReprocessArgs(
-  commandKind: 'extract' | 'reprocess',
+  commandKind: 'extract' | 'reprocess' | 'enrich-images',
   argv: readonly string[],
   env: NodeJS.ProcessEnv
 ): CliArgs {
@@ -277,8 +296,14 @@ function parseExtractOrReprocessArgs(
       confirmPaid = true
       continue
     }
-    if (arg === '--skip-image-enrichment') {
-      skipImageEnrichment = true
+    if (arg === '--skip-image-enrichment' || arg.startsWith('--skip-image-enrichment=')) {
+      if (commandKind === 'enrich-images') {
+        parseError ??= '--skip-image-enrichment is forbidden with enrich-images'
+      } else if (arg === '--skip-image-enrichment') {
+        skipImageEnrichment = true
+      } else {
+        parseError ??= `unknown ${commandKind} flag or argument: ${arg}`
+      }
       continue
     }
 
@@ -383,7 +408,10 @@ function parseExtractOrReprocessArgs(
       continue
     }
 
-    if (arg === '--idempotency-key' || arg.startsWith('--idempotency-key=')) {
+    if (
+      commandKind !== 'enrich-images' &&
+      (arg === '--idempotency-key' || arg.startsWith('--idempotency-key='))
+    ) {
       const val = matchValueFlag('--idempotency-key')
       if (val !== undefined) {
         if (!v.safeParse(idempotencyKeySchema, val).success) {
@@ -400,6 +428,35 @@ function parseExtractOrReprocessArgs(
 
   if (!parseError && !revisionId) {
     parseError = `${commandKind} requires --revision-id=<uuid>`
+  }
+  if (!parseError && commandKind === 'enrich-images' && !runId) {
+    parseError = 'enrich-images requires --run-id=<uuid>'
+  }
+
+  if (commandKind === 'enrich-images') {
+    const enrichImagesArgs: EnrichImagesCliArgs | undefined =
+      parseError || !revisionId || !runId
+        ? undefined
+        : {
+            storeCode,
+            stateDir,
+            revisionId,
+            runId,
+            dryRun,
+            confirmPaid,
+            ...(maxCalls !== undefined ? { maxCalls } : {}),
+            ...(maxSpendUsd !== undefined ? { maxSpendUsd } : {}),
+            maxImageGroundingCalls,
+          }
+
+    return {
+      command: 'enrich-images',
+      publish: false,
+      selfCheck: false,
+      stateDir,
+      enrichImages: enrichImagesArgs,
+      ...(parseError !== undefined ? { enrichImagesError: parseError } : {}),
+    }
   }
 
   const parsedArgs: ExtractCliArgs | undefined =
@@ -543,7 +600,7 @@ export function parseArgs(argv: string[], env: NodeJS.ProcessEnv = process.env):
   if (subcommand === 'discover') {
     return parseDiscoverArgs(argv, env)
   }
-  if (subcommand === 'extract' || subcommand === 'reprocess') {
+  if (subcommand === 'extract' || subcommand === 'reprocess' || subcommand === 'enrich-images') {
     return parseExtractOrReprocessArgs(subcommand, argv, env)
   }
   if (subcommand === 'publish') {

@@ -22,6 +22,7 @@ import {
   rawExtractionParseStatusSchema,
   sha256HexSchema,
   storeCodeSchema,
+  thinkingLevelSchema,
   uuidSchema,
   type QuarantineCorruptionKind,
 } from '@rumaq/contract-v2'
@@ -121,9 +122,17 @@ export const spooledImageCandidateEntrySchema = v.strictObject({
 
 export const spooledImageGroundingTelemetrySchema = v.strictObject({
   model: nonEmptyStringSchema,
+  thinkingLevel: v.optional(thinkingLevelSchema),
   externalInteractionId: v.nullable(v.string()),
   providerCall: providerCallTelemetrySchema,
 })
+
+export const spooledRejectedCandidateSchema = v.strictObject({
+  sourceUrl: nonEmptyStringSchema,
+  reason: nonEmptyStringSchema,
+})
+
+export type SpooledRejectedCandidate = v.InferOutput<typeof spooledRejectedCandidateSchema>
 
 export const spooledImageEnrichmentSchema = v.strictObject({
   schemaVersion: v.literal(1),
@@ -139,6 +148,7 @@ export const spooledImageEnrichmentSchema = v.strictObject({
     v.picklist(['off_had_candidates', 'no_provider', 'max_grounding_calls_reached'])
   ),
   groundingTelemetry: v.nullable(spooledImageGroundingTelemetrySchema),
+  rejectedCandidates: v.optional(v.array(spooledRejectedCandidateSchema)),
   recordedAtUtc: nonEmptyStringSchema,
 })
 
@@ -515,7 +525,7 @@ export async function loadAndVerifyRunSpool(options: {
   stateDir: string
   runId: string
   revisionId: string
-  commandKind: 'extract' | 'reprocess'
+  commandKind?: 'extract' | 'reprocess'
   client?: V2InternalClient | null
   now?: () => Date
 }): Promise<LoadedRunSpool> {
@@ -580,7 +590,7 @@ export async function loadAndVerifyRunSpool(options: {
     if (
       validCp.runId !== runId ||
       validCp.revisionId !== revisionId ||
-      validCp.commandKind !== commandKind
+      (commandKind !== undefined && validCp.commandKind !== commandKind)
     ) {
       await quarantineCorruptSpoolFile({
         stateDir,
@@ -589,7 +599,7 @@ export async function loadAndVerifyRunSpool(options: {
         kind: 'spool_corrupted',
         pageRef: `run:${runId}:checkpoint`,
         revisionId,
-        reason: `checkpoint.json identity mismatch (expected runId=${runId}, revisionId=${revisionId}, commandKind=${commandKind})`,
+        reason: `checkpoint.json identity mismatch (expected runId=${runId}, revisionId=${revisionId}${commandKind !== undefined ? `, commandKind=${commandKind}` : ''})`,
         client,
         now,
       })

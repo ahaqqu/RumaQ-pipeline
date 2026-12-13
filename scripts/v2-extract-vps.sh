@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# scripts/v2-extract-vps.sh — Phase 5 Superindo v2 extraction/reprocess wrapper on the VPS
-# (ahaqqu/RumaQ-pipeline#250, parent ahaqqu/RumaQ#766).
+# scripts/v2-extract-vps.sh — Phase 5 Superindo v2 extraction/reprocess/enrich-images wrapper on the VPS
+# (ahaqqu/RumaQ-pipeline#250, #254; parent ahaqqu/RumaQ#766).
 #
-# Runs /srv/rumaq-scraper/dist/index.js `extract` or `reprocess` inside a
+# Runs /srv/rumaq-scraper/dist/index.js `extract`, `reprocess`, or `enrich-images` inside a
 # hardened systemd-run transient unit on the VPS for explicit or auto-discovered
 # pending campaign revisions, enforces cumulative USD budget across multiple
 # revisions via read-only PostgreSQL queries on app.cost_ledger, and prints a
@@ -17,20 +17,20 @@
 #   ./scripts/v2-extract-vps.sh [options]
 #
 # Options:
-#   --store=<slug>                    Store source slug (default: superindo-jabodetabek-palembang)
-#   --revision-id=<uuid>              Target campaign revision UUID (repeatable; auto-discovers if omitted)
-#   --run-id=<uuid>                   Resume an existing run UUID (only with a single explicit --revision-id)
-#   --mode=extract|reprocess          Orchestrator command mode (default: extract)
-#   --freeze-dir=<slug>               Optional frozen bundle slug under /var/lib/rumaq-scraper/v2-discovery/<slug> (reprocess only)
-#   --dry-run                         Preview without paid AI calls ($0 spend; DEFAULT)
-#   --confirm-paid                    Execute paid Gemini extraction/categorization/grounding calls
-#   --max-calls=<n>                   Max total AI calls per revision (positive int, default: 500)
-#   --max-spend-usd=<n>               Max cumulative USD budget across run (positive number, default: 5.00)
-#   --max-image-grounding-calls=<n>   Max Gemini image grounding calls (non-negative int, default: 50)
-#   --skip-image-enrichment           Skip D2 product image enrichment
-#   --plan-only                       Validate flags and print local + SSH + systemd-run plan without connecting
-#   --receipt-only                    Connect, skip Step 1/2 extraction, print only Step 3 read-only PG17 receipt
-#   -h, --help                        Show this help text and exit
+#   --store=<slug>                           Store source slug (default: superindo-jabodetabek-palembang)
+#   --revision-id=<uuid>                     Target campaign revision UUID (repeatable; auto-discovers if omitted)
+#   --run-id=<uuid>                          Resume/backfill an existing run UUID (only with a single explicit --revision-id; required for enrich-images)
+#   --mode=extract|reprocess|enrich-images   Orchestrator command mode (default: extract)
+#   --freeze-dir=<slug>                      Optional frozen bundle slug under /var/lib/rumaq-scraper/v2-discovery/<slug> (reprocess only)
+#   --dry-run                                Preview without paid AI calls ($0 spend; DEFAULT)
+#   --confirm-paid                           Execute paid Gemini extraction/categorization/grounding calls
+#   --max-calls=<n>                          Max total AI calls per revision (positive int, default: 500)
+#   --max-spend-usd=<n>                      Max cumulative USD budget across run (positive number, default: 5.00)
+#   --max-image-grounding-calls=<n>          Max Gemini image grounding calls (non-negative int, default: 50)
+#   --skip-image-enrichment                  Skip D2 product image enrichment (forbidden with enrich-images)
+#   --plan-only                              Validate flags and print local + SSH + systemd-run plan without connecting
+#   --receipt-only                           Connect, skip Step 1/2 extraction, print only Step 3 read-only PG17 receipt
+#   -h, --help                               Show this help text and exit
 #
 # Env:
 #   RUMAQ_VPS_HOST                    SSH destination (host or user@host, default: rumaq-vps)
@@ -40,28 +40,29 @@ usage() {
   cat <<'USAGE'
 Usage: scripts/v2-extract-vps.sh [options]
 
-Phase 5 Superindo v2 extraction/reprocess wrapper on the VPS (defaults to --dry-run, $0 AI spend).
+Phase 5 Superindo v2 extraction/reprocess/enrich-images wrapper on the VPS (defaults to --dry-run, $0 AI spend).
 
 Options:
-  --store=<slug>                    Store slug matching ^[a-z0-9-]+$ (default: superindo-jabodetabek-palembang)
-  --revision-id=<uuid>              Target revision UUID (repeatable; auto-discovers pending revisions if omitted)
-  --run-id=<uuid>                   Resume existing run UUID (valid only with a single explicit --revision-id)
-  --mode=extract|reprocess          Command mode (default: extract)
-  --freeze-dir=<slug>               Frozen discovery slug ^[a-z0-9-]+$ mapped to /var/lib/rumaq-scraper/v2-discovery/<slug> (reprocess only)
-  --dry-run                         Preview without paid AI calls ($0 AI spend; DEFAULT)
-  --confirm-paid                    Execute paid AI calls (mutually exclusive with --dry-run)
-  --max-calls=<n>                   Positive integer cap on AI calls (default: 500)
-  --max-spend-usd=<n>               Positive USD budget cap across all target revisions (default: 5.00)
-  --max-image-grounding-calls=<n>   Non-negative integer cap on image grounding calls (default: 50)
-  --skip-image-enrichment           Skip D2 product image enrichment
-  --plan-only                       Validate flags and print local + SSH + systemd-run plan without connecting
-  --receipt-only                    Connect cleanly, skip extraction, print only Step 3 read-only PG17 receipt
-  -h, --help                        Print this help and exit
+  --store=<slug>                           Store slug matching ^[a-z0-9-]+$ (default: superindo-jabodetabek-palembang)
+  --revision-id=<uuid>                     Target revision UUID (repeatable; auto-discovers pending revisions if omitted)
+  --run-id=<uuid>                          Resume/backfill existing run UUID (valid only with a single explicit --revision-id; required for enrich-images)
+  --mode=extract|reprocess|enrich-images   Command mode (default: extract)
+  --freeze-dir=<slug>                      Frozen discovery slug ^[a-z0-9-]+$ mapped to /var/lib/rumaq-scraper/v2-discovery/<slug> (reprocess only)
+  --dry-run                                Preview without paid AI calls ($0 AI spend; DEFAULT)
+  --confirm-paid                           Execute paid AI calls (mutually exclusive with --dry-run)
+  --max-calls=<n>                          Positive integer cap on AI calls (default: 500)
+  --max-spend-usd=<n>                      Positive USD budget cap across all target revisions (default: 5.00)
+  --max-image-grounding-calls=<n>          Non-negative integer cap on image grounding calls (default: 50)
+  --skip-image-enrichment                  Skip D2 product image enrichment (forbidden with enrich-images)
+  --plan-only                              Validate flags and print local + SSH + systemd-run plan without connecting
+  --receipt-only                           Connect cleanly, skip extraction, print only Step 3 read-only PG17 receipt
+  -h, --help                               Print this help and exit
 
 Refused (exit 2):
-  --publish / --publish=* and unknown flags are refused: extract/reprocess never publish.
-  --dry-run + --confirm-paid, --freeze-dir with --mode=extract, --run-id without a single
-  explicit --revision-id, invalid UUIDs/slugs/numbers, and invalid RUMAQ_VPS_HOST are refused.
+  --publish / --publish=* and unknown flags are refused: extract/reprocess/enrich-images never publish.
+  --dry-run + --confirm-paid, --freeze-dir unless --mode=reprocess, --skip-image-enrichment with
+  --mode=enrich-images, --mode=enrich-images without --run-id and a single --revision-id,
+  --run-id without a single explicit --revision-id, invalid UUIDs/slugs/numbers, and invalid RUMAQ_VPS_HOST are refused.
 USAGE
 }
 
@@ -157,8 +158,8 @@ if [[ ! "$STORE" =~ ^[a-z0-9-]+$ ]]; then
   die 2 "invalid --store slug '$STORE' (expected ^[a-z0-9-]+$)"
 fi
 
-if [[ "$MODE" != "extract" && "$MODE" != "reprocess" ]]; then
-  die 2 "invalid --mode '$MODE' (expected extract or reprocess)"
+if [[ "$MODE" != "extract" && "$MODE" != "reprocess" && "$MODE" != "enrich-images" ]]; then
+  die 2 "invalid --mode '$MODE' (expected extract, reprocess, or enrich-images)"
 fi
 
 if [ "$FREEZE_DIR_SET" = "1" ]; then
@@ -184,6 +185,18 @@ if [ "$RUN_ID_SET" = "1" ]; then
   fi
   if [ "${#REVISION_IDS[@]}" -ne 1 ]; then
     die 2 "--run-id requires exactly one explicit --revision-id (cannot combine with auto-discovery or multiple --revision-id flags)"
+  fi
+fi
+
+if [ "$MODE" = "enrich-images" ]; then
+  if [ "$SKIP_IMAGE_ENRICHMENT" = "1" ]; then
+    die 2 "--skip-image-enrichment is forbidden with --mode=enrich-images"
+  fi
+  if [ "$RUN_ID_SET" != "1" ]; then
+    die 2 "--mode=enrich-images requires --run-id=<uuid>"
+  fi
+  if [ "${#REVISION_IDS[@]}" -ne 1 ]; then
+    die 2 "--mode=enrich-images requires exactly one explicit --revision-id=<uuid>"
   fi
 fi
 
@@ -235,7 +248,7 @@ if [[ ! "$STORE" =~ ^[a-z0-9-]+$ ]]; then
   echo "[remote] invalid store slug: $STORE" >&2
   exit 2
 fi
-if [[ "$MODE" != "extract" && "$MODE" != "reprocess" ]]; then
+if [[ "$MODE" != "extract" && "$MODE" != "reprocess" && "$MODE" != "enrich-images" ]]; then
   echo "[remote] invalid mode: $MODE" >&2
   exit 2
 fi
@@ -279,6 +292,16 @@ done
 if [ -n "$RUN_ID" ]; then
   if [[ ! "$RUN_ID" =~ $UUID_REGEX ]] || [ "${#EXPLICIT_REVISIONS[@]}" -ne 1 ]; then
     echo "[remote] invalid run_id '$RUN_ID'" >&2
+    exit 2
+  fi
+fi
+if [ "$MODE" = "enrich-images" ]; then
+  if [ "$SKIP_IMAGE_ENRICHMENT" = "1" ]; then
+    echo "[remote] skip_image_enrichment is forbidden with mode=enrich-images" >&2
+    exit 2
+  fi
+  if [ -z "$RUN_ID" ] || [ "${#EXPLICIT_REVISIONS[@]}" -ne 1 ]; then
+    echo "[remote] mode=enrich-images requires --run-id and exactly one --revision-id" >&2
     exit 2
   fi
 fi

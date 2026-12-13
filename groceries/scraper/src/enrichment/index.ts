@@ -59,6 +59,9 @@ async function collectValidatedCandidates(
         ...downloaded,
       })
     } catch (error) {
+      if (options.signal?.aborted) {
+        throw error
+      }
       rejectedCandidates.push({
         sourceUrl: ref.sourceUrl,
         reason: error instanceof Error ? error.message : String(error),

@@ -60,7 +60,7 @@ for flag in -h --help; do
     "--store=<slug>" \
     "--revision-id=<uuid>" \
     "--run-id=<uuid>" \
-    "--mode=extract|reprocess" \
+    "--mode=extract|reprocess|enrich-images" \
     "--freeze-dir=<slug>" \
     "--dry-run" \
     "--confirm-paid" \
@@ -97,6 +97,16 @@ expect_exit "--freeze-dir refused in default extract mode" 2 "only valid with --
   --freeze-dir=campaign-a --plan-only
 expect_exit "--freeze-dir refused with explicit --mode=extract" 2 "only valid with --mode=reprocess" \
   --mode=extract --freeze-dir=campaign-a --plan-only
+expect_exit "--freeze-dir refused with --mode=enrich-images" 2 "only valid with --mode=reprocess" \
+  --mode=enrich-images --revision-id="$REV_1" --run-id="$RUN_1" --freeze-dir=campaign-a --plan-only
+expect_exit "--skip-image-enrichment refused with --mode=enrich-images" 2 "--skip-image-enrichment is forbidden" \
+  --mode=enrich-images --revision-id="$REV_1" --run-id="$RUN_1" --skip-image-enrichment --plan-only
+expect_exit "--mode=enrich-images requires --run-id" 2 "--mode=enrich-images requires --run-id" \
+  --mode=enrich-images --revision-id="$REV_1" --plan-only
+expect_exit "--mode=enrich-images requires --revision-id" 2 "requires exactly one explicit --revision-id" \
+  --mode=enrich-images --run-id="$RUN_1" --plan-only
+expect_exit "--mode=enrich-images refuses multiple --revision-id flags" 2 "requires exactly one explicit --revision-id" \
+  --mode=enrich-images --revision-id="$REV_1" --revision-id="$REV_2" --run-id="$RUN_1" --plan-only
 
 for bad_mode in "" "discover" "publish" "EXTRACT"; do
   expect_exit "invalid --mode='$bad_mode'" 2 "invalid --mode" \
@@ -471,6 +481,37 @@ for expected in \
     fail "reprocess systemd-run missing '$expected': $reprocess_line"
 done
 pass "stubbed --mode=reprocess passes --run-id and mapped --freeze-dir"
+
+# --- 5d2. --mode=enrich-images --revision-id --run-id --confirm-paid ----------
+reset_mock_logs
+e2e_enrich_out="$(
+  run_stubbed_ssh "$SCRIPT" \
+    --mode=enrich-images \
+    --revision-id="$REV_1" \
+    --run-id="$RUN_1" \
+    --max-image-grounding-calls=25 \
+    --confirm-paid 2>&1
+)" || fail "stubbed enrich-images failed: $e2e_enrich_out"
+
+[ "$(wc -l <"$SYSTEMD_CALLS_LOG")" -eq 1 ] ||
+  fail "expected 1 systemd-run call for enrich-images, got: $(cat "$SYSTEMD_CALLS_LOG")"
+enrich_line="$(sed -n '1p' "$SYSTEMD_CALLS_LOG")"
+for expected in \
+  "--unit=rumaq-v2-enrich-images-1-000000000301-" \
+  "/usr/bin/bun /srv/rumaq-scraper/dist/index.js enrich-images" \
+  "--revision-id=$REV_1" \
+  "--run-id=$RUN_1" \
+  "--max-image-grounding-calls=25" \
+  "--confirm-paid"; do
+  grep -qF -- "$expected" <<<"$enrich_line" ||
+    fail "enrich-images systemd-run missing '$expected': $enrich_line"
+done
+for forbidden in "--freeze-dir" "--skip-image-enrichment" "--dry-run"; do
+  if grep -qF -- "$forbidden" <<<"$enrich_line"; then
+    fail "enrich-images systemd-run must not pass '$forbidden': $enrich_line"
+  fi
+done
+pass "stubbed --mode=enrich-images passes --revision-id, --run-id, and --confirm-paid cleanly"
 
 # --- 5e. --receipt-only skips Step 1 & Step 2 and runs only Step 3 -----------
 reset_mock_logs

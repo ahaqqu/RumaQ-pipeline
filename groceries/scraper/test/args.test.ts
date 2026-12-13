@@ -198,6 +198,77 @@ describe('parseArgs extract, reprocess, and publish subcommands', () => {
     ).toContain('non-negative number')
   })
 
+  it('parses enrich-images requiring both --revision-id and --run-id and refusing --publish/--freeze-dir/--skip-image-enrichment', () => {
+    const args = parseArgs([
+      'enrich-images',
+      `--revision-id=${REV_ID}`,
+      '--run-id',
+      RUN_ID,
+      '--confirm-paid',
+      '--max-calls=40',
+      '--max-spend-usd',
+      '3.5',
+      '--max-image-grounding-calls=25',
+      '--state-dir=/tmp/v2-state',
+      '--store=superindo-jabodetabek-palembang',
+    ])
+    expect(args.command).toBe('enrich-images')
+    expect(args.enrichImagesError).toBeUndefined()
+    expect(args.enrichImages).toEqual({
+      storeCode: 'superindo-jabodetabek-palembang',
+      stateDir: '/tmp/v2-state',
+      revisionId: REV_ID,
+      runId: RUN_ID,
+      dryRun: false,
+      confirmPaid: true,
+      maxCalls: 40,
+      maxSpendUsd: 3.5,
+      maxImageGroundingCalls: 25,
+    })
+
+    const defaults = parseArgs([
+      'enrich-images',
+      `--revision-id=${REV_ID}`,
+      `--run-id=${RUN_ID}`,
+      '--dry-run',
+    ])
+    expect(defaults.enrichImagesError).toBeUndefined()
+    expect(defaults.enrichImages?.maxImageGroundingCalls).toBe(50)
+    expect(defaults.enrichImages?.dryRun).toBe(true)
+    expect(defaults.enrichImages?.confirmPaid).toBe(false)
+
+    expect(parseArgs(['enrich-images', `--run-id=${RUN_ID}`]).enrichImagesError).toContain(
+      'requires --revision-id=<uuid>'
+    )
+    expect(parseArgs(['enrich-images', `--revision-id=${REV_ID}`]).enrichImagesError).toContain(
+      'requires --run-id=<uuid>'
+    )
+    expect(
+      parseArgs(['enrich-images', `--revision-id=${REV_ID}`, `--run-id=${RUN_ID}`, '--publish'])
+        .enrichImagesError
+    ).toContain('--publish is forbidden')
+    expect(
+      parseArgs([
+        'enrich-images',
+        `--revision-id=${REV_ID}`,
+        `--run-id=${RUN_ID}`,
+        '--freeze-dir=/tmp/f',
+      ]).enrichImagesError
+    ).toContain('--freeze-dir')
+    expect(
+      parseArgs([
+        'enrich-images',
+        `--revision-id=${REV_ID}`,
+        `--run-id=${RUN_ID}`,
+        '--skip-image-enrichment',
+      ]).enrichImagesError
+    ).toContain('--skip-image-enrichment')
+    expect(
+      parseArgs(['enrich-images', `--revision-id=${REV_ID}`, `--run-id=${RUN_ID}`, '--bogus'])
+        .enrichImagesError
+    ).toContain('unknown enrich-images flag')
+  })
+
   it('parses publish accepting ONLY --batch-id, --manifest-sha256, --idempotency-key, and --dry-run', () => {
     const args = parseArgs([
       'publish',
