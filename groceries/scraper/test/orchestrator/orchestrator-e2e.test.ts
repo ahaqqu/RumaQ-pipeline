@@ -48,7 +48,10 @@ import {
   SUPERINDO_KORAN_URL,
   SUPERINDO_STORE_CODE,
 } from '../../src/discovery/superindo-v2.js'
-import type { OpenFoodFactsClient } from '../../src/enrichment/open-food-facts.js'
+import {
+  createOpenFoodFactsClient,
+  type OpenFoodFactsClient,
+} from '../../src/enrichment/open-food-facts.js'
 import type { ImageGroundingProvider } from '../../src/enrichment/gemini-grounding.js'
 import type { PlainFetcher } from '../../src/fetch/plain.js'
 import {
@@ -1820,5 +1823,378 @@ describe('Phase 5 orchestrator E2E (offline, $0 AI spend)', () => {
       validDuring: { lower: '2026-04-09', upper: '2026-04-09' },
     })
     expect(emptyRange.wireCover).toBeNull()
+  })
+
+  it('prioritizes all category enrichments before image enrichments and completes cleanly on persistent OFF 503 + transient grounding error', async () => {
+    const token = 'off-503-resilience-token'
+    const { baseUrl, state } = await startMockV2Server(token)
+    const stateDir = makeTempDir('rumaq-p5-off-resilience-')
+
+    const disc = await runDiscover({
+      storeCode: SUPERINDO_STORE_CODE,
+      stateDir,
+      ingestUrl: baseUrl,
+      ingestToken: token,
+      fetcher: makeFixtureFetcher(),
+      now: () => new Date('2026-05-12T03:00:00.000Z'),
+    })
+    const katalogHub = disc.hubs.find((h) => h.hubSlug === 'katalog-super-hemat')!
+    const katalogRevId = katalogHub.revisionId!
+    const katalogPages = katalogHub.capturedPages // 11 pages
+
+    const enrichmentOrder: string[] = []
+    let extractCalls = 0
+    let decisionCalls = 0
+    let offFetchCalls = 0
+    let groundingCalls = 0
+
+    const extractionProvider: ExtractionProvider = {
+      provider: 'google-ai-studio',
+      model: 'gemini-4-hydrogen',
+      async extractPage() {
+        extractCalls += 1
+        const payload = samplePayload(`MINYAK BIMOLI ${extractCalls}`, 'Bimoli')
+        return {
+          provider: 'google-ai-studio',
+          model: 'gemini-4-hydrogen',
+          promptVersion: 'superindo-extract-v2-1',
+          thinkingLevel: 'high',
+          payload,
+          usage: {
+            inputTokens: 500,
+            outputTokens: 100,
+            thinkingTokens: 100,
+            cachedInputTokens: 0,
+            totalTokens: 700,
+            estimatedCostUsd: 0.00225,
+          },
+          rawText: JSON.stringify(payload),
+          interactionId: `int-resilience-${extractCalls}`,
+        }
+      },
+    }
+
+    const decisionProvider: DecisionProvider = {
+      provider: 'google-ai-studio',
+      model: 'gemini-decision-1',
+      async decideChoice(req) {
+        decisionCalls += 1
+        enrichmentOrder.push(`category:${req.input}`)
+        return {
+          provider: 'google-ai-studio',
+          model: 'gemini-decision-1',
+          questionId: 'kategori',
+          choice: 'minyak-goreng',
+          confidence: 0.96,
+          probabilities: { 'minyak-goreng': 0.96 },
+          usage: {
+            inputTokens: 200,
+            outputTokens: 0,
+            thinkingTokens: 0,
+            cachedInputTokens: 0,
+            totalTokens: 200,
+            estimatedCostUsd: 0.00002,
+          },
+        }
+      },
+    }
+
+    // Real OFF client with persistent 503 -> retries, trips circuit breaker after 3 failures
+    let fakeNowMs = 1_000_000
+    const persistent503Off = createOpenFoodFactsClient({
+      maxRetries: 1,
+      retryBaseDelayMs: 0,
+      minIntervalMs: 0,
+      circuitBreakerThreshold: 3,
+      circuitBreakerCooldownMs: 60_000,
+      now: () => fakeNowMs,
+      sleep: async () => {},
+      fetch: async () => {
+        offFetchCalls += 1
+        return new Response('Service Unavailable', { status: 503 })
+      },
+    })
+
+    // Grounding throws transient upstream 503 error for every item
+    const transientErrorGrounding: ImageGroundingProvider = {
+      model: 'gemini-2.5-flash',
+      maxCalls: 50,
+      callsUsed: () => groundingCalls,
+      remainingCalls: () => 50 - groundingCalls,
+      async findProductImages(req) {
+        groundingCalls += 1
+        enrichmentOrder.push(`image:${req.product.name}`)
+        throw new Error('Gemini 503 grounding transient failure')
+      },
+    }
+
+    const exitCode = await runExtractCli({
+      revisionId: katalogRevId,
+      stateDir,
+      ingestUrl: baseUrl,
+      ingestToken: token,
+      confirmPaid: true,
+      extractionProvider,
+      decisionProvider,
+      openFoodFacts: persistent503Off,
+      groundingProvider: transientErrorGrounding,
+    })
+
+    expect(exitCode).toBe(0)
+    expect(extractCalls).toBe(katalogPages)
+    expect(decisionCalls).toBe(katalogPages)
+    // Circuit breaker opened after 3 OFF failures (3 * 2 attempts = 6 fetches) and short-circuited remaining 8 items
+    expect(offFetchCalls).toBe(6)
+    expect(groundingCalls).toBe(katalogPages)
+    expect(state.categorySuggestions).toHaveLength(katalogPages)
+    expect(state.imageCandidates).toHaveLength(0)
+    expect(state.revisions.get(katalogRevId)!.discoveredTiles).toBe(katalogPages)
+
+    // Verify ALL category enrichments ran strictly BEFORE ANY image enrichment
+    expect(enrichmentOrder).toHaveLength(katalogPages * 2)
+    expect(enrichmentOrder.slice(0, katalogPages).every((e) => e.startsWith('category:'))).toBe(
+      true
+    )
+    expect(enrichmentOrder.slice(katalogPages).every((e) => e.startsWith('image:'))).toBe(true)
+  })
+
+  it('resumes an interrupted spool via --run-id after ackedPageNos + partial ackedEnrichmentKeys with 0 duplicate OCR or category calls', async () => {
+    const token = 'partial-enrich-resume-token'
+    const { baseUrl, state } = await startMockV2Server(token)
+    const stateDir = makeTempDir('rumaq-p5-partial-enrich-resume-')
+
+    const disc = await runDiscover({
+      storeCode: SUPERINDO_STORE_CODE,
+      stateDir,
+      ingestUrl: baseUrl,
+      ingestToken: token,
+      fetcher: makeFixtureFetcher(),
+      now: () => new Date('2026-05-12T03:00:00.000Z'),
+    })
+    const katalogHub = disc.hubs.find((h) => h.hubSlug === 'katalog-super-hemat')!
+    const katalogRevId = katalogHub.revisionId!
+    const katalogPages = katalogHub.capturedPages // 11 pages
+
+    let extractCalls = 0
+    let decisionCalls = 0
+    let offCalls = 0
+    let failOnImageItemNo = 2
+
+    const extractionProvider: ExtractionProvider = {
+      provider: 'google-ai-studio',
+      model: 'gemini-4-hydrogen',
+      async extractPage() {
+        extractCalls += 1
+        const payload = samplePayload(`MINYAK RESUME ${extractCalls}`, 'Bimoli')
+        return {
+          provider: 'google-ai-studio',
+          model: 'gemini-4-hydrogen',
+          promptVersion: 'superindo-extract-v2-1',
+          thinkingLevel: 'high',
+          payload,
+          usage: {
+            inputTokens: 400,
+            outputTokens: 80,
+            thinkingTokens: 80,
+            cachedInputTokens: 0,
+            totalTokens: 560,
+            estimatedCostUsd: 0.002,
+          },
+          rawText: JSON.stringify(payload),
+          interactionId: `int-part-${extractCalls}`,
+        }
+      },
+    }
+
+    const decisionProvider: DecisionProvider = {
+      provider: 'google-ai-studio',
+      model: 'gemini-decision-1',
+      async decideChoice() {
+        decisionCalls += 1
+        return {
+          provider: 'google-ai-studio',
+          model: 'gemini-decision-1',
+          questionId: 'kategori',
+          choice: 'minyak-goreng',
+          confidence: 0.95,
+          probabilities: { 'minyak-goreng': 0.95 },
+          usage: {
+            inputTokens: 150,
+            outputTokens: 0,
+            thinkingTokens: 0,
+            cachedInputTokens: 0,
+            totalTokens: 150,
+            estimatedCostUsd: 0.000015,
+          },
+        }
+      },
+    }
+
+    // First attempt: all 11 pages OCR'd + all 11 categories run first, then image #2 is interrupted by BudgetExceededError
+    const flakyOff: OpenFoodFactsClient = {
+      async searchProductImages(product) {
+        offCalls += 1
+        if (offCalls === failOnImageItemNo) {
+          throw new Error('simulated mid-image crash')
+        }
+        return { query: product.name, candidates: [], filteredMismatches: 0 }
+      },
+    }
+
+    // Use a groundingProvider that throws BudgetExceededError on item #2 to interrupt the run mid-enrichment!
+    let groundingCalls = 0
+    const interruptingGrounding: ImageGroundingProvider = {
+      model: 'gemini-2.5-flash',
+      maxCalls: 50,
+      callsUsed: () => groundingCalls,
+      remainingCalls: () => 50 - groundingCalls,
+      async findProductImages() {
+        groundingCalls += 1
+        if (groundingCalls === failOnImageItemNo) {
+          throw new BudgetExceededError({
+            reason: 'max_calls',
+            callsUsed: 500,
+            maxCalls: 500,
+            spendUsd: 1,
+            maxSpendUsd: 25,
+            message: 'simulated interruption mid-image-enrichment',
+          })
+        }
+        return {
+          candidates: [],
+          filteredMismatches: 0,
+          telemetry: {
+            model: 'gemini-2.5-flash',
+            externalInteractionId: `g-${groundingCalls}`,
+            providerCall: {
+              status: 'succeeded',
+              inputTokens: 50,
+              outputTokens: 10,
+              latencyMs: 50,
+              estimatedCostUsd: null,
+              pricingVersion: '2026-12-10',
+            },
+          },
+        }
+      },
+    }
+
+    await expect(
+      runExtractOrReprocess({
+        commandKind: 'extract',
+        revisionId: katalogRevId,
+        stateDir,
+        ingestUrl: baseUrl,
+        ingestToken: token,
+        confirmPaid: true,
+        extractionProvider,
+        decisionProvider,
+        openFoodFacts: flakyOff,
+        groundingProvider: interruptingGrounding,
+      })
+    ).rejects.toBeInstanceOf(BudgetExceededError)
+
+    const [runId] = readdirSync(path.join(stateDir, 'v2-spool'))
+    expect(runId).toBeTruthy()
+    expect(extractCalls).toBe(katalogPages)
+    expect(decisionCalls).toBe(katalogPages) // All 11 categories completed BEFORE image #2 failed!
+
+    // Also verify partial category resume: roll back last 2 category keys in checkpoint.json
+    // (preserving existing checkpoint.json schema) so 9 categories + 1 image are acked, 2 categories + 10 images remain
+    const cpFile = checkpointPath(stateDir, runId!)
+    const cp = JSON.parse(readFileSync(cpFile, 'utf8')) as {
+      ackedPageNos: number[]
+      ackedEnrichmentKeys: string[]
+      pendingEnrichmentTargets: Array<{
+        key: string
+        spoolKey: string
+        kind: 'category' | 'image'
+        targetType: 'product' | 'extraction_item'
+        targetId: string
+        productInput: Record<string, unknown>
+      }>
+    }
+    expect(cp.ackedPageNos).toHaveLength(katalogPages)
+    // Remove last 2 cat-* keys from ackedEnrichmentKeys and re-add them at the END of pendingEnrichmentTargets
+    // (after image targets!) to test both partial ackedEnrichmentKeys AND priority sorting on resume
+    const catKeys = cp.ackedEnrichmentKeys.filter((k) => k.startsWith('cat-'))
+    const imgKeys = cp.ackedEnrichmentKeys.filter((k) => k.startsWith('img-'))
+    expect(catKeys).toHaveLength(katalogPages)
+    expect(imgKeys).toHaveLength(1)
+
+    const rolledBackCatKeys = new Set(catKeys.slice(-2))
+    cp.ackedEnrichmentKeys = [
+      ...catKeys.filter((k) => !rolledBackCatKeys.has(k)),
+      ...imgKeys,
+    ].sort()
+    for (const spoolKey of rolledBackCatKeys) {
+      const spooledCat = JSON.parse(
+        readFileSync(enrichmentJsonSpoolPath(stateDir, runId!, spoolKey), 'utf8')
+      ) as {
+        targetType: 'product' | 'extraction_item'
+        targetId: string
+        productInput: Record<string, unknown>
+      }
+      // Remove spooled file so if it runs again it actually invokes decisionProvider
+      rmSync(enrichmentJsonSpoolPath(stateDir, runId!, spoolKey))
+      rmSync(enrichmentShaSpoolPath(stateDir, runId!, spoolKey))
+      cp.pendingEnrichmentTargets.push({
+        key: `cat:${spooledCat.targetType}:${spooledCat.targetId}`,
+        spoolKey,
+        kind: 'category',
+        targetType: spooledCat.targetType,
+        targetId: spooledCat.targetId,
+        productInput: spooledCat.productInput,
+      })
+    }
+    writeFileSync(cpFile, `${JSON.stringify(cp, null, 2)}\n`, 'utf8')
+
+    // Resume via --run-id with healthy providers -> 0 duplicate OCR calls, 0 duplicate category calls (only the 2 un-acked!)
+    failOnImageItemNo = 999
+    const resumeOrder: string[] = []
+    const resumed = await runExtractOrReprocess({
+      commandKind: 'extract',
+      revisionId: katalogRevId,
+      runId,
+      stateDir,
+      ingestUrl: baseUrl,
+      ingestToken: token,
+      confirmPaid: true,
+      extractionProvider,
+      decisionProvider: {
+        ...decisionProvider,
+        async decideChoice(req) {
+          resumeOrder.push(`category:${req.input}`)
+          return decisionProvider.decideChoice(req)
+        },
+      },
+      openFoodFacts: {
+        async searchProductImages(product) {
+          resumeOrder.push(`image:${product.name}`)
+          return { query: product.name, candidates: [], filteredMismatches: 0 }
+        },
+      },
+      groundingProvider: {
+        model: 'gemini-2.5-flash',
+        maxCalls: 0,
+        callsUsed: () => 0,
+        remainingCalls: () => 0,
+        async findProductImages() {
+          throw new Error('should not be called')
+        },
+      },
+    })
+
+    expect(extractCalls).toBe(katalogPages) // 0 duplicate OCR calls
+    expect(resumed.pagesExtractedThisRun).toBe(0)
+    expect(resumed.pagesReusedFromSpool).toBe(katalogPages)
+    expect(resumed.categorizedCount).toBe(2) // ONLY the 2 un-acked categories ran!
+    expect(decisionCalls).toBe(katalogPages + 2) // 0 duplicate category calls for the 9 acked!
+    expect(resumed.imageEnrichedCount).toBe(katalogPages - 1) // 10 remaining images ran
+    expect(resumed.tilesDeclared).toBe(katalogPages)
+    expect(state.categorySuggestions).toHaveLength(katalogPages + 2)
+    // The 2 resumed categories ran BEFORE any of the 10 remaining images!
+    expect(resumeOrder.slice(0, 2).every((e) => e.startsWith('category:'))).toBe(true)
+    expect(resumeOrder.slice(2).every((e) => e.startsWith('image:'))).toBe(true)
   })
 })

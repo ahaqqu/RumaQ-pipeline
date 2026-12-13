@@ -943,7 +943,12 @@ export async function runExtractOrReprocess(
   }
 
   // Process pending one-time categorization & D2 image enrichment for uncached/new items.
-  const pendingTargets = [...checkpoint.pendingEnrichmentTargets]
+  // Prioritize all `category` targets before external `image` enrichment so cheap
+  // decision calls complete cleanly even if external image providers degrade.
+  const pendingTargets = [...checkpoint.pendingEnrichmentTargets].sort((a, b) => {
+    if (a.kind === b.kind) return 0
+    return a.kind === 'category' ? -1 : 1
+  })
   if (pendingTargets.length > 0) {
     await client.appendRunEvent(runId, {
       eventType: 'enrichment.started',

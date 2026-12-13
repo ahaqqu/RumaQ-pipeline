@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vite-plus/test'
 import { BudgetExceededError, createBudgetGuard } from '../../src/ai/ports.js'
 import {
   assertSafeRemoteImageUrl,
+  buildOpenFoodFactsSearchUrl,
   classifyBrandParity,
   createGeminiImageGroundingProvider,
   createOpenFoodFactsClient,
@@ -11,6 +12,7 @@ import {
   enrichProductImages,
   ImageGroundingLimitError,
   isBlockedIpAddress,
+  OpenFoodFactsCircuitOpenError,
   SsrfImageError,
   type DnsLookupFn,
   type GoogleImageGroundingSdkClient,
@@ -189,6 +191,202 @@ describe('D2 brand parity & Open Food Facts client', () => {
     expect(res2.candidates.length).toBeGreaterThan(0)
     expect(res2.candidates[0]!.imageKind).toBe('illustrative_placeholder')
     expect(res2.candidates[0]!.brandMatchStatus).toBe('unbranded_illustrative')
+  })
+
+  it('retries once on transient 503/429/timeout respecting rate limit and succeeds on attempt 2', async () => {
+    let fakeNowMs = 1_000
+    const sleeps: number[] = []
+    const requestTimesMs: number[] = []
+    let attempts = 0
+
+    const off = createOpenFoodFactsClient({
+      maxRetries: 1,
+      retryBaseDelayMs: 1_500,
+      minIntervalMs: 1_000,
+      now: () => fakeNowMs,
+      sleep: async (ms) => {
+        sleeps.push(ms)
+        fakeNowMs += ms
+      },
+      fetch: async () => {
+        attempts += 1
+        requestTimesMs.push(fakeNowMs)
+        if (attempts === 1) {
+          return new Response('Service Unavailable', { status: 503 })
+        }
+        return new Response(
+          JSON.stringify({
+            products: [
+              {
+                brands: 'Bimoli',
+                image_front_url: 'https://images.openfoodfacts.org/bimoli-retry.jpg',
+              },
+            ],
+          }),
+          { status: 200 }
+        )
+      },
+    })
+
+    const res = await off.searchProductImages({ name: 'Minyak Goreng', brand: 'Bimoli' })
+    expect(attempts).toBe(2)
+    expect(sleeps).toEqual([1_500])
+    expect(requestTimesMs[1]! - requestTimesMs[0]!).toBeGreaterThanOrEqual(1_000)
+    expect(res.candidates).toHaveLength(1)
+    expect(res.candidates[0]!.sourceUrl).toBe('https://images.openfoodfacts.org/bimoli-retry.jpg')
+
+    // Also verify 429 and non-caller timeout AbortError retry, while caller AbortSignal aborts immediately
+    let attempts429 = 0
+    const off429 = createOpenFoodFactsClient({
+      maxRetries: 1,
+      retryBaseDelayMs: 200,
+      minIntervalMs: 1_000,
+      now: () => fakeNowMs,
+      sleep: async (ms) => {
+        sleeps.push(ms)
+        fakeNowMs += ms
+      },
+      fetch: async () => {
+        attempts429 += 1
+        if (attempts429 === 1) {
+          throw new DOMException('Timed out', 'AbortError')
+        }
+        return new Response(JSON.stringify({ products: [] }), { status: 200 })
+      },
+    })
+    await off429.searchProductImages({ name: 'Gula Pasir', brand: 'Gulaku' })
+    expect(attempts429).toBe(2)
+
+    const callerAbort = new AbortController()
+    let callerAbortFetchCalls = 0
+    const offCallerAbort = createOpenFoodFactsClient({
+      maxRetries: 1,
+      retryBaseDelayMs: 100,
+      minIntervalMs: 0,
+      fetch: async () => {
+        callerAbortFetchCalls += 1
+        callerAbort.abort(new DOMException('Caller cancelled', 'AbortError'))
+        throw new DOMException('Caller cancelled', 'AbortError')
+      },
+    })
+    await expect(
+      offCallerAbort.searchProductImages(
+        { name: 'Beras', brand: 'Ramos' },
+        { signal: callerAbort.signal }
+      )
+    ).rejects.toThrow(/Caller cancelled/)
+    expect(callerAbortFetchCalls).toBe(1)
+  })
+
+  it('does not retry non-429 4xx responses (404 / 400)', async () => {
+    let calls404 = 0
+    const off404 = createOpenFoodFactsClient({
+      maxRetries: 2,
+      minIntervalMs: 0,
+      sleep: async () => {},
+      fetch: async () => {
+        calls404 += 1
+        return new Response('Not Found', { status: 404 })
+      },
+    })
+    await expect(off404.searchProductImages({ name: 'Missing', brand: null })).rejects.toThrow(
+      /HTTP 404/
+    )
+    expect(calls404).toBe(1)
+
+    let calls400 = 0
+    const off400 = createOpenFoodFactsClient({
+      maxRetries: 2,
+      minIntervalMs: 0,
+      sleep: async () => {},
+      fetch: async () => {
+        calls400 += 1
+        return new Response('Bad Request', { status: 400 })
+      },
+    })
+    await expect(off400.searchProductImages({ name: 'Bad', brand: null })).rejects.toThrow(
+      /HTTP 400/
+    )
+    expect(calls400).toBe(1)
+  })
+
+  it('opens circuit breaker after circuitBreakerThreshold consecutive 503 failures and closes after cooldown + 200', async () => {
+    let fakeNowMs = 100_000
+    let fetchCalls = 0
+    let shouldFail = true
+
+    const off = createOpenFoodFactsClient({
+      maxRetries: 1,
+      retryBaseDelayMs: 100,
+      minIntervalMs: 0,
+      circuitBreakerThreshold: 3,
+      circuitBreakerCooldownMs: 60_000,
+      now: () => fakeNowMs,
+      sleep: async (ms) => {
+        fakeNowMs += ms
+      },
+      fetch: async () => {
+        fetchCalls += 1
+        if (shouldFail) {
+          return new Response('Service Unavailable', { status: 503 })
+        }
+        return new Response(
+          JSON.stringify({
+            products: [
+              {
+                brands: 'Bango',
+                image_front_url: 'https://images.openfoodfacts.org/bango-recovered.jpg',
+              },
+            ],
+          }),
+          { status: 200 }
+        )
+      },
+    })
+
+    // 3 consecutive failed searchProductImages calls (each does 1 initial + 1 retry = 2 fetches)
+    await expect(off.searchProductImages({ name: 'Item 1', brand: null })).rejects.toThrow(
+      /HTTP 503/
+    )
+    await expect(off.searchProductImages({ name: 'Item 2', brand: null })).rejects.toThrow(
+      /HTTP 503/
+    )
+    await expect(off.searchProductImages({ name: 'Item 3', brand: null })).rejects.toThrow(
+      /HTTP 503/
+    )
+    expect(fetchCalls).toBe(6)
+
+    // Circuit is now open: 4th call short-circuits immediately without hitting fetch
+    await expect(off.searchProductImages({ name: 'Item 4', brand: null })).rejects.toBeInstanceOf(
+      OpenFoodFactsCircuitOpenError
+    )
+    await expect(off.searchProductImages({ name: 'Item 5', brand: null })).rejects.toThrow(
+      /Open Food Facts circuit breaker open/
+    )
+    expect(fetchCalls).toBe(6)
+
+    // Advance past cooldown -> half-open probe still fails -> circuit re-opens immediately
+    fakeNowMs += 60_000
+    await expect(off.searchProductImages({ name: 'Probe fail', brand: null })).rejects.toThrow(
+      /HTTP 503/
+    )
+    expect(fetchCalls).toBe(8)
+    await expect(
+      off.searchProductImages({ name: 'Reopened short-circuit', brand: null })
+    ).rejects.toThrow(/Open Food Facts circuit breaker open/)
+    expect(fetchCalls).toBe(8)
+
+    // Advance past cooldown again and recover with 200 -> resets failure counter & closes circuit
+    fakeNowMs += 60_000
+    shouldFail = false
+    const recovered = await off.searchProductImages({ name: 'Kecap', brand: 'Bango' })
+    expect(fetchCalls).toBe(9)
+    expect(recovered.candidates).toHaveLength(1)
+
+    // Subsequent call works without cooldown
+    const nextCall = await off.searchProductImages({ name: 'Kecap 2', brand: 'Bango' })
+    expect(fetchCalls).toBe(10)
+    expect(nextCall.candidates).toHaveLength(1)
   })
 })
 
@@ -453,6 +651,131 @@ describe('D2 Gemini Google Search grounding fallback & orchestrator', () => {
       guardedProvider.findProductImages({ product: { name: 'Susu UHT', brand: 'Ultra Milk' } })
     ).rejects.toBeInstanceOf(BudgetExceededError)
     expect(capturedParams).toHaveLength(2)
+  })
+
+  it('degrades gracefully when OFF throws 503, falls back to groundingProvider, and validates grounding image', async () => {
+    const guard = createBudgetGuard({ maxCalls: 5, maxSpendUsd: 1 })
+    const validPng = makeSyntheticPng(500, 500)
+    let groundingCalls = 0
+
+    const failingOff = createOpenFoodFactsClient({
+      maxRetries: 1,
+      retryBaseDelayMs: 0,
+      minIntervalMs: 0,
+      sleep: async () => {},
+      fetch: async () => new Response('Service Unavailable', { status: 503 }),
+    })
+
+    const grounding = createGeminiImageGroundingProvider({
+      budgetGuard: guard,
+      client: {
+        models: {
+          async generateContent() {
+            groundingCalls += 1
+            return {
+              responseId: 'resp-off-503-fallback',
+              text: JSON.stringify({
+                candidates: [
+                  {
+                    url: 'https://cdn.example.id/bimoli-grounding.png',
+                    sourceBrand: 'Bimoli',
+                    attribution: 'Bimoli Retail',
+                  },
+                ],
+              }),
+              usageMetadata: {
+                promptTokenCount: 80,
+                candidatesTokenCount: 20,
+                totalTokenCount: 100,
+              },
+            } as never
+          },
+        },
+      },
+    })
+
+    const product = { name: 'Minyak Goreng 2L', brand: 'Bimoli' }
+    const result = await enrichProductImages(product, {
+      openFoodFacts: failingOff,
+      groundingProvider: grounding,
+      downloadOptions: {
+        dnsLookup: publicDns,
+        fetch: async () => bytesResponse(validPng, { status: 200 }),
+      },
+    })
+
+    expect(groundingCalls).toBe(1)
+    expect(result.usedGroundingFallback).toBe(true)
+    expect(result.groundingSkippedReason).toBeNull()
+    expect(result.candidates).toHaveLength(1)
+    expect(result.candidates[0]!.source).toBe('gemini_search_grounding')
+    expect(result.candidates[0]!.sourceUrl).toBe('https://cdn.example.id/bimoli-grounding.png')
+    expect(result.rejectedCandidates).toEqual([
+      {
+        sourceUrl: buildOpenFoodFactsSearchUrl(product),
+        reason: 'off_error: Open Food Facts search failed with HTTP 503',
+      },
+    ])
+  })
+
+  it('degrades gracefully when grounding throws transient error while still rethrowing BudgetExceededError fail-closed', async () => {
+    const emptyOff = createOpenFoodFactsClient({
+      minIntervalMs: 0,
+      sleep: async () => {},
+      fetch: async () => new Response(JSON.stringify({ products: [] }), { status: 200 }),
+    })
+
+    const guard = createBudgetGuard({ maxCalls: 5, maxSpendUsd: 1 })
+    const transientGrounding = createGeminiImageGroundingProvider({
+      budgetGuard: guard,
+      client: {
+        models: {
+          async generateContent() {
+            throw new Error('Gemini 503 upstream timeout')
+          },
+        },
+      },
+    })
+
+    const degraded = await enrichProductImages(
+      { name: 'Gula Pasir 1kg', brand: 'Gulaku' },
+      {
+        openFoodFacts: emptyOff,
+        groundingProvider: transientGrounding,
+      }
+    )
+    expect(degraded.candidates).toEqual([])
+    expect(degraded.usedGroundingFallback).toBe(true)
+    expect(degraded.groundingSkippedReason).toBeNull()
+    expect(degraded.groundingTelemetry).toBeNull()
+    expect(degraded.rejectedCandidates).toEqual([
+      {
+        sourceUrl: 'gemini:google_search_grounding',
+        reason: 'grounding_error: Gemini 503 upstream timeout',
+      },
+    ])
+
+    // BudgetExceededError MUST still propagate fail-closed!
+    const exhaustedGuard = createBudgetGuard({ maxCalls: 0, maxSpendUsd: 1 })
+    const budgetGrounding = createGeminiImageGroundingProvider({
+      budgetGuard: exhaustedGuard,
+      client: {
+        models: {
+          async generateContent() {
+            throw new Error('should not be called')
+          },
+        },
+      },
+    })
+    await expect(
+      enrichProductImages(
+        { name: 'Gula Pasir 1kg', brand: 'Gulaku' },
+        {
+          openFoodFacts: emptyOff,
+          groundingProvider: budgetGrounding,
+        }
+      )
+    ).rejects.toBeInstanceOf(BudgetExceededError)
   })
 })
 
