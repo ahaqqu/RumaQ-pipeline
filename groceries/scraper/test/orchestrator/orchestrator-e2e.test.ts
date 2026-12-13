@@ -54,6 +54,7 @@ import type { PlainFetcher } from '../../src/fetch/plain.js'
 import {
   ConfirmPaidRequiredError,
   ExtractionPageFailedError,
+  extractRevisionContext,
   runExtractCli,
   runExtractOrReprocess,
   runReprocessCli,
@@ -966,6 +967,22 @@ describe('Phase 5 orchestrator E2E (offline, $0 AI spend)', () => {
     expect(state.imageCandidates.length).toBe(katalogPages)
     expect(state.imageCandidates[0]!.headers['x-evidence-sha256']).toBe(pngSha)
 
+    // Verify box_2d [100, 150, 400, 450] was deterministically converted to evidenceBbox [0.15, 0.1, 0.45, 0.4]
+    // while preserving box_2d on the parsedPayload sent to POST .../extractions
+    const postedPage1 = state.revisions.get(katalogRevId)!.extractions[0] as {
+      parsedPayload?: {
+        regions?: {
+          pricedTiles?: Array<{
+            box_2d?: [number, number, number, number] | null
+            evidenceBbox?: [number, number, number, number] | null
+          }>
+        }
+      }
+    }
+    const postedTile1 = postedPage1.parsedPayload?.regions?.pricedTiles?.[0]
+    expect(postedTile1?.box_2d).toEqual([100, 150, 400, 450])
+    expect(postedTile1?.evidenceBbox).toEqual([0.15, 0.1, 0.45, 0.4])
+
     // 5. `reprocess --confirm-paid --freeze-dir` reads local frozen bytes (zero R2 byte download!)
     const requestsBeforeReprocess = state.requests.length
     const repRes = await runExtractOrReprocess({
@@ -1762,4 +1779,46 @@ describe('Phase 5 orchestrator E2E (offline, $0 AI spend)', () => {
     expect(pubRes.stdout).toContain('[publish] ok')
     expect(state.batches.get(batchId)!.state).toBe('published')
   }, 45_000)
+
+  it('extractRevisionContext converts half-open validDuring [lower, upper) to inclusive validUntilInclusive', () => {
+    const baseRevision = {
+      revisionId: makeUuid(301),
+      campaignId: makeUuid(300),
+      storeSourceId: makeUuid(201),
+      sourceCampaignRef: 'superindo:jabodetabek-palembang:promo-koran:test',
+      revisionNo: 1,
+      title: 'Promo Koran',
+      coverageState: 'capturing' as const,
+      discoveredPages: 1,
+      discoveredTiles: null,
+      validDuring: { lower: '2026-04-09', upper: '2026-04-16' },
+      manifest: { hubSlug: 'promo-koran' },
+      version: 1,
+      pages: [],
+      extractedPageNos: [],
+    }
+
+    const ctx = extractRevisionContext(baseRevision)
+    expect(ctx.hubSlug).toBe('promo-koran')
+    expect(ctx.promptCover).toEqual({
+      rawText: '2026-04-09..2026-04-15',
+      validFrom: '2026-04-09',
+      validUntilInclusive: '2026-04-15',
+    })
+    expect(ctx.wireCover).toEqual(ctx.promptCover)
+
+    // Month boundary rollover: 2026-03-01 exclusive upper -> 2026-02-28 inclusive
+    const monthBoundary = extractRevisionContext({
+      ...baseRevision,
+      validDuring: { lower: '2026-02-25', upper: '2026-03-01' },
+    })
+    expect(monthBoundary.wireCover?.validUntilInclusive).toBe('2026-02-28')
+
+    // Empty/degenerate [lower, lower) range does not emit an inverted window
+    const emptyRange = extractRevisionContext({
+      ...baseRevision,
+      validDuring: { lower: '2026-04-09', upper: '2026-04-09' },
+    })
+    expect(emptyRange.wireCover).toBeNull()
+  })
 })

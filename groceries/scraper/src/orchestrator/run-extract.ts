@@ -16,6 +16,7 @@ import {
   type InternalCampaignRevisionDetailResponse,
 } from '@rumaq/contract-v2'
 import {
+  box2dToEvidenceBbox,
   buildSuperindoExtractionPrompt,
   SUPERINDO_EXTRACTION_JSON_SCHEMA,
   SUPERINDO_EXTRACTION_PROMPT_VERSION,
@@ -165,7 +166,21 @@ interface CoverValidityContext {
   hubSlug?: string
 }
 
-function extractRevisionContext(
+function subtractOneUtcDay(isoDate: string): string | null {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(isoDate)
+  if (!match) return null
+  const year = Number(match[1])
+  const month = Number(match[2])
+  const day = Number(match[3])
+  const dt = new Date(Date.UTC(year, month - 1, day))
+  if (dt.getUTCFullYear() !== year || dt.getUTCMonth() !== month - 1 || dt.getUTCDate() !== day) {
+    return null
+  }
+  dt.setUTCDate(dt.getUTCDate() - 1)
+  return dt.toISOString().slice(0, 10)
+}
+
+export function extractRevisionContext(
   revision: InternalCampaignRevisionDetailResponse
 ): CoverValidityContext {
   const manifest = revision.manifest ?? {}
@@ -201,16 +216,34 @@ function extractRevisionContext(
     return { promptCover: cover, wireCover: cover, hubSlug }
   }
 
+  // Postgres app.campaign_revisions.valid_during is a half-open [lower, upper) daterange,
+  // so upper is exclusive (validUntilInclusive + 1 day).
   if (revision.validDuring) {
-    const cover = {
-      rawText: `${revision.validDuring.lower}..${revision.validDuring.upper}`,
-      validFrom: revision.validDuring.lower,
-      validUntilInclusive: revision.validDuring.upper,
+    const inclusiveEnd = subtractOneUtcDay(revision.validDuring.upper)
+    if (inclusiveEnd !== null && revision.validDuring.lower <= inclusiveEnd) {
+      const cover = {
+        rawText: `${revision.validDuring.lower}..${inclusiveEnd}`,
+        validFrom: revision.validDuring.lower,
+        validUntilInclusive: inclusiveEnd,
+      }
+      return { promptCover: cover, wireCover: cover, hubSlug }
     }
-    return { promptCover: cover, wireCover: cover, hubSlug }
   }
 
   return { promptCover: null, wireCover: null, hubSlug }
+}
+
+function buildWireParsedPayload(payload: ExtractedPagePayload): Record<string, unknown> {
+  return {
+    ...payload,
+    regions: {
+      ...payload.regions,
+      pricedTiles: payload.regions.pricedTiles.map((tile) => ({
+        ...tile,
+        evidenceBbox: box2dToEvidenceBbox(tile.box_2d),
+      })),
+    },
+  }
 }
 
 function emptyUsage(): AiUsage {
@@ -833,7 +866,7 @@ export async function runExtractOrReprocess(
         mimeType: effectiveParseStatus === 'invalid_json' ? 'text/plain' : 'application/json',
         parseStatus: effectiveParseStatus,
         parseError: effectiveParseError,
-        parsedPayload: parsedPayload ? (parsedPayload as unknown as Record<string, unknown>) : null,
+        parsedPayload: parsedPayload ? buildWireParsedPayload(parsedPayload) : null,
         providerCall: {
           externalInteractionId: spooledPage.interactionId,
           status: effectiveParseStatus === 'parsed' ? 'succeeded' : 'failed',
