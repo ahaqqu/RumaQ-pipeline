@@ -24,10 +24,15 @@ export const GOOGLE_AI_STUDIO_PROVIDER = 'google-ai-studio'
 export const DEFAULT_GOOGLE_EXTRACTION_MODEL = 'gemini-4-hydrogen'
 export const DEFAULT_GOOGLE_DECISION_MODEL = 'gemini-decision-1'
 export const DEFAULT_EXTRACTION_THINKING_LEVEL: ThinkingLevel = 'high'
+export const DEFAULT_EXTRACTION_TIMEOUT_MS = 240_000
+export const MIN_EXTRACTION_TIMEOUT_FLOOR_MS = 180_000
+export const DEFAULT_EXTRACTION_MAX_RETRIES = 2
+export const DEFAULT_EXTRACTION_RETRY_BACKOFF_MS = 1_000
 
 export type GoogleAiErrorCode =
   | 'MISSING_API_KEY'
   | 'INTERACTION_FAILED'
+  | 'TIMEOUT'
   | 'EMPTY_OUTPUT'
   | 'INVALID_JSON'
   | 'SCHEMA_VALIDATION_FAILED'
@@ -38,18 +43,28 @@ export class GoogleAiProviderError extends Error {
   readonly code: GoogleAiErrorCode
   readonly model: string
   readonly usage?: AiUsage
+  readonly rawText?: string
+  readonly interactionId?: string
+  readonly status?: number
 
   constructor(params: {
     code: GoogleAiErrorCode
     model: string
     message: string
     usage?: AiUsage
+    rawText?: string
+    interactionId?: string
+    status?: number
+    cause?: unknown
   }) {
-    super(params.message)
+    super(params.message, params.cause !== undefined ? { cause: params.cause } : undefined)
     this.name = 'GoogleAiProviderError'
     this.code = params.code
     this.model = params.model
     this.usage = params.usage
+    this.rawText = params.rawText
+    this.interactionId = params.interactionId
+    this.status = params.status
   }
 }
 
@@ -79,6 +94,10 @@ export interface GoogleExtractionProviderOptions {
   apiKey?: string
   model?: string
   defaultThinkingLevel?: ThinkingLevel
+  timeoutMs?: number
+  maxRetries?: number
+  retryBackoffMs?: number
+  sleep?: (ms: number, signal?: AbortSignal) => Promise<void>
   client?: GoogleExtractionSdkClient
 }
 
@@ -154,6 +173,170 @@ function formatValibotIssues(issues: readonly v.BaseIssue<unknown>[]): string {
     .join('; ')
 }
 
+function validateTimeoutMs(timeoutMs: number): number {
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+    throw new RangeError(`timeoutMs must be a finite positive number, got ${timeoutMs}`)
+  }
+  return timeoutMs
+}
+
+function validateMaxRetries(maxRetries: number): number {
+  if (!Number.isInteger(maxRetries) || maxRetries < 0) {
+    throw new RangeError(`maxRetries must be a non-negative integer, got ${maxRetries}`)
+  }
+  return maxRetries
+}
+
+function abortErrorFromSignal(signal: AbortSignal): Error {
+  if (signal.reason instanceof Error) return signal.reason
+  if (typeof signal.reason === 'string' && signal.reason.length > 0) {
+    return new DOMException(signal.reason, 'AbortError')
+  }
+  return new DOMException('The operation was aborted', 'AbortError')
+}
+
+function defaultAbortableSleep(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.reject(abortErrorFromSignal(signal))
+  if (ms <= 0) return Promise.resolve()
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    const onAbort = () => {
+      clearTimeout(timer)
+      reject(abortErrorFromSignal(signal!))
+    }
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
+function extractHttpStatus(error: unknown): number | undefined {
+  if (typeof error !== 'object' || error === null) return undefined
+  const record = error as { status?: unknown; statusCode?: unknown; code?: unknown }
+  if (typeof record.status === 'number' && Number.isInteger(record.status)) return record.status
+  if (typeof record.statusCode === 'number' && Number.isInteger(record.statusCode)) {
+    return record.statusCode
+  }
+  if (typeof record.code === 'number' && Number.isInteger(record.code)) return record.code
+  return undefined
+}
+
+function extractNetworkCode(error: unknown): string | undefined {
+  if (typeof error !== 'object' || error === null) return undefined
+  const record = error as { code?: unknown; cause?: unknown }
+  if (typeof record.code === 'string') return record.code
+  if (typeof record.cause === 'object' && record.cause !== null) {
+    const causeCode = (record.cause as { code?: unknown }).code
+    if (typeof causeCode === 'string') return causeCode
+  }
+  return undefined
+}
+
+const TRANSIENT_NETWORK_CODES = new Set([
+  'ETIMEDOUT',
+  'ECONNRESET',
+  'ECONNREFUSED',
+  'EAI_AGAIN',
+  'ENOTFOUND',
+  'EPIPE',
+  'UND_ERR_CONNECT_TIMEOUT',
+  'UND_ERR_HEADERS_TIMEOUT',
+  'UND_ERR_BODY_TIMEOUT',
+])
+
+function isTransientExtractionError(error: unknown, timedOut: boolean): boolean {
+  if (timedOut) return true
+  const status = extractHttpStatus(error)
+  if (status !== undefined) {
+    return status === 429 || (status >= 500 && status <= 599)
+  }
+  const netCode = extractNetworkCode(error)
+  if (netCode && TRANSIENT_NETWORK_CODES.has(netCode)) return true
+  if (error instanceof Error) {
+    if (error.name === 'TimeoutError') return true
+    const msg = error.message
+    if (/\b429\b|RESOURCE_EXHAUSTED/i.test(msg)) return true
+    if (/\b50[0-4]\b|UNAVAILABLE/i.test(msg)) return true
+    if (/timed?\s*out|network\s*(error|timeout)|fetch failed/i.test(msg)) return true
+  }
+  return false
+}
+
+async function callInteractionWithTimeout(
+  client: GoogleExtractionSdkClient,
+  params: Interactions.InteractionCreateParams.CreateModelInteractionParamsNonStreaming,
+  timeoutMs: number,
+  callerSignal?: AbortSignal
+): Promise<{
+  interaction: Pick<
+    GoogleGenAIInteraction,
+    'id' | 'status' | 'output_text' | 'steps' | 'usage' | 'errors'
+  >
+}> {
+  if (callerSignal?.aborted) {
+    throw abortErrorFromSignal(callerSignal)
+  }
+
+  const timeoutController = new AbortController()
+  const attemptController = new AbortController()
+  let timedOut = false
+
+  const timer = setTimeout(() => {
+    timedOut = true
+    const timeoutErr = new DOMException(
+      `Gemini extraction timed out after ${timeoutMs}ms`,
+      'TimeoutError'
+    )
+    timeoutController.abort(timeoutErr)
+    attemptController.abort(timeoutErr)
+  }, timeoutMs)
+
+  const onCallerAbort = () => {
+    attemptController.abort(abortErrorFromSignal(callerSignal!))
+  }
+  callerSignal?.addEventListener('abort', onCallerAbort, { once: true })
+
+  let onAttemptAbort: (() => void) | undefined
+  const abortPromise = new Promise<never>((_, reject) => {
+    onAttemptAbort = () => {
+      reject(
+        timedOut
+          ? new DOMException(`Gemini extraction timed out after ${timeoutMs}ms`, 'TimeoutError')
+          : callerSignal
+            ? abortErrorFromSignal(callerSignal)
+            : new DOMException('The operation was aborted', 'AbortError')
+      )
+    }
+    attemptController.signal.addEventListener('abort', onAttemptAbort, { once: true })
+  })
+
+  try {
+    const interaction = await Promise.race([
+      client.interactions.create(params, { signal: attemptController.signal }),
+      abortPromise,
+    ])
+    return { interaction }
+  } catch (error) {
+    if (callerSignal?.aborted) {
+      throw abortErrorFromSignal(callerSignal)
+    }
+    if (timedOut || timeoutController.signal.aborted) {
+      throw Object.assign(
+        new Error(`Gemini extraction timed out after ${timeoutMs}ms`, { cause: error }),
+        { name: 'TimeoutError', isExtractionTimeout: true }
+      )
+    }
+    throw error
+  } finally {
+    clearTimeout(timer)
+    callerSignal?.removeEventListener('abort', onCallerAbort)
+    if (onAttemptAbort) {
+      attemptController.signal.removeEventListener('abort', onAttemptAbort)
+    }
+  }
+}
+
 /**
  * Creates a Google AI Studio brochure extraction provider powered by
  * `@google/genai` `ai.interactions.create` (never legacy `generateContent`).
@@ -163,6 +346,10 @@ export function createGoogleExtractionProvider(
 ): ExtractionProvider {
   const model = options.model?.trim() || DEFAULT_GOOGLE_EXTRACTION_MODEL
   const defaultThinkingLevel = options.defaultThinkingLevel ?? DEFAULT_EXTRACTION_THINKING_LEVEL
+  const defaultTimeoutMs = validateTimeoutMs(options.timeoutMs ?? DEFAULT_EXTRACTION_TIMEOUT_MS)
+  const maxRetries = validateMaxRetries(options.maxRetries ?? DEFAULT_EXTRACTION_MAX_RETRIES)
+  const retryBackoffMs = options.retryBackoffMs ?? DEFAULT_EXTRACTION_RETRY_BACKOFF_MS
+  const sleep = options.sleep ?? defaultAbortableSleep
   const client: GoogleExtractionSdkClient =
     options.client ?? new GoogleGenAI({ apiKey: requireApiKey(options.apiKey, model) })
 
@@ -171,12 +358,9 @@ export function createGoogleExtractionProvider(
     model,
     async extractPage(request: ExtractionPageRequest): Promise<ExtractionPageResult> {
       const thinkingLevel = request.thinkingLevel ?? defaultThinkingLevel
+      const timeoutMs = validateTimeoutMs(request.timeoutMs ?? defaultTimeoutMs)
       const imageBase64 = Buffer.from(request.imageBytes).toString('base64')
-      const requestOptions: GoogleGenAIRequestOptions | undefined = request.signal
-        ? { signal: request.signal }
-        : undefined
-
-      const interaction = await client.interactions.create(
+      const params: Interactions.InteractionCreateParams.CreateModelInteractionParamsNonStreaming =
         {
           model,
           store: false,
@@ -200,10 +384,62 @@ export function createGoogleExtractionProvider(
             mime_type: 'application/json',
             schema: SUPERINDO_EXTRACTION_JSON_SCHEMA,
           },
-        },
-        requestOptions
-      )
+        }
 
+      let interaction: Pick<
+        GoogleGenAIInteraction,
+        'id' | 'status' | 'output_text' | 'steps' | 'usage' | 'errors'
+      > | null = null
+
+      for (let attempt = 0; attempt <= maxRetries; attempt++) {
+        if (request.signal?.aborted) {
+          throw abortErrorFromSignal(request.signal)
+        }
+        try {
+          const result = await callInteractionWithTimeout(client, params, timeoutMs, request.signal)
+          interaction = result.interaction
+          break
+        } catch (error) {
+          if (request.signal?.aborted) {
+            throw abortErrorFromSignal(request.signal)
+          }
+          const timedOut =
+            typeof error === 'object' &&
+            error !== null &&
+            (error as { isExtractionTimeout?: unknown }).isExtractionTimeout === true
+          const transient = isTransientExtractionError(error, timedOut)
+          if (!transient || attempt >= maxRetries) {
+            if (timedOut) {
+              throw new GoogleAiProviderError({
+                code: 'TIMEOUT',
+                model,
+                message: `Gemini extraction timed out after ${timeoutMs}ms (${attempt + 1} attempt(s))`,
+                cause: error,
+              })
+            }
+            const status = extractHttpStatus(error)
+            if (error instanceof GoogleAiProviderError) throw error
+            throw new GoogleAiProviderError({
+              code: 'INTERACTION_FAILED',
+              model,
+              status,
+              message: `Gemini interaction request failed: ${error instanceof Error ? error.message : String(error)}`,
+              cause: error,
+            })
+          }
+          await sleep(retryBackoffMs * 2 ** attempt, request.signal)
+        }
+      }
+
+      if (!interaction) {
+        throw new GoogleAiProviderError({
+          code: 'INTERACTION_FAILED',
+          model,
+          message: 'Gemini interaction completed without a response',
+        })
+      }
+
+      const interactionId = typeof interaction.id === 'string' ? interaction.id : undefined
       const usage = extractUsage(model, interaction.usage)
 
       if (
@@ -219,6 +455,7 @@ export function createGoogleExtractionProvider(
           code: 'INTERACTION_FAILED',
           model,
           usage,
+          interactionId,
           message: `Gemini interaction ended with status "${interaction.status}"${faultDetails ? `: ${faultDetails}` : ''}`,
         })
       }
@@ -229,6 +466,8 @@ export function createGoogleExtractionProvider(
           code: 'EMPTY_OUTPUT',
           model,
           usage,
+          rawText,
+          interactionId,
           message: 'Gemini interaction returned empty text output',
         })
       }
@@ -241,7 +480,10 @@ export function createGoogleExtractionProvider(
           code: 'INVALID_JSON',
           model,
           usage,
+          rawText,
+          interactionId,
           message: `Gemini interaction returned invalid JSON: ${error instanceof Error ? error.message : String(error)}`,
+          cause: error,
         })
       }
 
@@ -251,6 +493,8 @@ export function createGoogleExtractionProvider(
           code: 'SCHEMA_VALIDATION_FAILED',
           model,
           usage,
+          rawText,
+          interactionId,
           message: `Extraction payload failed schema validation: ${formatValibotIssues(parsed.issues)}`,
         })
       }
@@ -263,6 +507,7 @@ export function createGoogleExtractionProvider(
         payload: parsed.output,
         usage,
         rawText,
+        ...(interactionId !== undefined ? { interactionId } : {}),
       }
     },
   }

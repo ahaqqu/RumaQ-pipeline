@@ -1,0 +1,22 @@
+{
+  "promptVersion": {
+    "id": "01930000-0000-7000-8000-000000000401",
+    "promptKey": "superindo_extract",
+    "version": "superindo-extract-v2-1",
+    "sha256Hex": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    "schemaVersion": "v1",
+    "schemaSha256Hex": "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+  },
+  "modelRelease": {
+    "id": "01930000-0000-7000-8000-000000000402",
+    "provider": "google-ai-studio",
+    "model": "gemini-4-hydrogen",
+    "thinkingLevel": "high",
+    "pricingVersion": "2026-12-v1"
+  },
+  "pipelineRelease": {
+    "id": "01930000-0000-7000-8000-000000000403",
+    "releaseRef": "pipeline-v2@0.1.0",
+    "gitSha": "2a0387a"
+  }
+}

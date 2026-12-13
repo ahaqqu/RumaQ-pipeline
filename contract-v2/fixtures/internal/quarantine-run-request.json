@@ -1,0 +1,11 @@
+{
+  "kind": "spool_corrupted",
+  "pageRef": "revision:01930000-0000-7000-8000-000000000301:page:1",
+  "declaredSha256Hex": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  "computedSha256Hex": "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
+  "revisionId": "01930000-0000-7000-8000-000000000301",
+  "pageNo": 1,
+  "detail": {
+    "reason": "local spool file truncated"
+  }
+}

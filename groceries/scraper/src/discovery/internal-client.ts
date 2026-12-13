@@ -96,7 +96,7 @@ async function parseErrorCode(response: Response): Promise<string> {
   return `http_${response.status}`
 }
 
-async function parseValidatedJson<
+export async function parseValidatedJson<
   TSchema extends v.BaseSchema<unknown, unknown, v.BaseIssue<unknown>>,
 >(response: Response, schema: TSchema, endpoint: string): Promise<v.InferOutput<TSchema>> {
   let raw: unknown
@@ -122,9 +122,13 @@ async function parseValidatedJson<
   return parsed.output
 }
 
-export function createInternalDiscoveryClient(
+export function createAuthedInternalFetch(
   options: InternalClientOptions
-): InternalDiscoveryClient {
+): (
+  method: string,
+  pathSuffix: string,
+  init: { headers?: Record<string, string>; body?: BodyInit }
+) => Promise<Response> {
   const baseUrl = options.baseUrl.trim().replace(/\/+$/, '')
   const token = options.token.trim()
   if (!baseUrl) {
@@ -139,7 +143,7 @@ export function createInternalDiscoveryClient(
   const fetchFn = options.fetch ?? fetch
   const timeoutMs = options.timeoutMs ?? DEFAULT_API_TIMEOUT_MS
 
-  const doFetch = async (
+  return async (
     method: string,
     pathSuffix: string,
     init: { headers?: Record<string, string>; body?: BodyInit }
@@ -160,6 +164,12 @@ export function createInternalDiscoveryClient(
     }
     return response
   }
+}
+
+export function createInternalDiscoveryClient(
+  options: InternalClientOptions
+): InternalDiscoveryClient {
+  const doFetch = createAuthedInternalFetch(options)
 
   return {
     async getSource(storeCode: string): Promise<InternalSourceResponse> {

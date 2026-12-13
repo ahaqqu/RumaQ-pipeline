@@ -234,6 +234,7 @@ ln -s ingest-receipt.json "$SYMLINK_SRC_V1/fixtures/valid/ingest-v2.json"
 make_archive "$SHA_V1" "RumaQ-$SHA_V1" "$SYMLINK_SRC_V1" "$VENDORED_V2"
 expect_gate_fail "pinned mode refuses a symlinked upstream v1 file" \
   "$GATE" pinned "contract/ contains a symbolic link"
+make_archive "$SHA_V1" "RumaQ-$SHA_V1" "$VENDORED_V1" "$VENDORED_V2"
 
 SYMLINK_SRC_V2="$WORK/symlink-upstream-v2"
 cp -a "$VENDORED_V2" "$SYMLINK_SRC_V2"
@@ -242,6 +243,7 @@ ln -s error-body.json "$SYMLINK_SRC_V2/fixtures/internal/source-response.json"
 make_archive "$SHA_V2" "RumaQ-$SHA_V2" "$VENDORED_V1" "$SYMLINK_SRC_V2"
 expect_gate_fail "pinned mode refuses a symlinked upstream v2 file" \
   "$GATE" pinned "server/src/contract/ contains a symbolic link"
+make_archive "$SHA_V2" "RumaQ-$SHA_V2" "$VENDORED_V1" "$VENDORED_V2"
 
 # Upstream pin files ignored
 PIN_SRC_V1="$WORK/pin-upstream-v1"

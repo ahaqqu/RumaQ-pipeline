@@ -1,5 +1,7 @@
 import * as v from 'valibot'
 import { campaignRevisionStateSchema } from './campaigns'
+import { dispositionSchema } from './dispositions'
+import { publicationStateSchema } from './publication'
 import { commandKindSchema, runStateSchema } from './runs'
 import { sourceModeSchema } from './sources'
 
@@ -15,6 +17,8 @@ import { sourceModeSchema } from './sources'
 // the module. The barrel re-exports everything a consumer needs.
 
 export const MAX_EVIDENCE_PAGE_BYTES = 10 * 1024 * 1024
+export const MIN_PRODUCT_IMAGE_CANDIDATE_BYTES = 2 * 1024
+export const MAX_PRODUCT_IMAGE_CANDIDATE_BYTES = 5 * 1024 * 1024
 
 // The idempotency key travels as the Idempotency-Key header, not the body;
 // the bound is part of the contract all the same.
@@ -64,6 +68,32 @@ export const discoveryEventTypeSchema = v.picklist([
   'discovery.blocked',
 ])
 export type DiscoveryEventType = v.InferOutput<typeof discoveryEventTypeSchema>
+
+export const runEventTypeSchema = v.picklist([
+  'discovery.hub_parsed',
+  'discovery.sentinel_tripped',
+  'discovery.manifest_registered',
+  'discovery.page_captured',
+  'discovery.completed',
+  'discovery.blocked',
+  'extraction.started',
+  'extraction.page_succeeded',
+  'extraction.page_failed',
+  'extraction.completed',
+  'reprocess.started',
+  'reprocess.page_succeeded',
+  'reprocess.page_failed',
+  'reprocess.completed',
+  'enrichment.started',
+  'enrichment.categorized',
+  'enrichment.image_staged',
+  'enrichment.completed',
+  'publish.started',
+  'publish.committed',
+  'publish.failed',
+  'spool.quarantined',
+])
+export type RunEventType = v.InferOutput<typeof runEventTypeSchema>
 
 export const sourceVisibilitySchema = v.picklist(['public', 'hidden'])
 export type InternalSourceVisibility = v.InferOutput<typeof sourceVisibilitySchema>
@@ -118,9 +148,9 @@ export const internalSourceResponseSchema = v.object({
 })
 export type InternalSourceResponse = v.InferOutput<typeof internalSourceResponseSchema>
 
-// POST /internal/v1/runs/:runId/events — typed discovery event append.
+// POST /internal/v1/runs/:runId/events — typed run event append (Phase 4 + Phase 5).
 export const appendRunEventRequestSchema = v.strictObject({
-  eventType: discoveryEventTypeSchema,
+  eventType: runEventTypeSchema,
   payload: v.optional(v.record(v.string(), v.unknown()), {}),
 })
 export type AppendRunEventRequest = v.InferOutput<typeof appendRunEventRequestSchema>
@@ -128,7 +158,7 @@ export type AppendRunEventRequest = v.InferOutput<typeof appendRunEventRequestSc
 export const appendRunEventResponseSchema = v.object({
   runId: uuidSchema,
   seq: v.pipe(v.number(), v.integer(), v.minValue(1)),
-  eventType: discoveryEventTypeSchema,
+  eventType: runEventTypeSchema,
   recordedAt: v.string(),
 })
 export type AppendRunEventResponse = v.InferOutput<typeof appendRunEventResponseSchema>
@@ -225,6 +255,424 @@ export const revisionCoverageResponseSchema = v.object({
   version: v.pipe(v.number(), v.integer(), v.minValue(1)),
 })
 export type RevisionCoverageResponse = v.InferOutput<typeof revisionCoverageResponseSchema>
+
+// ---------------------------------------------------------------------------
+// Phase 5 Internal API Contracts (P5-3)
+// ---------------------------------------------------------------------------
+
+// 1. GET /internal/v1/campaigns/revisions/:revisionId
+export const internalRevisionPageSummarySchema = v.object({
+  pageId: uuidSchema,
+  pageNo: v.pipe(v.number(), v.integer(), v.minValue(1)),
+  sha256Hex: sha256HexSchema,
+  mimeType: evidenceMimeTypeSchema,
+  sizeBytes: v.pipe(v.number(), v.integer(), v.minValue(1)),
+})
+export type InternalRevisionPageSummary = v.InferOutput<typeof internalRevisionPageSummarySchema>
+
+export const internalCampaignRevisionDetailResponseSchema = v.object({
+  revisionId: uuidSchema,
+  campaignId: uuidSchema,
+  storeSourceId: uuidSchema,
+  sourceCampaignRef: v.pipe(v.string(), v.minLength(1)),
+  revisionNo: v.pipe(v.number(), v.integer(), v.minValue(1)),
+  title: v.nullable(v.string()),
+  coverageState: campaignRevisionStateSchema,
+  discoveredPages: v.pipe(v.number(), v.integer(), v.minValue(1)),
+  discoveredTiles: v.nullable(v.pipe(v.number(), v.integer(), v.minValue(0))),
+  validDuring: v.nullable(validDuringSchema),
+  manifest: v.record(v.string(), v.unknown()),
+  version: v.pipe(v.number(), v.integer(), v.minValue(1)),
+  pages: v.array(internalRevisionPageSummarySchema),
+  extractedPageNos: v.array(v.pipe(v.number(), v.integer(), v.minValue(1))),
+})
+export type InternalCampaignRevisionDetailResponse = v.InferOutput<
+  typeof internalCampaignRevisionDetailResponseSchema
+>
+
+// 3. POST /internal/v1/releases/register
+export const modelProviderSchema = v.picklist(['google-ai-studio', 'google_ai'])
+export type ModelProviderWire = v.InferOutput<typeof modelProviderSchema>
+
+export const thinkingLevelSchema = v.picklist(['', 'minimal', 'low', 'medium', 'high', 'xhigh'])
+export type ThinkingLevelWire = v.InferOutput<typeof thinkingLevelSchema>
+
+export const registerPromptVersionInputSchema = v.strictObject({
+  promptKey: v.pipe(v.string(), v.minLength(1), v.maxLength(200), v.regex(/\S/)),
+  version: v.pipe(v.string(), v.minLength(1), v.maxLength(200), v.regex(/\S/)),
+  sha256Hex: sha256HexSchema,
+  schemaVersion: v.pipe(v.string(), v.minLength(1), v.maxLength(200), v.regex(/\S/)),
+  schemaSha256Hex: sha256HexSchema,
+})
+export type RegisterPromptVersionInput = v.InferOutput<typeof registerPromptVersionInputSchema>
+
+export const registerModelReleaseInputSchema = v.strictObject({
+  provider: modelProviderSchema,
+  model: v.pipe(v.string(), v.minLength(1), v.maxLength(200), v.regex(/\S/)),
+  thinkingLevel: v.optional(thinkingLevelSchema, ''),
+  pricingVersion: v.pipe(v.string(), v.minLength(1), v.maxLength(100), v.regex(/\S/)),
+})
+export type RegisterModelReleaseInput = v.InferOutput<typeof registerModelReleaseInputSchema>
+
+export const registerPipelineReleaseInputSchema = v.strictObject({
+  releaseRef: v.pipe(v.string(), v.minLength(1), v.maxLength(200), v.regex(/\S/)),
+  gitSha: v.pipe(v.string(), v.minLength(1), v.maxLength(100), v.regex(/\S/)),
+})
+export type RegisterPipelineReleaseInput = v.InferOutput<typeof registerPipelineReleaseInputSchema>
+
+export const registerReleasesRequestSchema = v.strictObject({
+  promptVersion: v.optional(registerPromptVersionInputSchema),
+  modelRelease: v.optional(registerModelReleaseInputSchema),
+  pipelineRelease: v.optional(registerPipelineReleaseInputSchema),
+})
+export type RegisterReleasesRequest = v.InferOutput<typeof registerReleasesRequestSchema>
+
+export const registeredPromptVersionSchema = v.object({
+  id: uuidSchema,
+  promptKey: v.string(),
+  version: v.string(),
+  sha256Hex: sha256HexSchema,
+  schemaVersion: v.string(),
+  schemaSha256Hex: sha256HexSchema,
+})
+export type RegisteredPromptVersion = v.InferOutput<typeof registeredPromptVersionSchema>
+
+export const registeredModelReleaseSchema = v.object({
+  id: uuidSchema,
+  provider: modelProviderSchema,
+  model: v.string(),
+  thinkingLevel: thinkingLevelSchema,
+  pricingVersion: v.string(),
+})
+export type RegisteredModelRelease = v.InferOutput<typeof registeredModelReleaseSchema>
+
+export const registeredPipelineReleaseSchema = v.object({
+  id: uuidSchema,
+  releaseRef: v.string(),
+  gitSha: v.string(),
+})
+export type RegisteredPipelineRelease = v.InferOutput<typeof registeredPipelineReleaseSchema>
+
+export const registerReleasesResponseSchema = v.object({
+  promptVersion: v.nullable(registeredPromptVersionSchema),
+  modelRelease: v.nullable(registeredModelReleaseSchema),
+  pipelineRelease: v.nullable(registeredPipelineReleaseSchema),
+})
+export type RegisterReleasesResponse = v.InferOutput<typeof registerReleasesResponseSchema>
+
+// 4. POST /internal/v1/campaigns/revisions/:revisionId/pages/:pageNo/extractions
+export const rawExtractionParseStatusSchema = v.picklist([
+  'parsed',
+  'invalid_json',
+  'schema_failed',
+])
+export type RawExtractionParseStatusWire = v.InferOutput<typeof rawExtractionParseStatusSchema>
+
+export const identityDispositionSchema = v.picklist([
+  'attach_existing_approved',
+  'new_product_requires_approval',
+  'ambiguous_requires_review',
+  'multi_variant_quarantine',
+])
+export type IdentityDispositionWire = v.InferOutput<typeof identityDispositionSchema>
+
+export const providerCallStatusSchema = v.picklist(['succeeded', 'failed'])
+export type ProviderCallStatusWire = v.InferOutput<typeof providerCallStatusSchema>
+
+export const providerCallTelemetrySchema = v.strictObject({
+  externalInteractionId: v.optional(v.nullable(v.pipe(v.string(), v.maxLength(500)))),
+  status: providerCallStatusSchema,
+  inputTokens: v.optional(v.pipe(v.number(), v.integer(), v.minValue(0))),
+  outputTokens: v.optional(v.pipe(v.number(), v.integer(), v.minValue(0))),
+  thinkingTokens: v.optional(v.pipe(v.number(), v.integer(), v.minValue(0))),
+  cachedInputTokens: v.optional(v.pipe(v.number(), v.integer(), v.minValue(0))),
+  latencyMs: v.optional(v.pipe(v.number(), v.integer(), v.minValue(0))),
+  estimatedCostUsd: v.nullable(v.pipe(v.number(), v.minValue(0))),
+  pricingVersion: v.pipe(v.string(), v.minLength(1), v.maxLength(100), v.regex(/\S/)),
+})
+export type ProviderCallTelemetry = v.InferOutput<typeof providerCallTelemetrySchema>
+
+export const coverValidityFallbackSchema = v.strictObject({
+  rawText: v.optional(v.string()),
+  literalText: v.optional(v.string()),
+  validFrom: isoDateSchema,
+  validUntilInclusive: isoDateSchema,
+})
+export type CoverValidityFallbackWire = v.InferOutput<typeof coverValidityFallbackSchema>
+
+export const ingestPageExtractionRequestSchema = v.strictObject({
+  runId: uuidSchema,
+  promptVersionId: uuidSchema,
+  modelReleaseId: uuidSchema,
+  pipelineReleaseId: uuidSchema,
+  rawText: v.optional(v.string()),
+  rawTextBase64: v.optional(v.string()),
+  sha256Hex: v.optional(sha256HexSchema),
+  mimeType: v.optional(v.picklist(['application/json', 'text/plain'])),
+  parseStatus: rawExtractionParseStatusSchema,
+  parseError: v.optional(v.nullable(v.string())),
+  parsedPayload: v.optional(v.nullable(v.record(v.string(), v.unknown()))),
+  providerCall: providerCallTelemetrySchema,
+  coverValidity: v.optional(v.nullable(coverValidityFallbackSchema)),
+  defaultRegionIds: v.optional(v.array(uuidSchema)),
+  taxonomyVersion: v.optional(v.pipe(v.string(), v.minLength(1), v.maxLength(50), v.regex(/\S/))),
+})
+export type IngestPageExtractionRequest = v.InferOutput<typeof ingestPageExtractionRequestSchema>
+
+export const ingestedTileSummarySchema = v.object({
+  tileNo: v.pipe(v.number(), v.integer(), v.minValue(1)),
+  sourceTileId: uuidSchema,
+  extractionItemId: uuidSchema,
+  offerId: uuidSchema,
+  offerVersionId: uuidSchema,
+  disposition: dispositionSchema,
+  reasonCode: v.nullable(v.string()),
+  warnings: v.array(v.string()),
+  identityDisposition: identityDispositionSchema,
+  matchedProductId: v.nullable(uuidSchema),
+})
+export type IngestedTileSummaryWire = v.InferOutput<typeof ingestedTileSummarySchema>
+
+export const ingestPageExtractionResponseSchema = v.object({
+  rawExtractionId: uuidSchema,
+  rawResponseSha256Hex: sha256HexSchema,
+  providerCallId: uuidSchema,
+  parseStatus: rawExtractionParseStatusSchema,
+  parseError: v.nullable(v.string()),
+  tilesProcessed: v.pipe(v.number(), v.integer(), v.minValue(0)),
+  items: v.array(ingestedTileSummarySchema),
+  uncategorizedProductIds: v.array(uuidSchema),
+  proposalItemIdsNeedingCategorization: v.array(uuidSchema),
+  productIdsNeedingImageEnrichment: v.array(uuidSchema),
+  proposalItemIdsNeedingImageEnrichment: v.array(uuidSchema),
+})
+export type IngestPageExtractionResponse = v.InferOutput<typeof ingestPageExtractionResponseSchema>
+
+// 5. POST /internal/v1/campaigns/revisions/:revisionId/tiles-declared
+export const declareDiscoveredTilesRequestSchema = v.strictObject({
+  discoveredTiles: v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(100000)),
+  expectedVersion: v.pipe(v.number(), v.integer(), v.minValue(1)),
+})
+export type DeclareDiscoveredTilesRequest = v.InferOutput<
+  typeof declareDiscoveredTilesRequestSchema
+>
+
+export const declareDiscoveredTilesResponseSchema = v.object({
+  revisionId: uuidSchema,
+  coverageState: campaignRevisionStateSchema,
+  discoveredPages: v.pipe(v.number(), v.integer(), v.minValue(1)),
+  discoveredTiles: v.pipe(v.number(), v.integer(), v.minValue(0)),
+  version: v.pipe(v.number(), v.integer(), v.minValue(1)),
+})
+export type DeclareDiscoveredTilesResponse = v.InferOutput<
+  typeof declareDiscoveredTilesResponseSchema
+>
+
+// 6. POST /internal/v1/products/category-suggestions
+export const categorySuggestionStatusSchema = v.picklist([
+  'pending',
+  'accepted',
+  'overridden',
+  'rejected',
+])
+export type CategorySuggestionStatusWire = v.InferOutput<typeof categorySuggestionStatusSchema>
+
+export const categorySuggestionInputSchema = v.strictObject({
+  productId: v.optional(v.nullable(uuidSchema)),
+  extractionItemId: v.optional(v.nullable(uuidSchema)),
+  suggestedSlug: v.pipe(v.string(), v.minLength(1), v.maxLength(100), v.regex(/^[a-z0-9-]+$/)),
+  confidence: v.pipe(v.number(), v.minValue(0), v.maxValue(1)),
+  probabilities: v.optional(
+    v.nullable(v.record(v.string(), v.pipe(v.number(), v.minValue(0), v.maxValue(1))))
+  ),
+})
+export type CategorySuggestionInput = v.InferOutput<typeof categorySuggestionInputSchema>
+
+export const recordCategorySuggestionsRequestSchema = v.strictObject({
+  runId: uuidSchema,
+  revisionId: v.optional(v.nullable(uuidSchema)),
+  modelReleaseId: uuidSchema,
+  taxonomyVersion: v.optional(
+    v.pipe(v.string(), v.minLength(1), v.maxLength(50), v.regex(/\S/)),
+    'v0.4'
+  ),
+  providerCall: providerCallTelemetrySchema,
+  suggestions: v.pipe(v.array(categorySuggestionInputSchema), v.maxLength(500)),
+})
+export type RecordCategorySuggestionsRequest = v.InferOutput<
+  typeof recordCategorySuggestionsRequestSchema
+>
+
+export const categorySuggestionResultSchema = v.object({
+  suggestionId: uuidSchema,
+  productId: v.nullable(uuidSchema),
+  extractionItemId: v.nullable(uuidSchema),
+  taxonomyVersion: v.string(),
+  suggestedSlug: v.string(),
+  confidence: v.number(),
+  lowConfidence: v.boolean(),
+  status: categorySuggestionStatusSchema,
+  cached: v.boolean(),
+  reviewTaskOpened: v.boolean(),
+})
+export type CategorySuggestionResult = v.InferOutput<typeof categorySuggestionResultSchema>
+
+export const recordCategorySuggestionsResponseSchema = v.object({
+  providerCallId: uuidSchema,
+  results: v.array(categorySuggestionResultSchema),
+})
+export type RecordCategorySuggestionsResponse = v.InferOutput<
+  typeof recordCategorySuggestionsResponseSchema
+>
+
+// 7. PUT /internal/v1/products/image-candidates
+export const imageTargetTypeSchema = v.picklist(['product', 'extraction_item'])
+export type ImageTargetTypeWire = v.InferOutput<typeof imageTargetTypeSchema>
+
+export const imageSourceSchema = v.picklist([
+  'open_food_facts',
+  'gemini_search_grounding',
+  'manual_upload',
+])
+export type ImageSourceWire = v.InferOutput<typeof imageSourceSchema>
+
+export const imageKindSchema = v.picklist(['exact_packshot', 'illustrative_placeholder'])
+export type ImageKindWire = v.InferOutput<typeof imageKindSchema>
+
+export const brandMatchStatusSchema = v.picklist([
+  'matched',
+  'unverified',
+  'mismatch',
+  'unbranded_illustrative',
+])
+export type BrandMatchStatusWire = v.InferOutput<typeof brandMatchStatusSchema>
+
+export const imageCandidateStatusSchema = v.picklist(['pending', 'selected', 'rejected'])
+export type ImageCandidateStatusWire = v.InferOutput<typeof imageCandidateStatusSchema>
+
+export const imageCandidateOutcomeSchema = v.picklist(['created', 'replayed'])
+export type ImageCandidateOutcome = v.InferOutput<typeof imageCandidateOutcomeSchema>
+
+const nonNegativeIntHeaderSchema = v.pipe(v.string(), v.regex(/^\d{1,10}$/))
+const optionalUsdHeaderSchema = v.pipe(v.string(), v.regex(/^(?:null|\d+(?:\.\d{1,6})?)$/))
+
+export const uploadImageCandidateHeadersSchema = v.strictObject({
+  'x-evidence-sha256': sha256HexSchema,
+  'x-target-type': imageTargetTypeSchema,
+  'x-target-id': uuidSchema,
+  'x-image-source': imageSourceSchema,
+  'x-source-url': httpsUrlSchema,
+  'x-attribution': v.pipe(v.string(), v.minLength(1), v.maxLength(500), v.regex(/\S/)),
+  'x-image-kind': imageKindSchema,
+  'x-brand-match-status': brandMatchStatusSchema,
+  'x-source-brand': v.optional(v.pipe(v.string(), v.minLength(1), v.maxLength(200), v.regex(/\S/))),
+  'x-run-id': v.optional(uuidSchema),
+  'x-revision-id': v.optional(uuidSchema),
+  'x-model-release-id': v.optional(uuidSchema),
+  'x-provider-call-status': v.optional(providerCallStatusSchema),
+  'x-provider-pricing-version': v.optional(
+    v.pipe(v.string(), v.minLength(1), v.maxLength(100), v.regex(/\S/))
+  ),
+  'x-provider-input-tokens': v.optional(nonNegativeIntHeaderSchema),
+  'x-provider-output-tokens': v.optional(nonNegativeIntHeaderSchema),
+  'x-provider-thinking-tokens': v.optional(nonNegativeIntHeaderSchema),
+  'x-provider-cached-input-tokens': v.optional(nonNegativeIntHeaderSchema),
+  'x-provider-latency-ms': v.optional(nonNegativeIntHeaderSchema),
+  'x-provider-estimated-cost-usd': v.optional(optionalUsdHeaderSchema),
+  'x-provider-external-interaction-id': v.optional(v.pipe(v.string(), v.maxLength(500))),
+})
+export type UploadImageCandidateHeaders = v.InferOutput<typeof uploadImageCandidateHeadersSchema>
+
+export const uploadImageCandidateResponseSchema = v.object({
+  candidateId: uuidSchema,
+  targetType: imageTargetTypeSchema,
+  productId: v.nullable(uuidSchema),
+  extractionItemId: v.nullable(uuidSchema),
+  sha256Hex: sha256HexSchema,
+  mimeType: evidenceMimeTypeSchema,
+  sizeBytes: v.pipe(v.number(), v.integer(), v.minValue(1)),
+  width: v.pipe(v.number(), v.integer(), v.minValue(200), v.maxValue(4096)),
+  height: v.pipe(v.number(), v.integer(), v.minValue(200), v.maxValue(4096)),
+  source: imageSourceSchema,
+  imageKind: imageKindSchema,
+  brandMatchStatus: brandMatchStatusSchema,
+  sourceBrand: v.nullable(v.string()),
+  status: imageCandidateStatusSchema,
+  providerCallId: v.nullable(uuidSchema),
+  outcome: imageCandidateOutcomeSchema,
+})
+export type UploadImageCandidateResponse = v.InferOutput<typeof uploadImageCandidateResponseSchema>
+
+// 8. POST /internal/v1/runs/:runId/quarantine
+export const quarantineCorruptionKindSchema = v.picklist([
+  'declared_hash_mismatch',
+  'readback_mismatch',
+  'spool_corrupted',
+  'malformed_replay',
+])
+export type QuarantineCorruptionKind = v.InferOutput<typeof quarantineCorruptionKindSchema>
+
+export const quarantineRunRequestSchema = v.strictObject({
+  kind: quarantineCorruptionKindSchema,
+  pageRef: v.pipe(v.string(), v.minLength(1), v.maxLength(500), v.regex(/\S/)),
+  declaredSha256Hex: v.optional(v.nullable(sha256HexSchema)),
+  computedSha256Hex: v.optional(v.nullable(sha256HexSchema)),
+  revisionId: v.optional(uuidSchema),
+  pageNo: v.optional(v.pipe(v.number(), v.integer(), v.minValue(1))),
+  detail: v.optional(v.record(v.string(), v.unknown())),
+})
+export type QuarantineRunRequest = v.InferOutput<typeof quarantineRunRequestSchema>
+
+export const quarantineRunResponseSchema = v.object({
+  runId: uuidSchema,
+  seq: v.pipe(v.number(), v.integer(), v.minValue(1)),
+  quarantined: v.literal(true),
+})
+export type QuarantineRunResponse = v.InferOutput<typeof quarantineRunResponseSchema>
+
+// 9. GET /internal/v1/publication-batches/:batchId
+export const internalPublicationBatchItemCountsSchema = v.object({
+  total: v.pipe(v.number(), v.integer(), v.minValue(0)),
+  publish: v.pipe(v.number(), v.integer(), v.minValue(0)),
+  withdraw: v.pipe(v.number(), v.integer(), v.minValue(0)),
+})
+export type InternalPublicationBatchItemCounts = v.InferOutput<
+  typeof internalPublicationBatchItemCountsSchema
+>
+
+export const internalPublicationBatchResponseSchema = v.object({
+  batchId: uuidSchema,
+  state: publicationStateSchema,
+  manifestHashHex: sha256HexSchema,
+  approvedBy: v.nullable(uuidSchema),
+  approvedAt: v.nullable(v.string()),
+  publishedAt: v.nullable(v.string()),
+  createdAt: v.string(),
+  version: v.pipe(v.number(), v.integer(), v.minValue(1)),
+  itemCounts: internalPublicationBatchItemCountsSchema,
+})
+export type InternalPublicationBatchResponse = v.InferOutput<
+  typeof internalPublicationBatchResponseSchema
+>
+
+// 10. POST /internal/v1/publication-batches/:batchId/commit
+export const commitPublicationBatchRequestSchema = v.strictObject({
+  expectedManifestHashHex: sha256HexSchema,
+  runId: v.optional(uuidSchema),
+})
+export type CommitPublicationBatchRequest = v.InferOutput<
+  typeof commitPublicationBatchRequestSchema
+>
+
+export const commitPublicationBatchResponseSchema = v.object({
+  batchId: uuidSchema,
+  published: v.array(uuidSchema),
+  withdrawn: v.array(uuidSchema),
+  alreadyPublished: v.boolean(),
+})
+export type CommitPublicationBatchResponse = v.InferOutput<
+  typeof commitPublicationBatchResponseSchema
+>
 
 // Every non-2xx internal response body.
 export const errorBodySchema = v.object({ error: v.string() })

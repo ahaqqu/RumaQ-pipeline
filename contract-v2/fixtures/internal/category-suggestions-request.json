@@ -1,0 +1,26 @@
+{
+  "runId": "018f0000-0000-7000-8000-000000000001",
+  "revisionId": "01930000-0000-7000-8000-000000000301",
+  "modelReleaseId": "01930000-0000-7000-8000-000000000402",
+  "taxonomyVersion": "v0.4",
+  "providerCall": {
+    "status": "succeeded",
+    "inputTokens": 420,
+    "outputTokens": 45,
+    "latencyMs": 320,
+    "estimatedCostUsd": 0.0012,
+    "pricingVersion": "2026-12-v1"
+  },
+  "suggestions": [
+    {
+      "productId": "01930000-0000-7000-8000-000000000601",
+      "extractionItemId": null,
+      "suggestedSlug": "minyak-goreng",
+      "confidence": 0.96,
+      "probabilities": {
+        "minyak-goreng": 0.96,
+        "bumbu-bahan-masak": 0.04
+      }
+    }
+  ]
+}

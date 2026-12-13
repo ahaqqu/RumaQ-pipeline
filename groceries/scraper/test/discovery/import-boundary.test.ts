@@ -10,6 +10,7 @@ import { describe, expect, it } from 'vite-plus/test'
 
 const SRC_ROOT = fileURLToPath(new URL('../../src', import.meta.url))
 const DISCOVERY_ROOT = path.join(SRC_ROOT, 'discovery')
+const ENRICHMENT_ROOT = path.join(SRC_ROOT, 'enrichment')
 
 const FORBIDDEN_PREFIXES = ['ocr/', 'match/', 'categorize/', 'publish/']
 const FORBIDDEN_FILES = ['pipeline.ts', 'preflight.ts', 'config.ts', 'util/openrouter.ts']
@@ -90,6 +91,41 @@ describe('discovery import boundary (zero OCR/match/categorize/publish or OPEN_R
 
       const content = readFileSync(current, 'utf8')
       if (rel.startsWith('discovery/') && content.includes('OPEN_ROUTER_KEY')) {
+        violations.push(`${rel}: references OPEN_ROUTER_KEY`)
+      }
+
+      for (const dep of extractRelativeImports(current)) {
+        if (!visited.has(dep)) queue.push(dep)
+      }
+    }
+
+    expect(violations).toEqual([])
+  })
+
+  it('has zero transitive imports into forbidden legacy modules from src/enrichment/**', () => {
+    const enrichmentFiles = collectTsFiles(ENRICHMENT_ROOT)
+    expect(enrichmentFiles.length).toBeGreaterThanOrEqual(5)
+
+    const visited = new Set<string>()
+    const queue = [...enrichmentFiles]
+    const violations: string[] = []
+
+    while (queue.length > 0) {
+      const current = queue.shift()!
+      if (visited.has(current)) continue
+      visited.add(current)
+
+      const rel = path.relative(SRC_ROOT, current).replaceAll('\\', '/')
+      if (
+        FORBIDDEN_PREFIXES.some((prefix) => rel.startsWith(prefix)) ||
+        FORBIDDEN_FILES.includes(rel)
+      ) {
+        violations.push(rel)
+        continue
+      }
+
+      const content = readFileSync(current, 'utf8')
+      if (rel.startsWith('enrichment/') && content.includes('OPEN_ROUTER_KEY')) {
         violations.push(`${rel}: references OPEN_ROUTER_KEY`)
       }
 

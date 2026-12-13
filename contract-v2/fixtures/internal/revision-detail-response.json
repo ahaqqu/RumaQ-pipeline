@@ -1,0 +1,38 @@
+{
+  "revisionId": "01930000-0000-7000-8000-000000000301",
+  "campaignId": "01930000-0000-7000-8000-000000000300",
+  "storeSourceId": "01930000-0000-7000-8000-000000000201",
+  "sourceCampaignRef": "superindo:jabodetabek-palembang:katalog-super-hemat:campaign-a",
+  "revisionNo": 1,
+  "title": "Katalog Super Hemat — Jabodetabek & Palembang",
+  "coverageState": "capturing",
+  "discoveredPages": 2,
+  "discoveredTiles": 18,
+  "validDuring": {
+    "lower": "2026-12-03",
+    "upper": "2026-12-10"
+  },
+  "manifest": {
+    "schemaVersion": 1,
+    "hubSlug": "katalog-super-hemat",
+    "parsedSlideCount": 2
+  },
+  "version": 2,
+  "pages": [
+    {
+      "pageId": "01930000-0000-7000-8000-000000000311",
+      "pageNo": 1,
+      "sha256Hex": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "mimeType": "image/jpeg",
+      "sizeBytes": 124567
+    },
+    {
+      "pageId": "01930000-0000-7000-8000-000000000312",
+      "pageNo": 2,
+      "sha256Hex": "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
+      "mimeType": "image/jpeg",
+      "sizeBytes": 119002
+    }
+  ],
+  "extractedPageNos": [1]
+}

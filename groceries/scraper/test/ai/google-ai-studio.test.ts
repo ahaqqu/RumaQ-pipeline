@@ -13,7 +13,10 @@ import {
 import {
   createGoogleDecisionProvider,
   createGoogleExtractionProvider,
+  DEFAULT_EXTRACTION_MAX_RETRIES,
+  DEFAULT_EXTRACTION_TIMEOUT_MS,
   GoogleAiProviderError,
+  MIN_EXTRACTION_TIMEOUT_FLOOR_MS,
   type GoogleDecisionSdkClient,
   type GoogleExtractionSdkClient,
 } from '../../src/ai/google-ai-studio.js'
@@ -144,11 +147,13 @@ describe('Google AI Studio extraction provider (mocked @google/genai interaction
         schema: SUPERINDO_EXTRACTION_JSON_SCHEMA,
       },
     })
-    expect(captured[0]!.options).toEqual({ signal: controller.signal })
+    expect(captured[0]!.options?.signal).toBeInstanceOf(AbortSignal)
+    expect(captured[0]!.options?.signal?.aborted).toBe(false)
 
     expect(result.provider).toBe('google-ai-studio')
     expect(result.model).toBe('gemini-4-hydrogen')
     expect(result.thinkingLevel).toBe('high')
+    expect(result.interactionId).toBe('int-test-001')
     expect(result.payload.regions.pricedTiles).toHaveLength(1)
     expect(result.usage.inputTokens).toBe(10_000)
     expect(result.usage.outputTokens).toBe(1_000)
@@ -188,56 +193,88 @@ describe('Google AI Studio extraction provider (mocked @google/genai interaction
     expect(result.thinkingLevel).toBe('high')
   })
 
-  it('fails closed on invalid JSON, schema mismatch, empty output, and failed interaction status', async () => {
+  it('fails closed on invalid JSON, schema mismatch, empty output, and failed interaction status while preserving rawText, interactionId, and usage without retrying', async () => {
+    let invalidJsonCalls = 0
+    const rawInvalidJson = '{not-valid-json'
     const invalidJsonProvider = createGoogleExtractionProvider({
+      sleep: async () => {},
       client: {
         interactions: {
           async create() {
-            return makeFakeInteraction({ output_text: '{not-valid-json' })
+            invalidJsonCalls += 1
+            return makeFakeInteraction({ id: 'int-bad-json', output_text: rawInvalidJson })
           },
         },
       },
     })
 
-    await expect(
-      invalidJsonProvider.extractPage({
+    let invalidJsonErr: unknown
+    try {
+      await invalidJsonProvider.extractPage({
         imageBytes: Uint8Array.from([1]),
         mimeType: 'image/jpeg',
         prompt: 'Extract',
         promptVersion: SUPERINDO_EXTRACTION_PROMPT_VERSION,
       })
-    ).rejects.toMatchObject({
+    } catch (err) {
+      invalidJsonErr = err
+    }
+    expect(invalidJsonCalls).toBe(1)
+    expect(invalidJsonErr).toBeInstanceOf(GoogleAiProviderError)
+    expect(invalidJsonErr).toMatchObject({
       name: 'GoogleAiProviderError',
       code: 'INVALID_JSON',
+      rawText: rawInvalidJson,
+      interactionId: 'int-bad-json',
     })
+    expect((invalidJsonErr as GoogleAiProviderError).usage?.totalTokens).toBe(11_500)
+    expect((invalidJsonErr as GoogleAiProviderError).usage?.estimatedCostUsd).toBeCloseTo(
+      0.0234,
+      10
+    )
 
+    let badSchemaCalls = 0
+    const rawBadSchema = JSON.stringify({
+      printedPageValidity: null,
+      pageType: 'banner_only',
+      regions: { pricedTiles: [], noPriceRegions: [], deliberateOmissions: [] },
+    })
     const badSchemaProvider = createGoogleExtractionProvider({
+      sleep: async () => {},
       client: {
         interactions: {
           async create() {
+            badSchemaCalls += 1
             return makeFakeInteraction({
-              output_text: JSON.stringify({
-                printedPageValidity: null,
-                pageType: 'banner_only',
-                regions: { pricedTiles: [], noPriceRegions: [], deliberateOmissions: [] },
-              }),
+              id: 'int-bad-schema',
+              output_text: rawBadSchema,
             })
           },
         },
       },
     })
 
-    await expect(
-      badSchemaProvider.extractPage({
+    let badSchemaErr: unknown
+    try {
+      await badSchemaProvider.extractPage({
         imageBytes: Uint8Array.from([1]),
         mimeType: 'image/jpeg',
         prompt: 'Extract',
         promptVersion: SUPERINDO_EXTRACTION_PROMPT_VERSION,
       })
-    ).rejects.toMatchObject({
+    } catch (err) {
+      badSchemaErr = err
+    }
+    expect(badSchemaCalls).toBe(1)
+    expect(badSchemaErr).toBeInstanceOf(GoogleAiProviderError)
+    expect(badSchemaErr).toMatchObject({
       name: 'GoogleAiProviderError',
       code: 'SCHEMA_VALIDATION_FAILED',
+      rawText: rawBadSchema,
+      interactionId: 'int-bad-schema',
     })
+    expect((badSchemaErr as GoogleAiProviderError).usage?.inputTokens).toBe(10_000)
+    expect((badSchemaErr as GoogleAiProviderError).usage?.estimatedCostUsd).toBeCloseTo(0.0234, 10)
 
     const emptyOutputProvider = createGoogleExtractionProvider({
       client: {
@@ -312,6 +349,159 @@ describe('Google AI Studio extraction provider (mocked @google/genai interaction
 
     expect(() => guard.assertCanSpend()).toThrow(BudgetExceededError)
     expect(sdkCalls).toBe(1)
+  })
+
+  it('defaults extraction timeoutMs to 240_000ms (>= 180s floor) and retries bounded transient 429/5xx/timeout errors', async () => {
+    expect(DEFAULT_EXTRACTION_TIMEOUT_MS).toBe(240_000)
+    expect(DEFAULT_EXTRACTION_TIMEOUT_MS).toBeGreaterThanOrEqual(MIN_EXTRACTION_TIMEOUT_FLOOR_MS)
+    expect(DEFAULT_EXTRACTION_MAX_RETRIES).toBe(2)
+
+    const sleeps: number[] = []
+    let calls429 = 0
+    const retry429Provider = createGoogleExtractionProvider({
+      retryBackoffMs: 50,
+      sleep: async (ms) => {
+        sleeps.push(ms)
+      },
+      client: {
+        interactions: {
+          async create() {
+            calls429 += 1
+            if (calls429 === 1) throw Object.assign(new Error('rate limited'), { status: 429 })
+            if (calls429 === 2)
+              throw Object.assign(new Error('backend unavailable'), { status: 503 })
+            return makeFakeInteraction({ id: 'int-after-retries' })
+          },
+        },
+      },
+    })
+
+    const res = await retry429Provider.extractPage({
+      imageBytes: Uint8Array.from([1]),
+      mimeType: 'image/jpeg',
+      prompt: 'Extract',
+      promptVersion: SUPERINDO_EXTRACTION_PROMPT_VERSION,
+    })
+    expect(calls429).toBe(3)
+    expect(sleeps).toEqual([50, 100])
+    expect(res.interactionId).toBe('int-after-retries')
+
+    let exhaustedCalls = 0
+    const exhaustedProvider = createGoogleExtractionProvider({
+      retryBackoffMs: 10,
+      sleep: async () => {},
+      client: {
+        interactions: {
+          async create() {
+            exhaustedCalls += 1
+            throw Object.assign(new Error('gateway error'), { status: 502 })
+          },
+        },
+      },
+    })
+
+    await expect(
+      exhaustedProvider.extractPage({
+        imageBytes: Uint8Array.from([1]),
+        mimeType: 'image/jpeg',
+        prompt: 'Extract',
+        promptVersion: SUPERINDO_EXTRACTION_PROMPT_VERSION,
+      })
+    ).rejects.toMatchObject({
+      name: 'GoogleAiProviderError',
+      code: 'INTERACTION_FAILED',
+      status: 502,
+    })
+    expect(exhaustedCalls).toBe(3)
+  })
+
+  it('enforces per-call timeoutMs with bounded retry and never retries permanent 4xx or caller AbortSignal', async () => {
+    let timeoutCalls = 0
+    const timeoutProvider = createGoogleExtractionProvider({
+      timeoutMs: 25,
+      retryBackoffMs: 5,
+      sleep: async () => {},
+      client: {
+        interactions: {
+          create(_params, options) {
+            timeoutCalls += 1
+            return new Promise((_resolve, reject) => {
+              options?.signal?.addEventListener(
+                'abort',
+                () => reject(options.signal?.reason ?? new Error('aborted')),
+                { once: true }
+              )
+            })
+          },
+        },
+      },
+    })
+
+    await expect(
+      timeoutProvider.extractPage({
+        imageBytes: Uint8Array.from([1]),
+        mimeType: 'image/jpeg',
+        prompt: 'Extract',
+        promptVersion: SUPERINDO_EXTRACTION_PROMPT_VERSION,
+      })
+    ).rejects.toMatchObject({
+      name: 'GoogleAiProviderError',
+      code: 'TIMEOUT',
+    })
+    expect(timeoutCalls).toBe(3)
+
+    let permanent400Calls = 0
+    const permanent400Provider = createGoogleExtractionProvider({
+      sleep: async () => {},
+      client: {
+        interactions: {
+          async create() {
+            permanent400Calls += 1
+            throw Object.assign(new Error('invalid argument'), { status: 400 })
+          },
+        },
+      },
+    })
+
+    await expect(
+      permanent400Provider.extractPage({
+        imageBytes: Uint8Array.from([1]),
+        mimeType: 'image/jpeg',
+        prompt: 'Extract',
+        promptVersion: SUPERINDO_EXTRACTION_PROMPT_VERSION,
+      })
+    ).rejects.toMatchObject({
+      name: 'GoogleAiProviderError',
+      code: 'INTERACTION_FAILED',
+      status: 400,
+    })
+    expect(permanent400Calls).toBe(1)
+
+    let abortCalls = 0
+    const callerController = new AbortController()
+    const abortProvider = createGoogleExtractionProvider({
+      retryBackoffMs: 5_000,
+      client: {
+        interactions: {
+          async create() {
+            abortCalls += 1
+            callerController.abort(new DOMException('caller cancelled', 'AbortError'))
+            throw Object.assign(new Error('transient 503'), { status: 503 })
+          },
+        },
+      },
+    })
+
+    await expect(
+      abortProvider.extractPage({
+        imageBytes: Uint8Array.from([1]),
+        mimeType: 'image/jpeg',
+        prompt: 'Extract',
+        promptVersion: SUPERINDO_EXTRACTION_PROMPT_VERSION,
+        signal: callerController.signal,
+      })
+    ).rejects.toThrow(/caller cancelled|AbortError/)
+    expect(abortCalls).toBe(1)
   })
 })
 

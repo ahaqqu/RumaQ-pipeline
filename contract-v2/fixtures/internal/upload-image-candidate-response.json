@@ -1,0 +1,18 @@
+{
+  "candidateId": "01930000-0000-7000-8000-000000000701",
+  "targetType": "product",
+  "productId": "01930000-0000-7000-8000-000000000601",
+  "extractionItemId": null,
+  "sha256Hex": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  "mimeType": "image/webp",
+  "sizeBytes": 32768,
+  "width": 600,
+  "height": 600,
+  "source": "open_food_facts",
+  "imageKind": "exact_packshot",
+  "brandMatchStatus": "matched",
+  "sourceBrand": "Bimoli",
+  "status": "pending",
+  "providerCallId": null,
+  "outcome": "created"
+}

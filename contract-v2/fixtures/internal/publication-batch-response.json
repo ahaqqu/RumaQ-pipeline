@@ -1,0 +1,15 @@
+{
+  "batchId": "01930000-0000-7000-8000-000000000801",
+  "state": "approved",
+  "manifestHashHex": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  "approvedBy": "018f0000-0000-7000-8000-000000000101",
+  "approvedAt": "2026-12-12T10:00:00.000Z",
+  "publishedAt": null,
+  "createdAt": "2026-12-12T09:50:00.000Z",
+  "version": 3,
+  "itemCounts": {
+    "total": 2,
+    "publish": 2,
+    "withdraw": 0
+  }
+}

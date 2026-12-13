@@ -11,26 +11,46 @@ import * as v from 'valibot'
 
 import {
   MAX_EVIDENCE_PAGE_BYTES,
+  MAX_PRODUCT_IMAGE_CANDIDATE_BYTES,
+  MIN_PRODUCT_IMAGE_CANDIDATE_BYTES,
   advanceRunRequestSchema,
   advanceRunResponseSchema,
   appendRunEventRequestSchema,
   appendRunEventResponseSchema,
   capturePageHeadersSchema,
   capturePageResponseSchema,
+  commitPublicationBatchRequestSchema,
+  commitPublicationBatchResponseSchema,
+  declareDiscoveredTilesRequestSchema,
+  declareDiscoveredTilesResponseSchema,
   discoverySentinelCodeSchema,
   errorBodySchema,
+  ingestPageExtractionRequestSchema,
+  ingestPageExtractionResponseSchema,
   ingestRunRequestSchema,
   ingestRunResponseSchema,
+  internalCampaignRevisionDetailResponseSchema,
+  internalPublicationBatchResponseSchema,
   internalSourceResponseSchema,
+  quarantineRunRequestSchema,
+  quarantineRunResponseSchema,
+  recordCategorySuggestionsRequestSchema,
+  recordCategorySuggestionsResponseSchema,
   registerCampaignRevisionRequestSchema,
   registerCampaignRevisionResponseSchema,
+  registerReleasesRequestSchema,
+  registerReleasesResponseSchema,
   revisionCoverageRequestSchema,
   revisionCoverageResponseSchema,
+  runEventTypeSchema,
+  uploadImageCandidateHeadersSchema,
+  uploadImageCandidateResponseSchema,
   type AppendRunEventRequest,
   type CapturePageHeaders,
   type IngestRunRequest,
   type MarkRevisionBlockedRequest,
   type RegisterCampaignRevisionRequest,
+  type UploadImageCandidateHeaders,
 } from '@rumaq/contract-v2'
 
 const FIXTURES_DIR = fileURLToPath(
@@ -44,6 +64,7 @@ const FIXTURE_SCHEMAS = {
   'advance-run-response.json': advanceRunResponseSchema,
   'source-response.json': internalSourceResponseSchema,
   'append-run-event-request.json': appendRunEventRequestSchema,
+  'append-run-event-phase5-request.json': appendRunEventRequestSchema,
   'append-run-event-response.json': appendRunEventResponseSchema,
   'register-revision-request.json': registerCampaignRevisionRequestSchema,
   'register-revision-response.json': registerCampaignRevisionResponseSchema,
@@ -52,6 +73,22 @@ const FIXTURE_SCHEMAS = {
   'coverage-confirm-request.json': revisionCoverageRequestSchema,
   'coverage-block-request.json': revisionCoverageRequestSchema,
   'coverage-response.json': revisionCoverageResponseSchema,
+  'revision-detail-response.json': internalCampaignRevisionDetailResponseSchema,
+  'register-releases-request.json': registerReleasesRequestSchema,
+  'register-releases-response.json': registerReleasesResponseSchema,
+  'ingest-extraction-request.json': ingestPageExtractionRequestSchema,
+  'ingest-extraction-response.json': ingestPageExtractionResponseSchema,
+  'declare-tiles-request.json': declareDiscoveredTilesRequestSchema,
+  'declare-tiles-response.json': declareDiscoveredTilesResponseSchema,
+  'category-suggestions-request.json': recordCategorySuggestionsRequestSchema,
+  'category-suggestions-response.json': recordCategorySuggestionsResponseSchema,
+  'upload-image-candidate-headers.json': uploadImageCandidateHeadersSchema,
+  'upload-image-candidate-response.json': uploadImageCandidateResponseSchema,
+  'quarantine-run-request.json': quarantineRunRequestSchema,
+  'quarantine-run-response.json': quarantineRunResponseSchema,
+  'publication-batch-response.json': internalPublicationBatchResponseSchema,
+  'commit-publication-batch-request.json': commitPublicationBatchRequestSchema,
+  'commit-publication-batch-response.json': commitPublicationBatchResponseSchema,
   'error-body.json': errorBodySchema,
 } as const
 
@@ -208,5 +245,45 @@ describe('vendored contract-v2 internal wire fixtures', () => {
     expect(v.safeParse(errorBodySchema, { error: 'bad_request' }).success).toBe(true)
     expect(v.safeParse(errorBodySchema, { error: 400 }).success).toBe(false)
     expect(v.safeParse(errorBodySchema, { error: 'bad_request', detail: 'x' }).success).toBe(true)
+  })
+
+  it('enforces Phase 5 wire bounds and rejects tampered Phase 5 payloads', () => {
+    expect(MIN_PRODUCT_IMAGE_CANDIDATE_BYTES).toBe(2 * 1024)
+    expect(MAX_PRODUCT_IMAGE_CANDIDATE_BYTES).toBe(5 * 1024 * 1024)
+    expect(runEventTypeSchema.options).toContain('extraction.page_succeeded')
+    expect(runEventTypeSchema.options).toContain('spool.quarantined')
+
+    const imgHeaders = readFixture(
+      'upload-image-candidate-headers.json'
+    ) as UploadImageCandidateHeaders
+    expect(
+      v.safeParse(uploadImageCandidateHeadersSchema, {
+        ...imgHeaders,
+        'x-source-url': 'http://insecure.example.com/img.png',
+      }).success
+    ).toBe(false)
+    expect(
+      v.safeParse(uploadImageCandidateHeadersSchema, {
+        ...imgHeaders,
+        'x-image-kind': 'brochure_crop',
+      }).success
+    ).toBe(false)
+    expect(
+      v.safeParse(uploadImageCandidateHeadersSchema, {
+        ...imgHeaders,
+        'x-brand-match-status': 'guessed',
+      }).success
+    ).toBe(false)
+
+    const imgResponse = readFixture('upload-image-candidate-response.json') as Record<
+      string,
+      unknown
+    >
+    expect(
+      v.safeParse(uploadImageCandidateResponseSchema, { ...imgResponse, width: 199 }).success
+    ).toBe(false)
+    expect(
+      v.safeParse(uploadImageCandidateResponseSchema, { ...imgResponse, height: 4097 }).success
+    ).toBe(false)
   })
 })

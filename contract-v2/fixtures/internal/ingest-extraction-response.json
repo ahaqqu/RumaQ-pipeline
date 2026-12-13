@@ -1,0 +1,26 @@
+{
+  "rawExtractionId": "01930000-0000-7000-8000-000000000501",
+  "rawResponseSha256Hex": "a2216d3e7aa0918b3f0e06e4cc2c0b6f261797e0be06b57f3ebbd7c13fb61941",
+  "providerCallId": "01930000-0000-7000-8000-000000000502",
+  "parseStatus": "parsed",
+  "parseError": null,
+  "tilesProcessed": 1,
+  "items": [
+    {
+      "tileNo": 1,
+      "sourceTileId": "01930000-0000-7000-8000-000000000503",
+      "extractionItemId": "01930000-0000-7000-8000-000000000504",
+      "offerId": "01930000-0000-7000-8000-000000000505",
+      "offerVersionId": "01930000-0000-7000-8000-000000000506",
+      "disposition": "accepted",
+      "reasonCode": null,
+      "warnings": [],
+      "identityDisposition": "new_product_requires_approval",
+      "matchedProductId": null
+    }
+  ],
+  "uncategorizedProductIds": [],
+  "proposalItemIdsNeedingCategorization": ["01930000-0000-7000-8000-000000000504"],
+  "productIdsNeedingImageEnrichment": [],
+  "proposalItemIdsNeedingImageEnrichment": ["01930000-0000-7000-8000-000000000504"]
+}
