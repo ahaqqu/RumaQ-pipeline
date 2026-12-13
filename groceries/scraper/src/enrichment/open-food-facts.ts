@@ -12,6 +12,17 @@ export const OPEN_FOOD_FACTS_SEARCH_URL = 'https://world.openfoodfacts.org/cgi/s
 export const OPEN_FOOD_FACTS_ATTRIBUTION = 'Open Food Facts contributors'
 export const DEFAULT_OFF_USER_AGENT =
   'RumaQ-Pipeline/2.0 (https://rumaq.ahaqqu.com; groceries image enrichment)'
+export const DEFAULT_OFF_MAX_RETRIES = 1
+export const DEFAULT_OFF_RETRY_BASE_DELAY_MS = 1_500
+export const DEFAULT_OFF_CIRCUIT_BREAKER_THRESHOLD = 3
+export const DEFAULT_OFF_CIRCUIT_BREAKER_COOLDOWN_MS = 60_000
+
+export class OpenFoodFactsCircuitOpenError extends Error {
+  constructor() {
+    super('Open Food Facts circuit breaker open')
+    this.name = 'OpenFoodFactsCircuitOpenError'
+  }
+}
 
 interface OpenFoodFactsProductRecord {
   product_name?: unknown
@@ -31,6 +42,10 @@ export interface OpenFoodFactsClientOptions {
   timeoutMs?: number
   minIntervalMs?: number
   maxCandidates?: number
+  maxRetries?: number
+  retryBaseDelayMs?: number
+  circuitBreakerThreshold?: number
+  circuitBreakerCooldownMs?: number
   now?: () => number
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>
 }
@@ -98,9 +113,18 @@ export function buildOpenFoodFactsSearchUrl(product: ImageEnrichmentProductInput
   return url.toString()
 }
 
+function isTransientHttpStatus(status: number): boolean {
+  return status === 429 || status >= 500
+}
+
+function abortErrorFromSignal(signal?: AbortSignal): Error {
+  return signal?.reason instanceof Error ? signal.reason : new DOMException('Aborted', 'AbortError')
+}
+
 /**
  * Creates a rate-limited (1 req/s), 8s-timeout Open Food Facts search client
- * enforcing D2 strict brand matching and unbranded illustrative tagging.
+ * with transient retry, consecutive-failure circuit breaker, D2 strict brand
+ * matching, and unbranded illustrative tagging.
  */
 export function createOpenFoodFactsClient(
   options: OpenFoodFactsClientOptions = {}
@@ -110,11 +134,38 @@ export function createOpenFoodFactsClient(
   const timeoutMs = options.timeoutMs ?? DEFAULT_OFF_TIMEOUT_MS
   const minIntervalMs = options.minIntervalMs ?? DEFAULT_OFF_MIN_INTERVAL_MS
   const maxCandidates = options.maxCandidates ?? MAX_IMAGE_ENRICHMENT_CANDIDATES
+  const maxRetries = options.maxRetries ?? DEFAULT_OFF_MAX_RETRIES
+  if (!Number.isInteger(maxRetries) || maxRetries < 0) {
+    throw new RangeError(`maxRetries must be a non-negative integer, got ${maxRetries}`)
+  }
+  const retryBaseDelayMs = options.retryBaseDelayMs ?? DEFAULT_OFF_RETRY_BASE_DELAY_MS
+  if (!Number.isFinite(retryBaseDelayMs) || retryBaseDelayMs < 0) {
+    throw new RangeError(
+      `retryBaseDelayMs must be a finite non-negative number, got ${retryBaseDelayMs}`
+    )
+  }
+  const circuitBreakerThreshold =
+    options.circuitBreakerThreshold ?? DEFAULT_OFF_CIRCUIT_BREAKER_THRESHOLD
+  if (!Number.isInteger(circuitBreakerThreshold) || circuitBreakerThreshold < 1) {
+    throw new RangeError(
+      `circuitBreakerThreshold must be a positive integer, got ${circuitBreakerThreshold}`
+    )
+  }
+  const circuitBreakerCooldownMs =
+    options.circuitBreakerCooldownMs ?? DEFAULT_OFF_CIRCUIT_BREAKER_COOLDOWN_MS
+  if (!Number.isFinite(circuitBreakerCooldownMs) || circuitBreakerCooldownMs < 0) {
+    throw new RangeError(
+      `circuitBreakerCooldownMs must be a finite non-negative number, got ${circuitBreakerCooldownMs}`
+    )
+  }
   const now = options.now ?? (() => Date.now())
   const sleep = options.sleep ?? defaultSleep
 
   let lastRequestAtMs: number | null = null
   let gate: Promise<void> = Promise.resolve()
+  let consecutiveFailures = 0
+  let circuitOpenUntilMs: number | null = null
+  let halfOpenProbeInFlight = false
 
   async function acquireRateLimitSlot(signal?: AbortSignal): Promise<void> {
     const prev = gate
@@ -148,24 +199,89 @@ export function createOpenFoodFactsClient(
         return { query, candidates: [], filteredMismatches: 0 }
       }
 
-      await acquireRateLimitSlot(callOptions?.signal)
+      if (callOptions?.signal?.aborted) {
+        throw abortErrorFromSignal(callOptions.signal)
+      }
 
-      const timeoutSignal = AbortSignal.timeout(timeoutMs)
-      const signal = callOptions?.signal
-        ? AbortSignal.any([callOptions.signal, timeoutSignal])
-        : timeoutSignal
+      const isHalfOpenProbe = circuitOpenUntilMs !== null
+      if (isHalfOpenProbe) {
+        if (now() < circuitOpenUntilMs! || halfOpenProbeInFlight) {
+          throw new OpenFoodFactsCircuitOpenError()
+        }
+        halfOpenProbeInFlight = true
+      }
 
-      const response = await fetchFn(searchUrl, {
-        method: 'GET',
-        headers: {
-          'User-Agent': userAgent,
-          Accept: 'application/json',
-        },
-        signal,
-      })
+      let response: Response | null = null
+      try {
+        let lastTransientError: Error | null = null
 
-      if (!response.ok) {
-        throw new Error(`Open Food Facts search failed with HTTP ${response.status}`)
+        for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+          if (callOptions?.signal?.aborted) {
+            throw abortErrorFromSignal(callOptions.signal)
+          }
+
+          await acquireRateLimitSlot(callOptions?.signal)
+
+          const timeoutSignal = AbortSignal.timeout(timeoutMs)
+          const signal = callOptions?.signal
+            ? AbortSignal.any([callOptions.signal, timeoutSignal])
+            : timeoutSignal
+
+          let res: Response | null = null
+          let transientError: Error | null = null
+          try {
+            res = await fetchFn(searchUrl, {
+              method: 'GET',
+              headers: {
+                'User-Agent': userAgent,
+                Accept: 'application/json',
+              },
+              signal,
+            })
+          } catch (error) {
+            if (callOptions?.signal?.aborted) {
+              throw error
+            }
+            transientError = error instanceof Error ? error : new Error(String(error))
+          }
+
+          if (res !== null) {
+            if (res.ok) {
+              consecutiveFailures = 0
+              circuitOpenUntilMs = null
+              response = res
+              break
+            }
+            const httpError = new Error(`Open Food Facts search failed with HTTP ${res.status}`)
+            if (!isTransientHttpStatus(res.status)) {
+              throw httpError
+            }
+            transientError = httpError
+          }
+
+          lastTransientError = transientError
+          if (attempt < maxRetries) {
+            if (callOptions?.signal?.aborted) {
+              throw abortErrorFromSignal(callOptions.signal)
+            }
+            const backoffMs = retryBaseDelayMs * (attempt + 1)
+            if (backoffMs > 0) {
+              await sleep(backoffMs, callOptions?.signal)
+            }
+          }
+        }
+
+        if (!response) {
+          consecutiveFailures += 1
+          if (consecutiveFailures >= circuitBreakerThreshold) {
+            circuitOpenUntilMs = now() + circuitBreakerCooldownMs
+          }
+          throw lastTransientError ?? new Error('Open Food Facts search failed')
+        }
+      } finally {
+        if (isHalfOpenProbe) {
+          halfOpenProbeInFlight = false
+        }
       }
 
       const json = (await response.json()) as OpenFoodFactsSearchResponse

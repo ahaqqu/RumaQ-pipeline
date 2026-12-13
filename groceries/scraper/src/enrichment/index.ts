@@ -1,5 +1,6 @@
+import { BudgetExceededError } from '../ai/ports.js'
 import { ImageGroundingLimitError, type ImageGroundingProvider } from './gemini-grounding.js'
-import type { OpenFoodFactsClient } from './open-food-facts.js'
+import { buildOpenFoodFactsSearchUrl, type OpenFoodFactsClient } from './open-food-facts.js'
 import { downloadAndValidateProductImage, type SsrfDownloadOptions } from './ssrf-image.js'
 import {
   MAX_IMAGE_ENRICHMENT_CANDIDATES,
@@ -78,15 +79,27 @@ export async function enrichProductImages(
   options: EnrichProductImagesOptions
 ): Promise<ProductImageEnrichmentResult> {
   const maxCandidates = options.maxCandidates ?? MAX_IMAGE_ENRICHMENT_CANDIDATES
-  const offResult = await options.openFoodFacts.searchProductImages(product, {
-    signal: options.signal,
-  })
-
   const validated: ValidatedProductImageCandidate[] = []
   const rejectedCandidates: RejectedCandidateFailure[] = []
 
+  let offCandidates: EnrichmentCandidateRef[] = []
+  try {
+    const offResult = await options.openFoodFacts.searchProductImages(product, {
+      signal: options.signal,
+    })
+    offCandidates = offResult.candidates
+  } catch (error) {
+    if (options.signal?.aborted) {
+      throw error
+    }
+    rejectedCandidates.push({
+      sourceUrl: buildOpenFoodFactsSearchUrl(product),
+      reason: `off_error: ${error instanceof Error ? error.message : String(error)}`,
+    })
+  }
+
   await collectValidatedCandidates(
-    offResult.candidates,
+    offCandidates,
     validated,
     rejectedCandidates,
     maxCandidates,
@@ -119,10 +132,19 @@ export async function enrichProductImages(
           options
         )
       } catch (error) {
+        if (options.signal?.aborted) {
+          throw error
+        }
         if (error instanceof ImageGroundingLimitError) {
           groundingSkippedReason = 'max_grounding_calls_reached'
-        } else {
+        } else if (error instanceof BudgetExceededError) {
           throw error
+        } else {
+          usedGroundingFallback = true
+          rejectedCandidates.push({
+            sourceUrl: 'gemini:google_search_grounding',
+            reason: `grounding_error: ${error instanceof Error ? error.message : String(error)}`,
+          })
         }
       }
     }
