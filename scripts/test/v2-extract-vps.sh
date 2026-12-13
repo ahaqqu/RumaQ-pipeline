@@ -316,7 +316,7 @@ line1="$(sed -n '1p' "$SYSTEMD_CALLS_LOG")"
 line2="$(sed -n '2p' "$SYSTEMD_CALLS_LOG")"
 for expected in \
   "--wait --pipe --collect" \
-  "--unit=rumaq-v2-extract-01930000-" \
+  "--unit=rumaq-v2-extract-1-000000000301-" \
   "User=rumaq-scraper" \
   "EnvironmentFile=/etc/rumaq/scraper.env" \
   "UMask=0022" \
@@ -333,6 +333,11 @@ for expected in \
 done
 grep -qF -- "--revision-id=$REV_2" <<<"$line2" ||
   fail "dry-run systemd-run #2 missing REV_2: $line2"
+grep -qF -- "--unit=rumaq-v2-extract-2-000000000302-" <<<"$line2" ||
+  fail "dry-run systemd-run #2 missing distinct unit name: $line2"
+unit1="$(grep -oE -- '--unit=[^ ]+' <<<"$line1")"
+unit2="$(grep -oE -- '--unit=[^ ]+' <<<"$line2")"
+[ "$unit1" != "$unit2" ] || fail "unit names collided across revisions: $unit1 == $unit2"
 
 if grep -qF -- "--confirm-paid" "$SYSTEMD_CALLS_LOG"; then
   fail "default --dry-run passed --confirm-paid to systemd-run"
@@ -341,6 +346,8 @@ fi
 # Verify exact PostgreSQL schema table and column names in SQL queries.
 for sql_ident in \
   "BEGIN READ ONLY;" \
+  "FROM app.campaign_pages cp_ready" \
+  "WHERE cp_ready.campaign_revision_id = cr.id" \
   "cr.discovered_tiles IS NULL" \
   "app.raw_extractions re" \
   "JOIN app.campaign_pages cp ON cp.id = re.campaign_page_id" \

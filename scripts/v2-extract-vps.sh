@@ -196,7 +196,7 @@ if [[ ! "$MAX_IMAGE_GROUNDING_CALLS" =~ ^(0|[1-9][0-9]*)$ ]]; then
 fi
 
 if [[ ! "$MAX_SPEND_USD" =~ ^[0-9]+([.][0-9]+)?$ ]] ||
-  ! awk -v v="$MAX_SPEND_USD" 'BEGIN { exit !(v > 0) }'; then
+  ! LC_ALL=C awk -v v="$MAX_SPEND_USD" 'BEGIN { exit !(v > 0) }'; then
   die 2 "invalid --max-spend-usd '$MAX_SPEND_USD' (expected a positive number > 0)"
 fi
 
@@ -260,7 +260,7 @@ if [[ ! "$MAX_IMAGE_GROUNDING_CALLS" =~ ^(0|[1-9][0-9]*)$ ]]; then
   exit 2
 fi
 if [[ ! "$MAX_SPEND_USD" =~ ^[0-9]+([.][0-9]+)?$ ]] ||
-  ! awk -v v="$MAX_SPEND_USD" 'BEGIN { exit !(v > 0) }'; then
+  ! LC_ALL=C awk -v v="$MAX_SPEND_USD" 'BEGIN { exit !(v > 0) }'; then
   echo "[remote] invalid max_spend_usd: $MAX_SPEND_USD" >&2
   exit 2
 fi
@@ -323,6 +323,11 @@ JOIN app.store_sources ss ON ss.id = c.store_source_id
 WHERE ss.store_code = :'store_code'
   AND cr.coverage_state <> 'complete'
   AND cr.coverage_state NOT IN ('coverage_failed', 'review_required')
+  AND EXISTS (
+    SELECT 1
+    FROM app.campaign_pages cp_ready
+    WHERE cp_ready.campaign_revision_id = cr.id
+  )
   AND (
     cr.discovered_tiles IS NULL
     OR NOT EXISTS (
@@ -353,7 +358,9 @@ SQL
   else
     echo "=== Step 2: run v2 $MODE (confirm_paid=$CONFIRM_PAID, revisions=${#TARGET_REVISIONS[@]}) ==="
     START_UTC="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    rev_idx=0
     for rev_id in "${TARGET_REVISIONS[@]}"; do
+      rev_idx=$((rev_idx + 1))
       if [ "$CONFIRM_PAID" = "1" ]; then
         spent_so_far="$(
           sudo -u postgres psql -d rumaq -Atq -v ON_ERROR_STOP=1 --pset=pager=off \
@@ -370,7 +377,7 @@ SQL
           echo "[v2-extract-vps] unexpected app.cost_ledger sum '$spent_so_far'" >&2
           exit 1
         fi
-        rem="$(awk -v max="$MAX_SPEND_USD" -v spent="$spent_so_far" 'BEGIN {
+        rem="$(LC_ALL=C awk -v max="$MAX_SPEND_USD" -v spent="$spent_so_far" 'BEGIN {
           rem = max - spent;
           if (rem <= 0) {
             printf "0.000000\n";
@@ -385,7 +392,7 @@ SQL
         rem="$MAX_SPEND_USD"
       fi
 
-      rev_short="${rev_id%%-*}"
+      rev_tail="${rev_id##*-}"
       cli_args=(
         "$MODE"
         "--revision-id=$rev_id"
@@ -415,7 +422,7 @@ SQL
         --wait \
         --pipe \
         --collect \
-        --unit="rumaq-v2-${MODE}-${rev_short}-$$" \
+        --unit="rumaq-v2-${MODE}-${rev_idx}-${rev_tail}-$$" \
         -p User=rumaq-scraper \
         -p Group=rumaq-scraper \
         -p WorkingDirectory=/var/lib/rumaq-scraper \
