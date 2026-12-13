@@ -121,3 +121,117 @@ describe('parseArgs discover subcommand', () => {
     expect(parseArgs(['discover', '--max-pages=0']).discoverError).toContain('positive integer')
   })
 })
+
+describe('parseArgs extract, reprocess, and publish subcommands', () => {
+  const REV_ID = '01930000-0000-7000-8000-000000000301'
+  const RUN_ID = '01930000-0000-7000-8000-000000000001'
+  const BATCH_ID = '01930000-0000-7000-8000-000000000801'
+  const MANIFEST_SHA = 'a'.repeat(64)
+
+  it('parses extract flags with defaults and supports --flag=val and --flag val', () => {
+    const args = parseArgs([
+      'extract',
+      `--revision-id=${REV_ID}`,
+      '--run-id',
+      RUN_ID,
+      '--confirm-paid',
+      '--max-calls=12',
+      '--max-spend-usd',
+      '2.5',
+      '--max-image-grounding-calls=10',
+      '--skip-image-enrichment',
+      '--idempotency-key=ext-key-1',
+      '--state-dir=/tmp/v2-state',
+      '--store=superindo-jabodetabek-palembang',
+    ])
+    expect(args.command).toBe('extract')
+    expect(args.extractError).toBeUndefined()
+    expect(args.extract).toEqual({
+      storeCode: 'superindo-jabodetabek-palembang',
+      stateDir: '/tmp/v2-state',
+      revisionId: REV_ID,
+      runId: RUN_ID,
+      dryRun: false,
+      confirmPaid: true,
+      maxCalls: 12,
+      maxSpendUsd: 2.5,
+      maxImageGroundingCalls: 10,
+      skipImageEnrichment: true,
+      idempotencyKey: 'ext-key-1',
+    })
+
+    const defaults = parseArgs(['extract', `--revision-id=${REV_ID}`, '--dry-run'])
+    expect(defaults.extractError).toBeUndefined()
+    expect(defaults.extract?.maxImageGroundingCalls).toBe(50)
+    expect(defaults.extract?.dryRun).toBe(true)
+    expect(defaults.extract?.confirmPaid).toBe(false)
+    expect(defaults.extract?.skipImageEnrichment).toBe(false)
+  })
+
+  it('refuses --freeze-dir and --publish on extract', () => {
+    expect(
+      parseArgs(['extract', `--revision-id=${REV_ID}`, '--freeze-dir=/tmp/f']).extractError
+    ).toContain('--freeze-dir')
+    expect(parseArgs(['extract', `--revision-id=${REV_ID}`, '--publish']).extractError).toContain(
+      '--publish is forbidden'
+    )
+  })
+
+  it('parses reprocess with --freeze-dir and validates numeric/UUID inputs', () => {
+    const args = parseArgs([
+      'reprocess',
+      `--revision-id=${REV_ID}`,
+      '--freeze-dir=/tmp/freeze-bundle',
+      '--confirm-paid',
+    ])
+    expect(args.command).toBe('reprocess')
+    expect(args.reprocessError).toBeUndefined()
+    expect(args.reprocess?.freezeDir).toBe('/tmp/freeze-bundle')
+    expect(args.reprocess?.maxImageGroundingCalls).toBe(50)
+
+    expect(parseArgs(['reprocess', '--revision-id=not-a-uuid']).reprocessError).toContain('UUID')
+    expect(
+      parseArgs(['reprocess', `--revision-id=${REV_ID}`, '--max-calls=-1']).reprocessError
+    ).toContain('non-negative integer')
+    expect(
+      parseArgs(['reprocess', `--revision-id=${REV_ID}`, '--max-spend-usd=-0.5']).reprocessError
+    ).toContain('non-negative number')
+  })
+
+  it('parses publish accepting ONLY --batch-id, --manifest-sha256, --idempotency-key, and --dry-run', () => {
+    const args = parseArgs([
+      'publish',
+      `--batch-id=${BATCH_ID}`,
+      `--manifest-sha256=${MANIFEST_SHA}`,
+      '--idempotency-key',
+      'pub-key-1',
+      '--dry-run',
+    ])
+    expect(args.command).toBe('publish')
+    expect(args.publishError).toBeUndefined()
+    expect(args.publishArgs).toEqual({
+      batchId: BATCH_ID,
+      manifestSha256: MANIFEST_SHA,
+      idempotencyKey: 'pub-key-1',
+      dryRun: true,
+    })
+
+    for (const forbidden of [
+      '--confirm-paid',
+      '--max-calls=10',
+      `--revision-id=${REV_ID}`,
+      '--store=superindo',
+      '--state-dir=/tmp/s',
+      '--publish',
+    ]) {
+      const bad = parseArgs([
+        'publish',
+        `--batch-id=${BATCH_ID}`,
+        `--manifest-sha256=${MANIFEST_SHA}`,
+        '--idempotency-key=pub-key-1',
+        forbidden,
+      ])
+      expect(bad.publishError).toContain('forbidden publish flag')
+    }
+  })
+})

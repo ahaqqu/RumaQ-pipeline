@@ -1,7 +1,14 @@
 // CLI argument parsing — extracted from main.ts so the rules are unit-testable
 // (main.ts is a side-effectful entry: importing it runs the pipeline).
 
+import * as v from 'valibot'
 import { SCRAPE_STORE_SLUGS } from '@rumaq/contract'
+import {
+  idempotencyKeySchema,
+  sha256HexSchema,
+  storeCodeSchema,
+  uuidSchema,
+} from '@rumaq/contract-v2'
 
 import { COMMAND_ID_PATTERN } from './command-report.js'
 
@@ -16,8 +23,33 @@ export interface DiscoverCliArgs {
   maxPagesBudget?: number
 }
 
+export interface ExtractCliArgs {
+  storeCode: string
+  stateDir: string
+  revisionId: string
+  runId?: string
+  dryRun: boolean
+  confirmPaid: boolean
+  maxCalls?: number
+  maxSpendUsd?: number
+  maxImageGroundingCalls: number
+  skipImageEnrichment: boolean
+  idempotencyKey?: string
+}
+
+export interface ReprocessCliArgs extends ExtractCliArgs {
+  freezeDir?: string
+}
+
+export interface PublishCliArgs {
+  batchId: string
+  manifestSha256: string
+  idempotencyKey: string
+  dryRun: boolean
+}
+
 export type CliArgs = {
-  command: 'legacy' | 'discover'
+  command: 'legacy' | 'discover' | 'extract' | 'reprocess' | 'publish'
   publish: boolean
   selfCheck: boolean
   stateDir: string
@@ -35,9 +67,44 @@ export type CliArgs = {
   commandIdError?: string
   discover?: DiscoverCliArgs
   discoverError?: string
+  extract?: ExtractCliArgs
+  extractError?: string
+  reprocess?: ReprocessCliArgs
+  reprocessError?: string
+  publishArgs?: PublishCliArgs
+  publishError?: string
 }
 
-const DEFAULT_DISCOVER_STORE = 'superindo-jabodetabek-palembang'
+const DEFAULT_V2_STORE = 'superindo-jabodetabek-palembang'
+const DEFAULT_MAX_IMAGE_GROUNDING_CALLS = 50
+const V2_SUBCOMMANDS = new Set(['discover', 'extract', 'reprocess', 'publish'])
+
+function detectV2Subcommand(
+  argv: readonly string[]
+): 'discover' | 'extract' | 'reprocess' | 'publish' | null {
+  if (argv.length === 0) return null
+  if (V2_SUBCOMMANDS.has(argv[0]!)) {
+    return argv[0] as 'discover' | 'extract' | 'reprocess' | 'publish'
+  }
+  for (let i = 0; i < argv.length; i++) {
+    const token = argv[i]!
+    if (token.startsWith('-')) {
+      // Skip value token if flag uses space-separated syntax (not `--flag=val` and not boolean flag)
+      if (!token.includes('=') && i + 1 < argv.length && !argv[i + 1]!.startsWith('-')) {
+        const next = argv[i + 1]!
+        if (!V2_SUBCOMMANDS.has(next)) {
+          i += 1
+        }
+      }
+      continue
+    }
+    if (V2_SUBCOMMANDS.has(token)) {
+      return token as 'discover' | 'extract' | 'reprocess' | 'publish'
+    }
+    return null
+  }
+  return null
+}
 
 function parseDiscoverArgs(argv: string[], env: NodeJS.ProcessEnv): CliArgs {
   const defaultStateDir = env.RUMAQ_SCRAPER_STATE_DIR ?? 'state'
@@ -45,7 +112,7 @@ function parseDiscoverArgs(argv: string[], env: NodeJS.ProcessEnv): CliArgs {
   // Handle `discover` placed after flags too (though positional first is standard).
   const flags = rest.length === argv.length ? argv.filter((arg) => arg !== 'discover') : rest
 
-  let storeCode = DEFAULT_DISCOVER_STORE
+  let storeCode = DEFAULT_V2_STORE
   let stateDir = defaultStateDir
   let freezeDir: string | undefined
   let replayDir: string | undefined
@@ -139,9 +206,348 @@ function parseDiscoverArgs(argv: string[], env: NodeJS.ProcessEnv): CliArgs {
   }
 }
 
+function readFlagValue(
+  argv: readonly string[],
+  index: number,
+  flagName: string
+): { value: string | undefined; nextIndex: number; error?: string } {
+  const arg = argv[index]!
+  const prefix = `${flagName}=`
+  if (arg.startsWith(prefix)) {
+    const val = arg.slice(prefix.length).trim()
+    if (!val) {
+      return { value: undefined, nextIndex: index, error: `${flagName} requires a non-empty value` }
+    }
+    return { value: val, nextIndex: index }
+  }
+  if (arg === flagName) {
+    const next = argv[index + 1]
+    if (next === undefined || next.startsWith('--')) {
+      return { value: undefined, nextIndex: index, error: `${flagName} requires a non-empty value` }
+    }
+    const trimmed = next.trim()
+    if (!trimmed) {
+      return {
+        value: undefined,
+        nextIndex: index + 1,
+        error: `${flagName} requires a non-empty value`,
+      }
+    }
+    return { value: trimmed, nextIndex: index + 1 }
+  }
+  return { value: undefined, nextIndex: index }
+}
+
+function parseExtractOrReprocessArgs(
+  commandKind: 'extract' | 'reprocess',
+  argv: readonly string[],
+  env: NodeJS.ProcessEnv
+): CliArgs {
+  const defaultStateDir = env.RUMAQ_SCRAPER_STATE_DIR ?? 'state'
+  let storeCode = DEFAULT_V2_STORE
+  let stateDir = defaultStateDir
+  let revisionId: string | undefined
+  let runId: string | undefined
+  let freezeDir: string | undefined
+  let dryRun = false
+  let confirmPaid = false
+  let maxCalls: number | undefined
+  let maxSpendUsd: number | undefined
+  let maxImageGroundingCalls = DEFAULT_MAX_IMAGE_GROUNDING_CALLS
+  let skipImageEnrichment = false
+  let idempotencyKey: string | undefined
+  let parseError: string | undefined
+
+  let consumedSubcommand = false
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i]!
+    if (!consumedSubcommand && arg === commandKind) {
+      consumedSubcommand = true
+      continue
+    }
+    if (arg === '--publish' || arg.startsWith('--publish=')) {
+      parseError ??= `${commandKind} never publishes: --publish is forbidden with ${commandKind}`
+      continue
+    }
+    if (arg === '--dry-run') {
+      dryRun = true
+      continue
+    }
+    if (arg === '--confirm-paid') {
+      confirmPaid = true
+      continue
+    }
+    if (arg === '--skip-image-enrichment') {
+      skipImageEnrichment = true
+      continue
+    }
+
+    const matchValueFlag = (flagName: string): string | undefined => {
+      if (arg === flagName || arg.startsWith(`${flagName}=`)) {
+        const res = readFlagValue(argv, i, flagName)
+        i = res.nextIndex
+        if (res.error) parseError ??= res.error
+        return res.value
+      }
+      return undefined
+    }
+
+    if (arg === '--store' || arg.startsWith('--store=')) {
+      const val = matchValueFlag('--store')
+      if (val !== undefined) {
+        if (!v.safeParse(storeCodeSchema, val).success) {
+          parseError ??= `--store=${JSON.stringify(val)} is not a valid store code`
+        } else {
+          storeCode = val
+        }
+      }
+      continue
+    }
+
+    if (arg === '--state-dir' || arg.startsWith('--state-dir=')) {
+      const val = matchValueFlag('--state-dir')
+      if (val !== undefined) stateDir = val
+      continue
+    }
+
+    if (arg === '--revision-id' || arg.startsWith('--revision-id=')) {
+      const val = matchValueFlag('--revision-id')
+      if (val !== undefined) {
+        if (!v.safeParse(uuidSchema, val).success) {
+          parseError ??= `--revision-id=${JSON.stringify(val)} must be a valid UUID`
+        } else {
+          revisionId = val
+        }
+      }
+      continue
+    }
+
+    if (arg === '--run-id' || arg.startsWith('--run-id=')) {
+      const val = matchValueFlag('--run-id')
+      if (val !== undefined) {
+        if (!v.safeParse(uuidSchema, val).success) {
+          parseError ??= `--run-id=${JSON.stringify(val)} must be a valid UUID`
+        } else {
+          runId = val
+        }
+      }
+      continue
+    }
+
+    if (arg === '--freeze-dir' || arg.startsWith('--freeze-dir=')) {
+      if (commandKind !== 'reprocess') {
+        parseError ??= '--freeze-dir is only valid with reprocess'
+        const res = readFlagValue(argv, i, '--freeze-dir')
+        i = res.nextIndex
+      } else {
+        const val = matchValueFlag('--freeze-dir')
+        if (val !== undefined) freezeDir = val
+      }
+      continue
+    }
+
+    if (arg === '--max-calls' || arg.startsWith('--max-calls=')) {
+      const val = matchValueFlag('--max-calls')
+      if (val !== undefined) {
+        if (!/^\d+$/.test(val)) {
+          parseError ??= `--max-calls=${JSON.stringify(val)} must be a non-negative integer`
+        } else {
+          maxCalls = Number(val)
+        }
+      }
+      continue
+    }
+
+    if (arg === '--max-spend-usd' || arg.startsWith('--max-spend-usd=')) {
+      const val = matchValueFlag('--max-spend-usd')
+      if (val !== undefined) {
+        const num = Number(val)
+        if (!Number.isFinite(num) || num < 0) {
+          parseError ??= `--max-spend-usd=${JSON.stringify(val)} must be a finite non-negative number`
+        } else {
+          maxSpendUsd = num
+        }
+      }
+      continue
+    }
+
+    if (arg === '--max-image-grounding-calls' || arg.startsWith('--max-image-grounding-calls=')) {
+      const val = matchValueFlag('--max-image-grounding-calls')
+      if (val !== undefined) {
+        if (!/^\d+$/.test(val)) {
+          parseError ??= `--max-image-grounding-calls=${JSON.stringify(val)} must be a non-negative integer`
+        } else {
+          maxImageGroundingCalls = Number(val)
+        }
+      }
+      continue
+    }
+
+    if (arg === '--idempotency-key' || arg.startsWith('--idempotency-key=')) {
+      const val = matchValueFlag('--idempotency-key')
+      if (val !== undefined) {
+        if (!v.safeParse(idempotencyKeySchema, val).success) {
+          parseError ??= `--idempotency-key=${JSON.stringify(val)} is invalid`
+        } else {
+          idempotencyKey = val
+        }
+      }
+      continue
+    }
+
+    parseError ??= `unknown ${commandKind} flag or argument: ${arg}`
+  }
+
+  if (!parseError && !revisionId) {
+    parseError = `${commandKind} requires --revision-id=<uuid>`
+  }
+
+  const parsedArgs: ExtractCliArgs | undefined =
+    parseError || !revisionId
+      ? undefined
+      : {
+          storeCode,
+          stateDir,
+          revisionId,
+          ...(runId !== undefined ? { runId } : {}),
+          dryRun,
+          confirmPaid,
+          ...(maxCalls !== undefined ? { maxCalls } : {}),
+          ...(maxSpendUsd !== undefined ? { maxSpendUsd } : {}),
+          maxImageGroundingCalls,
+          skipImageEnrichment,
+          ...(idempotencyKey !== undefined ? { idempotencyKey } : {}),
+          ...(commandKind === 'reprocess' && freezeDir !== undefined ? { freezeDir } : {}),
+        }
+
+  if (commandKind === 'extract') {
+    return {
+      command: 'extract',
+      publish: false,
+      selfCheck: false,
+      stateDir,
+      extract: parsedArgs,
+      ...(parseError !== undefined ? { extractError: parseError } : {}),
+    }
+  }
+
+  return {
+    command: 'reprocess',
+    publish: false,
+    selfCheck: false,
+    stateDir,
+    reprocess: parsedArgs as ReprocessCliArgs | undefined,
+    ...(parseError !== undefined ? { reprocessError: parseError } : {}),
+  }
+}
+
+function parsePublishSubcommandArgs(argv: readonly string[], env: NodeJS.ProcessEnv): CliArgs {
+  const defaultStateDir = env.RUMAQ_SCRAPER_STATE_DIR ?? 'state'
+  let batchId: string | undefined
+  let manifestSha256: string | undefined
+  let idempotencyKey: string | undefined
+  let dryRun = false
+  let publishError: string | undefined
+
+  let consumedSubcommand = false
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i]!
+    if (!consumedSubcommand && arg === 'publish') {
+      consumedSubcommand = true
+      continue
+    }
+    if (arg === '--dry-run') {
+      dryRun = true
+      continue
+    }
+
+    const matchValueFlag = (flagName: string): string | undefined => {
+      if (arg === flagName || arg.startsWith(`${flagName}=`)) {
+        const res = readFlagValue(argv, i, flagName)
+        i = res.nextIndex
+        if (res.error) publishError ??= res.error
+        return res.value
+      }
+      return undefined
+    }
+
+    if (arg === '--batch-id' || arg.startsWith('--batch-id=')) {
+      const val = matchValueFlag('--batch-id')
+      if (val !== undefined) {
+        if (!v.safeParse(uuidSchema, val).success) {
+          publishError ??= `--batch-id=${JSON.stringify(val)} must be a valid UUID`
+        } else {
+          batchId = val
+        }
+      }
+      continue
+    }
+
+    if (arg === '--manifest-sha256' || arg.startsWith('--manifest-sha256=')) {
+      const val = matchValueFlag('--manifest-sha256')
+      if (val !== undefined) {
+        if (!v.safeParse(sha256HexSchema, val).success) {
+          publishError ??= `--manifest-sha256=${JSON.stringify(val)} must be a 64-char lowercase hex SHA-256`
+        } else {
+          manifestSha256 = val
+        }
+      }
+      continue
+    }
+
+    if (arg === '--idempotency-key' || arg.startsWith('--idempotency-key=')) {
+      const val = matchValueFlag('--idempotency-key')
+      if (val !== undefined) {
+        if (!v.safeParse(idempotencyKeySchema, val).success) {
+          publishError ??= `--idempotency-key=${JSON.stringify(val)} is invalid`
+        } else {
+          idempotencyKey = val
+        }
+      }
+      continue
+    }
+
+    publishError ??= `unknown or forbidden publish flag or argument: ${arg}`
+  }
+
+  if (!publishError && !batchId) {
+    publishError = 'publish requires --batch-id=<uuid>'
+  }
+  if (!publishError && !manifestSha256) {
+    publishError = 'publish requires --manifest-sha256=<sha256>'
+  }
+  if (!publishError && !idempotencyKey) {
+    publishError = 'publish requires --idempotency-key=<key>'
+  }
+
+  return {
+    command: 'publish',
+    publish: false,
+    selfCheck: false,
+    stateDir: defaultStateDir,
+    publishArgs:
+      publishError || !batchId || !manifestSha256 || !idempotencyKey
+        ? undefined
+        : {
+            batchId,
+            manifestSha256,
+            idempotencyKey,
+            dryRun,
+          },
+    ...(publishError !== undefined ? { publishError } : {}),
+  }
+}
+
 export function parseArgs(argv: string[], env: NodeJS.ProcessEnv = process.env): CliArgs {
-  if (argv[0] === 'discover' || argv.some((arg) => arg === 'discover')) {
+  const subcommand = detectV2Subcommand(argv)
+  if (subcommand === 'discover') {
     return parseDiscoverArgs(argv, env)
+  }
+  if (subcommand === 'extract' || subcommand === 'reprocess') {
+    return parseExtractOrReprocessArgs(subcommand, argv, env)
+  }
+  if (subcommand === 'publish') {
+    return parsePublishSubcommandArgs(argv, env)
   }
 
   const selfCheck = argv.includes('--self-check')
