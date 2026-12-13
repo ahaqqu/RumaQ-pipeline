@@ -1,6 +1,6 @@
-// CLI entry — supports both:
-//   1. `discover` (v2 discovery subcommand — zero OCR/match/categorize/publish imports,
-//      zero OPEN_ROUTER_KEY dependency, refuses --publish, ignores RUMAQ_PUBLISH=true)
+// CLI entry — supports:
+//   1. v2 subcommands (`discover`, `extract`, `reprocess`, `publish` — dynamically imported so
+//      they never load legacy ocr/, match/, categorize/classify.ts, or v1 publish/)
 //   2. legacy scrape/self-check pipeline (`bun src/main.ts [--publish] [--self-check] ...`)
 
 import { parseArgs } from './args.js'
@@ -15,6 +15,36 @@ if (args.command === 'discover') {
   }
   const { runDiscoverCli } = await import('./discovery/run-discover.js')
   const exitCode = await runDiscoverCli(args.discover)
+  process.exit(exitCode)
+}
+
+if (args.command === 'extract') {
+  if (args.extractError || !args.extract) {
+    process.stderr.write(`[extract] ${args.extractError ?? 'invalid extract arguments'}\n`)
+    process.exit(1)
+  }
+  const { runExtractCli } = await import('./orchestrator/run-extract.js')
+  const exitCode = await runExtractCli(args.extract)
+  process.exit(exitCode)
+}
+
+if (args.command === 'reprocess') {
+  if (args.reprocessError || !args.reprocess) {
+    process.stderr.write(`[reprocess] ${args.reprocessError ?? 'invalid reprocess arguments'}\n`)
+    process.exit(1)
+  }
+  const { runReprocessCli } = await import('./orchestrator/run-extract.js')
+  const exitCode = await runReprocessCli(args.reprocess)
+  process.exit(exitCode)
+}
+
+if (args.command === 'publish') {
+  if (args.publishError || !args.publishArgs) {
+    process.stderr.write(`[publish] ${args.publishError ?? 'invalid publish arguments'}\n`)
+    process.exit(1)
+  }
+  const { runPublishCli } = await import('./orchestrator/run-publish.js')
+  const exitCode = await runPublishCli(args.publishArgs)
   process.exit(exitCode)
 }
 

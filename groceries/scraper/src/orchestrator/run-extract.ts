@@ -1,0 +1,1268 @@
+// Thin checkpoint-resumable Phase 5 orchestrator for `extract` and `reprocess`:
+// - Enforces --confirm-paid (exit 2) before any paid network call unless --dry-run
+// - Registers exact prompt/model/pipeline release tuples via /internal/v1/releases/register
+// - Persists raw paid AI responses atomically to <state-dir>/v2-spool/<runId>/pages/page-NN.raw.json + .sha256
+//   BEFORE schema parsing (preserving rawText on INVALID_JSON / SCHEMA_VALIDATION_FAILED)
+// - Runs one-time gemini-decision-1 + D2 image enrichment ONLY for newly proposed / uncached items
+// - Validates every spooled artifact on --run-id resume; quarantines corrupt spool files fail-closed
+// - Calls POST /internal/v1/campaigns/revisions/:revisionId/tiles-declared once all pages succeed
+
+import { randomUUID } from 'node:crypto'
+import * as v from 'valibot'
+
+import {
+  uuidSchema,
+  type IngestPageExtractionResponse,
+  type InternalCampaignRevisionDetailResponse,
+} from '@rumaq/contract-v2'
+import {
+  buildSuperindoExtractionPrompt,
+  SUPERINDO_EXTRACTION_JSON_SCHEMA,
+  SUPERINDO_EXTRACTION_PROMPT_VERSION,
+  superindoExtractionSchema,
+} from '../ai/extraction-schema.js'
+import {
+  DEFAULT_GOOGLE_DECISION_MODEL,
+  DEFAULT_GOOGLE_EXTRACTION_MODEL,
+  GOOGLE_AI_STUDIO_PROVIDER,
+  GoogleAiProviderError,
+} from '../ai/google-ai-studio.js'
+import {
+  createBudgetGuard,
+  type AiUsage,
+  type BudgetGuard,
+  type BudgetSummary,
+  type DecisionProvider,
+  type ExtractedPagePayload,
+  type ExtractedPricedTile,
+  type ExtractionProvider,
+} from '../ai/ports.js'
+import { AI_PRICING_VERSION } from '../ai/pricing.js'
+import { createDecisionProvider, createExtractionProvider } from '../ai/registry.js'
+import { kategoriQuestion, TAXO_VERSION } from '../categorize/taxonomy.js'
+import { canonicalJsonString } from '../discovery/manifest.js'
+import { replayFreezeBundle } from '../discovery/replay.js'
+import {
+  createV2InternalClient,
+  DEFAULT_V2_INGEST_URL,
+  type V2InternalClient,
+} from '../discovery/v2-client.js'
+import {
+  createGeminiImageGroundingProvider,
+  createOpenFoodFactsClient,
+  DEFAULT_MAX_IMAGE_GROUNDING_CALLS,
+  enrichProductImages,
+  type ImageGroundingProvider,
+  type OpenFoodFactsClient,
+  type SsrfDownloadOptions,
+} from '../enrichment/index.js'
+import {
+  loadAndVerifyRunSpool,
+  padPageNo,
+  quarantineCorruptSpoolFile,
+  saveSpoolCheckpoint,
+  sha256BufferHex,
+  sha256TextHex,
+  SpoolQuarantineError,
+  writeSpooledEnrichment,
+  writeSpooledPageRaw,
+  type EnrichmentTargetProductInput,
+  type PendingEnrichmentTarget,
+  type SpoolCheckpoint,
+  type SpooledCategoryEnrichment,
+  type SpooledImageEnrichment,
+  type SpooledPageRaw,
+} from './spool.js'
+
+export const DEFAULT_ORCHESTRATOR_MAX_CALLS = 500
+export const DEFAULT_ORCHESTRATOR_MAX_SPEND_USD = 25.0
+export const ESTIMATED_WORST_CASE_USD_PER_PAGE = 0.2
+
+export type ExtractCommandKind = 'extract' | 'reprocess'
+
+export interface ExtractOrReprocessOptions {
+  commandKind: ExtractCommandKind
+  revisionId: string
+  runId?: string
+  storeCode?: string
+  stateDir?: string
+  freezeDir?: string
+  dryRun?: boolean
+  confirmPaid?: boolean
+  maxCalls?: number
+  maxSpendUsd?: number
+  maxImageGroundingCalls?: number
+  skipImageEnrichment?: boolean
+  idempotencyKey?: string
+  ingestUrl?: string
+  ingestToken?: string
+  geminiApiKey?: string
+  pipelineReleaseRef?: string
+  gitSha?: string
+  internalClient?: V2InternalClient
+  extractionProvider?: ExtractionProvider
+  decisionProvider?: DecisionProvider
+  openFoodFacts?: OpenFoodFactsClient
+  groundingProvider?: ImageGroundingProvider
+  downloadOptions?: SsrfDownloadOptions
+  now?: () => Date
+  log?: (message: string) => void
+}
+
+export interface ExtractOrReprocessResult {
+  commandKind: ExtractCommandKind
+  dryRun: boolean
+  runId: string | null
+  revisionId: string
+  totalPages: number
+  remainingPages: number
+  pagesExtractedThisRun: number
+  pagesReusedFromSpool: number
+  categorizedCount: number
+  imageEnrichedCount: number
+  tilesDeclared: number | null
+  estimatedWorstCaseUsd: number
+  budget: BudgetSummary
+}
+
+export class ConfirmPaidRequiredError extends Error {
+  readonly exitCode = 2
+
+  constructor(commandKind: ExtractCommandKind) {
+    super(
+      `[${commandKind}] refused: --confirm-paid is required before executing paid AI calls (pass --dry-run to preview without spend)`
+    )
+    this.name = 'ConfirmPaidRequiredError'
+  }
+}
+
+export class ExtractionPageFailedError extends Error {
+  readonly pageNo: number
+  readonly parseStatus: string
+
+  constructor(pageNo: number, parseStatus: string, message: string) {
+    super(message)
+    this.name = 'ExtractionPageFailedError'
+    this.pageNo = pageNo
+    this.parseStatus = parseStatus
+  }
+}
+
+function resolvePipelineReleaseRef(override?: string): string {
+  if (override?.trim()) return override.trim()
+  const commit = process.env.RUMAQ_BUILD_COMMIT?.trim()
+  return `rumaq-pipeline@${commit || 'dev'}`
+}
+
+function resolveGitSha(override?: string): string {
+  if (override?.trim()) return override.trim()
+  return process.env.RUMAQ_BUILD_COMMIT?.trim() || 'dev'
+}
+
+interface CoverValidityContext {
+  promptCover: { rawText: string; validFrom: string; validUntilInclusive: string } | null
+  wireCover: { rawText: string; validFrom: string; validUntilInclusive: string } | null
+  hubSlug?: string
+}
+
+function extractRevisionContext(
+  revision: InternalCampaignRevisionDetailResponse
+): CoverValidityContext {
+  const manifest = revision.manifest ?? {}
+  const hubSlug =
+    typeof manifest.hubSlug === 'string' && manifest.hubSlug.trim()
+      ? manifest.hubSlug.trim()
+      : undefined
+
+  const rawValidity = manifest.validity as
+    | {
+        status?: unknown
+        rawText?: unknown
+        validFrom?: unknown
+        validUntilInclusive?: unknown
+      }
+    | undefined
+
+  if (
+    rawValidity &&
+    rawValidity.status === 'parsed' &&
+    typeof rawValidity.validFrom === 'string' &&
+    typeof rawValidity.validUntilInclusive === 'string'
+  ) {
+    const rawText =
+      typeof rawValidity.rawText === 'string' && rawValidity.rawText.trim()
+        ? rawValidity.rawText
+        : `${rawValidity.validFrom}..${rawValidity.validUntilInclusive}`
+    const cover = {
+      rawText,
+      validFrom: rawValidity.validFrom,
+      validUntilInclusive: rawValidity.validUntilInclusive,
+    }
+    return { promptCover: cover, wireCover: cover, hubSlug }
+  }
+
+  if (revision.validDuring) {
+    const cover = {
+      rawText: `${revision.validDuring.lower}..${revision.validDuring.upper}`,
+      validFrom: revision.validDuring.lower,
+      validUntilInclusive: revision.validDuring.upper,
+    }
+    return { promptCover: cover, wireCover: cover, hubSlug }
+  }
+
+  return { promptCover: null, wireCover: null, hubSlug }
+}
+
+function emptyUsage(): AiUsage {
+  return {
+    inputTokens: 0,
+    outputTokens: 0,
+    thinkingTokens: 0,
+    cachedInputTokens: 0,
+    totalTokens: 0,
+    estimatedCostUsd: 0,
+  }
+}
+
+function toProductInput(
+  tile: ExtractedPricedTile | undefined,
+  fallbackLabel: string
+): EnrichmentTargetProductInput {
+  if (!tile) {
+    return {
+      name: fallbackLabel,
+      brand: null,
+      sizeLabel: null,
+      packLabel: null,
+      variant: null,
+    }
+  }
+  return {
+    name: tile.name,
+    brand: tile.brand,
+    sizeLabel: tile.size?.raw ?? null,
+    packLabel: tile.pack,
+    variant: tile.variant,
+  }
+}
+
+function formatDecisionInput(product: EnrichmentTargetProductInput): string {
+  const parts: string[] = []
+  if (product.brand && !product.name.toLowerCase().includes(product.brand.toLowerCase())) {
+    parts.push(product.brand)
+  }
+  parts.push(product.name)
+  if (product.sizeLabel && !product.name.toLowerCase().includes(product.sizeLabel.toLowerCase())) {
+    parts.push(product.sizeLabel)
+  }
+  if (product.variant && !product.name.toLowerCase().includes(product.variant.toLowerCase())) {
+    parts.push(product.variant)
+  }
+  return parts.join(' ').trim()
+}
+
+function parseRawTextPayload(
+  rawText: string
+):
+  | { ok: true; payload: ExtractedPagePayload }
+  | { ok: false; parseStatus: 'invalid_json' | 'schema_failed'; parseError: string } {
+  let decoded: unknown
+  try {
+    decoded = JSON.parse(rawText)
+  } catch (error) {
+    return {
+      ok: false,
+      parseStatus: 'invalid_json',
+      parseError: `Invalid JSON in raw response: ${error instanceof Error ? error.message : String(error)}`,
+    }
+  }
+  const validated = v.safeParse(superindoExtractionSchema, decoded)
+  if (!validated.success) {
+    const issueSummary = validated.issues
+      .map((issue) => {
+        const p =
+          issue.path && issue.path.length > 0
+            ? issue.path.map((seg) => String(seg.key)).join('.')
+            : '<root>'
+        return `${p}: ${issue.message}`
+      })
+      .join('; ')
+    return {
+      ok: false,
+      parseStatus: 'schema_failed',
+      parseError: `Extraction payload failed schema validation: ${issueSummary}`,
+    }
+  }
+  return { ok: true, payload: validated.output }
+}
+
+function collectEnrichmentTargets(
+  ingestRes: IngestPageExtractionResponse,
+  payload: ExtractedPagePayload
+): PendingEnrichmentTarget[] {
+  const targets: PendingEnrichmentTarget[] = []
+  const itemByExtractionId = new Map(ingestRes.items.map((item) => [item.extractionItemId, item]))
+  const itemByProductId = new Map<string, (typeof ingestRes.items)[number]>()
+  for (const item of ingestRes.items) {
+    if (item.matchedProductId && !itemByProductId.has(item.matchedProductId)) {
+      itemByProductId.set(item.matchedProductId, item)
+    }
+  }
+
+  const tileForItem = (item: (typeof ingestRes.items)[number] | undefined) =>
+    item ? payload.regions.pricedTiles[item.tileNo - 1] : undefined
+
+  for (const productId of ingestRes.uncategorizedProductIds) {
+    const item = itemByProductId.get(productId)
+    targets.push({
+      key: `cat:product:${productId}`,
+      spoolKey: `cat-product-${productId}`,
+      kind: 'category',
+      targetType: 'product',
+      targetId: productId,
+      productInput: toProductInput(tileForItem(item), `product:${productId}`),
+    })
+  }
+
+  for (const extractionItemId of ingestRes.proposalItemIdsNeedingCategorization) {
+    const item = itemByExtractionId.get(extractionItemId)
+    targets.push({
+      key: `cat:extraction_item:${extractionItemId}`,
+      spoolKey: `cat-item-${extractionItemId}`,
+      kind: 'category',
+      targetType: 'extraction_item',
+      targetId: extractionItemId,
+      productInput: toProductInput(tileForItem(item), `item:${extractionItemId}`),
+    })
+  }
+
+  for (const productId of ingestRes.productIdsNeedingImageEnrichment) {
+    const item = itemByProductId.get(productId)
+    targets.push({
+      key: `img:product:${productId}`,
+      spoolKey: `img-product-${productId}`,
+      kind: 'image',
+      targetType: 'product',
+      targetId: productId,
+      productInput: toProductInput(tileForItem(item), `product:${productId}`),
+    })
+  }
+
+  for (const extractionItemId of ingestRes.proposalItemIdsNeedingImageEnrichment) {
+    const item = itemByExtractionId.get(extractionItemId)
+    targets.push({
+      key: `img:extraction_item:${extractionItemId}`,
+      spoolKey: `img-item-${extractionItemId}`,
+      kind: 'image',
+      targetType: 'extraction_item',
+      targetId: extractionItemId,
+      productInput: toProductInput(tileForItem(item), `item:${extractionItemId}`),
+    })
+  }
+
+  return targets
+}
+
+function mergePendingTargets(
+  existing: readonly PendingEnrichmentTarget[],
+  ackedKeys: ReadonlySet<string>,
+  incoming: readonly PendingEnrichmentTarget[],
+  skipImageEnrichment: boolean
+): PendingEnrichmentTarget[] {
+  const merged = [...existing]
+  const seen = new Set(existing.map((t) => t.key))
+  for (const target of incoming) {
+    if (skipImageEnrichment && target.kind === 'image') continue
+    if (ackedKeys.has(target.spoolKey)) continue
+    if (seen.has(target.key)) continue
+    seen.add(target.key)
+    merged.push(target)
+  }
+  return merged
+}
+
+async function loadFrozenPagesFromFreezeDir(
+  freezeDir: string,
+  revision: InternalCampaignRevisionDetailResponse
+): Promise<Map<number, { bytes: Uint8Array; sha256Hex: string; mimeType: string }>> {
+  const replayed = await replayFreezeBundle({ replayDir: freezeDir })
+  const allFreezePages = [...replayed.katalog.pages, ...replayed.koran.pages]
+  const bySha = new Map(allFreezePages.map((p) => [p.payload.sha256Hex, p]))
+
+  const mapped = new Map<number, { bytes: Uint8Array; sha256Hex: string; mimeType: string }>()
+  for (const page of revision.pages) {
+    const found = bySha.get(page.sha256Hex)
+    if (!found) {
+      throw new Error(
+        `Freeze bundle ${freezeDir} is missing page ${page.pageNo} (sha256=${page.sha256Hex})`
+      )
+    }
+    const actualSha = sha256BufferHex(found.bytes)
+    if (actualSha !== page.sha256Hex) {
+      throw new Error(
+        `Freeze bundle SHA-256 mismatch for page ${page.pageNo}: expected ${page.sha256Hex}, computed ${actualSha}`
+      )
+    }
+    mapped.set(page.pageNo, {
+      bytes: found.bytes,
+      sha256Hex: actualSha,
+      mimeType: found.payload.mimeType,
+    })
+  }
+  return mapped
+}
+
+/**
+ * Executes `extract` or `reprocess` for a captured campaign revision.
+ * Supports `--dry-run`, `--confirm-paid`, checkpoint `--run-id` resume,
+ * atomic raw response spooling, and fail-closed quarantine.
+ */
+export async function runExtractOrReprocess(
+  options: ExtractOrReprocessOptions
+): Promise<ExtractOrReprocessResult> {
+  const { commandKind } = options
+  const dryRun = options.dryRun ?? false
+  const confirmPaid = options.confirmPaid ?? false
+  const skipImageEnrichment = options.skipImageEnrichment ?? false
+  const maxCalls = options.maxCalls ?? DEFAULT_ORCHESTRATOR_MAX_CALLS
+  const maxSpendUsd = options.maxSpendUsd ?? DEFAULT_ORCHESTRATOR_MAX_SPEND_USD
+  const maxImageGroundingCalls = options.maxImageGroundingCalls ?? DEFAULT_MAX_IMAGE_GROUNDING_CALLS
+  const stateDir = options.stateDir ?? 'state'
+  const storeCode = options.storeCode ?? 'superindo-jabodetabek-palembang'
+  const now = options.now ?? (() => new Date())
+  const log = options.log ?? (() => {})
+
+  // Fail-closed guard BEFORE any paid or network call when not in --dry-run.
+  if (!dryRun && !confirmPaid) {
+    throw new ConfirmPaidRequiredError(commandKind)
+  }
+
+  const budgetGuard: BudgetGuard = createBudgetGuard({
+    maxCalls,
+    maxSpendUsd,
+  })
+
+  const client =
+    options.internalClient ??
+    createV2InternalClient({
+      baseUrl: options.ingestUrl ?? process.env.RUMAQ_V2_INGEST_URL ?? DEFAULT_V2_INGEST_URL,
+      token: options.ingestToken ?? process.env.RUMAQ_V2_INGEST_TOKEN ?? '',
+    })
+
+  const revision = await client.getCampaignRevision(options.revisionId)
+  if (revision.pages.length === 0) {
+    throw new Error(`Revision ${options.revisionId} has 0 captured pages`)
+  }
+  if (
+    revision.coverageState === 'coverage_failed' ||
+    revision.coverageState === 'review_required'
+  ) {
+    throw new Error(
+      `Revision ${options.revisionId} is blocked (${revision.coverageState}); cannot ${commandKind}`
+    )
+  }
+
+  const sortedPages = [...revision.pages].sort((a, b) => a.pageNo - b.pageNo)
+
+  let freezePagesByNo: Map<
+    number,
+    { bytes: Uint8Array; sha256Hex: string; mimeType: string }
+  > | null = null
+  if (commandKind === 'reprocess' && options.freezeDir) {
+    freezePagesByNo = await loadFrozenPagesFromFreezeDir(options.freezeDir, revision)
+  }
+
+  // Dry-run path: verify revision + optional spool/freeze bundle, print worst-case cost, exit 0 ($0 spent).
+  if (dryRun) {
+    let alreadyAcked = new Set<number>()
+    if (options.runId) {
+      const loaded = await loadAndVerifyRunSpool({
+        stateDir,
+        runId: options.runId,
+        revisionId: revision.revisionId,
+        commandKind,
+        client,
+        now,
+      })
+      if (loaded.checkpoint) {
+        alreadyAcked = new Set(loaded.checkpoint.ackedPageNos)
+      }
+    } else if (commandKind === 'extract') {
+      alreadyAcked = new Set(revision.extractedPageNos)
+    }
+
+    const remainingPages = sortedPages.filter((p) => !alreadyAcked.has(p.pageNo)).length
+    const estimatedWorstCaseUsd =
+      Math.round(remainingPages * ESTIMATED_WORST_CASE_USD_PER_PAGE * 100) / 100
+    log(
+      `[${commandKind}] dry-run revision=${revision.revisionId} ref=${revision.sourceCampaignRef} ` +
+        `totalPages=${sortedPages.length} remainingPages=${remainingPages} ` +
+        `estimatedWorstCaseUsd=$${estimatedWorstCaseUsd.toFixed(2)} ` +
+        `maxCalls=${maxCalls} maxSpendUsd=$${maxSpendUsd.toFixed(2)} ` +
+        `skipImageEnrichment=${skipImageEnrichment} maxImageGroundingCalls=${maxImageGroundingCalls}`
+    )
+    return {
+      commandKind,
+      dryRun: true,
+      runId: options.runId ?? null,
+      revisionId: revision.revisionId,
+      totalPages: sortedPages.length,
+      remainingPages,
+      pagesExtractedThisRun: 0,
+      pagesReusedFromSpool: 0,
+      categorizedCount: 0,
+      imageEnrichedCount: 0,
+      tilesDeclared: revision.discoveredTiles,
+      estimatedWorstCaseUsd,
+      budget: budgetGuard.summary(),
+    }
+  }
+
+  // Register exact release tuples before creating/resuming run work.
+  const pipelineReleaseRef = resolvePipelineReleaseRef(options.pipelineReleaseRef)
+  const gitSha = resolveGitSha(options.gitSha)
+  const baselinePrompt = buildSuperindoExtractionPrompt()
+  const promptSha256Hex = sha256TextHex(baselinePrompt)
+  const schemaSha256Hex = sha256TextHex(canonicalJsonString(SUPERINDO_EXTRACTION_JSON_SCHEMA))
+  const extractionModel = options.extractionProvider?.model ?? DEFAULT_GOOGLE_EXTRACTION_MODEL
+
+  const registeredReleases = await client.registerReleases({
+    promptVersion: {
+      promptKey: 'superindo_extract',
+      version: SUPERINDO_EXTRACTION_PROMPT_VERSION,
+      sha256Hex: promptSha256Hex,
+      schemaVersion: 'superindo-extraction-v1',
+      schemaSha256Hex,
+    },
+    modelRelease: {
+      provider: GOOGLE_AI_STUDIO_PROVIDER,
+      model: extractionModel,
+      thinkingLevel: 'high',
+      pricingVersion: AI_PRICING_VERSION,
+    },
+    pipelineRelease: {
+      releaseRef: pipelineReleaseRef,
+      gitSha,
+    },
+  })
+
+  const promptVersionId = registeredReleases.promptVersion!.id
+  const extractionModelReleaseId = registeredReleases.modelRelease!.id
+  const pipelineReleaseId = registeredReleases.pipelineRelease!.id
+
+  // Obtain or resume runId.
+  let runId: string
+  if (options.runId) {
+    runId = v.parse(uuidSchema, options.runId)
+  } else {
+    const runSeed =
+      options.idempotencyKey ?? `${commandKind}:${revision.revisionId}:${randomUUID()}`
+    const ingested = await client.ingestRun(runSeed, {
+      commandKind,
+      pipelineReleaseRef,
+      config: {
+        storeCode,
+        revisionId: revision.revisionId,
+        ...(options.freezeDir ? { freezeDir: options.freezeDir } : {}),
+        skipImageEnrichment,
+        maxImageGroundingCalls,
+      },
+    })
+    runId = ingested.runId
+  }
+
+  // Validate existing local spool fail-closed before touching anything.
+  const loadedSpool = await loadAndVerifyRunSpool({
+    stateDir,
+    runId,
+    revisionId: revision.revisionId,
+    commandKind,
+    client,
+    now,
+  })
+
+  let checkpoint: SpoolCheckpoint =
+    loadedSpool.checkpoint ??
+    ({
+      schemaVersion: 1,
+      runId,
+      revisionId: revision.revisionId,
+      commandKind,
+      storeCode,
+      promptVersionId,
+      extractionModelReleaseId,
+      pipelineReleaseId,
+      decisionModelReleaseId: null,
+      groundingModelReleaseId: null,
+      ackedPageNos: [],
+      failedPageNos: [],
+      pageTileCounts: {},
+      ackedEnrichmentKeys: [],
+      pendingEnrichmentTargets: [],
+      tilesDeclared: revision.discoveredTiles !== null,
+      updatedAtUtc: now().toISOString(),
+    } satisfies SpoolCheckpoint)
+
+  if (!loadedSpool.checkpoint) {
+    await saveSpoolCheckpoint(stateDir, checkpoint)
+  }
+
+  await client.appendRunEvent(runId, {
+    eventType: commandKind === 'extract' ? 'extraction.started' : 'reprocess.started',
+    payload: {
+      revisionId: revision.revisionId,
+      totalPages: sortedPages.length,
+      resumed: Boolean(options.runId),
+      freezeDir: options.freezeDir ?? null,
+    },
+  })
+
+  const apiKey = options.geminiApiKey ?? process.env.GEMINI_API_KEY
+  let extractionProvider: ExtractionProvider | null = options.extractionProvider ?? null
+  let decisionProvider: DecisionProvider | null = options.decisionProvider ?? null
+  let openFoodFactsClient: OpenFoodFactsClient | null = options.openFoodFacts ?? null
+  let groundingProvider: ImageGroundingProvider | null = options.groundingProvider ?? null
+
+  const getExtractionProvider = (): ExtractionProvider => {
+    if (!extractionProvider) {
+      extractionProvider = createExtractionProvider({ apiKey })
+    }
+    return extractionProvider
+  }
+
+  const getDecisionProvider = (): DecisionProvider => {
+    if (!decisionProvider) {
+      decisionProvider = createDecisionProvider({ apiKey })
+    }
+    return decisionProvider
+  }
+
+  const getOpenFoodFacts = (): OpenFoodFactsClient => {
+    if (!openFoodFactsClient) {
+      openFoodFactsClient = createOpenFoodFactsClient()
+    }
+    return openFoodFactsClient
+  }
+
+  const getGroundingProvider = (): ImageGroundingProvider | undefined => {
+    if (groundingProvider) return groundingProvider
+    if (maxImageGroundingCalls === 0) {
+      groundingProvider = createGeminiImageGroundingProvider({
+        apiKey: apiKey?.trim() || 'unused-zero-cap',
+        budgetGuard,
+        maxImageGroundingCalls: 0,
+      })
+      return groundingProvider
+    }
+    if (apiKey?.trim()) {
+      groundingProvider = createGeminiImageGroundingProvider({
+        apiKey,
+        budgetGuard,
+        maxImageGroundingCalls,
+      })
+      return groundingProvider
+    }
+    return undefined
+  }
+
+  const revContext = extractRevisionContext(revision)
+  const ackedPageSet = new Set(checkpoint.ackedPageNos)
+  const serverExtractedSet =
+    commandKind === 'extract' ? new Set(revision.extractedPageNos) : new Set<number>()
+
+  let pagesExtractedThisRun = 0
+  let pagesReusedFromSpool = 0
+  let categorizedCount = 0
+  let imageEnrichedCount = 0
+
+  for (const page of sortedPages) {
+    // Skip pages already ACKed in this run's checkpoint or (for extract) already extracted on server.
+    if (ackedPageSet.has(page.pageNo)) {
+      pagesReusedFromSpool += 1
+      continue
+    }
+    if (!options.runId && serverExtractedSet.has(page.pageNo)) {
+      pagesReusedFromSpool += 1
+      continue
+    }
+
+    let spooledPage = loadedSpool.pages.get(page.pageNo)
+    if (spooledPage) {
+      pagesReusedFromSpool += 1
+    } else {
+      // Load frozen page bytes (never refetches retailer HTML).
+      let pageBytes: Uint8Array
+      let fetchedSha256: string
+      if (freezePagesByNo) {
+        const frozen = freezePagesByNo.get(page.pageNo)
+        if (!frozen) {
+          throw new Error(`Missing frozen page ${page.pageNo} in freezeDir`)
+        }
+        pageBytes = frozen.bytes
+        fetchedSha256 = frozen.sha256Hex
+      } else {
+        const fetched = await client.getCampaignRevisionPageBytes(revision.revisionId, page.pageNo)
+        pageBytes = fetched.bytes
+        fetchedSha256 = fetched.sha256Hex
+      }
+
+      if (fetchedSha256 !== page.sha256Hex) {
+        await quarantineCorruptSpoolFile({
+          stateDir,
+          runId,
+          corruptFilePath: `${stateDir}/v2-spool/${runId}/pages/page-${padPageNo(page.pageNo)}.bytes`,
+          kind: 'declared_hash_mismatch',
+          pageRef: `revision:${revision.revisionId}:page:${page.pageNo}`,
+          revisionId: revision.revisionId,
+          pageNo: page.pageNo,
+          declaredSha256Hex: page.sha256Hex,
+          computedSha256Hex: fetchedSha256,
+          reason: `Frozen page ${page.pageNo} SHA-256 mismatch: expected ${page.sha256Hex}, got ${fetchedSha256}`,
+          client,
+          now,
+        })
+      }
+
+      budgetGuard.assertCanSpend()
+      const provider = getExtractionProvider()
+      const prompt = buildSuperindoExtractionPrompt({
+        hubSlug: revContext.hubSlug,
+        pageNo: page.pageNo,
+        sourceCampaignRef: revision.sourceCampaignRef,
+        coverValidity: revContext.promptCover,
+      })
+
+      const startedAt = Date.now()
+      let rawText: string
+      let interactionId: string | null = null
+      let usage: AiUsage
+      let parseStatus: 'parsed' | 'invalid_json' | 'schema_failed' = 'parsed'
+      let parseError: string | null = null
+
+      try {
+        const extracted = await provider.extractPage({
+          imageBytes: pageBytes,
+          mimeType: page.mimeType,
+          prompt,
+          promptVersion: SUPERINDO_EXTRACTION_PROMPT_VERSION,
+          thinkingLevel: 'high',
+        })
+        budgetGuard.record(extracted.usage)
+        rawText = extracted.rawText
+        interactionId = extracted.interactionId ?? null
+        usage = extracted.usage
+      } catch (error) {
+        if (
+          error instanceof GoogleAiProviderError &&
+          (error.code === 'INVALID_JSON' ||
+            error.code === 'SCHEMA_VALIDATION_FAILED' ||
+            error.code === 'EMPTY_OUTPUT')
+        ) {
+          usage = error.usage ?? emptyUsage()
+          if (error.usage) {
+            budgetGuard.record(error.usage)
+          }
+          rawText = error.rawText ?? ''
+          interactionId = error.interactionId ?? null
+          parseStatus = error.code === 'SCHEMA_VALIDATION_FAILED' ? 'schema_failed' : 'invalid_json'
+          parseError = error.message
+        } else {
+          throw error
+        }
+      }
+
+      const latencyMs = Math.max(0, Date.now() - startedAt)
+
+      // Persist raw paid response atomically BEFORE schema parsing!
+      const rawEntry: SpooledPageRaw = {
+        schemaVersion: 1,
+        runId,
+        revisionId: revision.revisionId,
+        pageNo: page.pageNo,
+        provider: provider.provider,
+        model: provider.model,
+        promptVersion: SUPERINDO_EXTRACTION_PROMPT_VERSION,
+        thinkingLevel: 'high',
+        rawText,
+        rawTextSha256Hex: sha256TextHex(rawText),
+        interactionId,
+        usage,
+        latencyMs,
+        parseStatus,
+        parseError,
+        recordedAtUtc: now().toISOString(),
+      }
+      await writeSpooledPageRaw(stateDir, rawEntry)
+      spooledPage = rawEntry
+      loadedSpool.pages.set(page.pageNo, rawEntry)
+      pagesExtractedThisRun += 1
+    }
+
+    // Parse rawText AFTER atomic spool persistence.
+    let parsedPayload: ExtractedPagePayload | null = null
+    let effectiveParseStatus = spooledPage.parseStatus
+    let effectiveParseError = spooledPage.parseError
+
+    if (effectiveParseStatus === 'parsed') {
+      const parsedResult = parseRawTextPayload(spooledPage.rawText)
+      if (parsedResult.ok) {
+        parsedPayload = parsedResult.payload
+      } else {
+        effectiveParseStatus = parsedResult.parseStatus
+        effectiveParseError = parsedResult.parseError
+      }
+    }
+
+    const wireRawText =
+      Buffer.byteLength(spooledPage.rawText, 'utf8') > 0
+        ? spooledPage.rawText
+        : '(empty model output)'
+    const wireRawSha = sha256TextHex(wireRawText)
+
+    const ingestRes = await client.ingestPageExtraction(
+      revision.revisionId,
+      page.pageNo,
+      `${runId}:${commandKind}:page:${page.pageNo}`,
+      {
+        runId,
+        promptVersionId,
+        modelReleaseId: extractionModelReleaseId,
+        pipelineReleaseId,
+        rawText: wireRawText,
+        sha256Hex: wireRawSha,
+        mimeType: effectiveParseStatus === 'invalid_json' ? 'text/plain' : 'application/json',
+        parseStatus: effectiveParseStatus,
+        parseError: effectiveParseError,
+        parsedPayload: parsedPayload ? (parsedPayload as unknown as Record<string, unknown>) : null,
+        providerCall: {
+          externalInteractionId: spooledPage.interactionId,
+          status: effectiveParseStatus === 'parsed' ? 'succeeded' : 'failed',
+          inputTokens: spooledPage.usage.inputTokens,
+          outputTokens: spooledPage.usage.outputTokens,
+          thinkingTokens: spooledPage.usage.thinkingTokens,
+          cachedInputTokens: spooledPage.usage.cachedInputTokens,
+          latencyMs: spooledPage.latencyMs,
+          estimatedCostUsd: spooledPage.usage.estimatedCostUsd,
+          pricingVersion: AI_PRICING_VERSION,
+        },
+        coverValidity: revContext.wireCover,
+        taxonomyVersion: TAXO_VERSION,
+      }
+    )
+
+    if (effectiveParseStatus !== 'parsed' || !parsedPayload) {
+      checkpoint = {
+        ...checkpoint,
+        failedPageNos: [...new Set([...checkpoint.failedPageNos, page.pageNo])].sort(
+          (a, b) => a - b
+        ),
+        updatedAtUtc: now().toISOString(),
+      }
+      await saveSpoolCheckpoint(stateDir, checkpoint)
+      await client.appendRunEvent(runId, {
+        eventType: commandKind === 'extract' ? 'extraction.page_failed' : 'reprocess.page_failed',
+        payload: {
+          revisionId: revision.revisionId,
+          pageNo: page.pageNo,
+          parseStatus: effectiveParseStatus,
+          parseError: effectiveParseError,
+          rawExtractionId: ingestRes.rawExtractionId,
+        },
+      })
+      throw new ExtractionPageFailedError(
+        page.pageNo,
+        effectiveParseStatus,
+        `Page ${page.pageNo} extraction failed (${effectiveParseStatus}): ${effectiveParseError ?? 'unknown error'}`
+      )
+    }
+
+    const newTargets = collectEnrichmentTargets(ingestRes, parsedPayload)
+    const ackedEnrichSet = new Set(checkpoint.ackedEnrichmentKeys)
+    ackedPageSet.add(page.pageNo)
+
+    checkpoint = {
+      ...checkpoint,
+      ackedPageNos: [...ackedPageSet].sort((a, b) => a - b),
+      pageTileCounts: {
+        ...checkpoint.pageTileCounts,
+        [String(page.pageNo)]: parsedPayload.regions.pricedTiles.length,
+      },
+      pendingEnrichmentTargets: mergePendingTargets(
+        checkpoint.pendingEnrichmentTargets,
+        ackedEnrichSet,
+        newTargets,
+        skipImageEnrichment
+      ),
+      updatedAtUtc: now().toISOString(),
+    }
+    await saveSpoolCheckpoint(stateDir, checkpoint)
+
+    await client.appendRunEvent(runId, {
+      eventType:
+        commandKind === 'extract' ? 'extraction.page_succeeded' : 'reprocess.page_succeeded',
+      payload: {
+        revisionId: revision.revisionId,
+        pageNo: page.pageNo,
+        tilesProcessed: ingestRes.tilesProcessed,
+        rawExtractionId: ingestRes.rawExtractionId,
+      },
+    })
+  }
+
+  // Process pending one-time categorization & D2 image enrichment for uncached/new items.
+  const pendingTargets = [...checkpoint.pendingEnrichmentTargets]
+  if (pendingTargets.length > 0) {
+    await client.appendRunEvent(runId, {
+      eventType: 'enrichment.started',
+      payload: {
+        revisionId: revision.revisionId,
+        pendingTargets: pendingTargets.length,
+        skipImageEnrichment,
+      },
+    })
+  }
+
+  const ackedEnrichSet = new Set(checkpoint.ackedEnrichmentKeys)
+  for (const target of pendingTargets) {
+    if (ackedEnrichSet.has(target.spoolKey)) continue
+    if (target.kind === 'image' && skipImageEnrichment) continue
+
+    if (target.kind === 'category') {
+      const existing = loadedSpool.enrichments.get(target.spoolKey)
+      let spooledCat: SpooledCategoryEnrichment
+      if (existing && existing.kind === 'category') {
+        spooledCat = existing
+      } else {
+        budgetGuard.assertCanSpend()
+        const provider = getDecisionProvider()
+        const question = kategoriQuestion().kategori
+        const startedAt = Date.now()
+        const res = await provider.decideChoice({
+          questionId: 'kategori',
+          input: formatDecisionInput(target.productInput),
+          instructions: question.instructions,
+          criteria: question.criteria,
+        })
+        const latencyMs = Math.max(0, Date.now() - startedAt)
+        budgetGuard.record(res.usage)
+
+        spooledCat = {
+          schemaVersion: 1,
+          kind: 'category',
+          spoolKey: target.spoolKey,
+          runId,
+          targetType: target.targetType,
+          targetId: target.targetId,
+          productInput: target.productInput,
+          provider: res.provider,
+          model: res.model,
+          questionId: res.questionId,
+          choice: res.choice,
+          confidence: res.confidence,
+          probabilities: { ...res.probabilities },
+          usage: res.usage,
+          latencyMs,
+          recordedAtUtc: now().toISOString(),
+        }
+        await writeSpooledEnrichment(stateDir, spooledCat)
+        loadedSpool.enrichments.set(target.spoolKey, spooledCat)
+      }
+
+      if (!checkpoint.decisionModelReleaseId) {
+        const reg = await client.registerReleases({
+          modelRelease: {
+            provider: GOOGLE_AI_STUDIO_PROVIDER,
+            model: spooledCat.model || DEFAULT_GOOGLE_DECISION_MODEL,
+            thinkingLevel: '',
+            pricingVersion: AI_PRICING_VERSION,
+          },
+        })
+        checkpoint = {
+          ...checkpoint,
+          decisionModelReleaseId: reg.modelRelease!.id,
+          updatedAtUtc: now().toISOString(),
+        }
+        await saveSpoolCheckpoint(stateDir, checkpoint)
+      }
+
+      await client.recordCategorySuggestions(
+        `${runId}:cat:${target.targetType}:${target.targetId}`,
+        {
+          runId,
+          revisionId: revision.revisionId,
+          modelReleaseId: checkpoint.decisionModelReleaseId!,
+          taxonomyVersion: TAXO_VERSION,
+          providerCall: {
+            status: 'succeeded',
+            inputTokens: spooledCat.usage.inputTokens,
+            outputTokens: spooledCat.usage.outputTokens,
+            thinkingTokens: spooledCat.usage.thinkingTokens,
+            cachedInputTokens: spooledCat.usage.cachedInputTokens,
+            latencyMs: spooledCat.latencyMs,
+            estimatedCostUsd: spooledCat.usage.estimatedCostUsd,
+            pricingVersion: AI_PRICING_VERSION,
+          },
+          suggestions: [
+            {
+              productId: target.targetType === 'product' ? target.targetId : null,
+              extractionItemId: target.targetType === 'extraction_item' ? target.targetId : null,
+              suggestedSlug: spooledCat.choice,
+              confidence: spooledCat.confidence,
+              probabilities: spooledCat.probabilities,
+            },
+          ],
+        }
+      )
+
+      categorizedCount += 1
+      ackedEnrichSet.add(target.spoolKey)
+      checkpoint = {
+        ...checkpoint,
+        ackedEnrichmentKeys: [...ackedEnrichSet].sort(),
+        pendingEnrichmentTargets: checkpoint.pendingEnrichmentTargets.filter(
+          (t) => t.spoolKey !== target.spoolKey
+        ),
+        updatedAtUtc: now().toISOString(),
+      }
+      await saveSpoolCheckpoint(stateDir, checkpoint)
+      await client.appendRunEvent(runId, {
+        eventType: 'enrichment.categorized',
+        payload: {
+          targetType: target.targetType,
+          targetId: target.targetId,
+          suggestedSlug: spooledCat.choice,
+          confidence: spooledCat.confidence,
+        },
+      })
+      continue
+    }
+
+    // D2 image enrichment
+    const existing = loadedSpool.enrichments.get(target.spoolKey)
+    let spooledImg: SpooledImageEnrichment
+    if (existing && existing.kind === 'image') {
+      spooledImg = existing
+    } else {
+      const result = await enrichProductImages(target.productInput, {
+        openFoodFacts: getOpenFoodFacts(),
+        groundingProvider: getGroundingProvider(),
+        downloadOptions: options.downloadOptions,
+      })
+      spooledImg = {
+        schemaVersion: 1,
+        kind: 'image',
+        spoolKey: target.spoolKey,
+        runId,
+        targetType: target.targetType,
+        targetId: target.targetId,
+        productInput: target.productInput,
+        candidates: result.candidates.map((c) => ({
+          source: c.source,
+          sourceUrl: c.sourceUrl,
+          attribution: c.attribution,
+          imageKind: c.imageKind,
+          brandMatchStatus: c.brandMatchStatus,
+          sourceBrand: c.sourceBrand,
+          sha256Hex: c.sha256Hex,
+          mimeType: c.mimeType,
+          sizeBytes: c.sizeBytes,
+          width: c.width,
+          height: c.height,
+          bytesBase64: Buffer.from(c.bytes).toString('base64'),
+        })),
+        usedGroundingFallback: result.usedGroundingFallback,
+        groundingSkippedReason: result.groundingSkippedReason,
+        groundingTelemetry: result.groundingTelemetry,
+        recordedAtUtc: now().toISOString(),
+      }
+      await writeSpooledEnrichment(stateDir, spooledImg)
+      loadedSpool.enrichments.set(target.spoolKey, spooledImg)
+    }
+
+    if (spooledImg.groundingTelemetry && !checkpoint.groundingModelReleaseId) {
+      const reg = await client.registerReleases({
+        modelRelease: {
+          provider: GOOGLE_AI_STUDIO_PROVIDER,
+          model: spooledImg.groundingTelemetry.model,
+          thinkingLevel: '',
+          pricingVersion: AI_PRICING_VERSION,
+        },
+      })
+      checkpoint = {
+        ...checkpoint,
+        groundingModelReleaseId: reg.modelRelease!.id,
+        updatedAtUtc: now().toISOString(),
+      }
+      await saveSpoolCheckpoint(stateDir, checkpoint)
+    }
+
+    for (let i = 0; i < spooledImg.candidates.length; i++) {
+      const cand = spooledImg.candidates[i]!
+      const attachTelemetry =
+        i === 0 && spooledImg.groundingTelemetry && checkpoint.groundingModelReleaseId
+      await client.putProductImageCandidate({
+        bytes: new Uint8Array(Buffer.from(cand.bytesBase64, 'base64')),
+        mimeType: cand.mimeType,
+        sha256Hex: cand.sha256Hex,
+        targetType: target.targetType,
+        targetId: target.targetId,
+        imageSource: cand.source,
+        sourceUrl: cand.sourceUrl,
+        attribution: cand.attribution,
+        imageKind: cand.imageKind,
+        brandMatchStatus: cand.brandMatchStatus,
+        sourceBrand: cand.sourceBrand,
+        runId,
+        revisionId: revision.revisionId,
+        ...(attachTelemetry
+          ? {
+              modelReleaseId: checkpoint.groundingModelReleaseId!,
+              providerCall: spooledImg.groundingTelemetry!.providerCall,
+            }
+          : {}),
+      })
+      await client.appendRunEvent(runId, {
+        eventType: 'enrichment.image_staged',
+        payload: {
+          targetType: target.targetType,
+          targetId: target.targetId,
+          source: cand.source,
+          sha256Hex: cand.sha256Hex,
+        },
+      })
+    }
+
+    imageEnrichedCount += 1
+    ackedEnrichSet.add(target.spoolKey)
+    checkpoint = {
+      ...checkpoint,
+      ackedEnrichmentKeys: [...ackedEnrichSet].sort(),
+      pendingEnrichmentTargets: checkpoint.pendingEnrichmentTargets.filter(
+        (t) => t.spoolKey !== target.spoolKey
+      ),
+      updatedAtUtc: now().toISOString(),
+    }
+    await saveSpoolCheckpoint(stateDir, checkpoint)
+  }
+
+  if (pendingTargets.length > 0) {
+    await client.appendRunEvent(runId, {
+      eventType: 'enrichment.completed',
+      payload: {
+        revisionId: revision.revisionId,
+        categorizedCount,
+        imageEnrichedCount,
+      },
+    })
+  }
+
+  // Declare total discovered tiles once all pages succeed (write-once when revision.discoveredTiles === null).
+  let declaredTiles: number | null = revision.discoveredTiles
+  if (
+    !checkpoint.tilesDeclared &&
+    revision.discoveredTiles === null &&
+    Object.keys(checkpoint.pageTileCounts).length === sortedPages.length
+  ) {
+    const totalTiles = Object.values(checkpoint.pageTileCounts).reduce((sum, n) => sum + n, 0)
+    const declared = await client.declareDiscoveredTiles(revision.revisionId, {
+      discoveredTiles: totalTiles,
+      expectedVersion: revision.version,
+    })
+    declaredTiles = declared.discoveredTiles
+    checkpoint = {
+      ...checkpoint,
+      tilesDeclared: true,
+      updatedAtUtc: now().toISOString(),
+    }
+    await saveSpoolCheckpoint(stateDir, checkpoint)
+  }
+
+  await client.appendRunEvent(runId, {
+    eventType: commandKind === 'extract' ? 'extraction.completed' : 'reprocess.completed',
+    payload: {
+      revisionId: revision.revisionId,
+      totalPages: sortedPages.length,
+      pagesExtractedThisRun,
+      pagesReusedFromSpool,
+      categorizedCount,
+      imageEnrichedCount,
+      tilesDeclared: declaredTiles,
+    },
+  })
+
+  const budget = budgetGuard.summary()
+  log(
+    `[${commandKind}] ok runId=${runId} revision=${revision.revisionId} ` +
+      `pages=${sortedPages.length} new=${pagesExtractedThisRun} reused=${pagesReusedFromSpool} ` +
+      `cat=${categorizedCount} img=${imageEnrichedCount} spend=$${budget.spendUsd.toFixed(6)}`
+  )
+
+  return {
+    commandKind,
+    dryRun: false,
+    runId,
+    revisionId: revision.revisionId,
+    totalPages: sortedPages.length,
+    remainingPages: 0,
+    pagesExtractedThisRun,
+    pagesReusedFromSpool,
+    categorizedCount,
+    imageEnrichedCount,
+    tilesDeclared: declaredTiles,
+    estimatedWorstCaseUsd: 0,
+    budget,
+  }
+}
+
+async function runCliCommon(
+  commandKind: ExtractCommandKind,
+  options: Omit<ExtractOrReprocessOptions, 'commandKind'>,
+  io: { stdout?: (msg: string) => void; stderr?: (msg: string) => void } = {}
+): Promise<number> {
+  const stdout = io.stdout ?? ((msg: string) => process.stdout.write(msg))
+  const stderr = io.stderr ?? ((msg: string) => process.stderr.write(msg))
+  try {
+    const result = await runExtractOrReprocess({
+      ...options,
+      commandKind,
+      log: (msg) => stdout(`${msg}\n`),
+    })
+    if (result.dryRun) {
+      stdout(
+        `[${commandKind}] dry-run ok revisionId=${result.revisionId} remainingPages=${result.remainingPages} estimatedWorstCaseUsd=$${result.estimatedWorstCaseUsd.toFixed(2)}\n`
+      )
+    } else {
+      stdout(
+        `[${commandKind}] ok runId=${result.runId} revisionId=${result.revisionId} pages=${result.totalPages} spend=$${result.budget.spendUsd.toFixed(6)}\n`
+      )
+    }
+    return 0
+  } catch (error) {
+    if (error instanceof ConfirmPaidRequiredError) {
+      stderr(`${error.message}\n`)
+      return error.exitCode
+    }
+    if (error instanceof SpoolQuarantineError) {
+      stderr(`[${commandKind}] quarantined corrupt spool: ${error.message}\n`)
+      return 1
+    }
+    stderr(`[${commandKind}] failed: ${error instanceof Error ? error.message : String(error)}\n`)
+    return 1
+  }
+}
+
+/** CLI entrypoint invoked dynamically from main.ts when command === 'extract'. */
+export async function runExtractCli(
+  options: Omit<ExtractOrReprocessOptions, 'commandKind'>,
+  io?: { stdout?: (msg: string) => void; stderr?: (msg: string) => void }
+): Promise<number> {
+  return runCliCommon('extract', options, io)
+}
+
+/** CLI entrypoint invoked dynamically from main.ts when command === 'reprocess'. */
+export async function runReprocessCli(
+  options: Omit<ExtractOrReprocessOptions, 'commandKind'>,
+  io?: { stdout?: (msg: string) => void; stderr?: (msg: string) => void }
+): Promise<number> {
+  return runCliCommon('reprocess', options, io)
+}

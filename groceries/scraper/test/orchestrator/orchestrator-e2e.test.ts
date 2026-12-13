@@ -1,0 +1,1765 @@
+// Comprehensive offline E2E mock-server replay test ($0 paid AI calls) covering:
+// 1. Full `discover -> extract -> reprocess -> publish` lifecycle
+// 2. `--confirm-paid` fail-closed exit code 2 before ANY paid or network call
+// 3. `--dry-run` cost preview with zero paid calls
+// 4. Checkpoint `--run-id` resume with 0 duplicate paid OCR/decision/enrichment calls
+// 5. Atomic `pages/page-NN.raw.json` + `.sha256` persistence BEFORE schema parsing
+//    (including `GoogleAiProviderError` `INVALID_JSON` / `SCHEMA_VALIDATION_FAILED`)
+// 6. Corrupt-spool SHA-256 / JSON / schema fail-closed quarantine -> `v2-quarantine/` + `/quarantine` POST + non-zero exit
+// 7. `--skip-image-enrichment`, `--max-image-grounding-calls`, `--max-calls`, `--max-spend-usd`
+// 8. CLI subprocess `main.ts` verification for exit code 2 and zero-AI-key `publish`
+
+import { createHash } from 'node:crypto'
+import { spawn } from 'node:child_process'
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
+import os from 'node:os'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+import { Effect } from 'effect'
+import { afterEach, describe, expect, it } from 'vite-plus/test'
+import * as v from 'valibot'
+
+import {
+  appendRunEventRequestSchema,
+  commitPublicationBatchRequestSchema,
+  declareDiscoveredTilesRequestSchema,
+  ingestPageExtractionRequestSchema,
+  ingestRunRequestSchema,
+  quarantineRunRequestSchema,
+  recordCategorySuggestionsRequestSchema,
+  registerCampaignRevisionRequestSchema,
+  registerReleasesRequestSchema,
+  revisionCoverageRequestSchema,
+  type InternalSourceResponse,
+  type PublicationState,
+} from '@rumaq/contract-v2'
+import { GoogleAiProviderError } from '../../src/ai/google-ai-studio.js'
+import {
+  BudgetExceededError,
+  type DecisionProvider,
+  type ExtractedPagePayload,
+  type ExtractionProvider,
+} from '../../src/ai/ports.js'
+import { runDiscover } from '../../src/discovery/run-discover.js'
+import {
+  SUPERINDO_KATALOG_URL,
+  SUPERINDO_KORAN_URL,
+  SUPERINDO_STORE_CODE,
+} from '../../src/discovery/superindo-v2.js'
+import type { OpenFoodFactsClient } from '../../src/enrichment/open-food-facts.js'
+import type { ImageGroundingProvider } from '../../src/enrichment/gemini-grounding.js'
+import type { PlainFetcher } from '../../src/fetch/plain.js'
+import {
+  ConfirmPaidRequiredError,
+  ExtractionPageFailedError,
+  runExtractCli,
+  runExtractOrReprocess,
+  runReprocessCli,
+} from '../../src/orchestrator/run-extract.js'
+import {
+  PublishPreflightError,
+  runPublish,
+  runPublishCli,
+} from '../../src/orchestrator/run-publish.js'
+import {
+  checkpointPath,
+  enrichmentJsonSpoolPath,
+  enrichmentShaSpoolPath,
+  pageRawSpoolPath,
+  pageShaSpoolPath,
+  quarantineRunDir,
+  SpoolQuarantineError,
+} from '../../src/orchestrator/spool.js'
+import { loadSuperindoHtmlFixture, makeSyntheticJpeg } from '../discovery/fixtures.js'
+
+const SCRAPER_ROOT = fileURLToPath(new URL('../..', import.meta.url))
+const tempDirs: string[] = []
+const activeServers: Server[] = []
+
+function makeTempDir(prefix: string): string {
+  const dir = mkdtempSync(path.join(os.tmpdir(), prefix))
+  tempDirs.push(dir)
+  return dir
+}
+
+afterEach(async () => {
+  while (activeServers.length > 0) {
+    const server = activeServers.pop()!
+    await new Promise<void>((resolve) => server.close(() => resolve()))
+  }
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop()!
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+function makeUuid(n: number): string {
+  return `01930000-0000-7000-8000-${String(n).padStart(12, '0')}`
+}
+
+function sha256Hex(data: Uint8Array | string): string {
+  return createHash('sha256').update(data).digest('hex')
+}
+
+function makePngBytes(width = 400, height = 400, sizeBytes = 4096): Uint8Array {
+  const buf = new Uint8Array(sizeBytes).fill(0x2a)
+  buf.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0)
+  buf.set([0x00, 0x00, 0x00, 0x0d], 8)
+  buf.set([0x49, 0x48, 0x44, 0x52], 12)
+  const view = new DataView(buf.buffer)
+  view.setUint32(16, width, false)
+  view.setUint32(20, height, false)
+  return buf
+}
+
+async function readRawBody(req: IncomingMessage): Promise<Uint8Array> {
+  const chunks: Buffer[] = []
+  for await (const chunk of req) {
+    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
+  }
+  return new Uint8Array(Buffer.concat(chunks))
+}
+
+function sendJson(res: ServerResponse, status: number, body: unknown): void {
+  res.writeHead(status, { 'content-type': 'application/json' })
+  res.end(JSON.stringify(body))
+}
+
+interface MockServerState {
+  requests: Array<{ method: string; url: string }>
+  runs: Map<
+    string,
+    {
+      commandKind: string
+      status: string
+      quarantined: boolean
+      quarantines: Array<Record<string, unknown>>
+      events: Array<{ seq: number; eventType: string; payload: unknown }>
+    }
+  >
+  revisions: Map<
+    string,
+    {
+      revisionId: string
+      campaignId: string
+      storeSourceId: string
+      sourceCampaignRef: string
+      revisionNo: number
+      title: string | null
+      coverageState: 'discovered' | 'capturing' | 'complete' | 'coverage_failed' | 'review_required'
+      discoveredPages: number
+      discoveredTiles: number | null
+      validDuring: { lower: string; upper: string } | null
+      manifest: Record<string, unknown>
+      version: number
+      pages: Map<
+        number,
+        {
+          pageId: string
+          pageNo: number
+          sha256Hex: string
+          mimeType: 'image/jpeg' | 'image/png' | 'image/webp'
+          bytes: Uint8Array
+        }
+      >
+      extractedPageNos: Set<number>
+      extractions: Array<Record<string, unknown>>
+    }
+  >
+  categorySuggestions: Array<Record<string, unknown>>
+  imageCandidates: Array<{
+    headers: Record<string, string | string[] | undefined>
+    sizeBytes: number
+  }>
+  batches: Map<
+    string,
+    {
+      batchId: string
+      state: PublicationState
+      manifestHashHex: string
+      approvedBy: string | null
+      approvedAt: string | null
+      publishedAt: string | null
+      version: number
+      itemCounts: { total: number; publish: number; withdraw: number }
+    }
+  >
+  releases: {
+    promptVersions: Map<string, string>
+    modelReleases: Map<string, string>
+    pipelineReleases: Map<string, string>
+  }
+  failNextExtractionCall?: boolean
+  matchedExistingProductId?: string
+}
+
+async function startMockV2Server(
+  token: string
+): Promise<{ baseUrl: string; state: MockServerState }> {
+  let uuidSeq = 1000
+  const nextUuid = () => makeUuid(++uuidSeq)
+
+  const state: MockServerState = {
+    requests: [],
+    runs: new Map(),
+    revisions: new Map(),
+    categorySuggestions: [],
+    imageCandidates: [],
+    batches: new Map(),
+    releases: {
+      promptVersions: new Map(),
+      modelReleases: new Map(),
+      pipelineReleases: new Map(),
+    },
+  }
+
+  const sourceFixture: InternalSourceResponse = {
+    storeSourceId: makeUuid(201),
+    storeCode: SUPERINDO_STORE_CODE,
+    name: 'Superindo (Jabodetabek-Palembang)',
+    pluginSlug: 'superindo',
+    retailerId: makeUuid(1),
+    retailerSlug: 'superindo',
+    retailerName: 'Superindo',
+    regionId: makeUuid(101),
+    regionCode: 'jabodetabek-palembang',
+    regionName: 'Jabodetabek-Palembang',
+    runMode: 'manual_only',
+    publicVisibility: 'hidden',
+    certificationState: 'uncertified',
+    runnable: true,
+    version: 1,
+  }
+
+  const server = createServer(async (req, res) => {
+    if (req.headers.authorization !== `Bearer ${token}`) {
+      return sendJson(res, 401, { error: 'unauthorized' })
+    }
+    const method = req.method ?? 'GET'
+    const url = (req.url ?? '').split('?')[0]!
+    state.requests.push({ method, url })
+
+    if (method === 'GET' && url === `/internal/v1/sources/${SUPERINDO_STORE_CODE}`) {
+      return sendJson(res, 200, sourceFixture)
+    }
+
+    if (method === 'POST' && url === '/internal/v1/runs') {
+      const body = v.parse(
+        ingestRunRequestSchema,
+        JSON.parse(Buffer.from(await readRawBody(req)).toString('utf8'))
+      )
+      const runId = nextUuid()
+      state.runs.set(runId, {
+        commandKind: body.commandKind,
+        status: 'queued',
+        quarantined: false,
+        quarantines: [],
+        events: [],
+      })
+      return sendJson(res, 201, { runId, status: 'queued' })
+    }
+
+    const stateMatch = /^\/internal\/v1\/runs\/([^/]+)\/state$/.exec(url)
+    if (method === 'POST' && stateMatch) {
+      const run = state.runs.get(stateMatch[1]!)
+      if (!run) return sendJson(res, 404, { error: 'not_found' })
+      if (run.quarantined) return sendJson(res, 409, { error: 'run_quarantined' })
+      const body = JSON.parse(Buffer.from(await readRawBody(req)).toString('utf8')) as {
+        to: string
+      }
+      run.status = body.to
+      return sendJson(res, 200, { runId: stateMatch[1]!, status: body.to })
+    }
+
+    const eventsMatch = /^\/internal\/v1\/runs\/([^/]+)\/events$/.exec(url)
+    if (method === 'POST' && eventsMatch) {
+      const run = state.runs.get(eventsMatch[1]!)
+      if (!run) return sendJson(res, 404, { error: 'not_found' })
+      if (run.quarantined) return sendJson(res, 409, { error: 'run_quarantined' })
+      const body = v.parse(
+        appendRunEventRequestSchema,
+        JSON.parse(Buffer.from(await readRawBody(req)).toString('utf8'))
+      )
+      const seq = run.events.length + 1
+      run.events.push({ seq, eventType: body.eventType, payload: body.payload })
+      return sendJson(res, 201, {
+        runId: eventsMatch[1]!,
+        seq,
+        eventType: body.eventType,
+        recordedAt: '2026-12-13T09:00:00.000Z',
+      })
+    }
+
+    const quarantineMatch = /^\/internal\/v1\/runs\/([^/]+)\/quarantine$/.exec(url)
+    if (method === 'POST' && quarantineMatch) {
+      const run = state.runs.get(quarantineMatch[1]!)
+      if (!run) return sendJson(res, 404, { error: 'not_found' })
+      const body = v.parse(
+        quarantineRunRequestSchema,
+        JSON.parse(Buffer.from(await readRawBody(req)).toString('utf8'))
+      )
+      run.quarantined = true
+      run.quarantines.push(body as unknown as Record<string, unknown>)
+      const seq = run.events.length + 1
+      run.events.push({ seq, eventType: 'artifact.corrupted', payload: body })
+      return sendJson(res, 200, {
+        runId: quarantineMatch[1]!,
+        seq,
+        quarantined: true,
+      })
+    }
+
+    if (method === 'POST' && url === '/internal/v1/campaigns/revisions') {
+      const body = v.parse(
+        registerCampaignRevisionRequestSchema,
+        JSON.parse(Buffer.from(await readRawBody(req)).toString('utf8'))
+      )
+      const campaignId = nextUuid()
+      const revisionId = nextUuid()
+      state.revisions.set(revisionId, {
+        revisionId,
+        campaignId,
+        storeSourceId: body.storeSourceId,
+        sourceCampaignRef: body.sourceCampaignRef,
+        revisionNo: 1,
+        title: body.title ?? null,
+        coverageState: 'capturing',
+        discoveredPages: body.discoveredPages,
+        discoveredTiles: null,
+        validDuring: body.validDuring ?? null,
+        manifest: body.manifest,
+        version: 1,
+        pages: new Map(),
+        extractedPageNos: new Set(),
+        extractions: [],
+      })
+      return sendJson(res, 201, {
+        campaignId,
+        revisionId,
+        revisionNo: 1,
+        coverageState: 'capturing',
+        version: 1,
+      })
+    }
+
+    const putPageMatch = /^\/internal\/v1\/campaigns\/revisions\/([^/]+)\/pages\/(\d+)$/.exec(url)
+    if (method === 'PUT' && putPageMatch) {
+      const rev = state.revisions.get(putPageMatch[1]!)
+      if (!rev) return sendJson(res, 404, { error: 'not_found' })
+      const pageNo = Number(putPageMatch[2])
+      const bytes = await readRawBody(req)
+      const sha = sha256Hex(bytes)
+      const mimeType = (req.headers['content-type'] as 'image/jpeg') ?? 'image/jpeg'
+      const pageId = nextUuid()
+      rev.pages.set(pageNo, { pageId, pageNo, sha256Hex: sha, mimeType, bytes })
+      return sendJson(res, 201, {
+        pageId,
+        revisionId: rev.revisionId,
+        pageNo,
+        sha256Hex: sha,
+        sizeBytes: bytes.byteLength,
+        mimeType,
+        outcome: 'captured',
+      })
+    }
+
+    const covMatch = /^\/internal\/v1\/campaigns\/revisions\/([^/]+)\/coverage$/.exec(url)
+    if (method === 'POST' && covMatch) {
+      const rev = state.revisions.get(covMatch[1]!)
+      if (!rev) return sendJson(res, 404, { error: 'not_found' })
+      const body = v.parse(
+        revisionCoverageRequestSchema,
+        JSON.parse(Buffer.from(await readRawBody(req)).toString('utf8'))
+      )
+      if (body.action === 'confirm_captured') {
+        rev.version += 1
+        return sendJson(res, 200, {
+          revisionId: rev.revisionId,
+          coverageState: rev.coverageState,
+          discoveredPages: rev.discoveredPages,
+          capturedPages: rev.pages.size,
+          version: rev.version,
+        })
+      }
+      rev.coverageState = body.to
+      rev.version += 1
+      return sendJson(res, 200, {
+        revisionId: rev.revisionId,
+        coverageState: rev.coverageState,
+        discoveredPages: rev.discoveredPages,
+        capturedPages: rev.pages.size,
+        version: rev.version,
+      })
+    }
+
+    const revDetailMatch = /^\/internal\/v1\/campaigns\/revisions\/([^/]+)$/.exec(url)
+    if (method === 'GET' && revDetailMatch) {
+      const rev = state.revisions.get(revDetailMatch[1]!)
+      if (!rev) return sendJson(res, 404, { error: 'not_found' })
+      return sendJson(res, 200, {
+        revisionId: rev.revisionId,
+        campaignId: rev.campaignId,
+        storeSourceId: rev.storeSourceId,
+        sourceCampaignRef: rev.sourceCampaignRef,
+        revisionNo: rev.revisionNo,
+        title: rev.title,
+        coverageState: rev.coverageState,
+        discoveredPages: rev.discoveredPages,
+        discoveredTiles: rev.discoveredTiles,
+        validDuring: rev.validDuring,
+        manifest: rev.manifest,
+        version: rev.version,
+        pages: [...rev.pages.values()]
+          .sort((a, b) => a.pageNo - b.pageNo)
+          .map((p) => ({
+            pageId: p.pageId,
+            pageNo: p.pageNo,
+            sha256Hex: p.sha256Hex,
+            mimeType: p.mimeType,
+            sizeBytes: p.bytes.byteLength,
+          })),
+        extractedPageNos: [...rev.extractedPageNos].sort((a, b) => a - b),
+      })
+    }
+
+    const pageBytesMatch =
+      /^\/internal\/v1\/campaigns\/revisions\/([^/]+)\/pages\/(\d+)\/bytes$/.exec(url)
+    if (method === 'GET' && pageBytesMatch) {
+      const rev = state.revisions.get(pageBytesMatch[1]!)
+      const page = rev?.pages.get(Number(pageBytesMatch[2]))
+      if (!page) return sendJson(res, 404, { error: 'not_found' })
+      res.writeHead(200, {
+        'content-type': page.mimeType,
+        'x-evidence-sha256': page.sha256Hex,
+      })
+      res.end(Buffer.from(page.bytes))
+      return
+    }
+
+    if (method === 'POST' && url === '/internal/v1/releases/register') {
+      const body = v.parse(
+        registerReleasesRequestSchema,
+        JSON.parse(Buffer.from(await readRawBody(req)).toString('utf8'))
+      )
+      const promptVersion = body.promptVersion
+        ? (() => {
+            const key = `${body.promptVersion.promptKey}:${body.promptVersion.version}`
+            const id = state.releases.promptVersions.get(key) ?? nextUuid()
+            state.releases.promptVersions.set(key, id)
+            return { id, ...body.promptVersion }
+          })()
+        : null
+      const modelRelease = body.modelRelease
+        ? (() => {
+            const key = `${body.modelRelease.provider}:${body.modelRelease.model}:${body.modelRelease.thinkingLevel}`
+            const id = state.releases.modelReleases.get(key) ?? nextUuid()
+            state.releases.modelReleases.set(key, id)
+            return { id, ...body.modelRelease }
+          })()
+        : null
+      const pipelineRelease = body.pipelineRelease
+        ? (() => {
+            const key = `${body.pipelineRelease.releaseRef}:${body.pipelineRelease.gitSha}`
+            const id = state.releases.pipelineReleases.get(key) ?? nextUuid()
+            state.releases.pipelineReleases.set(key, id)
+            return { id, ...body.pipelineRelease }
+          })()
+        : null
+      return sendJson(res, 200, { promptVersion, modelRelease, pipelineRelease })
+    }
+
+    const extMatch =
+      /^\/internal\/v1\/campaigns\/revisions\/([^/]+)\/pages\/(\d+)\/extractions$/.exec(url)
+    if (method === 'POST' && extMatch) {
+      if (state.failNextExtractionCall) {
+        state.failNextExtractionCall = false
+        return sendJson(res, 503, { error: 'simulated_transient_db_outage' })
+      }
+      const rev = state.revisions.get(extMatch[1]!)
+      if (!rev) return sendJson(res, 404, { error: 'not_found' })
+      const pageNo = Number(extMatch[2])
+      const body = v.parse(
+        ingestPageExtractionRequestSchema,
+        JSON.parse(Buffer.from(await readRawBody(req)).toString('utf8'))
+      )
+      const rawText = body.rawText ?? ''
+      const rawSha = sha256Hex(rawText)
+      rev.extractions.push({ pageNo, ...body })
+
+      if (body.parseStatus !== 'parsed') {
+        return sendJson(res, 201, {
+          rawExtractionId: nextUuid(),
+          rawResponseSha256Hex: rawSha,
+          providerCallId: nextUuid(),
+          parseStatus: body.parseStatus,
+          parseError: body.parseError ?? null,
+          tilesProcessed: 0,
+          items: [],
+          uncategorizedProductIds: [],
+          proposalItemIdsNeedingCategorization: [],
+          productIdsNeedingImageEnrichment: [],
+          proposalItemIdsNeedingImageEnrichment: [],
+        })
+      }
+
+      rev.extractedPageNos.add(pageNo)
+      const parsed = (body.parsedPayload ?? JSON.parse(rawText)) as ExtractedPagePayload
+      const items = parsed.regions.pricedTiles.map((tile, idx) => {
+        const matchedProductId =
+          idx === 0 && state.matchedExistingProductId ? state.matchedExistingProductId : null
+        return {
+          tileNo: idx + 1,
+          sourceTileId: nextUuid(),
+          extractionItemId: nextUuid(),
+          offerId: nextUuid(),
+          offerVersionId: nextUuid(),
+          disposition: tile.expectedDisposition,
+          reasonCode: tile.expectedReasonCode,
+          warnings: [],
+          identityDisposition: matchedProductId
+            ? ('attach_existing_approved' as const)
+            : ('new_product_requires_approval' as const),
+          matchedProductId,
+        }
+      })
+
+      const uncategorizedProductIds = items
+        .map((it) => it.matchedProductId)
+        .filter((id): id is string => id !== null)
+      const proposalItemIdsNeedingCategorization = items
+        .filter((it) => it.matchedProductId === null)
+        .map((it) => it.extractionItemId)
+      const productIdsNeedingImageEnrichment = [...uncategorizedProductIds]
+      const proposalItemIdsNeedingImageEnrichment = [...proposalItemIdsNeedingCategorization]
+
+      return sendJson(res, 201, {
+        rawExtractionId: nextUuid(),
+        rawResponseSha256Hex: rawSha,
+        providerCallId: nextUuid(),
+        parseStatus: 'parsed',
+        parseError: null,
+        tilesProcessed: items.length,
+        items,
+        uncategorizedProductIds,
+        proposalItemIdsNeedingCategorization,
+        productIdsNeedingImageEnrichment,
+        proposalItemIdsNeedingImageEnrichment,
+      })
+    }
+
+    const tilesDeclMatch = /^\/internal\/v1\/campaigns\/revisions\/([^/]+)\/tiles-declared$/.exec(
+      url
+    )
+    if (method === 'POST' && tilesDeclMatch) {
+      const rev = state.revisions.get(tilesDeclMatch[1]!)
+      if (!rev) return sendJson(res, 404, { error: 'not_found' })
+      const body = v.parse(
+        declareDiscoveredTilesRequestSchema,
+        JSON.parse(Buffer.from(await readRawBody(req)).toString('utf8'))
+      )
+      if (rev.discoveredTiles !== null) {
+        return sendJson(res, 409, { error: 'discovered_tiles_immutable' })
+      }
+      if (body.expectedVersion !== rev.version) {
+        return sendJson(res, 409, { error: 'revision_conflict' })
+      }
+      rev.discoveredTiles = body.discoveredTiles
+      rev.version += 1
+      return sendJson(res, 200, {
+        revisionId: rev.revisionId,
+        coverageState: rev.coverageState,
+        discoveredPages: rev.discoveredPages,
+        discoveredTiles: rev.discoveredTiles,
+        version: rev.version,
+      })
+    }
+
+    if (method === 'POST' && url === '/internal/v1/products/category-suggestions') {
+      const body = v.parse(
+        recordCategorySuggestionsRequestSchema,
+        JSON.parse(Buffer.from(await readRawBody(req)).toString('utf8'))
+      )
+      state.categorySuggestions.push(body as unknown as Record<string, unknown>)
+      const providerCallId = nextUuid()
+      return sendJson(res, 201, {
+        providerCallId,
+        results: body.suggestions.map((s) => ({
+          suggestionId: nextUuid(),
+          productId: s.productId ?? null,
+          extractionItemId: s.extractionItemId ?? null,
+          taxonomyVersion: body.taxonomyVersion ?? 'v0.4',
+          suggestedSlug: s.suggestedSlug,
+          confidence: s.confidence,
+          lowConfidence: s.confidence < 0.8,
+          status: 'pending',
+          cached: false,
+          reviewTaskOpened: s.confidence < 0.8,
+        })),
+      })
+    }
+
+    if (method === 'PUT' && url === '/internal/v1/products/image-candidates') {
+      const bytes = await readRawBody(req)
+      const sha = sha256Hex(bytes)
+      state.imageCandidates.push({ headers: { ...req.headers }, sizeBytes: bytes.byteLength })
+      return sendJson(res, 201, {
+        candidateId: nextUuid(),
+        targetType: String(req.headers['x-target-type']),
+        productId:
+          req.headers['x-target-type'] === 'product' ? String(req.headers['x-target-id']) : null,
+        extractionItemId:
+          req.headers['x-target-type'] === 'extraction_item'
+            ? String(req.headers['x-target-id'])
+            : null,
+        sha256Hex: sha,
+        mimeType: 'image/png',
+        sizeBytes: bytes.byteLength,
+        width: 400,
+        height: 400,
+        source: String(req.headers['x-image-source']),
+        imageKind: String(req.headers['x-image-kind']),
+        brandMatchStatus: String(req.headers['x-brand-match-status']),
+        sourceBrand: (req.headers['x-source-brand'] as string) ?? null,
+        status: 'pending',
+        providerCallId: req.headers['x-provider-call-status'] ? nextUuid() : null,
+        outcome: 'created',
+      })
+    }
+
+    const batchGetMatch = /^\/internal\/v1\/publication-batches\/([^/]+)$/.exec(url)
+    if (method === 'GET' && batchGetMatch) {
+      const batch = state.batches.get(batchGetMatch[1]!)
+      if (!batch) return sendJson(res, 404, { error: 'not_found' })
+      return sendJson(res, 200, {
+        batchId: batch.batchId,
+        state: batch.state,
+        manifestHashHex: batch.manifestHashHex,
+        approvedBy: batch.approvedBy,
+        approvedAt: batch.approvedAt,
+        publishedAt: batch.publishedAt,
+        createdAt: '2026-12-13T08:00:00.000Z',
+        version: batch.version,
+        itemCounts: batch.itemCounts,
+      })
+    }
+
+    const batchCommitMatch = /^\/internal\/v1\/publication-batches\/([^/]+)\/commit$/.exec(url)
+    if (method === 'POST' && batchCommitMatch) {
+      const batch = state.batches.get(batchCommitMatch[1]!)
+      if (!batch) return sendJson(res, 404, { error: 'not_found' })
+      const body = v.parse(
+        commitPublicationBatchRequestSchema,
+        JSON.parse(Buffer.from(await readRawBody(req)).toString('utf8'))
+      )
+      if (batch.state !== 'approved') {
+        return sendJson(res, 409, { error: 'batch_not_approved' })
+      }
+      if (batch.manifestHashHex !== body.expectedManifestHashHex) {
+        return sendJson(res, 409, { error: 'manifest_mismatch' })
+      }
+      batch.state = 'published'
+      batch.publishedAt = '2026-12-13T09:30:00.000Z'
+      return sendJson(res, 200, {
+        batchId: batch.batchId,
+        published: [makeUuid(9001), makeUuid(9002)],
+        withdrawn: [],
+        alreadyPublished: false,
+      })
+    }
+
+    return sendJson(res, 404, { error: 'not_found' })
+  })
+
+  activeServers.push(server)
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const addr = server.address() as { port: number }
+  return { baseUrl: `http://127.0.0.1:${addr.port}`, state }
+}
+
+function makeFixtureFetcher(): PlainFetcher {
+  const katalogHtml = loadSuperindoHtmlFixture('katalog-super-hemat.html')
+  const koranHtml = loadSuperindoHtmlFixture('promo-koran.html')
+  let seq = 0
+
+  return {
+    fetchHtml(url: string) {
+      if (url === SUPERINDO_KATALOG_URL) return Effect.succeed(katalogHtml)
+      if (url === SUPERINDO_KORAN_URL) return Effect.succeed(koranHtml)
+      return Effect.die(new Error(`Unexpected fetchHtml(${url})`))
+    },
+    fetchRendered(url: string) {
+      return this.fetchHtml(url)
+    },
+    fetchAction() {
+      return Effect.die(new Error('Unexpected fetchAction'))
+    },
+    fetchBytes() {
+      seq += 1
+      return Effect.succeed({
+        bytes: makeSyntheticJpeg(seq),
+        contentType: 'image/jpeg',
+      })
+    },
+    fetchDocument() {
+      return Effect.die(new Error('Unexpected fetchDocument'))
+    },
+    async close() {},
+  }
+}
+
+function samplePayload(productName: string, brand: string | null = 'Bimoli'): ExtractedPagePayload {
+  return {
+    printedPageValidity: {
+      rawText: 'Berlaku 3 - 9 Des 2026',
+      validFrom: '2026-12-03',
+      validUntilInclusive: '2026-12-09',
+    },
+    pageType: 'product_grid',
+    regions: {
+      pricedTiles: [
+        {
+          name: productName,
+          brand,
+          size: { raw: '2L', value: 2, unit: 'L' },
+          pack: 'pch',
+          form: 'cair',
+          variant: null,
+          priceRoles: [
+            { basis: 'shelf', amountIdr: 36900, literalPriceText: 'Rp 36.900', perUnitBasis: null },
+          ],
+          memberPrice: null,
+          originalPrice: {
+            amountIdr: 42900,
+            literalPriceText: 'Rp 42.900',
+            referenceBasis: 'printed_original',
+          },
+          promoConditions: {
+            promoLabels: ['Super Hemat'],
+            multiBuy: null,
+            paymentOrChannelCondition: null,
+            regionalNote: null,
+          },
+          quantityLimit: null,
+          validDates: null,
+          expectedDisposition: 'accepted',
+          expectedReasonCode: null,
+          notes: null,
+          box_2d: [100, 150, 400, 450],
+        },
+      ],
+      noPriceRegions: [],
+      deliberateOmissions: [],
+    },
+  }
+}
+
+describe('Phase 5 orchestrator E2E (offline, $0 AI spend)', () => {
+  it('runs full discover -> extract -> reprocess -> publish lifecycle and enforces --confirm-paid & --dry-run', async () => {
+    const token = 'mock-internal-token'
+    const { baseUrl, state } = await startMockV2Server(token)
+    const stateDir = makeTempDir('rumaq-p5-7-state-')
+    const freezeDir = makeTempDir('rumaq-p5-7-freeze-')
+
+    // 1. Discover -> populates revisions + freeze bundle
+    const disc = await runDiscover({
+      storeCode: SUPERINDO_STORE_CODE,
+      stateDir,
+      freezeDir,
+      ingestUrl: baseUrl,
+      ingestToken: token,
+      fetcher: makeFixtureFetcher(),
+      now: () => new Date('2026-05-12T03:00:00.000Z'),
+    })
+    const katalogHub = disc.hubs.find((h) => h.hubSlug === 'katalog-super-hemat')!
+    const katalogRevId = katalogHub.revisionId!
+    const katalogPages = katalogHub.capturedPages
+    const koranRevId = disc.hubs.find((h) => h.hubSlug === 'promo-koran')!.revisionId!
+    expect(katalogRevId).toBeTruthy()
+    expect(katalogPages).toBe(11)
+    expect(koranRevId).toBeTruthy()
+
+    let extractCalls = 0
+    let decisionCalls = 0
+    let offCalls = 0
+    let groundingCalls = 0
+    const pngBytes = makePngBytes(400, 400, 4096)
+    const pngSha = sha256Hex(pngBytes)
+
+    const extractionProvider: ExtractionProvider = {
+      provider: 'google-ai-studio',
+      model: 'gemini-4-hydrogen',
+      async extractPage() {
+        extractCalls += 1
+        const payload = samplePayload(`BIMOLI MINYAK GORENG ${extractCalls}`, 'Bimoli')
+        return {
+          provider: 'google-ai-studio',
+          model: 'gemini-4-hydrogen',
+          promptVersion: 'superindo-extract-v2-1',
+          thinkingLevel: 'high',
+          payload,
+          usage: {
+            inputTokens: 1000,
+            outputTokens: 250,
+            thinkingTokens: 400,
+            cachedInputTokens: 0,
+            totalTokens: 1650,
+            estimatedCostUsd: 0.006375,
+          },
+          rawText: JSON.stringify(payload),
+          interactionId: `int-${extractCalls}`,
+        }
+      },
+    }
+
+    const decisionProvider: DecisionProvider = {
+      provider: 'google-ai-studio',
+      model: 'gemini-decision-1',
+      async decideChoice() {
+        decisionCalls += 1
+        return {
+          provider: 'google-ai-studio',
+          model: 'gemini-decision-1',
+          questionId: 'kategori',
+          choice: 'minyak-goreng',
+          confidence: 0.97,
+          probabilities: { 'minyak-goreng': 0.97, 'bumbu-bahan-masak': 0.03 },
+          usage: {
+            inputTokens: 300,
+            outputTokens: 0,
+            thinkingTokens: 0,
+            cachedInputTokens: 0,
+            totalTokens: 300,
+            estimatedCostUsd: 0.00003,
+          },
+        }
+      },
+    }
+
+    const openFoodFacts: OpenFoodFactsClient = {
+      async searchProductImages(product) {
+        offCalls += 1
+        return {
+          query: product.name,
+          candidates: [
+            {
+              source: 'open_food_facts',
+              sourceUrl: 'https://images.openfoodfacts.org/bimoli.png',
+              attribution: 'Open Food Facts contributors',
+              imageKind: 'exact_packshot',
+              brandMatchStatus: 'matched',
+              sourceBrand: 'Bimoli',
+            },
+          ],
+          filteredMismatches: 0,
+        }
+      },
+    }
+
+    const groundingProvider: ImageGroundingProvider = {
+      model: 'gemini-2.5-flash',
+      maxCalls: 50,
+      callsUsed: () => groundingCalls,
+      remainingCalls: () => 50 - groundingCalls,
+      async findProductImages() {
+        groundingCalls += 1
+        return {
+          candidates: [],
+          filteredMismatches: 0,
+          telemetry: {
+            model: 'gemini-2.5-flash',
+            externalInteractionId: 'g-1',
+            providerCall: {
+              externalInteractionId: 'g-1',
+              status: 'succeeded',
+              inputTokens: 100,
+              outputTokens: 20,
+              latencyMs: 120,
+              estimatedCostUsd: null,
+              pricingVersion: '2026-12-10',
+            },
+          },
+        }
+      },
+    }
+
+    const mockImageFetch: typeof fetch = async () =>
+      new Response(Buffer.from(pngBytes), {
+        status: 200,
+        headers: { 'content-type': 'image/png' },
+      })
+
+    // 2. Paid command without --confirm-paid MUST fail closed with exit code 2 before ANY network call
+    const reqCountBefore = state.requests.length
+    await expect(
+      runExtractOrReprocess({
+        commandKind: 'extract',
+        revisionId: katalogRevId,
+        stateDir,
+        ingestUrl: baseUrl,
+        ingestToken: token,
+        confirmPaid: false,
+        dryRun: false,
+        extractionProvider,
+      })
+    ).rejects.toBeInstanceOf(ConfirmPaidRequiredError)
+    const cliCodeNoConfirm = await runExtractCli({
+      revisionId: katalogRevId,
+      stateDir,
+      ingestUrl: baseUrl,
+      ingestToken: token,
+      confirmPaid: false,
+      dryRun: false,
+    })
+    expect(cliCodeNoConfirm).toBe(2)
+    expect(state.requests.length).toBe(reqCountBefore)
+    expect(extractCalls).toBe(0)
+
+    // 3. --dry-run prints cost preview with 0 paid calls
+    const dryRes = await runExtractOrReprocess({
+      commandKind: 'extract',
+      revisionId: katalogRevId,
+      stateDir,
+      ingestUrl: baseUrl,
+      ingestToken: token,
+      dryRun: true,
+      extractionProvider,
+    })
+    expect(dryRes.dryRun).toBe(true)
+    expect(dryRes.remainingPages).toBe(katalogPages)
+    expect(dryRes.estimatedWorstCaseUsd).toBe(2.2)
+    expect(extractCalls).toBe(0)
+
+    // 4. `extract --confirm-paid` processes all katalog pages + enrichment + tiles-declared
+    const extRes = await runExtractOrReprocess({
+      commandKind: 'extract',
+      revisionId: katalogRevId,
+      stateDir,
+      ingestUrl: baseUrl,
+      ingestToken: token,
+      confirmPaid: true,
+      extractionProvider,
+      decisionProvider,
+      openFoodFacts,
+      groundingProvider,
+      downloadOptions: {
+        fetch: mockImageFetch,
+        dnsLookup: async () => [{ address: '93.184.216.34', family: 4 }],
+      },
+    })
+    expect(extRes.pagesExtractedThisRun).toBe(katalogPages)
+    expect(extRes.categorizedCount).toBe(katalogPages)
+    expect(extRes.imageEnrichedCount).toBe(katalogPages)
+    expect(extRes.tilesDeclared).toBe(katalogPages)
+    expect(extractCalls).toBe(katalogPages)
+    expect(decisionCalls).toBe(katalogPages)
+    expect(offCalls).toBe(katalogPages)
+    expect(groundingCalls).toBe(0) // OFF succeeded -> 0 grounding calls
+
+    // Verify atomic spool files on disk
+    expect(existsSync(checkpointPath(stateDir, extRes.runId!))).toBe(true)
+    expect(existsSync(pageRawSpoolPath(stateDir, extRes.runId!, 1))).toBe(true)
+    expect(existsSync(pageShaSpoolPath(stateDir, extRes.runId!, 1))).toBe(true)
+    expect(existsSync(pageRawSpoolPath(stateDir, extRes.runId!, katalogPages))).toBe(true)
+    expect(existsSync(pageShaSpoolPath(stateDir, extRes.runId!, katalogPages))).toBe(true)
+    expect(state.imageCandidates.length).toBe(katalogPages)
+    expect(state.imageCandidates[0]!.headers['x-evidence-sha256']).toBe(pngSha)
+
+    // 5. `reprocess --confirm-paid --freeze-dir` reads local frozen bytes (zero R2 byte download!)
+    const requestsBeforeReprocess = state.requests.length
+    const repRes = await runExtractOrReprocess({
+      commandKind: 'reprocess',
+      revisionId: koranRevId,
+      freezeDir,
+      stateDir,
+      ingestUrl: baseUrl,
+      ingestToken: token,
+      confirmPaid: true,
+      extractionProvider,
+      decisionProvider,
+      openFoodFacts,
+      groundingProvider,
+      downloadOptions: {
+        fetch: mockImageFetch,
+        dnsLookup: async () => [{ address: '93.184.216.34', family: 4 }],
+      },
+    })
+    expect(repRes.pagesExtractedThisRun).toBe(1)
+    expect(repRes.tilesDeclared).toBe(1)
+    const reprocessReqs = state.requests.slice(requestsBeforeReprocess)
+    expect(reprocessReqs.some((r) => r.url.endsWith('/bytes'))).toBe(false)
+
+    // Also test reprocess WITHOUT --freeze-dir reading frozen bytes from RumaQ R2
+    const reqsBeforeR2Reprocess = state.requests.length
+    const r2RepRes = await runExtractOrReprocess({
+      commandKind: 'reprocess',
+      revisionId: koranRevId,
+      stateDir,
+      ingestUrl: baseUrl,
+      ingestToken: token,
+      confirmPaid: true,
+      skipImageEnrichment: true,
+      extractionProvider,
+      decisionProvider,
+    })
+    expect(r2RepRes.pagesExtractedThisRun).toBe(1)
+    const r2Reqs = state.requests.slice(reqsBeforeR2Reprocess)
+    expect(
+      r2Reqs.some((r) => r.url === `/internal/v1/campaigns/revisions/${koranRevId}/pages/1/bytes`)
+    ).toBe(true)
+
+    // 6. `publish` preflight + commit (zero AI keys)
+    const batchId = makeUuid(801)
+    const manifestHashHex = 'c'.repeat(64)
+    state.batches.set(batchId, {
+      batchId,
+      state: 'awaiting_approval',
+      manifestHashHex,
+      approvedBy: null,
+      approvedAt: null,
+      publishedAt: null,
+      version: 1,
+      itemCounts: { total: 2, publish: 2, withdraw: 0 },
+    })
+
+    // Unapproved batch fails closed
+    await expect(
+      runPublish({
+        batchId,
+        manifestSha256: manifestHashHex,
+        idempotencyKey: 'pub-1',
+        ingestUrl: baseUrl,
+        ingestToken: token,
+      })
+    ).rejects.toBeInstanceOf(PublishPreflightError)
+
+    // Approve batch, test hash mismatch failure
+    const batch = state.batches.get(batchId)!
+    batch.state = 'approved'
+    batch.approvedBy = makeUuid(101)
+    batch.approvedAt = '2026-12-13T09:10:00.000Z'
+
+    await expect(
+      runPublish({
+        batchId,
+        manifestSha256: 'd'.repeat(64),
+        idempotencyKey: 'pub-2',
+        ingestUrl: baseUrl,
+        ingestToken: token,
+      })
+    ).rejects.toBeInstanceOf(PublishPreflightError)
+
+    // Dry-run publish leaves batch in approved
+    const dryPub = await runPublish({
+      batchId,
+      manifestSha256: manifestHashHex,
+      idempotencyKey: 'pub-3',
+      dryRun: true,
+      ingestUrl: baseUrl,
+      ingestToken: token,
+    })
+    expect(dryPub.committed).toBeNull()
+    expect(batch.state).toBe('approved')
+
+    // Real publish commits atomically
+    const pubCode = await runPublishCli({
+      batchId,
+      manifestSha256: manifestHashHex,
+      idempotencyKey: 'pub-4',
+      ingestUrl: baseUrl,
+      ingestToken: token,
+    })
+    expect(pubCode).toBe(0)
+    expect(batch.state).toBe('published')
+  })
+
+  it('resumes with --run-id making 0 duplicate paid OCR/decision/image calls for already-spooled items', async () => {
+    const token = 'resume-token'
+    const { baseUrl, state } = await startMockV2Server(token)
+    const stateDir = makeTempDir('rumaq-p5-7-resume-')
+
+    const disc = await runDiscover({
+      storeCode: SUPERINDO_STORE_CODE,
+      stateDir,
+      ingestUrl: baseUrl,
+      ingestToken: token,
+      fetcher: makeFixtureFetcher(),
+      now: () => new Date('2026-05-12T03:00:00.000Z'),
+    })
+    const katalogHub = disc.hubs.find((h) => h.hubSlug === 'katalog-super-hemat')!
+    const katalogRevId = katalogHub.revisionId!
+    const katalogPages = katalogHub.capturedPages
+
+    // Simulate page 1 succeeding completely, then server returning 503 AFTER page 2 raw OCR was spooled!
+    let extractCalls = 0
+    let decisionCalls = 0
+    let offCalls = 0
+
+    const extractionProvider: ExtractionProvider = {
+      provider: 'google-ai-studio',
+      model: 'gemini-4-hydrogen',
+      async extractPage() {
+        extractCalls += 1
+        if (extractCalls === 2) {
+          // Next POST .../extractions after page 2 AI call will fail transiently
+          state.failNextExtractionCall = true
+        }
+        const payload = samplePayload(`INDOMIE ${extractCalls}`, 'Indomie')
+        return {
+          provider: 'google-ai-studio',
+          model: 'gemini-4-hydrogen',
+          promptVersion: 'superindo-extract-v2-1',
+          thinkingLevel: 'high',
+          payload,
+          usage: {
+            inputTokens: 500,
+            outputTokens: 100,
+            thinkingTokens: 100,
+            cachedInputTokens: 0,
+            totalTokens: 700,
+            estimatedCostUsd: 0.00225,
+          },
+          rawText: JSON.stringify(payload),
+          interactionId: `int-res-${extractCalls}`,
+        }
+      },
+    }
+
+    const decisionProvider: DecisionProvider = {
+      provider: 'google-ai-studio',
+      model: 'gemini-decision-1',
+      async decideChoice() {
+        decisionCalls += 1
+        return {
+          provider: 'google-ai-studio',
+          model: 'gemini-decision-1',
+          questionId: 'kategori',
+          choice: 'mi-instan-pasta',
+          confidence: 0.99,
+          probabilities: { 'mi-instan-pasta': 0.99 },
+          usage: {
+            inputTokens: 200,
+            outputTokens: 0,
+            thinkingTokens: 0,
+            cachedInputTokens: 0,
+            totalTokens: 200,
+            estimatedCostUsd: 0.00002,
+          },
+        }
+      },
+    }
+
+    const openFoodFacts: OpenFoodFactsClient = {
+      async searchProductImages(product) {
+        offCalls += 1
+        return {
+          query: product.name,
+          candidates: [],
+          filteredMismatches: 0,
+        }
+      },
+    }
+
+    await expect(
+      runExtractOrReprocess({
+        commandKind: 'extract',
+        revisionId: katalogRevId,
+        stateDir,
+        ingestUrl: baseUrl,
+        ingestToken: token,
+        confirmPaid: true,
+        extractionProvider,
+        decisionProvider,
+        openFoodFacts,
+      })
+    ).rejects.toThrow(/503|simulated_transient_db_outage/)
+
+    // Find the runId created on disk
+    const spoolDirs = readdirSync(path.join(stateDir, 'v2-spool'))
+    expect(spoolDirs).toHaveLength(1)
+    const runId = spoolDirs[0]!
+
+    // Both pages were paid-extracted and spooled locally BEFORE crash; page 1 was ACKed, page 2 was spooled before ACK
+    expect(extractCalls).toBe(2)
+    expect(existsSync(pageRawSpoolPath(stateDir, runId, 1))).toBe(true)
+    expect(existsSync(pageRawSpoolPath(stateDir, runId, 2))).toBe(true)
+
+    // Resume with --run-id: MUST make ZERO duplicate extractPage calls for pages 1 & 2!
+    const resumed = await runExtractOrReprocess({
+      commandKind: 'extract',
+      revisionId: katalogRevId,
+      runId,
+      stateDir,
+      ingestUrl: baseUrl,
+      ingestToken: token,
+      confirmPaid: true,
+      extractionProvider,
+      decisionProvider,
+      openFoodFacts,
+    })
+    expect(extractCalls).toBe(katalogPages) // ZERO duplicate paid OCR calls!
+    expect(resumed.pagesExtractedThisRun).toBe(katalogPages - 2)
+    expect(resumed.pagesReusedFromSpool).toBe(2)
+    expect(resumed.categorizedCount).toBe(katalogPages)
+    expect(decisionCalls).toBe(katalogPages)
+    expect(offCalls).toBe(katalogPages)
+    expect(resumed.tilesDeclared).toBe(katalogPages)
+
+    // Resume a second time when everything is already ACKed -> 0 duplicate decision/OFF calls too!
+    const secondResume = await runExtractOrReprocess({
+      commandKind: 'extract',
+      revisionId: katalogRevId,
+      runId,
+      stateDir,
+      ingestUrl: baseUrl,
+      ingestToken: token,
+      confirmPaid: true,
+      extractionProvider,
+      decisionProvider,
+      openFoodFacts,
+    })
+    expect(extractCalls).toBe(katalogPages)
+    expect(decisionCalls).toBe(katalogPages)
+    expect(offCalls).toBe(katalogPages)
+    expect(secondResume.categorizedCount).toBe(0)
+    expect(secondResume.imageEnrichedCount).toBe(0)
+  })
+
+  it('persists rawText atomically BEFORE schema parsing when GoogleAiProviderError INVALID_JSON / SCHEMA_VALIDATION_FAILED occurs', async () => {
+    const token = 'rawtext-token'
+    const { baseUrl, state } = await startMockV2Server(token)
+    const stateDir = makeTempDir('rumaq-p5-7-malformed-')
+
+    const disc = await runDiscover({
+      storeCode: SUPERINDO_STORE_CODE,
+      stateDir,
+      ingestUrl: baseUrl,
+      ingestToken: token,
+      fetcher: makeFixtureFetcher(),
+      now: () => new Date('2026-05-12T03:00:00.000Z'),
+    })
+    const koranRevId = disc.hubs.find((h) => h.hubSlug === 'promo-koran')!.revisionId!
+
+    const badRawText = '{"printedPageValidity": null, "truncated": '
+    const badProvider: ExtractionProvider = {
+      provider: 'google-ai-studio',
+      model: 'gemini-4-hydrogen',
+      async extractPage() {
+        throw new GoogleAiProviderError({
+          code: 'INVALID_JSON',
+          model: 'gemini-4-hydrogen',
+          message: 'Gemini interaction returned invalid JSON',
+          rawText: badRawText,
+          interactionId: 'int-malformed-1',
+          usage: {
+            inputTokens: 900,
+            outputTokens: 120,
+            thinkingTokens: 300,
+            cachedInputTokens: 0,
+            totalTokens: 1320,
+            estimatedCostUsd: 0.0045,
+          },
+        })
+      },
+    }
+
+    await expect(
+      runExtractOrReprocess({
+        commandKind: 'extract',
+        revisionId: koranRevId,
+        stateDir,
+        ingestUrl: baseUrl,
+        ingestToken: token,
+        confirmPaid: true,
+        extractionProvider: badProvider,
+      })
+    ).rejects.toBeInstanceOf(ExtractionPageFailedError)
+
+    const [runId] = readdirSync(path.join(stateDir, 'v2-spool'))
+    const spooledJson = JSON.parse(readFileSync(pageRawSpoolPath(stateDir, runId!, 1), 'utf8')) as {
+      rawText: string
+      interactionId: string
+      parseStatus: string
+      usage: { inputTokens: number }
+    }
+    expect(spooledJson.rawText).toBe(badRawText)
+    expect(spooledJson.interactionId).toBe('int-malformed-1')
+    expect(spooledJson.parseStatus).toBe('invalid_json')
+    expect(spooledJson.usage.inputTokens).toBe(900)
+
+    const rev = state.revisions.get(koranRevId)!
+    expect(rev.extractions).toHaveLength(1)
+    expect(rev.extractions[0]!.parseStatus).toBe('invalid_json')
+    expect(rev.extractions[0]!.rawText).toBe(badRawText)
+    expect(rev.discoveredTiles).toBeNull() // tiles-declared NOT called on failure
+
+    // Also verify SCHEMA_VALIDATION_FAILED preserves rawText and posts schema_failed
+    const badSchemaRawText = JSON.stringify({
+      pageType: 'product_grid',
+      regions: { pricedTiles: [] },
+    })
+    const badSchemaProvider: ExtractionProvider = {
+      provider: 'google-ai-studio',
+      model: 'gemini-4-hydrogen',
+      async extractPage() {
+        throw new GoogleAiProviderError({
+          code: 'SCHEMA_VALIDATION_FAILED',
+          model: 'gemini-4-hydrogen',
+          message: 'Extraction payload failed schema validation: missing regions',
+          rawText: badSchemaRawText,
+          interactionId: 'int-schema-bad-1',
+          usage: {
+            inputTokens: 700,
+            outputTokens: 80,
+            thinkingTokens: 100,
+            cachedInputTokens: 0,
+            totalTokens: 880,
+            estimatedCostUsd: 0.0024,
+          },
+        })
+      },
+    }
+
+    await expect(
+      runExtractOrReprocess({
+        commandKind: 'reprocess',
+        revisionId: koranRevId,
+        stateDir,
+        ingestUrl: baseUrl,
+        ingestToken: token,
+        confirmPaid: true,
+        extractionProvider: badSchemaProvider,
+      })
+    ).rejects.toBeInstanceOf(ExtractionPageFailedError)
+
+    const schemaSpoolDirs = readdirSync(path.join(stateDir, 'v2-spool')).filter(
+      (id) => id !== runId
+    )
+    expect(schemaSpoolDirs).toHaveLength(1)
+    const schemaSpooled = JSON.parse(
+      readFileSync(pageRawSpoolPath(stateDir, schemaSpoolDirs[0]!, 1), 'utf8')
+    ) as { rawText: string; parseStatus: string; interactionId: string }
+    expect(schemaSpooled.rawText).toBe(badSchemaRawText)
+    expect(schemaSpooled.parseStatus).toBe('schema_failed')
+    expect(schemaSpooled.interactionId).toBe('int-schema-bad-1')
+    expect(rev.extractions).toHaveLength(2)
+    expect(rev.extractions[1]!.parseStatus).toBe('schema_failed')
+  })
+
+  it('quarantines corrupt spool files intact to v2-quarantine/, posts /quarantine, and exits non-zero', async () => {
+    const token = 'quarantine-token'
+    const { baseUrl, state } = await startMockV2Server(token)
+    const stateDir = makeTempDir('rumaq-p5-7-quarantine-')
+
+    const disc = await runDiscover({
+      storeCode: SUPERINDO_STORE_CODE,
+      stateDir,
+      ingestUrl: baseUrl,
+      ingestToken: token,
+      fetcher: makeFixtureFetcher(),
+      now: () => new Date('2026-05-12T03:00:00.000Z'),
+    })
+    const koranRevId = disc.hubs.find((h) => h.hubSlug === 'promo-koran')!.revisionId!
+
+    let aiCalls = 0
+    const extractionProvider: ExtractionProvider = {
+      provider: 'google-ai-studio',
+      model: 'gemini-4-hydrogen',
+      async extractPage() {
+        aiCalls += 1
+        const payload = samplePayload('TEST ITEM', 'TestBrand')
+        return {
+          provider: 'google-ai-studio',
+          model: 'gemini-4-hydrogen',
+          promptVersion: 'superindo-extract-v2-1',
+          thinkingLevel: 'high',
+          payload,
+          usage: {
+            inputTokens: 100,
+            outputTokens: 50,
+            thinkingTokens: 50,
+            cachedInputTokens: 0,
+            totalTokens: 200,
+            estimatedCostUsd: 0.0009,
+          },
+          rawText: JSON.stringify(payload),
+        }
+      },
+    }
+
+    const res = await runExtractOrReprocess({
+      commandKind: 'extract',
+      revisionId: koranRevId,
+      stateDir,
+      ingestUrl: baseUrl,
+      ingestToken: token,
+      confirmPaid: true,
+      skipImageEnrichment: true,
+      extractionProvider,
+      decisionProvider: {
+        provider: 'google-ai-studio',
+        model: 'gemini-decision-1',
+        async decideChoice() {
+          return {
+            provider: 'google-ai-studio',
+            model: 'gemini-decision-1',
+            questionId: 'kategori',
+            choice: 'minyak-goreng',
+            confidence: 0.95,
+            probabilities: { 'minyak-goreng': 0.95 },
+            usage: {
+              inputTokens: 100,
+              outputTokens: 0,
+              thinkingTokens: 0,
+              cachedInputTokens: 0,
+              totalTokens: 100,
+              estimatedCostUsd: 0.00001,
+            },
+          }
+        },
+      },
+    })
+    const runId = res.runId!
+    expect(aiCalls).toBe(1)
+
+    // Tamper with pages/page-01.raw.json so SHA-256 sidecar mismatches
+    const rawPath = pageRawSpoolPath(stateDir, runId, 1)
+    const tamperedBytes = '{"tampered": true}\n'
+    writeFileSync(rawPath, tamperedBytes, 'utf8')
+
+    // Resuming with --run-id MUST quarantine intact, call /quarantine, and return non-zero
+    const exitCode = await runExtractCli({
+      revisionId: koranRevId,
+      runId,
+      stateDir,
+      ingestUrl: baseUrl,
+      ingestToken: token,
+      confirmPaid: true,
+      extractionProvider,
+    })
+    expect(exitCode).toBe(1)
+    expect(aiCalls).toBe(1) // zero new AI calls!
+
+    // Original file moved intact to v2-quarantine/<runId>/<timestamp>-page-01.raw.json
+    expect(existsSync(rawPath)).toBe(false)
+    const qDir = quarantineRunDir(stateDir, runId)
+    const qFiles = readdirSync(qDir)
+    expect(qFiles.some((f) => f.endsWith('-page-01.raw.json'))).toBe(true)
+    const movedFile = qFiles.find((f) => f.endsWith('-page-01.raw.json'))!
+    expect(readFileSync(path.join(qDir, movedFile), 'utf8')).toBe(tamperedBytes)
+
+    // Server recorded quarantine and blocks subsequent advanceRunState
+    const runRecord = state.runs.get(runId)!
+    expect(runRecord.quarantined).toBe(true)
+    expect(runRecord.quarantines).toHaveLength(1)
+    expect(runRecord.quarantines[0]!.kind).toBe('spool_corrupted')
+
+    // Also test corrupt enrichment JSON quarantine on a fresh run
+    const res2 = await runExtractOrReprocess({
+      commandKind: 'reprocess',
+      revisionId: koranRevId,
+      stateDir,
+      ingestUrl: baseUrl,
+      ingestToken: token,
+      confirmPaid: true,
+      skipImageEnrichment: true,
+      extractionProvider,
+      decisionProvider: {
+        provider: 'google-ai-studio',
+        model: 'gemini-decision-1',
+        async decideChoice() {
+          return {
+            provider: 'google-ai-studio',
+            model: 'gemini-decision-1',
+            questionId: 'kategori',
+            choice: 'minyak-goreng',
+            confidence: 0.95,
+            probabilities: { 'minyak-goreng': 0.95 },
+            usage: {
+              inputTokens: 100,
+              outputTokens: 0,
+              thinkingTokens: 0,
+              cachedInputTokens: 0,
+              totalTokens: 100,
+              estimatedCostUsd: 0.00001,
+            },
+          }
+        },
+      },
+    })
+    const runId2 = res2.runId!
+    const enrichDir = path.dirname(enrichmentJsonSpoolPath(stateDir, runId2, 'dummy'))
+    const enrichJsonFile = readdirSync(enrichDir).find((f) => f.endsWith('.json'))!
+    const enrichKey = enrichJsonFile.replace(/\.json$/, '')
+    const corruptEnrichPath = enrichmentJsonSpoolPath(stateDir, runId2, enrichKey)
+    const corruptContent = '{broken json'
+    writeFileSync(corruptEnrichPath, corruptContent, 'utf8')
+    writeFileSync(
+      enrichmentShaSpoolPath(stateDir, runId2, enrichKey),
+      `${sha256Hex(corruptContent)}\n`,
+      'utf8'
+    )
+
+    await expect(
+      runReprocessCli({
+        revisionId: koranRevId,
+        runId: runId2,
+        stateDir,
+        ingestUrl: baseUrl,
+        ingestToken: token,
+        confirmPaid: true,
+        extractionProvider,
+      })
+    ).resolves.toBe(1)
+    expect(state.runs.get(runId2)!.quarantined).toBe(true)
+    const qFiles2 = readdirSync(quarantineRunDir(stateDir, runId2))
+    expect(qFiles2.some((f) => f.endsWith(`-${enrichJsonFile}`))).toBe(true)
+
+    // Also test corrupt checkpoint.json schema quarantine
+    const cpFile = checkpointPath(stateDir, runId2)
+    writeFileSync(cpFile, '{"schemaVersion": 999}', 'utf8')
+    await expect(
+      runExtractOrReprocess({
+        commandKind: 'reprocess',
+        revisionId: koranRevId,
+        runId: runId2,
+        stateDir,
+        ingestUrl: baseUrl,
+        ingestToken: token,
+        confirmPaid: true,
+        extractionProvider,
+      })
+    ).rejects.toBeInstanceOf(SpoolQuarantineError)
+  })
+
+  it('enforces --skip-image-enrichment, --max-image-grounding-calls, --max-calls, and --max-spend-usd', async () => {
+    const token = 'caps-token'
+    const { baseUrl, state } = await startMockV2Server(token)
+    const stateDir = makeTempDir('rumaq-p5-7-caps-')
+
+    const disc = await runDiscover({
+      storeCode: SUPERINDO_STORE_CODE,
+      stateDir,
+      ingestUrl: baseUrl,
+      ingestToken: token,
+      fetcher: makeFixtureFetcher(),
+      now: () => new Date('2026-05-12T03:00:00.000Z'),
+    })
+    const katalogHub = disc.hubs.find((h) => h.hubSlug === 'katalog-super-hemat')!
+    const katalogRevId = katalogHub.revisionId!
+    const koranRevId = disc.hubs.find((h) => h.hubSlug === 'promo-koran')!.revisionId!
+
+    const extractionProvider: ExtractionProvider = {
+      provider: 'google-ai-studio',
+      model: 'gemini-4-hydrogen',
+      async extractPage() {
+        const payload = samplePayload('SARDINES KALENG', 'ABC')
+        return {
+          provider: 'google-ai-studio',
+          model: 'gemini-4-hydrogen',
+          promptVersion: 'superindo-extract-v2-1',
+          thinkingLevel: 'high',
+          payload,
+          usage: {
+            inputTokens: 1000,
+            outputTokens: 100,
+            thinkingTokens: 100,
+            cachedInputTokens: 0,
+            totalTokens: 1200,
+            estimatedCostUsd: 0.15,
+          },
+          rawText: JSON.stringify(payload),
+        }
+      },
+    }
+
+    const decisionProvider: DecisionProvider = {
+      provider: 'google-ai-studio',
+      model: 'gemini-decision-1',
+      async decideChoice() {
+        return {
+          provider: 'google-ai-studio',
+          model: 'gemini-decision-1',
+          questionId: 'kategori',
+          choice: 'ikan-seafood',
+          confidence: 0.92,
+          probabilities: { 'ikan-seafood': 0.92 },
+          usage: {
+            inputTokens: 200,
+            outputTokens: 0,
+            thinkingTokens: 0,
+            cachedInputTokens: 0,
+            totalTokens: 200,
+            estimatedCostUsd: 0.00002,
+          },
+        }
+      },
+    }
+
+    let offCalls = 0
+    const emptyOff: OpenFoodFactsClient = {
+      async searchProductImages(product) {
+        offCalls += 1
+        return { query: product.name, candidates: [], filteredMismatches: 0 }
+      },
+    }
+
+    let groundingCalls = 0
+    const cappedGrounding: ImageGroundingProvider = {
+      model: 'gemini-2.5-flash',
+      maxCalls: 1,
+      callsUsed: () => groundingCalls,
+      remainingCalls: () => Math.max(0, 1 - groundingCalls),
+      async findProductImages() {
+        groundingCalls += 1
+        return {
+          candidates: [],
+          filteredMismatches: 0,
+          telemetry: {
+            model: 'gemini-2.5-flash',
+            externalInteractionId: 'g-cap',
+            providerCall: {
+              status: 'succeeded',
+              inputTokens: 100,
+              outputTokens: 10,
+              latencyMs: 50,
+              estimatedCostUsd: null,
+              pricingVersion: '2026-12-10',
+            },
+          },
+        }
+      },
+    }
+
+    // 1. --skip-image-enrichment skips OFF + grounding completely
+    const skipRes = await runExtractOrReprocess({
+      commandKind: 'extract',
+      revisionId: koranRevId,
+      stateDir,
+      ingestUrl: baseUrl,
+      ingestToken: token,
+      confirmPaid: true,
+      skipImageEnrichment: true,
+      extractionProvider,
+      decisionProvider,
+      openFoodFacts: emptyOff,
+      groundingProvider: cappedGrounding,
+    })
+    expect(skipRes.categorizedCount).toBe(1)
+    expect(skipRes.imageEnrichedCount).toBe(0)
+    expect(offCalls).toBe(0)
+    expect(groundingCalls).toBe(0)
+
+    // 2. --max-calls=1 stops cleanly with BudgetExceededError before 2nd paid call
+    await expect(
+      runExtractOrReprocess({
+        commandKind: 'extract',
+        revisionId: katalogRevId,
+        stateDir,
+        ingestUrl: baseUrl,
+        ingestToken: token,
+        confirmPaid: true,
+        maxCalls: 1,
+        extractionProvider,
+        decisionProvider,
+      })
+    ).rejects.toBeInstanceOf(BudgetExceededError)
+
+    // 3. --max-spend-usd=0.20 stops before 2nd $0.15 call
+    await expect(
+      runExtractOrReprocess({
+        commandKind: 'reprocess',
+        revisionId: katalogRevId,
+        stateDir,
+        ingestUrl: baseUrl,
+        ingestToken: token,
+        confirmPaid: true,
+        maxSpendUsd: 0.2,
+        extractionProvider,
+        decisionProvider,
+      })
+    ).rejects.toBeInstanceOf(BudgetExceededError)
+
+    // 4. Grounding cap=1 across all 11 katalog pages limits groundingCalls to 1
+    const capRes = await runExtractOrReprocess({
+      commandKind: 'reprocess',
+      revisionId: katalogRevId,
+      stateDir,
+      ingestUrl: baseUrl,
+      ingestToken: token,
+      confirmPaid: true,
+      maxImageGroundingCalls: 1,
+      extractionProvider,
+      decisionProvider,
+      openFoodFacts: emptyOff,
+      groundingProvider: cappedGrounding,
+    })
+    expect(capRes.imageEnrichedCount).toBe(11)
+    expect(offCalls).toBe(11)
+    expect(groundingCalls).toBe(1)
+    expect(state.imageCandidates).toHaveLength(0)
+  })
+
+  it('subprocess main.ts enforces exit code 2 on missing --confirm-paid and runs publish with zero AI keys', async () => {
+    const token = 'subprocess-token'
+    const { baseUrl, state } = await startMockV2Server(token)
+    const revId = makeUuid(301)
+    const batchId = makeUuid(802)
+    const manifestSha = 'f'.repeat(64)
+
+    state.batches.set(batchId, {
+      batchId,
+      state: 'approved',
+      manifestHashHex: manifestSha,
+      approvedBy: makeUuid(101),
+      approvedAt: '2026-12-13T09:00:00.000Z',
+      publishedAt: null,
+      version: 2,
+      itemCounts: { total: 1, publish: 1, withdraw: 0 },
+    })
+
+    const cleanEnv: NodeJS.ProcessEnv = { ...process.env }
+    delete cleanEnv.GEMINI_API_KEY
+    delete cleanEnv.OPEN_ROUTER_KEY
+    cleanEnv.RUMAQ_V2_INGEST_URL = baseUrl
+    cleanEnv.RUMAQ_V2_INGEST_TOKEN = token
+
+    const runCliSubprocess = (
+      cliArgs: string[]
+    ): Promise<{ code: number | null; stdout: string; stderr: string }> =>
+      new Promise((resolve, reject) => {
+        const child = spawn('bun', ['src/main.ts', ...cliArgs], {
+          cwd: SCRAPER_ROOT,
+          env: cleanEnv,
+        })
+        let stdout = ''
+        let stderr = ''
+        child.stdout.on('data', (chunk) => {
+          stdout += String(chunk)
+        })
+        child.stderr.on('data', (chunk) => {
+          stderr += String(chunk)
+        })
+        child.on('error', reject)
+        child.on('close', (code) => resolve({ code, stdout, stderr }))
+      })
+
+    // Missing --confirm-paid exits with code 2
+    const extractRes = await runCliSubprocess(['extract', `--revision-id=${revId}`])
+    expect(extractRes.code).toBe(2)
+    expect(extractRes.stderr).toContain('--confirm-paid')
+    expect(state.requests).toHaveLength(0)
+
+    // Publish succeeds with ZERO AI keys in env
+    const pubRes = await runCliSubprocess([
+      'publish',
+      `--batch-id=${batchId}`,
+      `--manifest-sha256=${manifestSha}`,
+      '--idempotency-key=subproc-pub-1',
+    ])
+    expect(pubRes.code).toBe(0)
+    expect(pubRes.stdout).toContain('[publish] ok')
+    expect(state.batches.get(batchId)!.state).toBe('published')
+  }, 45_000)
+})
