@@ -85,6 +85,7 @@ export const runEventTypeSchema = v.picklist([
   'reprocess.page_failed',
   'reprocess.completed',
   'enrichment.started',
+  'enrichment.canonicalized',
   'enrichment.categorized',
   'enrichment.image_staged',
   'enrichment.completed',
@@ -445,6 +446,7 @@ export const ingestPageExtractionResponseSchema = v.object({
   proposalItemIdsNeedingCategorization: v.array(uuidSchema),
   productIdsNeedingImageEnrichment: v.array(uuidSchema),
   proposalItemIdsNeedingImageEnrichment: v.array(uuidSchema),
+  itemIdsNeedingCanonicalization: v.array(uuidSchema),
 })
 export type IngestPageExtractionResponse = v.InferOutput<typeof ingestPageExtractionResponseSchema>
 
@@ -477,6 +479,9 @@ export const categorySuggestionStatusSchema = v.picklist([
 ])
 export type CategorySuggestionStatusWire = v.InferOutput<typeof categorySuggestionStatusSchema>
 
+export const categoryInputModalitySchema = v.picklist(['text_only', 'text_and_crop'])
+export type CategoryInputModalityWire = v.InferOutput<typeof categoryInputModalitySchema>
+
 export const categorySuggestionInputSchema = v.strictObject({
   productId: v.optional(v.nullable(uuidSchema)),
   extractionItemId: v.optional(v.nullable(uuidSchema)),
@@ -485,8 +490,17 @@ export const categorySuggestionInputSchema = v.strictObject({
   probabilities: v.optional(
     v.nullable(v.record(v.string(), v.pipe(v.number(), v.minValue(0), v.maxValue(1))))
   ),
+  inputModality: v.optional(categoryInputModalitySchema),
 })
 export type CategorySuggestionInput = v.InferOutput<typeof categorySuggestionInputSchema>
+
+export const categoryAdditionalProviderCallSchema = v.strictObject({
+  ...providerCallTelemetrySchema.entries,
+  capability: v.optional(v.picklist(['categorize_decision', 'categorize_decision_multimodal'])),
+})
+export type CategoryAdditionalProviderCallTelemetry = v.InferOutput<
+  typeof categoryAdditionalProviderCallSchema
+>
 
 export const recordCategorySuggestionsRequestSchema = v.strictObject({
   runId: uuidSchema,
@@ -497,6 +511,9 @@ export const recordCategorySuggestionsRequestSchema = v.strictObject({
     'v0.4'
   ),
   providerCall: providerCallTelemetrySchema,
+  additionalProviderCalls: v.optional(
+    v.pipe(v.array(categoryAdditionalProviderCallSchema), v.maxLength(500))
+  ),
   suggestions: v.pipe(v.array(categorySuggestionInputSchema), v.maxLength(500)),
 })
 export type RecordCategorySuggestionsRequest = v.InferOutput<
@@ -514,6 +531,7 @@ export const categorySuggestionResultSchema = v.object({
   status: categorySuggestionStatusSchema,
   cached: v.boolean(),
   reviewTaskOpened: v.boolean(),
+  inputModality: v.optional(categoryInputModalitySchema),
 })
 export type CategorySuggestionResult = v.InferOutput<typeof categorySuggestionResultSchema>
 
@@ -672,6 +690,117 @@ export const commitPublicationBatchResponseSchema = v.object({
 })
 export type CommitPublicationBatchResponse = v.InferOutput<
   typeof commitPublicationBatchResponseSchema
+>
+
+// 11. POST /internal/v1/extraction-items/canonicalizations
+export const canonicalPackLabelSchema = v.picklist([
+  'Bag',
+  'Pouch',
+  'Botol',
+  'Box',
+  'Kaleng',
+  'Pack',
+  'Sachet',
+  'Cup',
+  'Tub',
+  'Toples',
+  'Karton',
+  'Tepak',
+])
+export type CanonicalPackLabelWire = v.InferOutput<typeof canonicalPackLabelSchema>
+
+export const canonicalSizeUnitSchema = v.picklist(['g', 'ml', 'pcs'])
+export type CanonicalSizeUnitWire = v.InferOutput<typeof canonicalSizeUnitSchema>
+
+const nonEmptyTrimmedText = (maxLength: number) =>
+  v.pipe(v.string(), v.minLength(1), v.maxLength(maxLength), v.regex(/\S/))
+
+export const suggestedSplitSkuSchema = v.pipe(
+  v.strictObject({
+    brand: v.nullable(nonEmptyTrimmedText(200)),
+    name: nonEmptyTrimmedText(300),
+    variant: v.nullable(nonEmptyTrimmedText(200)),
+    sizeValue: v.nullable(v.pipe(v.number(), v.finite(), v.gtValue(0))),
+    sizeUnit: v.nullable(canonicalSizeUnitSchema),
+    packCount: v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(10000)),
+    packLabel: v.nullable(canonicalPackLabelSchema),
+    form: v.nullable(nonEmptyTrimmedText(100)),
+    shelfPriceIdr: v.nullable(v.pipe(v.number(), v.integer(), v.minValue(0))),
+    memberPriceIdr: v.nullable(v.pipe(v.number(), v.integer(), v.minValue(0))),
+  }),
+  v.check(
+    (sku) => (sku.sizeValue === null) === (sku.sizeUnit === null),
+    'sizeValue and sizeUnit must be both null or both non-null'
+  )
+)
+export type SuggestedSplitSkuWire = v.InferOutput<typeof suggestedSplitSkuSchema>
+
+export const canonicalizedItemInputSchema = v.pipe(
+  v.strictObject({
+    extractionItemId: uuidSchema,
+    brand: v.nullable(nonEmptyTrimmedText(200)),
+    name: nonEmptyTrimmedText(300),
+    variant: v.nullable(nonEmptyTrimmedText(200)),
+    sizeValue: v.nullable(v.pipe(v.number(), v.finite(), v.gtValue(0))),
+    sizeUnit: v.nullable(canonicalSizeUnitSchema),
+    packCount: v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(10000)),
+    sizeLabel: v.nullable(nonEmptyTrimmedText(100)),
+    packLabel: v.nullable(canonicalPackLabelSchema),
+    form: v.nullable(nonEmptyTrimmedText(100)),
+    isMultiSizeBundle: v.boolean(),
+    suggestedSplitSkus: v.pipe(v.array(suggestedSplitSkuSchema), v.maxLength(20)),
+    notes: v.nullable(v.pipe(v.string(), v.maxLength(500))),
+  }),
+  v.check(
+    (item) => (item.sizeValue === null) === (item.sizeUnit === null),
+    'sizeValue and sizeUnit must be both null or both non-null'
+  ),
+  v.check(
+    (item) =>
+      !item.isMultiSizeBundle ||
+      item.suggestedSplitSkus.length === 0 ||
+      item.suggestedSplitSkus.length >= 2,
+    'suggestedSplitSkus must have 0 or >= 2 entries when isMultiSizeBundle is true'
+  ),
+  v.check(
+    (item) => item.isMultiSizeBundle || item.suggestedSplitSkus.length === 0,
+    'suggestedSplitSkus must be empty when isMultiSizeBundle is false'
+  )
+)
+export type CanonicalizedItemInput = v.InferOutput<typeof canonicalizedItemInputSchema>
+
+export const recordCanonicalizationsRequestSchema = v.strictObject({
+  runId: uuidSchema,
+  revisionId: uuidSchema,
+  promptVersionId: uuidSchema,
+  modelReleaseId: uuidSchema,
+  pipelineReleaseId: uuidSchema,
+  providerCall: providerCallTelemetrySchema,
+  items: v.pipe(v.array(canonicalizedItemInputSchema), v.maxLength(50)),
+})
+export type RecordCanonicalizationsRequest = v.InferOutput<
+  typeof recordCanonicalizationsRequestSchema
+>
+
+export const recordCanonicalizationItemResultSchema = v.object({
+  canonicalizationId: uuidSchema,
+  extractionItemId: uuidSchema,
+  reMatchedIdentityDisposition: identityDispositionSchema,
+  reMatchedProductId: v.nullable(uuidSchema),
+  topCandidateSimilarity: v.nullable(v.pipe(v.number(), v.minValue(0), v.maxValue(1))),
+  splitSuggestionCount: v.pipe(v.number(), v.integer(), v.minValue(0)),
+  extractionTaskOpened: v.boolean(),
+})
+export type RecordCanonicalizationItemResult = v.InferOutput<
+  typeof recordCanonicalizationItemResultSchema
+>
+
+export const recordCanonicalizationsResponseSchema = v.object({
+  providerCallId: uuidSchema,
+  results: v.array(recordCanonicalizationItemResultSchema),
+})
+export type RecordCanonicalizationsResponse = v.InferOutput<
+  typeof recordCanonicalizationsResponseSchema
 >
 
 // Every non-2xx internal response body.

@@ -7,9 +7,17 @@ import {
 } from '@google/genai'
 import * as v from 'valibot'
 
+import {
+  buildCanonicalizationPrompt,
+  CANONICALIZATION_JSON_SCHEMA,
+  sanitizeAndValidateCanonicalizationPayload,
+} from './canonicalization-schema.js'
 import { SUPERINDO_EXTRACTION_JSON_SCHEMA, superindoExtractionSchema } from './extraction-schema.js'
 import type {
   AiUsage,
+  CanonicalizationProvider,
+  CanonicalizeBatchRequest,
+  CanonicalizeBatchResult,
   DecisionChoiceRequest,
   DecisionChoiceResult,
   DecisionProvider,
@@ -22,11 +30,15 @@ import { estimateCallCostUsd } from './pricing.js'
 
 export const GOOGLE_AI_STUDIO_PROVIDER = 'google-ai-studio'
 export const DEFAULT_GOOGLE_EXTRACTION_MODEL = 'gemini-4-hydrogen'
+export const DEFAULT_GOOGLE_CANONICALIZATION_MODEL = 'gemini-4-hydrogen'
 export const DEFAULT_GOOGLE_DECISION_MODEL = 'gemini-decision-1'
 export const DEFAULT_EXTRACTION_THINKING_LEVEL: ThinkingLevel = 'high'
+export const DEFAULT_CANONICALIZATION_THINKING_LEVEL: ThinkingLevel = 'low'
 export const DEFAULT_EXTRACTION_TIMEOUT_MS = 240_000
+export const DEFAULT_CANONICALIZATION_TIMEOUT_MS = 90_000
 export const MIN_EXTRACTION_TIMEOUT_FLOOR_MS = 180_000
 export const DEFAULT_EXTRACTION_MAX_RETRIES = 2
+export const DEFAULT_CANONICALIZATION_MAX_RETRIES = 2
 export const DEFAULT_EXTRACTION_RETRY_BACKOFF_MS = 1_000
 
 export type GoogleAiErrorCode =
@@ -91,6 +103,17 @@ export interface GoogleDecisionSdkClient {
 }
 
 export interface GoogleExtractionProviderOptions {
+  apiKey?: string
+  model?: string
+  defaultThinkingLevel?: ThinkingLevel
+  timeoutMs?: number
+  maxRetries?: number
+  retryBackoffMs?: number
+  sleep?: (ms: number, signal?: AbortSignal) => Promise<void>
+  client?: GoogleExtractionSdkClient
+}
+
+export interface GoogleCanonicalizationProviderOptions {
   apiKey?: string
   model?: string
   defaultThinkingLevel?: ThinkingLevel
@@ -337,6 +360,138 @@ async function callInteractionWithTimeout(
   }
 }
 
+async function executeJsonInteraction(options: {
+  client: GoogleExtractionSdkClient
+  model: string
+  params: Interactions.InteractionCreateParams.CreateModelInteractionParamsNonStreaming
+  timeoutMs: number
+  maxRetries: number
+  retryBackoffMs: number
+  sleep: (ms: number, signal?: AbortSignal) => Promise<void>
+  signal?: AbortSignal
+  operationLabel: string
+}): Promise<{
+  parsedJson: unknown
+  rawText: string
+  usage: AiUsage
+  interactionId?: string
+}> {
+  const {
+    client,
+    model,
+    params,
+    timeoutMs,
+    maxRetries,
+    retryBackoffMs,
+    sleep,
+    signal,
+    operationLabel,
+  } = options
+
+  let interaction: Pick<
+    GoogleGenAIInteraction,
+    'id' | 'status' | 'output_text' | 'steps' | 'usage' | 'errors'
+  > | null = null
+
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    if (signal?.aborted) {
+      throw abortErrorFromSignal(signal)
+    }
+    try {
+      const result = await callInteractionWithTimeout(client, params, timeoutMs, signal)
+      interaction = result.interaction
+      break
+    } catch (error) {
+      if (signal?.aborted) {
+        throw abortErrorFromSignal(signal)
+      }
+      const timedOut =
+        typeof error === 'object' &&
+        error !== null &&
+        (error as { isExtractionTimeout?: unknown }).isExtractionTimeout === true
+      const transient = isTransientExtractionError(error, timedOut)
+      if (!transient || attempt >= maxRetries) {
+        if (timedOut) {
+          throw new GoogleAiProviderError({
+            code: 'TIMEOUT',
+            model,
+            message: `${operationLabel} timed out after ${timeoutMs}ms (${attempt + 1} attempt(s))`,
+            cause: error,
+          })
+        }
+        const status = extractHttpStatus(error)
+        if (error instanceof GoogleAiProviderError) throw error
+        throw new GoogleAiProviderError({
+          code: 'INTERACTION_FAILED',
+          model,
+          status,
+          message: `Gemini interaction request failed: ${error instanceof Error ? error.message : String(error)}`,
+          cause: error,
+        })
+      }
+      await sleep(retryBackoffMs * 2 ** attempt, signal)
+    }
+  }
+
+  if (!interaction) {
+    throw new GoogleAiProviderError({
+      code: 'INTERACTION_FAILED',
+      model,
+      message: 'Gemini interaction completed without a response',
+    })
+  }
+
+  const interactionId = typeof interaction.id === 'string' ? interaction.id : undefined
+  const usage = extractUsage(model, interaction.usage)
+
+  if (
+    interaction.status === 'failed' ||
+    interaction.status === 'cancelled' ||
+    interaction.status === 'incomplete'
+  ) {
+    const faultDetails = interaction.errors
+      ?.map((err) => err.message)
+      .filter(Boolean)
+      .join('; ')
+    throw new GoogleAiProviderError({
+      code: 'INTERACTION_FAILED',
+      model,
+      usage,
+      interactionId,
+      message: `Gemini interaction ended with status "${interaction.status}"${faultDetails ? `: ${faultDetails}` : ''}`,
+    })
+  }
+
+  const rawText = extractInteractionText(interaction)
+  if (rawText.trim().length === 0) {
+    throw new GoogleAiProviderError({
+      code: 'EMPTY_OUTPUT',
+      model,
+      usage,
+      rawText,
+      interactionId,
+      message: 'Gemini interaction returned empty text output',
+    })
+  }
+
+  let parsedJson: unknown
+  try {
+    parsedJson = JSON.parse(rawText)
+  } catch (error) {
+    throw new GoogleAiProviderError({
+      code: 'INVALID_JSON',
+      model,
+      usage,
+      rawText,
+      interactionId,
+      message: `Gemini interaction returned invalid JSON: ${error instanceof Error ? error.message : String(error)}`,
+      cause: error,
+    })
+  }
+
+  return { parsedJson, rawText, usage, interactionId }
+}
+
 /**
  * Creates a Google AI Studio brochure extraction provider powered by
  * `@google/genai` `ai.interactions.create` (never legacy `generateContent`).
@@ -386,106 +541,17 @@ export function createGoogleExtractionProvider(
           },
         }
 
-      let interaction: Pick<
-        GoogleGenAIInteraction,
-        'id' | 'status' | 'output_text' | 'steps' | 'usage' | 'errors'
-      > | null = null
-
-      for (let attempt = 0; attempt <= maxRetries; attempt++) {
-        if (request.signal?.aborted) {
-          throw abortErrorFromSignal(request.signal)
-        }
-        try {
-          const result = await callInteractionWithTimeout(client, params, timeoutMs, request.signal)
-          interaction = result.interaction
-          break
-        } catch (error) {
-          if (request.signal?.aborted) {
-            throw abortErrorFromSignal(request.signal)
-          }
-          const timedOut =
-            typeof error === 'object' &&
-            error !== null &&
-            (error as { isExtractionTimeout?: unknown }).isExtractionTimeout === true
-          const transient = isTransientExtractionError(error, timedOut)
-          if (!transient || attempt >= maxRetries) {
-            if (timedOut) {
-              throw new GoogleAiProviderError({
-                code: 'TIMEOUT',
-                model,
-                message: `Gemini extraction timed out after ${timeoutMs}ms (${attempt + 1} attempt(s))`,
-                cause: error,
-              })
-            }
-            const status = extractHttpStatus(error)
-            if (error instanceof GoogleAiProviderError) throw error
-            throw new GoogleAiProviderError({
-              code: 'INTERACTION_FAILED',
-              model,
-              status,
-              message: `Gemini interaction request failed: ${error instanceof Error ? error.message : String(error)}`,
-              cause: error,
-            })
-          }
-          await sleep(retryBackoffMs * 2 ** attempt, request.signal)
-        }
-      }
-
-      if (!interaction) {
-        throw new GoogleAiProviderError({
-          code: 'INTERACTION_FAILED',
-          model,
-          message: 'Gemini interaction completed without a response',
-        })
-      }
-
-      const interactionId = typeof interaction.id === 'string' ? interaction.id : undefined
-      const usage = extractUsage(model, interaction.usage)
-
-      if (
-        interaction.status === 'failed' ||
-        interaction.status === 'cancelled' ||
-        interaction.status === 'incomplete'
-      ) {
-        const faultDetails = interaction.errors
-          ?.map((err) => err.message)
-          .filter(Boolean)
-          .join('; ')
-        throw new GoogleAiProviderError({
-          code: 'INTERACTION_FAILED',
-          model,
-          usage,
-          interactionId,
-          message: `Gemini interaction ended with status "${interaction.status}"${faultDetails ? `: ${faultDetails}` : ''}`,
-        })
-      }
-
-      const rawText = extractInteractionText(interaction)
-      if (rawText.trim().length === 0) {
-        throw new GoogleAiProviderError({
-          code: 'EMPTY_OUTPUT',
-          model,
-          usage,
-          rawText,
-          interactionId,
-          message: 'Gemini interaction returned empty text output',
-        })
-      }
-
-      let parsedJson: unknown
-      try {
-        parsedJson = JSON.parse(rawText)
-      } catch (error) {
-        throw new GoogleAiProviderError({
-          code: 'INVALID_JSON',
-          model,
-          usage,
-          rawText,
-          interactionId,
-          message: `Gemini interaction returned invalid JSON: ${error instanceof Error ? error.message : String(error)}`,
-          cause: error,
-        })
-      }
+      const { parsedJson, rawText, usage, interactionId } = await executeJsonInteraction({
+        client,
+        model,
+        params,
+        timeoutMs,
+        maxRetries,
+        retryBackoffMs,
+        sleep,
+        signal: request.signal,
+        operationLabel: 'Gemini extraction',
+      })
 
       const parsed = v.safeParse(superindoExtractionSchema, parsedJson)
       if (!parsed.success) {
@@ -505,6 +571,96 @@ export function createGoogleExtractionProvider(
         promptVersion: request.promptVersion,
         thinkingLevel,
         payload: parsed.output,
+        usage,
+        rawText,
+        ...(interactionId !== undefined ? { interactionId } : {}),
+      }
+    },
+  }
+}
+
+/**
+ * Creates a Google AI Studio text-only post-OCR SKU canonicalization provider powered by
+ * `@google/genai` `ai.interactions.create` (`gemini-4-hydrogen`, `thinking_level: 'low'`).
+ */
+export function createGoogleCanonicalizationProvider(
+  options: GoogleCanonicalizationProviderOptions
+): CanonicalizationProvider {
+  const model = options.model?.trim() || DEFAULT_GOOGLE_CANONICALIZATION_MODEL
+  const defaultThinkingLevel =
+    options.defaultThinkingLevel ?? DEFAULT_CANONICALIZATION_THINKING_LEVEL
+  const defaultTimeoutMs = validateTimeoutMs(
+    options.timeoutMs ?? DEFAULT_CANONICALIZATION_TIMEOUT_MS
+  )
+  const maxRetries = validateMaxRetries(options.maxRetries ?? DEFAULT_CANONICALIZATION_MAX_RETRIES)
+  const retryBackoffMs = options.retryBackoffMs ?? DEFAULT_EXTRACTION_RETRY_BACKOFF_MS
+  const sleep = options.sleep ?? defaultAbortableSleep
+  const client: GoogleExtractionSdkClient =
+    options.client ?? new GoogleGenAI({ apiKey: requireApiKey(options.apiKey, model) })
+
+  return {
+    provider: GOOGLE_AI_STUDIO_PROVIDER,
+    model,
+    async canonicalizeBatch(request: CanonicalizeBatchRequest): Promise<CanonicalizeBatchResult> {
+      if (request.items.length === 0) {
+        throw new RangeError('Canonicalization batch must contain at least 1 item')
+      }
+      const thinkingLevel = request.thinkingLevel ?? defaultThinkingLevel
+      const timeoutMs = validateTimeoutMs(request.timeoutMs ?? defaultTimeoutMs)
+      const prompt = buildCanonicalizationPrompt(request.items)
+
+      const params: Interactions.InteractionCreateParams.CreateModelInteractionParamsNonStreaming =
+        {
+          model,
+          store: false,
+          input: [
+            {
+              type: 'text',
+              text: prompt,
+            },
+          ],
+          generation_config: {
+            thinking_level: thinkingLevel,
+            temperature: 0,
+          },
+          response_format: {
+            type: 'text',
+            mime_type: 'application/json',
+            schema: CANONICALIZATION_JSON_SCHEMA,
+          },
+        }
+
+      const { parsedJson, rawText, usage, interactionId } = await executeJsonInteraction({
+        client,
+        model,
+        params,
+        timeoutMs,
+        maxRetries,
+        retryBackoffMs,
+        sleep,
+        signal: request.signal,
+        operationLabel: 'Gemini canonicalization',
+      })
+
+      const expectedIds = request.items.map((item) => item.extractionItemId)
+      const validated = sanitizeAndValidateCanonicalizationPayload(parsedJson, expectedIds)
+      if (!validated.ok) {
+        throw new GoogleAiProviderError({
+          code: 'SCHEMA_VALIDATION_FAILED',
+          model,
+          usage,
+          rawText,
+          interactionId,
+          message: validated.reason,
+        })
+      }
+
+      return {
+        provider: GOOGLE_AI_STUDIO_PROVIDER,
+        model,
+        promptVersion: request.promptVersion,
+        thinkingLevel,
+        items: validated.items,
         usage,
         rawText,
         ...(interactionId !== undefined ? { interactionId } : {}),
@@ -536,11 +692,25 @@ export function createGoogleDecisionProvider(
       const requestOptions: GoogleGenAIRequestOptions | undefined = request.signal
         ? { signal: request.signal }
         : undefined
+      const decisionInput: Decisions.CreateDecisionRequest['input'] = request.image
+        ? [
+            {
+              type: 'text',
+              text: request.input,
+            },
+            {
+              type: 'image',
+              mime_type: request.image.mimeType,
+              data: Buffer.from(request.image.bytes).toString('base64'),
+              resolution: request.image.resolution ?? 'medium',
+            },
+          ]
+        : request.input
 
       const response = await client.decisions.create(
         {
           model,
-          input: request.input,
+          input: decisionInput,
           questions: {
             [questionId]: {
               type: 'choice',

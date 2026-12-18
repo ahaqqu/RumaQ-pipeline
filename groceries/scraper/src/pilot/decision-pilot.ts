@@ -179,8 +179,8 @@ function bucketLabelForConfidence(confidence: number): string {
   return CONFIDENCE_BUCKETS[CONFIDENCE_BUCKETS.length - 1]!.label
 }
 
-function buildCalibration(
-  results: readonly DecisionBenchmarkItemResult[]
+export function buildCalibration(
+  results: readonly Pick<DecisionBenchmarkItemResult, 'confidence' | 'correct'>[]
 ): DecisionBenchmarkReport['calibration'] {
   const buckets: ConfidenceBucketSummary[] = CONFIDENCE_BUCKETS.map((bucket) => {
     const rows = results.filter((r) => bucketLabelForConfidence(r.confidence) === bucket.label)

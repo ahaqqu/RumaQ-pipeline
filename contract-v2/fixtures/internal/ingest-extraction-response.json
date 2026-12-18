@@ -22,5 +22,6 @@
   "uncategorizedProductIds": [],
   "proposalItemIdsNeedingCategorization": ["01930000-0000-7000-8000-000000000504"],
   "productIdsNeedingImageEnrichment": [],
-  "proposalItemIdsNeedingImageEnrichment": ["01930000-0000-7000-8000-000000000504"]
+  "proposalItemIdsNeedingImageEnrichment": ["01930000-0000-7000-8000-000000000504"],
+  "itemIdsNeedingCanonicalization": ["01930000-0000-7000-8000-000000000504"]
 }

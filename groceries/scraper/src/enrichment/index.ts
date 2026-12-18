@@ -11,6 +11,7 @@ import {
 } from './types.js'
 
 export * from './types.js'
+export * from './crop-tile.js'
 export * from './open-food-facts.js'
 export * from './gemini-grounding.js'
 export * from './ssrf-image.js'

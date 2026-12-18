@@ -17,6 +17,8 @@ import {
   internalPublicationBatchResponseSchema,
   quarantineRunRequestSchema,
   quarantineRunResponseSchema,
+  recordCanonicalizationsRequestSchema,
+  recordCanonicalizationsResponseSchema,
   recordCategorySuggestionsRequestSchema,
   recordCategorySuggestionsResponseSchema,
   registerReleasesRequestSchema,
@@ -41,6 +43,8 @@ import {
   type ProviderCallStatusWire,
   type QuarantineRunRequest,
   type QuarantineRunResponse,
+  type RecordCanonicalizationsRequest,
+  type RecordCanonicalizationsResponse,
   type RecordCategorySuggestionsRequest,
   type RecordCategorySuggestionsResponse,
   type RegisterReleasesRequest,
@@ -117,6 +121,10 @@ export interface V2InternalClient extends InternalDiscoveryClient {
     revisionId: string,
     body: DeclareDiscoveredTilesRequest
   ): Promise<DeclareDiscoveredTilesResponse>
+  recordCanonicalizations(
+    idempotencyKey: string,
+    body: RecordCanonicalizationsRequest
+  ): Promise<RecordCanonicalizationsResponse>
   recordCategorySuggestions(
     idempotencyKey: string,
     body: RecordCategorySuggestionsRequest
@@ -364,6 +372,23 @@ export function createV2InternalClient(options: InternalClientOptions): V2Intern
         body: JSON.stringify(validBody),
       })
       return parseValidatedJson(res, declareDiscoveredTilesResponseSchema, `POST ${path}`)
+    },
+
+    async recordCanonicalizations(
+      idempotencyKey: string,
+      body: RecordCanonicalizationsRequest
+    ): Promise<RecordCanonicalizationsResponse> {
+      const validKey = v.parse(idempotencyKeySchema, idempotencyKey)
+      const validBody = v.parse(recordCanonicalizationsRequestSchema, body)
+      const path = '/internal/v1/extraction-items/canonicalizations'
+      const res = await doFetch('POST', path, {
+        headers: {
+          'Content-Type': 'application/json',
+          'Idempotency-Key': validKey,
+        },
+        body: JSON.stringify(validBody),
+      })
+      return parseValidatedJson(res, recordCanonicalizationsResponseSchema, `POST ${path}`)
     },
 
     async recordCategorySuggestions(

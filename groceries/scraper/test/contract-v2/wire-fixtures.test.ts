@@ -34,6 +34,8 @@ import {
   internalSourceResponseSchema,
   quarantineRunRequestSchema,
   quarantineRunResponseSchema,
+  recordCanonicalizationsRequestSchema,
+  recordCanonicalizationsResponseSchema,
   recordCategorySuggestionsRequestSchema,
   recordCategorySuggestionsResponseSchema,
   registerCampaignRevisionRequestSchema,
@@ -80,8 +82,12 @@ const FIXTURE_SCHEMAS = {
   'ingest-extraction-response.json': ingestPageExtractionResponseSchema,
   'declare-tiles-request.json': declareDiscoveredTilesRequestSchema,
   'declare-tiles-response.json': declareDiscoveredTilesResponseSchema,
+  'canonicalizations-request.json': recordCanonicalizationsRequestSchema,
+  'canonicalizations-response.json': recordCanonicalizationsResponseSchema,
   'category-suggestions-request.json': recordCategorySuggestionsRequestSchema,
   'category-suggestions-response.json': recordCategorySuggestionsResponseSchema,
+  'category-suggestions-multimodal-request.json': recordCategorySuggestionsRequestSchema,
+  'category-suggestions-multimodal-response.json': recordCategorySuggestionsResponseSchema,
   'upload-image-candidate-headers.json': uploadImageCandidateHeadersSchema,
   'upload-image-candidate-response.json': uploadImageCandidateResponseSchema,
   'quarantine-run-request.json': quarantineRunRequestSchema,
@@ -284,6 +290,19 @@ describe('vendored contract-v2 internal wire fixtures', () => {
     ).toBe(false)
     expect(
       v.safeParse(uploadImageCandidateResponseSchema, { ...imgResponse, height: 4097 }).success
+    ).toBe(false)
+
+    expect(runEventTypeSchema.options).toContain('enrichment.canonicalized')
+    const canonReq = readFixture('canonicalizations-request.json') as Record<string, unknown>
+    expect(
+      v.safeParse(recordCanonicalizationsRequestSchema, { ...canonReq, extraField: 1 }).success
+    ).toBe(false)
+    const mmCatReq = readFixture('category-suggestions-multimodal-request.json') as Record<
+      string,
+      unknown
+    >
+    expect(
+      v.safeParse(recordCategorySuggestionsRequestSchema, { ...mmCatReq, extraField: 1 }).success
     ).toBe(false)
   })
 })

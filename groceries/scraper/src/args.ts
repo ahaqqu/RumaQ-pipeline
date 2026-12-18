@@ -34,6 +34,9 @@ export interface ExtractCliArgs {
   maxSpendUsd?: number
   maxImageGroundingCalls: number
   skipImageEnrichment: boolean
+  enableCanonicalization?: boolean
+  canonicalizerBatchSize?: number
+  enableMultimodalDecisionRetry?: boolean
   idempotencyKey?: string
 }
 
@@ -274,6 +277,9 @@ function parseExtractOrReprocessArgs(
   let maxSpendUsd: number | undefined
   let maxImageGroundingCalls = DEFAULT_MAX_IMAGE_GROUNDING_CALLS
   let skipImageEnrichment = false
+  let enableCanonicalization: boolean | undefined
+  let canonicalizerBatchSize: number | undefined
+  let enableMultimodalDecisionRetry: boolean | undefined
   let idempotencyKey: string | undefined
   let parseError: string | undefined
 
@@ -423,6 +429,36 @@ function parseExtractOrReprocessArgs(
       continue
     }
 
+    if (arg === '--no-canonicalize' && commandKind !== 'enrich-images') {
+      enableCanonicalization = false
+      continue
+    }
+
+    if (arg === '--enable-multimodal-decision-retry' && commandKind !== 'enrich-images') {
+      enableMultimodalDecisionRetry = true
+      continue
+    }
+
+    if (arg === '--no-multimodal-decision-retry' && commandKind !== 'enrich-images') {
+      enableMultimodalDecisionRetry = false
+      continue
+    }
+
+    if (
+      commandKind !== 'enrich-images' &&
+      (arg === '--canonicalizer-batch-size' || arg.startsWith('--canonicalizer-batch-size='))
+    ) {
+      const val = matchValueFlag('--canonicalizer-batch-size')
+      if (val !== undefined) {
+        if (!/^\d+$/.test(val) || Number(val) < 1 || Number(val) > 50) {
+          parseError ??= `--canonicalizer-batch-size=${JSON.stringify(val)} must be an integer in 1..50`
+        } else {
+          canonicalizerBatchSize = Number(val)
+        }
+      }
+      continue
+    }
+
     parseError ??= `unknown ${commandKind} flag or argument: ${arg}`
   }
 
@@ -473,6 +509,9 @@ function parseExtractOrReprocessArgs(
           ...(maxSpendUsd !== undefined ? { maxSpendUsd } : {}),
           maxImageGroundingCalls,
           skipImageEnrichment,
+          ...(enableCanonicalization !== undefined ? { enableCanonicalization } : {}),
+          ...(canonicalizerBatchSize !== undefined ? { canonicalizerBatchSize } : {}),
+          ...(enableMultimodalDecisionRetry !== undefined ? { enableMultimodalDecisionRetry } : {}),
           ...(idempotencyKey !== undefined ? { idempotencyKey } : {}),
           ...(commandKind === 'reprocess' && freezeDir !== undefined ? { freezeDir } : {}),
         }

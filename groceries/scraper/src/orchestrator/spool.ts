@@ -14,9 +14,12 @@ import path from 'node:path'
 
 import * as v from 'valibot'
 import {
+  brandMatchStatusSchema,
+  canonicalizedItemInputSchema,
+  categoryInputModalitySchema,
   evidenceMimeTypeSchema,
   imageKindSchema,
-  brandMatchStatusSchema,
+  providerCallStatusSchema,
   providerCallTelemetrySchema,
   quarantineRunRequestSchema,
   rawExtractionParseStatusSchema,
@@ -69,9 +72,12 @@ export const enrichmentTargetProductInputSchema = v.strictObject({
   sizeLabel: v.nullable(v.string()),
   packLabel: v.nullable(v.string()),
   variant: v.nullable(v.string()),
+  form: v.optional(v.nullable(v.string())),
 })
 
 export type EnrichmentTargetProductInput = v.InferOutput<typeof enrichmentTargetProductInputSchema>
+
+const box2dTupleSchema = v.tuple([v.number(), v.number(), v.number(), v.number()])
 
 export const pendingEnrichmentTargetSchema = v.strictObject({
   key: nonEmptyStringSchema,
@@ -80,9 +86,26 @@ export const pendingEnrichmentTargetSchema = v.strictObject({
   targetType: v.picklist(['product', 'extraction_item']),
   targetId: uuidSchema,
   productInput: enrichmentTargetProductInputSchema,
+  pageNo: v.optional(v.nullable(positiveIntSchema)),
+  box2d: v.optional(v.nullable(box2dTupleSchema)),
+  extractionItemId: v.optional(v.nullable(uuidSchema)),
 })
 
 export type PendingEnrichmentTarget = v.InferOutput<typeof pendingEnrichmentTargetSchema>
+
+export const spooledCategoryRetryResultSchema = v.strictObject({
+  provider: nonEmptyStringSchema,
+  model: nonEmptyStringSchema,
+  questionId: nonEmptyStringSchema,
+  choice: nonEmptyStringSchema,
+  confidence: v.pipe(v.number(), v.minValue(0), v.maxValue(1)),
+  probabilities: v.record(v.string(), v.pipe(v.number(), v.minValue(0), v.maxValue(1))),
+  usage: spoolUsageSchema,
+  latencyMs: nonNegativeIntSchema,
+  recordedAtUtc: nonEmptyStringSchema,
+})
+
+export type SpooledCategoryRetryResult = v.InferOutput<typeof spooledCategoryRetryResultSchema>
 
 export const spooledCategoryEnrichmentSchema = v.strictObject({
   schemaVersion: v.literal(1),
@@ -100,10 +123,38 @@ export const spooledCategoryEnrichmentSchema = v.strictObject({
   probabilities: v.record(v.string(), v.pipe(v.number(), v.minValue(0), v.maxValue(1))),
   usage: spoolUsageSchema,
   latencyMs: nonNegativeIntSchema,
+  winningModality: v.optional(categoryInputModalitySchema),
+  retryResult: v.optional(v.nullable(spooledCategoryRetryResultSchema)),
   recordedAtUtc: nonEmptyStringSchema,
 })
 
 export type SpooledCategoryEnrichment = v.InferOutput<typeof spooledCategoryEnrichmentSchema>
+
+export const spooledCanonicalizationEnrichmentSchema = v.strictObject({
+  schemaVersion: v.literal(1),
+  kind: v.literal('canonicalization'),
+  spoolKey: v.pipe(v.string(), v.regex(/^[a-z0-9_-]+$/)),
+  runId: uuidSchema,
+  revisionId: uuidSchema,
+  batchKey: nonEmptyStringSchema,
+  provider: nonEmptyStringSchema,
+  model: nonEmptyStringSchema,
+  promptVersion: nonEmptyStringSchema,
+  thinkingLevel: v.picklist(['minimal', 'low', 'medium', 'high', 'xhigh']),
+  status: providerCallStatusSchema,
+  errorMessage: v.nullable(v.string()),
+  rawText: v.string(),
+  interactionId: v.nullable(v.string()),
+  inputItemIds: v.array(uuidSchema),
+  items: v.array(canonicalizedItemInputSchema),
+  usage: spoolUsageSchema,
+  latencyMs: nonNegativeIntSchema,
+  recordedAtUtc: nonEmptyStringSchema,
+})
+
+export type SpooledCanonicalizationEnrichment = v.InferOutput<
+  typeof spooledCanonicalizationEnrichmentSchema
+>
 
 export const spooledImageCandidateEntrySchema = v.strictObject({
   source: v.picklist(['open_food_facts', 'gemini_search_grounding']),
@@ -155,11 +206,32 @@ export const spooledImageEnrichmentSchema = v.strictObject({
 export type SpooledImageEnrichment = v.InferOutput<typeof spooledImageEnrichmentSchema>
 
 export const spooledEnrichmentSchema = v.variant('kind', [
+  spooledCanonicalizationEnrichmentSchema,
   spooledCategoryEnrichmentSchema,
   spooledImageEnrichmentSchema,
 ])
 
 export type SpooledEnrichment = v.InferOutput<typeof spooledEnrichmentSchema>
+
+export const pendingCanonicalizationItemSchema = v.strictObject({
+  extractionItemId: uuidSchema,
+  pageNo: positiveIntSchema,
+  tileNo: positiveIntSchema,
+  rawName: nonEmptyStringSchema,
+  rawBrand: v.nullable(v.string()),
+  sizeRaw: v.nullable(v.string()),
+  sizeValue: v.nullable(v.number()),
+  sizeUnit: v.nullable(v.string()),
+  pack: v.nullable(v.string()),
+  form: v.nullable(v.string()),
+  variant: v.nullable(v.string()),
+  shelfPriceIdr: v.nullable(v.number()),
+  memberPriceIdr: v.nullable(v.number()),
+  promoLabels: v.array(v.string()),
+  notes: v.nullable(v.string()),
+})
+
+export type PendingCanonicalizationItem = v.InferOutput<typeof pendingCanonicalizationItemSchema>
 
 export const spoolCheckpointSchema = v.strictObject({
   schemaVersion: v.literal(1),
@@ -170,11 +242,15 @@ export const spoolCheckpointSchema = v.strictObject({
   promptVersionId: uuidSchema,
   extractionModelReleaseId: uuidSchema,
   pipelineReleaseId: uuidSchema,
+  canonicalizerPromptVersionId: v.optional(v.nullable(uuidSchema)),
+  canonicalizerModelReleaseId: v.optional(v.nullable(uuidSchema)),
   decisionModelReleaseId: v.nullable(uuidSchema),
   groundingModelReleaseId: v.nullable(uuidSchema),
   ackedPageNos: v.array(positiveIntSchema),
   failedPageNos: v.array(positiveIntSchema),
   pageTileCounts: v.record(v.string(), nonNegativeIntSchema),
+  pendingCanonicalizationItems: v.optional(v.array(pendingCanonicalizationItemSchema)),
+  ackedCanonicalizationBatchKeys: v.optional(v.array(nonEmptyStringSchema)),
   ackedEnrichmentKeys: v.array(nonEmptyStringSchema),
   pendingEnrichmentTargets: v.array(pendingEnrichmentTargetSchema),
   tilesDeclared: v.boolean(),
@@ -759,6 +835,21 @@ export async function loadAndVerifyRunSpool(options: {
           pageRef: `enrichment:${ackedKey}`,
           revisionId,
           reason: `checkpoint.json marks enrichment ${ackedKey} acked, but enrichment/${ackedKey}.json is missing`,
+          client,
+          now,
+        })
+      }
+    }
+    for (const batchKey of checkpoint.ackedCanonicalizationBatchKeys ?? []) {
+      if (!enrichments.has(batchKey)) {
+        await quarantineCorruptSpoolFile({
+          stateDir,
+          runId,
+          corruptFilePath: cpPath,
+          kind: 'spool_corrupted',
+          pageRef: `enrichment:${batchKey}`,
+          revisionId,
+          reason: `checkpoint.json marks canonicalization batch ${batchKey} acked, but enrichment/${batchKey}.json is missing`,
           client,
           now,
         })

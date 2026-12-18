@@ -106,9 +106,104 @@ export interface ExtractionProvider {
   extractPage(request: ExtractionPageRequest): Promise<ExtractionPageResult>
 }
 
+export type CanonicalSizeUnit = 'g' | 'ml' | 'pcs'
+
+export type CanonicalPackLabel =
+  | 'Bag'
+  | 'Pouch'
+  | 'Botol'
+  | 'Box'
+  | 'Kaleng'
+  | 'Pack'
+  | 'Sachet'
+  | 'Cup'
+  | 'Tub'
+  | 'Toples'
+  | 'Karton'
+  | 'Tepak'
+
+export interface CanonicalizationInputItem {
+  extractionItemId: string
+  tileNo: number
+  rawName: string
+  rawBrand: string | null
+  sizeRaw: string | null
+  sizeValue: number | null
+  sizeUnit: string | null
+  pack: string | null
+  form: string | null
+  variant: string | null
+  shelfPriceIdr: number | null
+  memberPriceIdr: number | null
+  promoLabels: string[]
+  notes: string | null
+}
+
+export interface SuggestedSplitSku {
+  brand: string | null
+  name: string
+  variant: string | null
+  sizeValue: number | null
+  sizeUnit: CanonicalSizeUnit | null
+  packCount: number
+  packLabel: CanonicalPackLabel | null
+  form: string | null
+  shelfPriceIdr: number | null
+  memberPriceIdr: number | null
+}
+
+export interface CanonicalizedItemDraft {
+  extractionItemId: string
+  brand: string | null
+  name: string
+  variant: string | null
+  sizeValue: number | null
+  sizeUnit: CanonicalSizeUnit | null
+  packCount: number
+  sizeLabel: string | null
+  packLabel: CanonicalPackLabel | null
+  form: string | null
+  isMultiSizeBundle: boolean
+  suggestedSplitSkus: SuggestedSplitSku[]
+  notes: string | null
+}
+
+export interface CanonicalizeBatchRequest {
+  items: CanonicalizationInputItem[]
+  promptVersion: string
+  thinkingLevel?: ThinkingLevel
+  timeoutMs?: number
+  signal?: AbortSignal
+}
+
+export interface CanonicalizeBatchResult {
+  provider: string
+  model: string
+  promptVersion: string
+  thinkingLevel: ThinkingLevel
+  items: CanonicalizedItemDraft[]
+  usage: AiUsage
+  rawText: string
+  interactionId?: string
+}
+
+/** Provider-agnostic interface for post-OCR text-only SKU canonicalization. */
+export interface CanonicalizationProvider {
+  readonly provider: string
+  readonly model: string
+  canonicalizeBatch(request: CanonicalizeBatchRequest): Promise<CanonicalizeBatchResult>
+}
+
+export interface DecisionImageInput {
+  bytes: Uint8Array
+  mimeType: EvidenceMimeType
+  resolution?: 'low' | 'medium' | 'high'
+}
+
 export interface DecisionChoiceRequest {
   questionId?: string
   input: string
+  image?: DecisionImageInput | null
   instructions: string
   criteria: Readonly<Record<string, string>>
   signal?: AbortSignal

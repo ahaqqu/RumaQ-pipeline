@@ -12,9 +12,18 @@ import * as v from 'valibot'
 
 import {
   uuidSchema,
+  type CanonicalizedItemInput,
+  type CategoryInputModalityWire,
+  type EvidenceMimeType,
   type IngestPageExtractionResponse,
   type InternalCampaignRevisionDetailResponse,
 } from '@rumaq/contract-v2'
+import {
+  CANONICALIZATION_JSON_SCHEMA,
+  CANONICALIZATION_PROMPT_INSTRUCTIONS,
+  CANONICALIZATION_PROMPT_VERSION,
+  CANONICALIZATION_SCHEMA_VERSION,
+} from '../ai/canonicalization-schema.js'
 import {
   box2dToEvidenceBbox,
   buildSuperindoExtractionPrompt,
@@ -23,6 +32,8 @@ import {
   superindoExtractionSchema,
 } from '../ai/extraction-schema.js'
 import {
+  DEFAULT_CANONICALIZATION_THINKING_LEVEL,
+  DEFAULT_GOOGLE_CANONICALIZATION_MODEL,
   DEFAULT_GOOGLE_DECISION_MODEL,
   DEFAULT_GOOGLE_EXTRACTION_MODEL,
   GOOGLE_AI_STUDIO_PROVIDER,
@@ -33,13 +44,21 @@ import {
   type AiUsage,
   type BudgetGuard,
   type BudgetSummary,
+  type CanonicalizationInputItem,
+  type CanonicalizationProvider,
+  type CanonicalizedItemDraft,
+  type DecisionChoiceResult,
   type DecisionProvider,
   type ExtractedPagePayload,
   type ExtractedPricedTile,
   type ExtractionProvider,
 } from '../ai/ports.js'
 import { AI_PRICING_VERSION } from '../ai/pricing.js'
-import { createDecisionProvider, createExtractionProvider } from '../ai/registry.js'
+import {
+  createCanonicalizationProvider,
+  createDecisionProvider,
+  createExtractionProvider,
+} from '../ai/registry.js'
 import { kategoriQuestion, TAXO_VERSION } from '../categorize/taxonomy.js'
 import { canonicalJsonString } from '../discovery/manifest.js'
 import { replayFreezeBundle } from '../discovery/replay.js'
@@ -49,6 +68,7 @@ import {
   type V2InternalClient,
 } from '../discovery/v2-client.js'
 import {
+  createDecodedPageCache,
   createGeminiImageGroundingProvider,
   createOpenFoodFactsClient,
   DEFAULT_GEMINI_GROUNDING_THINKING_LEVEL,
@@ -69,9 +89,12 @@ import {
   writeSpooledEnrichment,
   writeSpooledPageRaw,
   type EnrichmentTargetProductInput,
+  type PendingCanonicalizationItem,
   type PendingEnrichmentTarget,
   type SpoolCheckpoint,
+  type SpooledCanonicalizationEnrichment,
   type SpooledCategoryEnrichment,
+  type SpooledCategoryRetryResult,
   type SpooledImageEnrichment,
   type SpooledPageRaw,
 } from './spool.js'
@@ -79,6 +102,8 @@ import {
 export const DEFAULT_ORCHESTRATOR_MAX_CALLS = 500
 export const DEFAULT_ORCHESTRATOR_MAX_SPEND_USD = 25.0
 export const ESTIMATED_WORST_CASE_USD_PER_PAGE = 0.2
+export const DEFAULT_CANONICALIZER_BATCH_SIZE = 25
+export const DEFAULT_MULTIMODAL_CONFIDENCE_THRESHOLD = 0.8
 
 export type ExtractCommandKind = 'extract' | 'reprocess'
 export type PaidCommandKind = ExtractCommandKind | 'enrich-images'
@@ -96,6 +121,10 @@ export interface ExtractOrReprocessOptions {
   maxSpendUsd?: number
   maxImageGroundingCalls?: number
   skipImageEnrichment?: boolean
+  enableCanonicalization?: boolean
+  canonicalizerBatchSize?: number
+  enableMultimodalDecisionRetry?: boolean
+  multimodalConfidenceThreshold?: number
   idempotencyKey?: string
   ingestUrl?: string
   ingestToken?: string
@@ -104,6 +133,7 @@ export interface ExtractOrReprocessOptions {
   gitSha?: string
   internalClient?: V2InternalClient
   extractionProvider?: ExtractionProvider
+  canonicalizationProvider?: CanonicalizationProvider
   decisionProvider?: DecisionProvider
   openFoodFacts?: OpenFoodFactsClient
   groundingProvider?: ImageGroundingProvider
@@ -121,7 +151,9 @@ export interface ExtractOrReprocessResult {
   remainingPages: number
   pagesExtractedThisRun: number
   pagesReusedFromSpool: number
+  canonicalizedCount: number
   categorizedCount: number
+  multimodalRetriedCount: number
   imageEnrichedCount: number
   tilesDeclared: number | null
   estimatedWorstCaseUsd: number
@@ -270,6 +302,7 @@ function toProductInput(
       sizeLabel: null,
       packLabel: null,
       variant: null,
+      form: null,
     }
   }
   return {
@@ -278,20 +311,28 @@ function toProductInput(
     sizeLabel: tile.size?.raw ?? null,
     packLabel: tile.pack,
     variant: tile.variant,
+    form: tile.form,
   }
 }
 
 function formatDecisionInput(product: EnrichmentTargetProductInput): string {
   const parts: string[] = []
-  if (product.brand && !product.name.toLowerCase().includes(product.brand.toLowerCase())) {
+  const lowerName = product.name.toLowerCase()
+  if (product.brand && !lowerName.includes(product.brand.toLowerCase())) {
     parts.push(product.brand)
   }
   parts.push(product.name)
-  if (product.sizeLabel && !product.name.toLowerCase().includes(product.sizeLabel.toLowerCase())) {
+  if (product.variant && !lowerName.includes(product.variant.toLowerCase())) {
+    parts.push(product.variant)
+  }
+  if (product.sizeLabel && !lowerName.includes(product.sizeLabel.toLowerCase())) {
     parts.push(product.sizeLabel)
   }
-  if (product.variant && !product.name.toLowerCase().includes(product.variant.toLowerCase())) {
-    parts.push(product.variant)
+  if (product.packLabel && !lowerName.includes(product.packLabel.toLowerCase())) {
+    parts.push(product.packLabel)
+  }
+  if (product.form && !lowerName.includes(product.form.toLowerCase())) {
+    parts.push(product.form)
   }
   return parts.join(' ').trim()
 }
@@ -332,6 +373,7 @@ function parseRawTextPayload(
 }
 
 function collectEnrichmentTargets(
+  pageNo: number,
   ingestRes: IngestPageExtractionResponse,
   payload: ExtractedPagePayload
 ): PendingEnrichmentTarget[] {
@@ -349,53 +391,169 @@ function collectEnrichmentTargets(
 
   for (const productId of ingestRes.uncategorizedProductIds) {
     const item = itemByProductId.get(productId)
+    const tile = tileForItem(item)
     targets.push({
       key: `cat:product:${productId}`,
       spoolKey: `cat-product-${productId}`,
       kind: 'category',
       targetType: 'product',
       targetId: productId,
-      productInput: toProductInput(tileForItem(item), `product:${productId}`),
+      productInput: toProductInput(tile, `product:${productId}`),
+      pageNo,
+      box2d: tile?.box_2d ?? null,
+      extractionItemId: item?.extractionItemId ?? null,
     })
   }
 
   for (const extractionItemId of ingestRes.proposalItemIdsNeedingCategorization) {
     const item = itemByExtractionId.get(extractionItemId)
+    const tile = tileForItem(item)
     targets.push({
       key: `cat:extraction_item:${extractionItemId}`,
       spoolKey: `cat-item-${extractionItemId}`,
       kind: 'category',
       targetType: 'extraction_item',
       targetId: extractionItemId,
-      productInput: toProductInput(tileForItem(item), `item:${extractionItemId}`),
+      productInput: toProductInput(tile, `item:${extractionItemId}`),
+      pageNo,
+      box2d: tile?.box_2d ?? null,
+      extractionItemId,
     })
   }
 
   for (const productId of ingestRes.productIdsNeedingImageEnrichment) {
     const item = itemByProductId.get(productId)
+    const tile = tileForItem(item)
     targets.push({
       key: `img:product:${productId}`,
       spoolKey: `img-product-${productId}`,
       kind: 'image',
       targetType: 'product',
       targetId: productId,
-      productInput: toProductInput(tileForItem(item), `product:${productId}`),
+      productInput: toProductInput(tile, `product:${productId}`),
+      pageNo,
+      box2d: tile?.box_2d ?? null,
+      extractionItemId: item?.extractionItemId ?? null,
     })
   }
 
   for (const extractionItemId of ingestRes.proposalItemIdsNeedingImageEnrichment) {
     const item = itemByExtractionId.get(extractionItemId)
+    const tile = tileForItem(item)
     targets.push({
       key: `img:extraction_item:${extractionItemId}`,
       spoolKey: `img-item-${extractionItemId}`,
       kind: 'image',
       targetType: 'extraction_item',
       targetId: extractionItemId,
-      productInput: toProductInput(tileForItem(item), `item:${extractionItemId}`),
+      productInput: toProductInput(tile, `item:${extractionItemId}`),
+      pageNo,
+      box2d: tile?.box_2d ?? null,
+      extractionItemId,
     })
   }
 
   return targets
+}
+
+function collectPendingCanonicalizationItems(
+  pageNo: number,
+  ingestRes: IngestPageExtractionResponse,
+  payload: ExtractedPagePayload
+): PendingCanonicalizationItem[] {
+  const itemByExtractionId = new Map(ingestRes.items.map((item) => [item.extractionItemId, item]))
+  const collected: PendingCanonicalizationItem[] = []
+  for (const extractionItemId of ingestRes.itemIdsNeedingCanonicalization) {
+    const item = itemByExtractionId.get(extractionItemId)
+    if (!item) continue
+    const tile = payload.regions.pricedTiles[item.tileNo - 1]
+    if (!tile) continue
+    const shelfPriceIdr = tile.priceRoles.find((role) => role.basis === 'shelf')?.amountIdr ?? null
+    const memberPriceIdr =
+      tile.memberPrice?.amountIdr ??
+      tile.priceRoles.find((role) => role.basis === 'member')?.amountIdr ??
+      null
+    collected.push({
+      extractionItemId,
+      pageNo,
+      tileNo: item.tileNo,
+      rawName: tile.name,
+      rawBrand: tile.brand,
+      sizeRaw: tile.size?.raw ?? null,
+      sizeValue: tile.size?.value ?? null,
+      sizeUnit: tile.size?.unit ?? null,
+      pack: tile.pack,
+      form: tile.form,
+      variant: tile.variant,
+      shelfPriceIdr,
+      memberPriceIdr,
+      promoLabels: [...tile.promoConditions.promoLabels],
+      notes: tile.notes,
+    })
+  }
+  return collected
+}
+
+function mergePendingCanonicalizationItems(
+  existing: readonly PendingCanonicalizationItem[],
+  incoming: readonly PendingCanonicalizationItem[]
+): PendingCanonicalizationItem[] {
+  const merged = [...existing]
+  const seen = new Set(existing.map((item) => item.extractionItemId))
+  for (const item of incoming) {
+    if (seen.has(item.extractionItemId)) continue
+    seen.add(item.extractionItemId)
+    merged.push(item)
+  }
+  return merged
+}
+
+function toCanonicalizationInputItem(item: PendingCanonicalizationItem): CanonicalizationInputItem {
+  return {
+    extractionItemId: item.extractionItemId,
+    tileNo: item.tileNo,
+    rawName: item.rawName,
+    rawBrand: item.rawBrand,
+    sizeRaw: item.sizeRaw,
+    sizeValue: item.sizeValue,
+    sizeUnit: item.sizeUnit,
+    pack: item.pack,
+    form: item.form,
+    variant: item.variant,
+    shelfPriceIdr: item.shelfPriceIdr,
+    memberPriceIdr: item.memberPriceIdr,
+    promoLabels: [...item.promoLabels],
+    notes: item.notes,
+  }
+}
+
+function toWireCanonicalizedItem(draft: CanonicalizedItemDraft): CanonicalizedItemInput {
+  return {
+    extractionItemId: draft.extractionItemId,
+    brand: draft.brand,
+    name: draft.name,
+    variant: draft.variant,
+    sizeValue: draft.sizeValue,
+    sizeUnit: draft.sizeUnit,
+    packCount: draft.packCount,
+    sizeLabel: draft.sizeLabel,
+    packLabel: draft.packLabel,
+    form: draft.form,
+    isMultiSizeBundle: draft.isMultiSizeBundle,
+    suggestedSplitSkus: draft.suggestedSplitSkus.map((sku) => ({
+      brand: sku.brand,
+      name: sku.name,
+      variant: sku.variant,
+      sizeValue: sku.sizeValue,
+      sizeUnit: sku.sizeUnit,
+      packCount: sku.packCount,
+      packLabel: sku.packLabel,
+      form: sku.form,
+      shelfPriceIdr: sku.shelfPriceIdr,
+      memberPriceIdr: sku.memberPriceIdr,
+    })),
+    notes: draft.notes,
+  }
 }
 
 function mergePendingTargets(
@@ -459,6 +617,20 @@ export async function runExtractOrReprocess(
   const dryRun = options.dryRun ?? false
   const confirmPaid = options.confirmPaid ?? false
   const skipImageEnrichment = options.skipImageEnrichment ?? false
+  const enableCanonicalization = options.enableCanonicalization ?? true
+  const canonicalizerBatchSize = options.canonicalizerBatchSize ?? DEFAULT_CANONICALIZER_BATCH_SIZE
+  if (
+    !Number.isInteger(canonicalizerBatchSize) ||
+    canonicalizerBatchSize < 1 ||
+    canonicalizerBatchSize > 50
+  ) {
+    throw new RangeError(
+      `canonicalizerBatchSize must be an integer in 1..50, got ${canonicalizerBatchSize}`
+    )
+  }
+  const enableMultimodalDecisionRetry = options.enableMultimodalDecisionRetry ?? true
+  const multimodalConfidenceThreshold =
+    options.multimodalConfidenceThreshold ?? DEFAULT_MULTIMODAL_CONFIDENCE_THRESHOLD
   const maxCalls = options.maxCalls ?? DEFAULT_ORCHESTRATOR_MAX_CALLS
   const maxSpendUsd = options.maxSpendUsd ?? DEFAULT_ORCHESTRATOR_MAX_SPEND_USD
   const maxImageGroundingCalls = options.maxImageGroundingCalls ?? DEFAULT_MAX_IMAGE_GROUNDING_CALLS
@@ -545,7 +717,9 @@ export async function runExtractOrReprocess(
       remainingPages,
       pagesExtractedThisRun: 0,
       pagesReusedFromSpool: 0,
+      canonicalizedCount: 0,
       categorizedCount: 0,
+      multimodalRetriedCount: 0,
       imageEnrichedCount: 0,
       tilesDeclared: revision.discoveredTiles,
       estimatedWorstCaseUsd,
@@ -627,11 +801,15 @@ export async function runExtractOrReprocess(
       promptVersionId,
       extractionModelReleaseId,
       pipelineReleaseId,
+      canonicalizerPromptVersionId: null,
+      canonicalizerModelReleaseId: null,
       decisionModelReleaseId: null,
       groundingModelReleaseId: null,
       ackedPageNos: [],
       failedPageNos: [],
       pageTileCounts: {},
+      pendingCanonicalizationItems: [],
+      ackedCanonicalizationBatchKeys: [],
       ackedEnrichmentKeys: [],
       pendingEnrichmentTargets: [],
       tilesDeclared: revision.discoveredTiles !== null,
@@ -654,6 +832,8 @@ export async function runExtractOrReprocess(
 
   const apiKey = options.geminiApiKey ?? process.env.GEMINI_API_KEY
   let extractionProvider: ExtractionProvider | null = options.extractionProvider ?? null
+  let canonicalizationProvider: CanonicalizationProvider | null =
+    options.canonicalizationProvider ?? null
   let decisionProvider: DecisionProvider | null = options.decisionProvider ?? null
   let openFoodFactsClient: OpenFoodFactsClient | null = options.openFoodFacts ?? null
   let groundingProvider: ImageGroundingProvider | null = options.groundingProvider ?? null
@@ -663,6 +843,13 @@ export async function runExtractOrReprocess(
       extractionProvider = createExtractionProvider({ apiKey })
     }
     return extractionProvider
+  }
+
+  const getCanonicalizationProvider = (): CanonicalizationProvider => {
+    if (!canonicalizationProvider) {
+      canonicalizationProvider = createCanonicalizationProvider({ apiKey })
+    }
+    return canonicalizationProvider
   }
 
   const getDecisionProvider = (): DecisionProvider => {
@@ -707,7 +894,9 @@ export async function runExtractOrReprocess(
 
   let pagesExtractedThisRun = 0
   let pagesReusedFromSpool = 0
+  let canonicalizedCount = 0
   let categorizedCount = 0
+  let multimodalRetriedCount = 0
   let imageEnrichedCount = 0
 
   for (const page of sortedPages) {
@@ -911,7 +1100,8 @@ export async function runExtractOrReprocess(
       )
     }
 
-    const newTargets = collectEnrichmentTargets(ingestRes, parsedPayload)
+    const newTargets = collectEnrichmentTargets(page.pageNo, ingestRes, parsedPayload)
+    const newCanonItems = collectPendingCanonicalizationItems(page.pageNo, ingestRes, parsedPayload)
     const ackedEnrichSet = new Set(checkpoint.ackedEnrichmentKeys)
     ackedPageSet.add(page.pageNo)
 
@@ -922,6 +1112,10 @@ export async function runExtractOrReprocess(
         ...checkpoint.pageTileCounts,
         [String(page.pageNo)]: parsedPayload.regions.pricedTiles.length,
       },
+      pendingCanonicalizationItems: mergePendingCanonicalizationItems(
+        checkpoint.pendingCanonicalizationItems ?? [],
+        newCanonItems
+      ),
       pendingEnrichmentTargets: mergePendingTargets(
         checkpoint.pendingEnrichmentTargets,
         ackedEnrichSet,
@@ -944,12 +1138,200 @@ export async function runExtractOrReprocess(
     })
   }
 
+  // Batched post-OCR SKU canonicalization across the revision (only for unmatched items
+  // returned by `itemIdsNeedingCanonicalization`; approved alias matches skip at $0).
+  const pendingCanonItems = [...(checkpoint.pendingCanonicalizationItems ?? [])]
+  if (enableCanonicalization && pendingCanonItems.length > 0) {
+    if (!checkpoint.canonicalizerPromptVersionId || !checkpoint.canonicalizerModelReleaseId) {
+      const canonProvider = getCanonicalizationProvider()
+      const canonPromptSha = sha256TextHex(CANONICALIZATION_PROMPT_INSTRUCTIONS)
+      const canonSchemaSha = sha256TextHex(canonicalJsonString(CANONICALIZATION_JSON_SCHEMA))
+      const reg = await client.registerReleases({
+        promptVersion: {
+          promptKey: 'canonicalize_sku',
+          version: CANONICALIZATION_PROMPT_VERSION,
+          sha256Hex: canonPromptSha,
+          schemaVersion: CANONICALIZATION_SCHEMA_VERSION,
+          schemaSha256Hex: canonSchemaSha,
+        },
+        modelRelease: {
+          provider: GOOGLE_AI_STUDIO_PROVIDER,
+          model: canonProvider.model || DEFAULT_GOOGLE_CANONICALIZATION_MODEL,
+          thinkingLevel: DEFAULT_CANONICALIZATION_THINKING_LEVEL,
+          pricingVersion: AI_PRICING_VERSION,
+        },
+      })
+      checkpoint = {
+        ...checkpoint,
+        canonicalizerPromptVersionId: reg.promptVersion!.id,
+        canonicalizerModelReleaseId: reg.modelRelease!.id,
+        updatedAtUtc: now().toISOString(),
+      }
+      await saveSpoolCheckpoint(stateDir, checkpoint)
+    }
+
+    const ackedBatchSet = new Set(checkpoint.ackedCanonicalizationBatchKeys ?? [])
+    let batchCounter = ackedBatchSet.size
+
+    for (let offset = 0; offset < pendingCanonItems.length; offset += canonicalizerBatchSize) {
+      const batch = pendingCanonItems.slice(offset, offset + canonicalizerBatchSize)
+      batchCounter += 1
+      const spoolKey = `canon-batch-${padPageNo(batchCounter)}`
+      if (ackedBatchSet.has(spoolKey)) continue
+
+      const existing = loadedSpool.enrichments.get(spoolKey)
+      let spooledCanon: SpooledCanonicalizationEnrichment
+      if (existing && existing.kind === 'canonicalization') {
+        spooledCanon = existing
+      } else {
+        budgetGuard.assertCanSpend()
+        const canonProvider = getCanonicalizationProvider()
+        const startedAt = Date.now()
+        let status: 'succeeded' | 'failed' = 'succeeded'
+        let errorMessage: string | null = null
+        let rawText = ''
+        let interactionId: string | null = null
+        let usage: AiUsage = emptyUsage()
+        let wireItems: CanonicalizedItemInput[] = []
+
+        try {
+          const canonRes = await canonProvider.canonicalizeBatch({
+            items: batch.map(toCanonicalizationInputItem),
+            promptVersion: CANONICALIZATION_PROMPT_VERSION,
+            thinkingLevel: DEFAULT_CANONICALIZATION_THINKING_LEVEL,
+          })
+          budgetGuard.record(canonRes.usage)
+          usage = canonRes.usage
+          rawText = canonRes.rawText
+          interactionId = canonRes.interactionId ?? null
+          wireItems = canonRes.items.map(toWireCanonicalizedItem)
+        } catch (error) {
+          if (
+            error instanceof GoogleAiProviderError &&
+            (error.code === 'INVALID_JSON' ||
+              error.code === 'SCHEMA_VALIDATION_FAILED' ||
+              error.code === 'EMPTY_OUTPUT')
+          ) {
+            usage = error.usage ?? emptyUsage()
+            if (error.usage) {
+              budgetGuard.record(error.usage)
+            }
+            rawText = error.rawText ?? ''
+            interactionId = error.interactionId ?? null
+            status = 'failed'
+            errorMessage = error.message
+            log(
+              `[${commandKind}] warn canonicalization batch=${spoolKey} failed (${error.code}); falling back to raw OCR text`
+            )
+          } else {
+            throw error
+          }
+        }
+
+        const latencyMs = Math.max(0, Date.now() - startedAt)
+        spooledCanon = {
+          schemaVersion: 1,
+          kind: 'canonicalization',
+          spoolKey,
+          runId,
+          revisionId: revision.revisionId,
+          batchKey: spoolKey,
+          provider: canonProvider.provider,
+          model: canonProvider.model,
+          promptVersion: CANONICALIZATION_PROMPT_VERSION,
+          thinkingLevel: DEFAULT_CANONICALIZATION_THINKING_LEVEL,
+          status,
+          errorMessage,
+          rawText,
+          interactionId,
+          inputItemIds: batch.map((item) => item.extractionItemId),
+          items: wireItems,
+          usage,
+          latencyMs,
+          recordedAtUtc: now().toISOString(),
+        }
+        await writeSpooledEnrichment(stateDir, spooledCanon)
+        loadedSpool.enrichments.set(spoolKey, spooledCanon)
+      }
+
+      await client.recordCanonicalizations(`${runId}:canon:${spoolKey}`, {
+        runId,
+        revisionId: revision.revisionId,
+        promptVersionId: checkpoint.canonicalizerPromptVersionId!,
+        modelReleaseId: checkpoint.canonicalizerModelReleaseId!,
+        pipelineReleaseId,
+        providerCall: {
+          externalInteractionId: spooledCanon.interactionId,
+          status: spooledCanon.status,
+          inputTokens: spooledCanon.usage.inputTokens,
+          outputTokens: spooledCanon.usage.outputTokens,
+          thinkingTokens: spooledCanon.usage.thinkingTokens,
+          cachedInputTokens: spooledCanon.usage.cachedInputTokens,
+          latencyMs: spooledCanon.latencyMs,
+          estimatedCostUsd: spooledCanon.usage.estimatedCostUsd,
+          pricingVersion: AI_PRICING_VERSION,
+        },
+        items: spooledCanon.items,
+      })
+
+      const batchItemIdSet = new Set(spooledCanon.inputItemIds)
+      let updatedTargets = checkpoint.pendingEnrichmentTargets
+      if (spooledCanon.status === 'succeeded' && spooledCanon.items.length > 0) {
+        const draftByItemId = new Map(
+          spooledCanon.items.map((item) => [item.extractionItemId, item])
+        )
+        updatedTargets = checkpoint.pendingEnrichmentTargets.map((target) => {
+          const itemId =
+            target.extractionItemId ??
+            (target.targetType === 'extraction_item' ? target.targetId : null)
+          const draft = itemId ? draftByItemId.get(itemId) : undefined
+          if (!draft) return target
+          return {
+            ...target,
+            productInput: {
+              name: draft.name,
+              brand: draft.brand,
+              sizeLabel: draft.sizeLabel,
+              packLabel: draft.packLabel,
+              variant: draft.variant,
+              form: draft.form,
+            },
+          }
+        })
+        canonicalizedCount += spooledCanon.items.length
+      }
+
+      ackedBatchSet.add(spoolKey)
+      checkpoint = {
+        ...checkpoint,
+        pendingCanonicalizationItems: (checkpoint.pendingCanonicalizationItems ?? []).filter(
+          (item) => !batchItemIdSet.has(item.extractionItemId)
+        ),
+        ackedCanonicalizationBatchKeys: [...ackedBatchSet].sort(),
+        pendingEnrichmentTargets: updatedTargets,
+        updatedAtUtc: now().toISOString(),
+      }
+      await saveSpoolCheckpoint(stateDir, checkpoint)
+
+      await client.appendRunEvent(runId, {
+        eventType: 'enrichment.canonicalized',
+        payload: {
+          revisionId: revision.revisionId,
+          batchKey: spoolKey,
+          status: spooledCanon.status,
+          itemCount: spooledCanon.items.length,
+        },
+      })
+    }
+  }
+
   // Process pending one-time categorization & D2 image enrichment for uncached/new items.
-  // Prioritize all `category` targets before external `image` enrichment so cheap
-  // decision calls complete cleanly even if external image providers degrade.
+  // Prioritize all `category` targets (grouped by pageNo for single-decode crop caching)
+  // before external `image` enrichment so cheap decision calls complete cleanly even if
+  // external image providers degrade.
   const pendingTargets = [...checkpoint.pendingEnrichmentTargets].sort((a, b) => {
-    if (a.kind === b.kind) return 0
-    return a.kind === 'category' ? -1 : 1
+    if (a.kind !== b.kind) return a.kind === 'category' ? -1 : 1
+    return (a.pageNo ?? Number.MAX_SAFE_INTEGER) - (b.pageNo ?? Number.MAX_SAFE_INTEGER)
   })
   if (pendingTargets.length > 0) {
     await client.appendRunEvent(runId, {
@@ -960,6 +1342,49 @@ export async function runExtractOrReprocess(
         skipImageEnrichment,
       },
     })
+  }
+
+  const pageSummaryByNo = new Map(sortedPages.map((p) => [p.pageNo, p]))
+  const decodedPageCache = createDecodedPageCache()
+  let lastFetchedPage: {
+    pageNo: number
+    bytes: Uint8Array
+    mimeType: EvidenceMimeType
+  } | null = null
+
+  const loadPageBytesForCrop = async (
+    pageNo: number
+  ): Promise<{ bytes: Uint8Array; mimeType: EvidenceMimeType } | null> => {
+    const summary = pageSummaryByNo.get(pageNo)
+    if (!summary) return null
+    if (lastFetchedPage && lastFetchedPage.pageNo === pageNo) {
+      return lastFetchedPage
+    }
+    if (freezePagesByNo) {
+      const frozen = freezePagesByNo.get(pageNo)
+      if (!frozen) return null
+      lastFetchedPage = { pageNo, bytes: frozen.bytes, mimeType: summary.mimeType }
+      return lastFetchedPage
+    }
+    const fetched = await client.getCampaignRevisionPageBytes(revision.revisionId, pageNo)
+    if (fetched.sha256Hex !== summary.sha256Hex) {
+      await quarantineCorruptSpoolFile({
+        stateDir,
+        runId,
+        corruptFilePath: `${stateDir}/v2-spool/${runId}/pages/page-${padPageNo(pageNo)}.bytes`,
+        kind: 'declared_hash_mismatch',
+        pageRef: `revision:${revision.revisionId}:page:${pageNo}`,
+        revisionId: revision.revisionId,
+        pageNo,
+        declaredSha256Hex: summary.sha256Hex,
+        computedSha256Hex: fetched.sha256Hex,
+        reason: `Frozen page ${pageNo} SHA-256 mismatch during crop retry: expected ${summary.sha256Hex}, got ${fetched.sha256Hex}`,
+        client,
+        now,
+      })
+    }
+    lastFetchedPage = { pageNo, bytes: fetched.bytes, mimeType: fetched.mimeType }
+    return lastFetchedPage
   }
 
   const ackedEnrichSet = new Set(checkpoint.ackedEnrichmentKeys)
@@ -976,15 +1401,86 @@ export async function runExtractOrReprocess(
         budgetGuard.assertCanSpend()
         const provider = getDecisionProvider()
         const question = kategoriQuestion().kategori
+        const decisionInputText = formatDecisionInput(target.productInput)
         const startedAt = Date.now()
-        const res = await provider.decideChoice({
+        const textRes = await provider.decideChoice({
           questionId: 'kategori',
-          input: formatDecisionInput(target.productInput),
+          input: decisionInputText,
           instructions: question.instructions,
           criteria: question.criteria,
         })
-        const latencyMs = Math.max(0, Date.now() - startedAt)
-        budgetGuard.record(res.usage)
+        const textLatencyMs = Math.max(0, Date.now() - startedAt)
+        budgetGuard.record(textRes.usage)
+
+        let winningRes: DecisionChoiceResult = textRes
+        let winningModality: CategoryInputModalityWire = 'text_only'
+        let retryResult: SpooledCategoryRetryResult | null = null
+
+        if (
+          enableMultimodalDecisionRetry &&
+          textRes.confidence < multimodalConfidenceThreshold &&
+          target.pageNo !== undefined &&
+          target.pageNo !== null &&
+          target.box2d !== undefined &&
+          target.box2d !== null
+        ) {
+          const pageData = await loadPageBytesForCrop(target.pageNo)
+          const pageSummary = pageSummaryByNo.get(target.pageNo)
+          if (pageData && pageSummary) {
+            const crop = decodedPageCache.cropTile(
+              `page:${target.pageNo}:${pageSummary.sha256Hex}`,
+              pageData.bytes,
+              pageData.mimeType,
+              target.box2d
+            )
+            if (crop) {
+              budgetGuard.assertCanSpend()
+              const mmStartedAt = Date.now()
+              try {
+                const mmRes = await provider.decideChoice({
+                  questionId: 'kategori',
+                  input: decisionInputText,
+                  image: {
+                    bytes: crop.bytes,
+                    mimeType: crop.mimeType,
+                    resolution: 'medium',
+                  },
+                  instructions: question.instructions,
+                  criteria: question.criteria,
+                })
+                const mmLatencyMs = Math.max(0, Date.now() - mmStartedAt)
+                budgetGuard.record(mmRes.usage)
+                multimodalRetriedCount += 1
+                retryResult = {
+                  provider: mmRes.provider,
+                  model: mmRes.model,
+                  questionId: mmRes.questionId,
+                  choice: mmRes.choice,
+                  confidence: mmRes.confidence,
+                  probabilities: { ...mmRes.probabilities },
+                  usage: mmRes.usage,
+                  latencyMs: mmLatencyMs,
+                  recordedAtUtc: now().toISOString(),
+                }
+                if (mmRes.confidence > textRes.confidence) {
+                  winningRes = mmRes
+                  winningModality = 'text_and_crop'
+                }
+              } catch (error) {
+                if (error instanceof GoogleAiProviderError) {
+                  if (error.usage) {
+                    budgetGuard.record(error.usage)
+                  }
+                  log(
+                    `[${commandKind}] warn multimodal decision retry failed for ${target.spoolKey} (${error.code}); keeping text-only result`
+                  )
+                } else {
+                  throw error
+                }
+              }
+            }
+          }
+        }
 
         spooledCat = {
           schemaVersion: 1,
@@ -994,14 +1490,16 @@ export async function runExtractOrReprocess(
           targetType: target.targetType,
           targetId: target.targetId,
           productInput: target.productInput,
-          provider: res.provider,
-          model: res.model,
-          questionId: res.questionId,
-          choice: res.choice,
-          confidence: res.confidence,
-          probabilities: { ...res.probabilities },
-          usage: res.usage,
-          latencyMs,
+          provider: winningRes.provider,
+          model: winningRes.model,
+          questionId: winningRes.questionId,
+          choice: winningRes.choice,
+          confidence: winningRes.confidence,
+          probabilities: { ...winningRes.probabilities },
+          usage: textRes.usage,
+          latencyMs: textLatencyMs,
+          winningModality,
+          retryResult,
           recordedAtUtc: now().toISOString(),
         }
         await writeSpooledEnrichment(stateDir, spooledCat)
@@ -1025,6 +1523,7 @@ export async function runExtractOrReprocess(
         await saveSpoolCheckpoint(stateDir, checkpoint)
       }
 
+      const winningModality: CategoryInputModalityWire = spooledCat.winningModality ?? 'text_only'
       await client.recordCategorySuggestions(
         `${runId}:cat:${target.targetType}:${target.targetId}`,
         {
@@ -1042,6 +1541,23 @@ export async function runExtractOrReprocess(
             estimatedCostUsd: spooledCat.usage.estimatedCostUsd,
             pricingVersion: AI_PRICING_VERSION,
           },
+          ...(spooledCat.retryResult
+            ? {
+                additionalProviderCalls: [
+                  {
+                    status: 'succeeded',
+                    capability: 'categorize_decision_multimodal',
+                    inputTokens: spooledCat.retryResult.usage.inputTokens,
+                    outputTokens: spooledCat.retryResult.usage.outputTokens,
+                    thinkingTokens: spooledCat.retryResult.usage.thinkingTokens,
+                    cachedInputTokens: spooledCat.retryResult.usage.cachedInputTokens,
+                    latencyMs: spooledCat.retryResult.latencyMs,
+                    estimatedCostUsd: spooledCat.retryResult.usage.estimatedCostUsd,
+                    pricingVersion: AI_PRICING_VERSION,
+                  },
+                ],
+              }
+            : {}),
           suggestions: [
             {
               productId: target.targetType === 'product' ? target.targetId : null,
@@ -1049,6 +1565,7 @@ export async function runExtractOrReprocess(
               suggestedSlug: spooledCat.choice,
               confidence: spooledCat.confidence,
               probabilities: spooledCat.probabilities,
+              inputModality: winningModality,
             },
           ],
         }
@@ -1072,6 +1589,7 @@ export async function runExtractOrReprocess(
           targetId: target.targetId,
           suggestedSlug: spooledCat.choice,
           confidence: spooledCat.confidence,
+          inputModality: winningModality,
         },
       })
       continue
@@ -1190,12 +1708,17 @@ export async function runExtractOrReprocess(
     await saveSpoolCheckpoint(stateDir, checkpoint)
   }
 
+  decodedPageCache.clear()
+  lastFetchedPage = null
+
   if (pendingTargets.length > 0) {
     await client.appendRunEvent(runId, {
       eventType: 'enrichment.completed',
       payload: {
         revisionId: revision.revisionId,
+        canonicalizedCount,
         categorizedCount,
+        multimodalRetriedCount,
         imageEnrichedCount,
       },
     })
@@ -1229,7 +1752,9 @@ export async function runExtractOrReprocess(
       totalPages: sortedPages.length,
       pagesExtractedThisRun,
       pagesReusedFromSpool,
+      canonicalizedCount,
       categorizedCount,
+      multimodalRetriedCount,
       imageEnrichedCount,
       tilesDeclared: declaredTiles,
     },
@@ -1239,7 +1764,7 @@ export async function runExtractOrReprocess(
   log(
     `[${commandKind}] ok runId=${runId} revision=${revision.revisionId} ` +
       `pages=${sortedPages.length} new=${pagesExtractedThisRun} reused=${pagesReusedFromSpool} ` +
-      `cat=${categorizedCount} img=${imageEnrichedCount} spend=$${budget.spendUsd.toFixed(6)}`
+      `canon=${canonicalizedCount} cat=${categorizedCount} mmRetry=${multimodalRetriedCount} img=${imageEnrichedCount} spend=$${budget.spendUsd.toFixed(6)}`
   )
 
   return {
@@ -1251,7 +1776,9 @@ export async function runExtractOrReprocess(
     remainingPages: 0,
     pagesExtractedThisRun,
     pagesReusedFromSpool,
+    canonicalizedCount,
     categorizedCount,
+    multimodalRetriedCount,
     imageEnrichedCount,
     tilesDeclared: declaredTiles,
     estimatedWorstCaseUsd: 0,
