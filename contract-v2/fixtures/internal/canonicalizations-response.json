@@ -1,0 +1,23 @@
+{
+  "providerCallId": "01930000-0000-7000-8000-000000000521",
+  "results": [
+    {
+      "canonicalizationId": "01930000-0000-7000-8000-000000000531",
+      "extractionItemId": "01930000-0000-7000-8000-000000000504",
+      "reMatchedIdentityDisposition": "multi_variant_quarantine",
+      "reMatchedProductId": null,
+      "topCandidateSimilarity": null,
+      "splitSuggestionCount": 2,
+      "extractionTaskOpened": true
+    },
+    {
+      "canonicalizationId": "01930000-0000-7000-8000-000000000532",
+      "extractionItemId": "01930000-0000-7000-8000-000000000514",
+      "reMatchedIdentityDisposition": "ambiguous_requires_review",
+      "reMatchedProductId": null,
+      "topCandidateSimilarity": 0.96,
+      "splitSuggestionCount": 0,
+      "extractionTaskOpened": false
+    }
+  ]
+}

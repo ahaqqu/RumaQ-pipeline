@@ -1,0 +1,37 @@
+{
+  "runId": "018f0000-0000-7000-8000-000000000001",
+  "revisionId": "01930000-0000-7000-8000-000000000301",
+  "modelReleaseId": "01930000-0000-7000-8000-000000000402",
+  "taxonomyVersion": "v0.4",
+  "providerCall": {
+    "status": "succeeded",
+    "inputTokens": 2100,
+    "outputTokens": 0,
+    "latencyMs": 190,
+    "estimatedCostUsd": 0.00021,
+    "pricingVersion": "2026-12-10"
+  },
+  "additionalProviderCalls": [
+    {
+      "status": "succeeded",
+      "inputTokens": 2850,
+      "outputTokens": 0,
+      "latencyMs": 310,
+      "estimatedCostUsd": 0.000285,
+      "pricingVersion": "2026-12-10"
+    }
+  ],
+  "suggestions": [
+    {
+      "productId": null,
+      "extractionItemId": "01930000-0000-7000-8000-000000000504",
+      "suggestedSlug": "popok-perlengkapan-bayi",
+      "confidence": 0.94,
+      "probabilities": {
+        "popok-perlengkapan-bayi": 0.94,
+        "lainnya": 0.06
+      },
+      "inputModality": "text_and_crop"
+    }
+  ]
+}

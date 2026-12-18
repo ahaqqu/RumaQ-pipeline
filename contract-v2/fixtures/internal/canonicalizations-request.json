@@ -1,0 +1,73 @@
+{
+  "runId": "018f0000-0000-7000-8000-000000000001",
+  "revisionId": "01930000-0000-7000-8000-000000000301",
+  "promptVersionId": "01930000-0000-7000-8000-000000000411",
+  "modelReleaseId": "01930000-0000-7000-8000-000000000412",
+  "pipelineReleaseId": "01930000-0000-7000-8000-000000000403",
+  "providerCall": {
+    "status": "succeeded",
+    "inputTokens": 1240,
+    "outputTokens": 480,
+    "thinkingTokens": 320,
+    "latencyMs": 1450,
+    "estimatedCostUsd": 0.0078,
+    "pricingVersion": "2026-12-10"
+  },
+  "items": [
+    {
+      "extractionItemId": "01930000-0000-7000-8000-000000000504",
+      "brand": "MamyPoko",
+      "name": "Pants Boy & Girl",
+      "variant": "L / XL / XXL",
+      "sizeValue": null,
+      "sizeUnit": null,
+      "packCount": 1,
+      "sizeLabel": null,
+      "packLabel": "Bag",
+      "form": "Celana",
+      "isMultiSizeBundle": true,
+      "suggestedSplitSkus": [
+        {
+          "brand": "MamyPoko",
+          "name": "Pants Boy & Girl",
+          "variant": "L",
+          "sizeValue": 52,
+          "sizeUnit": "pcs",
+          "packCount": 1,
+          "packLabel": "Bag",
+          "form": "Celana",
+          "shelfPriceIdr": 129900,
+          "memberPriceIdr": null
+        },
+        {
+          "brand": "MamyPoko",
+          "name": "Pants Boy & Girl",
+          "variant": "XL",
+          "sizeValue": 46,
+          "sizeUnit": "pcs",
+          "packCount": 1,
+          "packLabel": "Bag",
+          "form": "Celana",
+          "shelfPriceIdr": 129900,
+          "memberPriceIdr": null
+        }
+      ],
+      "notes": null
+    },
+    {
+      "extractionItemId": "01930000-0000-7000-8000-000000000514",
+      "brand": "Ultra Milk",
+      "name": "Susu UHT",
+      "variant": "Semua Varian",
+      "sizeValue": 250,
+      "sizeUnit": "ml",
+      "packCount": 1,
+      "sizeLabel": "250 ml",
+      "packLabel": "Tepak",
+      "form": null,
+      "isMultiSizeBundle": false,
+      "suggestedSplitSkus": [],
+      "notes": null
+    }
+  ]
+}

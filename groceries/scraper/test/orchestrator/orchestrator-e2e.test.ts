@@ -18,6 +18,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { Effect } from 'effect'
+import jpeg from 'jpeg-js'
 import { afterEach, describe, expect, it } from 'vite-plus/test'
 import * as v from 'valibot'
 
@@ -28,6 +29,7 @@ import {
   ingestPageExtractionRequestSchema,
   ingestRunRequestSchema,
   quarantineRunRequestSchema,
+  recordCanonicalizationsRequestSchema,
   recordCategorySuggestionsRequestSchema,
   registerCampaignRevisionRequestSchema,
   registerReleasesRequestSchema,
@@ -38,6 +40,7 @@ import {
 import { GoogleAiProviderError } from '../../src/ai/google-ai-studio.js'
 import {
   BudgetExceededError,
+  type CanonicalizationProvider,
   type DecisionProvider,
   type ExtractedPagePayload,
   type ExtractionProvider,
@@ -179,6 +182,7 @@ interface MockServerState {
     }
   >
   categorySuggestions: Array<Record<string, unknown>>
+  canonicalizations: Array<Record<string, unknown>>
   imageCandidates: Array<{
     headers: Record<string, string | string[] | undefined>
     sizeBytes: number
@@ -216,6 +220,7 @@ async function startMockV2Server(
     runs: new Map(),
     revisions: new Map(),
     categorySuggestions: [],
+    canonicalizations: [],
     imageCandidates: [],
     batches: new Map(),
     releases: {
@@ -511,6 +516,7 @@ async function startMockV2Server(
           proposalItemIdsNeedingCategorization: [],
           productIdsNeedingImageEnrichment: [],
           proposalItemIdsNeedingImageEnrichment: [],
+          itemIdsNeedingCanonicalization: [],
         })
       }
 
@@ -543,6 +549,7 @@ async function startMockV2Server(
         .map((it) => it.extractionItemId)
       const productIdsNeedingImageEnrichment = [...uncategorizedProductIds]
       const proposalItemIdsNeedingImageEnrichment = [...proposalItemIdsNeedingCategorization]
+      const itemIdsNeedingCanonicalization = [...proposalItemIdsNeedingCategorization]
 
       return sendJson(res, 201, {
         rawExtractionId: nextUuid(),
@@ -556,6 +563,29 @@ async function startMockV2Server(
         proposalItemIdsNeedingCategorization,
         productIdsNeedingImageEnrichment,
         proposalItemIdsNeedingImageEnrichment,
+        itemIdsNeedingCanonicalization,
+      })
+    }
+
+    if (method === 'POST' && url === '/internal/v1/extraction-items/canonicalizations') {
+      const body = v.parse(
+        recordCanonicalizationsRequestSchema,
+        JSON.parse(Buffer.from(await readRawBody(req)).toString('utf8'))
+      )
+      state.canonicalizations.push(body as unknown as Record<string, unknown>)
+      return sendJson(res, 201, {
+        providerCallId: nextUuid(),
+        results: body.items.map((it) => ({
+          canonicalizationId: nextUuid(),
+          extractionItemId: it.extractionItemId,
+          reMatchedIdentityDisposition: it.isMultiSizeBundle
+            ? ('multi_variant_quarantine' as const)
+            : ('new_product_requires_approval' as const),
+          reMatchedProductId: null,
+          topCandidateSimilarity: null,
+          splitSuggestionCount: it.suggestedSplitSkus.length,
+          extractionTaskOpened: it.isMultiSizeBundle,
+        })),
       })
     }
 
@@ -949,6 +979,7 @@ describe('Phase 5 orchestrator E2E (offline, $0 AI spend)', () => {
       ingestUrl: baseUrl,
       ingestToken: token,
       confirmPaid: true,
+      enableCanonicalization: false,
       extractionProvider,
       decisionProvider,
       openFoodFacts,
@@ -1002,6 +1033,7 @@ describe('Phase 5 orchestrator E2E (offline, $0 AI spend)', () => {
       ingestUrl: baseUrl,
       ingestToken: token,
       confirmPaid: true,
+      enableCanonicalization: false,
       extractionProvider,
       decisionProvider,
       openFoodFacts,
@@ -1026,6 +1058,7 @@ describe('Phase 5 orchestrator E2E (offline, $0 AI spend)', () => {
       ingestToken: token,
       confirmPaid: true,
       skipImageEnrichment: true,
+      enableCanonicalization: false,
       extractionProvider,
       decisionProvider,
     })
@@ -1195,6 +1228,7 @@ describe('Phase 5 orchestrator E2E (offline, $0 AI spend)', () => {
         ingestUrl: baseUrl,
         ingestToken: token,
         confirmPaid: true,
+        enableCanonicalization: false,
         extractionProvider,
         decisionProvider,
         openFoodFacts,
@@ -1220,6 +1254,7 @@ describe('Phase 5 orchestrator E2E (offline, $0 AI spend)', () => {
       ingestUrl: baseUrl,
       ingestToken: token,
       confirmPaid: true,
+      enableCanonicalization: false,
       extractionProvider,
       decisionProvider,
       openFoodFacts,
@@ -1241,6 +1276,7 @@ describe('Phase 5 orchestrator E2E (offline, $0 AI spend)', () => {
       ingestUrl: baseUrl,
       ingestToken: token,
       confirmPaid: true,
+      enableCanonicalization: false,
       extractionProvider,
       decisionProvider,
       openFoodFacts,
@@ -1422,6 +1458,7 @@ describe('Phase 5 orchestrator E2E (offline, $0 AI spend)', () => {
       ingestToken: token,
       confirmPaid: true,
       skipImageEnrichment: true,
+      enableCanonicalization: false,
       extractionProvider,
       decisionProvider: {
         provider: 'google-ai-studio',
@@ -1490,6 +1527,7 @@ describe('Phase 5 orchestrator E2E (offline, $0 AI spend)', () => {
       ingestToken: token,
       confirmPaid: true,
       skipImageEnrichment: true,
+      enableCanonicalization: false,
       extractionProvider,
       decisionProvider: {
         provider: 'google-ai-studio',
@@ -1667,6 +1705,7 @@ describe('Phase 5 orchestrator E2E (offline, $0 AI spend)', () => {
       ingestToken: token,
       confirmPaid: true,
       skipImageEnrichment: true,
+      enableCanonicalization: false,
       extractionProvider,
       decisionProvider,
       openFoodFacts: emptyOff,
@@ -1687,6 +1726,7 @@ describe('Phase 5 orchestrator E2E (offline, $0 AI spend)', () => {
         ingestToken: token,
         confirmPaid: true,
         maxCalls: 1,
+        enableCanonicalization: false,
         extractionProvider,
         decisionProvider,
       })
@@ -1702,6 +1742,7 @@ describe('Phase 5 orchestrator E2E (offline, $0 AI spend)', () => {
         ingestToken: token,
         confirmPaid: true,
         maxSpendUsd: 0.2,
+        enableCanonicalization: false,
         extractionProvider,
         decisionProvider,
       })
@@ -1716,6 +1757,7 @@ describe('Phase 5 orchestrator E2E (offline, $0 AI spend)', () => {
       ingestToken: token,
       confirmPaid: true,
       maxImageGroundingCalls: 1,
+      enableCanonicalization: false,
       extractionProvider,
       decisionProvider,
       openFoodFacts: emptyOff,
@@ -1949,6 +1991,7 @@ describe('Phase 5 orchestrator E2E (offline, $0 AI spend)', () => {
       ingestUrl: baseUrl,
       ingestToken: token,
       confirmPaid: true,
+      enableCanonicalization: false,
       extractionProvider,
       decisionProvider,
       openFoodFacts: persistent503Off,
@@ -2102,6 +2145,7 @@ describe('Phase 5 orchestrator E2E (offline, $0 AI spend)', () => {
         ingestUrl: baseUrl,
         ingestToken: token,
         confirmPaid: true,
+        enableCanonicalization: false,
         extractionProvider,
         decisionProvider,
         openFoodFacts: flakyOff,
@@ -2175,6 +2219,7 @@ describe('Phase 5 orchestrator E2E (offline, $0 AI spend)', () => {
       ingestUrl: baseUrl,
       ingestToken: token,
       confirmPaid: true,
+      enableCanonicalization: false,
       extractionProvider,
       decisionProvider: {
         ...decisionProvider,
@@ -2294,6 +2339,7 @@ describe('Phase 5 orchestrator E2E (offline, $0 AI spend)', () => {
       ingestToken: token,
       confirmPaid: true,
       skipImageEnrichment: true,
+      enableCanonicalization: false,
       extractionProvider,
       decisionProvider,
     })
@@ -2685,5 +2731,494 @@ describe('Phase 5 orchestrator E2E (offline, $0 AI spend)', () => {
     expect(thirdDry.eligibleTargets).toBe(0)
     expect(thirdDry.alreadyPopulated).toBe(4)
     expect(thirdDry.alreadyAttempted).toBe(1)
+  })
+
+  it('wires #932 end-to-end: $0 alias skip, batched Canonicalizer, conditional < 0.80 multimodal box_2d retry, canonicalized OFF, resume, and quarantine', async () => {
+    const token = 'slice-932-token'
+    const { baseUrl, state } = await startMockV2Server(token)
+    const stateDir = makeTempDir('rumaq-p5-932-e2e-')
+
+    // Seed an existing approved product so tile #1 hits alias skip ($0 canonicalizer cost)
+    const existingApprovedProdId = makeUuid(9001)
+    state.matchedExistingProductId = existingApprovedProdId
+
+    // Serve real decodable 400x400 JPEGs (unique hash per page) so cropTileFromPageBytes crops real pixels for multimodal retry
+    let jpegSeq = 0
+    const baseFetcher = makeFixtureFetcher()
+    const realJpegFetcher: PlainFetcher = {
+      ...baseFetcher,
+      fetchBytes() {
+        jpegSeq += 1
+        const buf = new Uint8Array(400 * 400 * 4).fill(80 + ((jpegSeq * 13) % 150))
+        const pageJpeg = new Uint8Array(
+          jpeg.encode(
+            {
+              width: 400,
+              height: 400,
+              data: buf,
+            },
+            85
+          ).data
+        )
+        return Effect.succeed({
+          bytes: pageJpeg,
+          contentType: 'image/jpeg',
+        })
+      },
+    }
+
+    const disc = await runDiscover({
+      storeCode: SUPERINDO_STORE_CODE,
+      stateDir,
+      ingestUrl: baseUrl,
+      ingestToken: token,
+      fetcher: realJpegFetcher,
+      now: () => new Date('2026-05-12T03:00:00.000Z'),
+    })
+    const koranRevId = disc.hubs.find((h) => h.hubSlug === 'promo-koran')!.revisionId!
+
+    // Page 1 returns 2 tiles:
+    // - Tile 1 matches existingApprovedProdId ($0 alias skip -> NOT sent to canonicalizer!)
+    // - Tile 2 is unmatched noisy OCR ("MAMY POKO DIAPERS BABY PANTS L52'S, XL46'S") -> canonicalized AND <0.80 text confidence triggers multimodal crop retry!
+    const extractionProvider: ExtractionProvider = {
+      provider: 'google-ai-studio',
+      model: 'gemini-4-hydrogen',
+      async extractPage() {
+        const payload: ExtractedPagePayload = {
+          printedPageValidity: null,
+          pageType: 'promo_koran',
+          regions: {
+            pricedTiles: [
+              {
+                name: 'BIMOLI MINYAK GORENG PCH 2L',
+                brand: 'Bimoli',
+                size: { raw: '2L', value: 2000, unit: 'ml' },
+                pack: 'pch',
+                form: null,
+                variant: null,
+                priceRoles: [
+                  {
+                    basis: 'shelf',
+                    amountIdr: 34900,
+                    literalPriceText: 'Rp 34.900',
+                    perUnitBasis: null,
+                  },
+                ],
+                memberPrice: null,
+                originalPrice: null,
+                promoConditions: {
+                  promoLabels: [],
+                  multiBuy: null,
+                  paymentOrChannelCondition: null,
+                  regionalNote: null,
+                },
+                quantityLimit: null,
+                validDates: null,
+                expectedDisposition: 'accepted',
+                expectedReasonCode: null,
+                notes: null,
+                box_2d: [100, 100, 400, 400],
+              },
+              {
+                name: "MAMY POKO PANTS BOY & GIRL BAG L52'S, XL46'S",
+                brand: 'MamyPoko',
+                size: { raw: "L52'S, XL46'S", value: null, unit: null },
+                pack: 'BAG',
+                form: 'Pants',
+                variant: null,
+                priceRoles: [
+                  {
+                    basis: 'shelf',
+                    amountIdr: 129900,
+                    literalPriceText: 'Rp 129.900',
+                    perUnitBasis: null,
+                  },
+                ],
+                memberPrice: null,
+                originalPrice: null,
+                promoConditions: {
+                  promoLabels: [],
+                  multiBuy: null,
+                  paymentOrChannelCondition: null,
+                  regionalNote: null,
+                },
+                quantityLimit: null,
+                validDates: null,
+                expectedDisposition: 'accepted',
+                expectedReasonCode: null,
+                notes: null,
+                box_2d: [500, 500, 900, 900],
+              },
+            ],
+            noPriceRegions: [],
+            deliberateOmissions: [],
+          },
+        }
+        return {
+          provider: 'google-ai-studio',
+          model: 'gemini-4-hydrogen',
+          promptVersion: 'superindo-extract-v2-1',
+          thinkingLevel: 'high',
+          payload,
+          usage: {
+            inputTokens: 1000,
+            outputTokens: 200,
+            thinkingTokens: 100,
+            cachedInputTokens: 0,
+            totalTokens: 1300,
+            estimatedCostUsd: 0.00375,
+          },
+          rawText: JSON.stringify(payload),
+          interactionId: 'int-932-ocr',
+        }
+      },
+    }
+
+    let canonCalls = 0
+    const seenCanonIds: string[] = []
+    const canonicalizationProvider: CanonicalizationProvider = {
+      provider: 'google-ai-studio',
+      model: 'gemini-4-hydrogen',
+      async canonicalizeBatch(req) {
+        canonCalls += 1
+        for (const item of req.items) seenCanonIds.push(item.extractionItemId)
+        return {
+          provider: 'google-ai-studio',
+          model: 'gemini-4-hydrogen',
+          promptVersion: req.promptVersion,
+          thinkingLevel: 'low',
+          items: req.items.map((item) => ({
+            extractionItemId: item.extractionItemId,
+            brand: 'MamyPoko',
+            name: 'Pants Boy & Girl',
+            variant: 'L / XL',
+            sizeValue: null,
+            sizeUnit: null,
+            packCount: 1,
+            sizeLabel: null,
+            packLabel: 'Bag',
+            form: 'Celana',
+            isMultiSizeBundle: true,
+            suggestedSplitSkus: [
+              {
+                brand: 'MamyPoko',
+                name: 'Pants Boy & Girl',
+                variant: 'L',
+                sizeValue: 52,
+                sizeUnit: 'pcs',
+                packCount: 1,
+                packLabel: 'Bag',
+                form: 'Celana',
+                shelfPriceIdr: 129900,
+                memberPriceIdr: null,
+              },
+              {
+                brand: 'MamyPoko',
+                name: 'Pants Boy & Girl',
+                variant: 'XL',
+                sizeValue: 46,
+                sizeUnit: 'pcs',
+                packCount: 1,
+                packLabel: 'Bag',
+                form: 'Celana',
+                shelfPriceIdr: 129900,
+                memberPriceIdr: null,
+              },
+            ],
+            notes: null,
+          })),
+          usage: {
+            inputTokens: 800,
+            outputTokens: 300,
+            thinkingTokens: 100,
+            cachedInputTokens: 0,
+            totalTokens: 1200,
+            estimatedCostUsd: 0.0042,
+          },
+          rawText: '{"items":[]}',
+          interactionId: 'int-932-canon',
+        }
+      },
+    }
+
+    const decisionCallsObserved: Array<{ input: string; hasImage: boolean }> = []
+    const decisionProvider: DecisionProvider = {
+      provider: 'google-ai-studio',
+      model: 'gemini-decision-1',
+      async decideChoice(req) {
+        const hasImage = Boolean(req.image)
+        decisionCallsObserved.push({ input: req.input, hasImage })
+        // Existing product (Bimoli) scores high on text-only (>=0.80 -> 0 multimodal retry!)
+        if (req.input.toLowerCase().includes('bimoli')) {
+          return {
+            provider: 'google-ai-studio',
+            model: 'gemini-decision-1',
+            questionId: 'kategori',
+            choice: 'minyak-goreng',
+            confidence: 0.96,
+            probabilities: { 'minyak-goreng': 0.96 } as Record<string, number>,
+            usage: {
+              inputTokens: 200,
+              outputTokens: 0,
+              thinkingTokens: 0,
+              cachedInputTokens: 0,
+              totalTokens: 200,
+              estimatedCostUsd: 0.00002,
+            },
+          }
+        }
+        // Canonicalized MamyPoko scores 0.72 text-only -> triggers multimodal crop retry -> 0.94!
+        if (!hasImage) {
+          return {
+            provider: 'google-ai-studio',
+            model: 'gemini-decision-1',
+            questionId: 'kategori',
+            choice: 'lainnya',
+            confidence: 0.72,
+            probabilities: { lainnya: 0.72 } as Record<string, number>,
+            usage: {
+              inputTokens: 210,
+              outputTokens: 0,
+              thinkingTokens: 0,
+              cachedInputTokens: 0,
+              totalTokens: 210,
+              estimatedCostUsd: 0.000021,
+            },
+          }
+        }
+        return {
+          provider: 'google-ai-studio',
+          model: 'gemini-decision-1',
+          questionId: 'kategori',
+          choice: 'popok-perlengkapan-bayi',
+          confidence: 0.94,
+          probabilities: { 'popok-perlengkapan-bayi': 0.94 } as Record<string, number>,
+          usage: {
+            inputTokens: 280,
+            outputTokens: 0,
+            thinkingTokens: 0,
+            cachedInputTokens: 0,
+            totalTokens: 280,
+            estimatedCostUsd: 0.000028,
+          },
+        }
+      },
+    }
+
+    const offQueriedNames: string[] = []
+    const openFoodFacts: OpenFoodFactsClient = {
+      async searchProductImages(product) {
+        offQueriedNames.push(`${product.brand ?? ''}:${product.name}:${product.packLabel ?? ''}`)
+        return { query: product.name, candidates: [], filteredMismatches: 0 }
+      },
+    }
+
+    const res = await runExtractOrReprocess({
+      commandKind: 'extract',
+      revisionId: koranRevId,
+      stateDir,
+      ingestUrl: baseUrl,
+      ingestToken: token,
+      confirmPaid: true,
+      canonicalizerBatchSize: 25,
+      extractionProvider,
+      canonicalizationProvider,
+      decisionProvider,
+      openFoodFacts,
+      groundingProvider: {
+        model: 'gemini-4-hydrogen',
+        maxCalls: 0,
+        callsUsed: () => 0,
+        remainingCalls: () => 0,
+        async findProductImages() {
+          throw new Error('should not call grounding')
+        },
+      },
+    })
+
+    // 1. Only tile #2 (unmatched) was canonicalized; tile #1 (matched existing product) skipped at $0!
+    expect(canonCalls).toBe(1)
+    expect(seenCanonIds).toHaveLength(1)
+    expect(res.canonicalizedCount).toBe(1)
+    expect(res.categorizedCount).toBe(2)
+    expect(res.multimodalRetriedCount).toBe(1)
+    expect(res.tilesDeclared).toBe(2)
+    expect(state.canonicalizations).toHaveLength(1)
+
+    // 2. Decision calls: Bimoli text-only (0.96), MamyPoko text-only using canonicalized text (0.72), MamyPoko multimodal crop (0.94)!
+    expect(decisionCallsObserved).toHaveLength(3)
+    expect(decisionCallsObserved[0]!.hasImage).toBe(false)
+    expect(decisionCallsObserved[1]!.hasImage).toBe(false)
+    expect(decisionCallsObserved[1]!.input).toBe('MamyPoko Pants Boy & Girl L / XL Bag Celana')
+    expect(decisionCallsObserved[2]!.hasImage).toBe(true)
+    expect(decisionCallsObserved[2]!.input).toBe('MamyPoko Pants Boy & Girl L / XL Bag Celana')
+
+    // 3. Category suggestions wire telemetry includes additionalProviderCalls + winning inputModality = 'text_and_crop'
+    const mmCatSuggestion = state.categorySuggestions.find((s) =>
+      Array.isArray(s.additionalProviderCalls)
+    ) as {
+      additionalProviderCalls?: Array<{ capability?: string; inputTokens: number }>
+      suggestions: Array<{ inputModality?: string; suggestedSlug: string; confidence: number }>
+    }
+    expect(mmCatSuggestion).toBeTruthy()
+    expect(mmCatSuggestion.additionalProviderCalls).toHaveLength(1)
+    expect(mmCatSuggestion.additionalProviderCalls![0]!.capability).toBe(
+      'categorize_decision_multimodal'
+    )
+    expect(mmCatSuggestion.suggestions[0]!.inputModality).toBe('text_and_crop')
+    expect(mmCatSuggestion.suggestions[0]!.suggestedSlug).toBe('popok-perlengkapan-bayi')
+    expect(mmCatSuggestion.suggestions[0]!.confidence).toBe(0.94)
+
+    // 4. OFF image search received clean canonicalized name for tile #2!
+    expect(offQueriedNames).toContain('MamyPoko:Pants Boy & Girl:Bag')
+
+    // 5. Verify spooled canon-batch-01.json + cat-item-* with retryResult & resume produces 0 duplicate calls
+    const runId = res.runId!
+    const verified = await loadAndVerifyRunSpool({
+      stateDir,
+      runId,
+      revisionId: koranRevId,
+    })
+    expect(verified.enrichments.get('canon-batch-01')?.kind).toBe('canonicalization')
+    const resumed = await runExtractOrReprocess({
+      commandKind: 'extract',
+      revisionId: koranRevId,
+      runId,
+      stateDir,
+      ingestUrl: baseUrl,
+      ingestToken: token,
+      confirmPaid: true,
+      extractionProvider,
+      canonicalizationProvider,
+      decisionProvider,
+      openFoodFacts,
+    })
+    expect(canonCalls).toBe(1)
+    expect(decisionCallsObserved).toHaveLength(3)
+    expect(resumed.canonicalizedCount).toBe(0)
+
+    // 6. Corrupt canon-batch-01.json fails closed with SpoolQuarantineError
+    const canonPath = enrichmentJsonSpoolPath(stateDir, runId, 'canon-batch-01')
+    writeFileSync(canonPath, '{"corrupted": true}\n', 'utf8')
+    await expect(
+      runExtractOrReprocess({
+        commandKind: 'extract',
+        revisionId: koranRevId,
+        runId,
+        stateDir,
+        ingestUrl: baseUrl,
+        ingestToken: token,
+        confirmPaid: true,
+        extractionProvider,
+        canonicalizationProvider,
+        decisionProvider,
+      })
+    ).rejects.toBeInstanceOf(SpoolQuarantineError)
+    expect(state.runs.get(runId)!.quarantined).toBe(true)
+  })
+
+  it('gracefully falls back to raw OCR text when canonicalizer fails with INVALID_JSON while recording failed spend', async () => {
+    const token = 'slice-932-fallback-token'
+    const { baseUrl, state } = await startMockV2Server(token)
+    const stateDir = makeTempDir('rumaq-p5-932-fallback-')
+
+    const disc = await runDiscover({
+      storeCode: SUPERINDO_STORE_CODE,
+      stateDir,
+      ingestUrl: baseUrl,
+      ingestToken: token,
+      fetcher: makeFixtureFetcher(),
+      now: () => new Date('2026-05-12T03:00:00.000Z'),
+    })
+    const koranRevId = disc.hubs.find((h) => h.hubSlug === 'promo-koran')!.revisionId!
+
+    const decisionInputs: string[] = []
+    const res = await runExtractOrReprocess({
+      commandKind: 'extract',
+      revisionId: koranRevId,
+      stateDir,
+      ingestUrl: baseUrl,
+      ingestToken: token,
+      confirmPaid: true,
+      skipImageEnrichment: true,
+      extractionProvider: {
+        provider: 'google-ai-studio',
+        model: 'gemini-4-hydrogen',
+        async extractPage() {
+          const payload = samplePayload('RAW NOISY KRP UDANG 380G', 'Finna')
+          return {
+            provider: 'google-ai-studio',
+            model: 'gemini-4-hydrogen',
+            promptVersion: 'superindo-extract-v2-1',
+            thinkingLevel: 'high',
+            payload,
+            usage: {
+              inputTokens: 500,
+              outputTokens: 100,
+              thinkingTokens: 50,
+              cachedInputTokens: 0,
+              totalTokens: 650,
+              estimatedCostUsd: 0.001875,
+            },
+            rawText: JSON.stringify(payload),
+          }
+        },
+      },
+      canonicalizationProvider: {
+        provider: 'google-ai-studio',
+        model: 'gemini-4-hydrogen',
+        async canonicalizeBatch() {
+          throw new GoogleAiProviderError({
+            code: 'INVALID_JSON',
+            model: 'gemini-4-hydrogen',
+            message: 'bad json',
+            rawText: '{bad',
+            interactionId: 'int-bad-canon',
+            usage: {
+              inputTokens: 400,
+              outputTokens: 50,
+              thinkingTokens: 20,
+              cachedInputTokens: 0,
+              totalTokens: 470,
+              estimatedCostUsd: 0.001125,
+            },
+          })
+        },
+      },
+      decisionProvider: {
+        provider: 'google-ai-studio',
+        model: 'gemini-decision-1',
+        async decideChoice(req) {
+          decisionInputs.push(req.input)
+          return {
+            provider: 'google-ai-studio',
+            model: 'gemini-decision-1',
+            questionId: 'kategori',
+            choice: 'biskuit-kue-kerupuk',
+            confidence: 0.91,
+            probabilities: { 'biskuit-kue-kerupuk': 0.91 },
+            usage: {
+              inputTokens: 150,
+              outputTokens: 0,
+              thinkingTokens: 0,
+              cachedInputTokens: 0,
+              totalTokens: 150,
+              estimatedCostUsd: 0.000015,
+            },
+          }
+        },
+      },
+    })
+
+    expect(res.canonicalizedCount).toBe(0)
+    expect(res.categorizedCount).toBe(1)
+    // Failed canonicalizer call telemetry was recorded to server + BudgetGuard
+    expect(state.canonicalizations).toHaveLength(1)
+    expect(state.canonicalizations[0]!.providerCall).toMatchObject({
+      status: 'failed',
+      inputTokens: 400,
+    })
+    expect(res.budget.callsUsed).toBe(3) // 1 OCR + 1 failed canon + 1 decision
+    expect(decisionInputs[0]).toContain('RAW NOISY KRP UDANG 380G')
   })
 })

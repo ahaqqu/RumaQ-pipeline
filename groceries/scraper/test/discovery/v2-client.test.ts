@@ -145,6 +145,26 @@ describe('V2InternalClient (/internal/v1/* Phase 4 + Phase 5 routes)', () => {
           proposalItemIdsNeedingCategorization: [],
           productIdsNeedingImageEnrichment: [],
           proposalItemIdsNeedingImageEnrichment: [],
+          itemIdsNeedingCanonicalization: [],
+        })
+      }
+
+      if (method === 'POST' && url === '/internal/v1/extraction-items/canonicalizations') {
+        expect(req.headers['idempotency-key']).toBe('canon-key-1')
+        await readRawBody(req)
+        return sendJson(res, 201, {
+          providerCallId: UUID_8,
+          results: [
+            {
+              canonicalizationId: UUID_7,
+              extractionItemId: UUID_6,
+              reMatchedIdentityDisposition: 'new_product_requires_approval',
+              reMatchedProductId: null,
+              topCandidateSimilarity: null,
+              splitSuggestionCount: 0,
+              extractionTaskOpened: false,
+            },
+          ],
         })
       }
 
@@ -329,6 +349,41 @@ describe('V2InternalClient (/internal/v1/* Phase 4 + Phase 5 routes)', () => {
       },
     })
     expect(ingested.rawExtractionId).toBe(UUID_7)
+
+    const canonRes = await client.recordCanonicalizations('canon-key-1', {
+      runId: UUID_2,
+      revisionId: UUID_1,
+      promptVersionId: UUID_4,
+      modelReleaseId: UUID_5,
+      pipelineReleaseId: UUID_6,
+      providerCall: {
+        status: 'succeeded',
+        inputTokens: 800,
+        outputTokens: 200,
+        thinkingTokens: 100,
+        latencyMs: 650,
+        estimatedCostUsd: 0.00345,
+        pricingVersion: '2026-12-10',
+      },
+      items: [
+        {
+          extractionItemId: UUID_6,
+          brand: 'Bango',
+          name: 'Kecap Manis',
+          variant: null,
+          sizeValue: 520,
+          sizeUnit: 'ml',
+          packCount: 1,
+          sizeLabel: '520 ml',
+          packLabel: 'Pouch',
+          form: null,
+          isMultiSizeBundle: false,
+          suggestedSplitSkus: [],
+          notes: null,
+        },
+      ],
+    })
+    expect(canonRes.results[0]!.canonicalizationId).toBe(UUID_7)
 
     const declared = await client.declareDiscoveredTiles(UUID_1, {
       discoveredTiles: 18,

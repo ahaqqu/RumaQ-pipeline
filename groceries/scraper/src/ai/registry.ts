@@ -1,23 +1,45 @@
 import {
+  createGoogleCanonicalizationProvider,
   createGoogleDecisionProvider,
   createGoogleExtractionProvider,
+  DEFAULT_CANONICALIZATION_THINKING_LEVEL,
   DEFAULT_EXTRACTION_THINKING_LEVEL,
+  DEFAULT_GOOGLE_CANONICALIZATION_MODEL,
   DEFAULT_GOOGLE_DECISION_MODEL,
   DEFAULT_GOOGLE_EXTRACTION_MODEL,
   GOOGLE_AI_STUDIO_PROVIDER,
   type GoogleDecisionSdkClient,
   type GoogleExtractionSdkClient,
 } from './google-ai-studio.js'
-import type { DecisionProvider, ExtractionProvider, ThinkingLevel } from './ports.js'
+import type {
+  CanonicalizationProvider,
+  DecisionProvider,
+  ExtractionProvider,
+  ThinkingLevel,
+} from './ports.js'
 
 export type AiProviderId = typeof GOOGLE_AI_STUDIO_PROVIDER
 
 export const DEFAULT_EXTRACTION_PROVIDER: AiProviderId = GOOGLE_AI_STUDIO_PROVIDER
 export const DEFAULT_EXTRACTION_MODEL = DEFAULT_GOOGLE_EXTRACTION_MODEL
+export const DEFAULT_CANONICALIZATION_PROVIDER: AiProviderId = GOOGLE_AI_STUDIO_PROVIDER
+export const DEFAULT_CANONICALIZATION_MODEL = DEFAULT_GOOGLE_CANONICALIZATION_MODEL
 export const DEFAULT_DECISION_PROVIDER: AiProviderId = GOOGLE_AI_STUDIO_PROVIDER
 export const DEFAULT_DECISION_MODEL = DEFAULT_GOOGLE_DECISION_MODEL
 
 export interface GoogleAiExtractionConfig {
+  provider?: typeof GOOGLE_AI_STUDIO_PROVIDER
+  model?: string
+  apiKey?: string
+  defaultThinkingLevel?: ThinkingLevel
+  timeoutMs?: number
+  maxRetries?: number
+  retryBackoffMs?: number
+  sleep?: (ms: number, signal?: AbortSignal) => Promise<void>
+  client?: GoogleExtractionSdkClient
+}
+
+export interface GoogleAiCanonicalizationConfig {
   provider?: typeof GOOGLE_AI_STUDIO_PROVIDER
   model?: string
   apiKey?: string
@@ -37,6 +59,7 @@ export interface GoogleAiDecisionConfig {
 }
 
 export type ExtractionProviderConfig = GoogleAiExtractionConfig
+export type CanonicalizationProviderConfig = GoogleAiCanonicalizationConfig
 export type DecisionProviderConfig = GoogleAiDecisionConfig
 
 export interface RegisteredModelDescriptor {
@@ -53,6 +76,15 @@ export const EXTRACTION_MODEL_REGISTRY: Readonly<Record<string, RegisteredModelD
   },
 }
 
+export const CANONICALIZATION_MODEL_REGISTRY: Readonly<Record<string, RegisteredModelDescriptor>> =
+  {
+    'gemini-4-hydrogen': {
+      provider: GOOGLE_AI_STUDIO_PROVIDER,
+      model: 'gemini-4-hydrogen',
+      defaultThinkingLevel: DEFAULT_CANONICALIZATION_THINKING_LEVEL,
+    },
+  }
+
 export const DECISION_MODEL_REGISTRY: Readonly<Record<string, RegisteredModelDescriptor>> = {
   'gemini-decision-1': {
     provider: GOOGLE_AI_STUDIO_PROVIDER,
@@ -65,6 +97,22 @@ const EXTRACTION_PROVIDER_FACTORIES: Readonly<
 > = {
   [GOOGLE_AI_STUDIO_PROVIDER]: (config) =>
     createGoogleExtractionProvider({
+      apiKey: config.apiKey,
+      model: config.model,
+      defaultThinkingLevel: config.defaultThinkingLevel,
+      timeoutMs: config.timeoutMs,
+      maxRetries: config.maxRetries,
+      retryBackoffMs: config.retryBackoffMs,
+      sleep: config.sleep,
+      client: config.client,
+    }),
+}
+
+const CANONICALIZATION_PROVIDER_FACTORIES: Readonly<
+  Record<AiProviderId, (config: GoogleAiCanonicalizationConfig) => CanonicalizationProvider>
+> = {
+  [GOOGLE_AI_STUDIO_PROVIDER]: (config) =>
+    createGoogleCanonicalizationProvider({
       apiKey: config.apiKey,
       model: config.model,
       defaultThinkingLevel: config.defaultThinkingLevel,
@@ -105,6 +153,36 @@ export function createExtractionProvider(
     : undefined
   if (!descriptor || descriptor.provider !== provider) {
     throw new Error(`Unsupported extraction model "${model}" for provider "${provider}"`)
+  }
+
+  return factory({
+    ...config,
+    model: descriptor.model,
+    defaultThinkingLevel: config.defaultThinkingLevel ?? descriptor.defaultThinkingLevel,
+  })
+}
+
+/** Instantiates a configured canonicalization provider, failing closed on unknown providers or models. */
+export function createCanonicalizationProvider(
+  config: CanonicalizationProviderConfig = {}
+): CanonicalizationProvider {
+  const provider = config.provider ?? DEFAULT_CANONICALIZATION_PROVIDER
+  const factory = Object.prototype.hasOwnProperty.call(
+    CANONICALIZATION_PROVIDER_FACTORIES,
+    provider
+  )
+    ? CANONICALIZATION_PROVIDER_FACTORIES[provider]
+    : undefined
+  if (!factory) {
+    throw new Error(`Unsupported AI canonicalization provider: ${String(provider)}`)
+  }
+
+  const model = config.model?.trim() || DEFAULT_CANONICALIZATION_MODEL
+  const descriptor = Object.prototype.hasOwnProperty.call(CANONICALIZATION_MODEL_REGISTRY, model)
+    ? CANONICALIZATION_MODEL_REGISTRY[model]
+    : undefined
+  if (!descriptor || descriptor.provider !== provider) {
+    throw new Error(`Unsupported canonicalization model "${model}" for provider "${provider}"`)
   }
 
   return factory({

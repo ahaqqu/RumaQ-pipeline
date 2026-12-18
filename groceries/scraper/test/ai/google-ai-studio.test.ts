@@ -7,12 +7,19 @@ import type {
 import { describe, expect, it } from 'vite-plus/test'
 
 import {
+  CANONICALIZATION_JSON_SCHEMA,
+  CANONICALIZATION_PROMPT_VERSION,
+} from '../../src/ai/canonicalization-schema.js'
+import {
   SUPERINDO_EXTRACTION_JSON_SCHEMA,
   SUPERINDO_EXTRACTION_PROMPT_VERSION,
 } from '../../src/ai/extraction-schema.js'
 import {
+  createGoogleCanonicalizationProvider,
   createGoogleDecisionProvider,
   createGoogleExtractionProvider,
+  DEFAULT_CANONICALIZATION_MAX_RETRIES,
+  DEFAULT_CANONICALIZATION_TIMEOUT_MS,
   DEFAULT_EXTRACTION_MAX_RETRIES,
   DEFAULT_EXTRACTION_TIMEOUT_MS,
   GoogleAiProviderError,
@@ -21,7 +28,11 @@ import {
   type GoogleExtractionSdkClient,
 } from '../../src/ai/google-ai-studio.js'
 import { BudgetExceededError, createBudgetGuard } from '../../src/ai/ports.js'
-import { createDecisionProvider, createExtractionProvider } from '../../src/ai/registry.js'
+import {
+  createCanonicalizationProvider,
+  createDecisionProvider,
+  createExtractionProvider,
+} from '../../src/ai/registry.js'
 import { CRITERIA, kategoriQuestion } from '../../src/categorize/taxonomy.js'
 
 const VALID_EXTRACTION_JSON = JSON.stringify({
@@ -671,5 +682,203 @@ describe('AI registry', () => {
         model: 'unknown-decider',
       })
     ).toThrow(/Unsupported decision model/)
+
+    expect(() =>
+      createCanonicalizationProvider({
+        provider: 'unknown-provider' as 'google-ai-studio',
+      })
+    ).toThrow(/Unsupported AI canonicalization provider/)
+
+    expect(() =>
+      createCanonicalizationProvider({
+        provider: 'google-ai-studio',
+        model: 'gemini-2.5-flash',
+      })
+    ).toThrow(/Unsupported canonicalization model/)
+  })
+})
+
+describe('Google AI Studio canonicalization provider and multimodal decision retry', () => {
+  it('sends text-only gemini-4-hydrogen low interaction and sanitizes/validates 1:1 batch output', async () => {
+    expect(DEFAULT_CANONICALIZATION_TIMEOUT_MS).toBe(90_000)
+    expect(DEFAULT_CANONICALIZATION_MAX_RETRIES).toBe(2)
+
+    const captured: Array<{
+      params: Interactions.InteractionCreateParams.CreateModelInteractionParamsNonStreaming
+    }> = []
+    const itemId = '01930000-0000-7000-8000-000000000701'
+
+    const fakeClient: GoogleExtractionSdkClient = {
+      interactions: {
+        async create(params) {
+          captured.push({ params })
+          return makeFakeInteraction({
+            id: 'int-canon-001',
+            output_text: JSON.stringify({
+              items: [
+                {
+                  extractionItemId: itemId,
+                  brand: 'Bango',
+                  name: 'Bango Kecap Manis',
+                  variant: null,
+                  sizeValue: 520,
+                  sizeUnit: 'ml',
+                  packCount: 1,
+                  packLabel: 'Pouch',
+                  form: null,
+                  isMultiSizeBundle: false,
+                  suggestedSplitSkus: [],
+                  notes: null,
+                },
+              ],
+            }),
+          })
+        },
+      },
+    }
+
+    const provider = createCanonicalizationProvider({
+      provider: 'google-ai-studio',
+      model: 'gemini-4-hydrogen',
+      client: fakeClient,
+    })
+
+    const res = await provider.canonicalizeBatch({
+      promptVersion: CANONICALIZATION_PROMPT_VERSION,
+      items: [
+        {
+          extractionItemId: itemId,
+          tileNo: 1,
+          rawName: 'BANGO KECAP MANIS PCH 520ML',
+          rawBrand: 'Bango',
+          sizeRaw: '520ml',
+          sizeValue: 520,
+          sizeUnit: 'ml',
+          pack: 'PCH',
+          form: null,
+          variant: null,
+          shelfPriceIdr: 22900,
+          memberPriceIdr: null,
+          promoLabels: [],
+          notes: null,
+        },
+      ],
+    })
+
+    expect(captured).toHaveLength(1)
+    expect(captured[0]!.params.model).toBe('gemini-4-hydrogen')
+    expect(captured[0]!.params.store).toBe(false)
+    expect(captured[0]!.params.generation_config).toEqual({
+      thinking_level: 'low',
+      temperature: 0,
+    })
+    expect(captured[0]!.params.response_format).toEqual({
+      type: 'text',
+      mime_type: 'application/json',
+      schema: CANONICALIZATION_JSON_SCHEMA,
+    })
+    expect(Array.isArray(captured[0]!.params.input)).toBe(true)
+    expect((captured[0]!.params.input as Array<{ type: string }>)[0]!.type).toBe('text')
+
+    expect(res.thinkingLevel).toBe('low')
+    expect(res.items).toHaveLength(1)
+    expect(res.items[0]!.name).toBe('Kecap Manis')
+    expect(res.items[0]!.sizeLabel).toBe('520 ml')
+  })
+
+  it('throws SCHEMA_VALIDATION_FAILED with preserved usage/rawText on 1:1 coverage mismatch', async () => {
+    const provider = createGoogleCanonicalizationProvider({
+      client: {
+        interactions: {
+          async create() {
+            return makeFakeInteraction({
+              id: 'int-canon-missing',
+              output_text: JSON.stringify({ items: [] }),
+            })
+          },
+        },
+      },
+    })
+
+    await expect(
+      provider.canonicalizeBatch({
+        promptVersion: CANONICALIZATION_PROMPT_VERSION,
+        items: [
+          {
+            extractionItemId: '01930000-0000-7000-8000-000000000702',
+            tileNo: 1,
+            rawName: 'INDOMIE GORENG 85G',
+            rawBrand: 'Indomie',
+            sizeRaw: '85g',
+            sizeValue: 85,
+            sizeUnit: 'g',
+            pack: null,
+            form: null,
+            variant: null,
+            shelfPriceIdr: 3100,
+            memberPriceIdr: null,
+            promoLabels: [],
+            notes: null,
+          },
+        ],
+      })
+    ).rejects.toMatchObject({
+      name: 'GoogleAiProviderError',
+      code: 'SCHEMA_VALIDATION_FAILED',
+      interactionId: 'int-canon-missing',
+      rawText: '{"items":[]}',
+    })
+  })
+
+  it('sends [TextContent, ImageContent] array to decisions.create when image is provided', async () => {
+    const captured: Array<Decisions.CreateDecisionRequest> = []
+    const provider = createGoogleDecisionProvider({
+      client: {
+        decisions: {
+          async create(params) {
+            captured.push(params)
+            return {
+              answers: {
+                kategori: {
+                  type: 'choice',
+                  choice: 'popok-perlengkapan-bayi',
+                  confidence: 0.95,
+                  probabilities: { 'popok-perlengkapan-bayi': 0.95, lainnya: 0.05 },
+                },
+              },
+              usage: { total_input_tokens: 2800, total_output_tokens: 0, total_tokens: 2800 },
+            }
+          },
+        },
+      },
+    })
+
+    const cropBytes = Uint8Array.from([0xff, 0xd8, 0xff, 0xd9])
+    const res = await provider.decideChoice({
+      input: 'MamyPoko Pants Boy & Girl L 52 pcs Bag Celana',
+      image: {
+        bytes: cropBytes,
+        mimeType: 'image/jpeg',
+        resolution: 'medium',
+      },
+      instructions: 'Classify grocery item',
+      criteria: CRITERIA,
+    })
+
+    expect(captured).toHaveLength(1)
+    expect(captured[0]!.input).toEqual([
+      {
+        type: 'text',
+        text: 'MamyPoko Pants Boy & Girl L 52 pcs Bag Celana',
+      },
+      {
+        type: 'image',
+        mime_type: 'image/jpeg',
+        data: Buffer.from(cropBytes).toString('base64'),
+        resolution: 'medium',
+      },
+    ])
+    expect(res.choice).toBe('popok-perlengkapan-bayi')
+    expect(res.confidence).toBe(0.95)
   })
 })
