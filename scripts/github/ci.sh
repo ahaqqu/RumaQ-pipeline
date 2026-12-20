@@ -101,6 +101,12 @@ echo "=== CI: v2-extract-vps script tests ==="
 # --plan-only zero secrets, and stubbed ssh/sudo E2E tests. No network, no box.
 bash "$ROOT_DIR/scripts/test/v2-extract-vps.sh"
 
+echo "=== CI: v2-export-932-inputs script tests ==="
+# Offline fixtures for the RumaQ#932 read-only VPS export wrapper:
+# flag/slug/UUID/limit/host validation, D4 off-git guards, --plan-only zero secrets,
+# and stubbed ssh/sudo/psql/rsync E2E tests. No network, no box.
+bash "$ROOT_DIR/scripts/test/v2-export-932-inputs.sh"
+
 echo "=== CI: v2-gemini-pilot script tests ==="
 # Offline fixtures for the Phase 4 Gate C2 Gemini micro-pilot wrapper (#240):
 # --help, --publish refusal, D4 off-git --out-dir guard, default --dry-run

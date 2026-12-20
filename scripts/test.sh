@@ -9,6 +9,7 @@
 #   ./scripts/test.sh repair-catalog [args…]
 #   ./scripts/test.sh v2-discover-vps [args…]
 #   ./scripts/test.sh v2-extract-vps [args…]
+#   ./scripts/test.sh v2-export-932-inputs [args…]
 #   ./scripts/test.sh v2-gemini-pilot [args…]
 #   ./scripts/test.sh needs-deploy [args…]
 #
@@ -43,9 +44,9 @@ SUITE="${1:-unit}"
 shift || true
 
 case "$SUITE" in
-  unit | decision-bench | bench | deploy-artifact | contract-sync | tmp-dirs | repair-catalog | v2-discover-vps | v2-extract-vps | v2-gemini-pilot | ci-scope | needs-deploy) ;;
+  unit | decision-bench | bench | deploy-artifact | contract-sync | tmp-dirs | repair-catalog | v2-discover-vps | v2-extract-vps | v2-export-932-inputs | v2-gemini-pilot | ci-scope | needs-deploy) ;;
   *)
-    echo "Usage: $0 [unit [groceries-scraper]|decision-bench|bench|deploy-artifact|contract-sync|tmp-dirs|repair-catalog|v2-discover-vps|v2-extract-vps|v2-gemini-pilot|ci-scope|needs-deploy]"
+    echo "Usage: $0 [unit [groceries-scraper]|decision-bench|bench|deploy-artifact|contract-sync|tmp-dirs|repair-catalog|v2-discover-vps|v2-extract-vps|v2-export-932-inputs|v2-gemini-pilot|ci-scope|needs-deploy]"
     exit 1
     ;;
 esac
@@ -117,6 +118,12 @@ case "$SUITE" in
     # validation, --dry-run+--confirm-paid conflict, --run-id single-revision
     # guard, --plan-only zero secrets, and stubbed ssh/sudo E2E tests.
     bash "$ROOT_DIR/scripts/test/v2-extract-vps.sh" "$@"
+    ;;
+  v2-export-932-inputs)
+    # Offline tests for the RumaQ#932 read-only VPS export wrapper:
+    # --help, --publish refusal, flag/slug/UUID/limit/host validation,
+    # D4 off-git guards, --plan-only zero secrets, and stubbed ssh/psql/rsync E2E.
+    bash "$ROOT_DIR/scripts/test/v2-export-932-inputs.sh" "$@"
     ;;
   v2-gemini-pilot)
     # Offline tests for the Phase 4 Gate C2 Gemini micro-pilot wrapper (#240):
