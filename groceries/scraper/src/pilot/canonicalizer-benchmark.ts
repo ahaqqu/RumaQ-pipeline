@@ -17,6 +17,7 @@ import {
   type DecisionProvider,
 } from '../ai/ports.js'
 import type { EvidenceMimeType } from '@rumaq/contract-v2'
+import { GoogleAiProviderError } from '../ai/google-ai-studio.js'
 import { createCanonicalizationProvider, createDecisionProvider } from '../ai/registry.js'
 import { BUCKETS, kategoriQuestion } from '../categorize/taxonomy.js'
 import { createDecodedPageCache } from '../enrichment/index.js'
@@ -862,6 +863,7 @@ export async function runCanonicalizerBenchmarkCli(
   }
 
   const dryRun = !confirmPaidFlag
+  const apiKey = io.apiKey ?? process.env.GEMINI_API_KEY
   try {
     await runCanonicalizerBenchmark({
       corpusPath,
@@ -875,7 +877,7 @@ export async function runCanonicalizerBenchmarkCli(
       arms,
       canonicalizationProvider: io.canonicalizationProvider,
       decisionProvider: io.decisionProvider,
-      apiKey: io.apiKey,
+      apiKey,
       log: (line) => stdout(`${line}\n`),
     })
     return 0
@@ -884,8 +886,12 @@ export async function runCanonicalizerBenchmarkCli(
       stderr(`${error.message}\n`)
       return error.exitCode
     }
+    const hint =
+      error instanceof GoogleAiProviderError && error.code === 'MISSING_API_KEY'
+        ? ' (set GEMINI_API_KEY in your shell environment)'
+        : ''
     stderr(
-      `[v2-canonicalizer-benchmark] failed: ${error instanceof Error ? error.message : String(error)}\n`
+      `[v2-canonicalizer-benchmark] failed: ${error instanceof Error ? error.message : String(error)}${hint}\n`
     )
     return 1
   }

@@ -13,6 +13,7 @@ import {
   type CanonicalizationProvider,
   type CanonicalizedItemDraft,
 } from '../ai/ports.js'
+import { GoogleAiProviderError } from '../ai/google-ai-studio.js'
 import { createCanonicalizationProvider } from '../ai/registry.js'
 import { uuidSchema } from '@rumaq/contract-v2'
 import { readAndValidateJson, writeFileAtomicSync } from './shared.js'
@@ -640,6 +641,7 @@ export async function runRecanonicalizeProductsCli(
   }
 
   const dryRun = !confirmPaidFlag
+  const apiKey = io.apiKey ?? process.env.GEMINI_API_KEY
   try {
     await planProductRecanonicalization({
       inputPath,
@@ -650,7 +652,7 @@ export async function runRecanonicalizeProductsCli(
       maxSpendUsd,
       batchSize,
       canonicalizationProvider: io.canonicalizationProvider,
-      apiKey: io.apiKey,
+      apiKey,
       log: (line) => stdout(`${line}\n`),
     })
     return 0
@@ -659,8 +661,12 @@ export async function runRecanonicalizeProductsCli(
       stderr(`${error.message}\n`)
       return error.exitCode
     }
+    const hint =
+      error instanceof GoogleAiProviderError && error.code === 'MISSING_API_KEY'
+        ? ' (set GEMINI_API_KEY in your shell environment)'
+        : ''
     stderr(
-      `[v2-recanonicalize-products] plan failed: ${error instanceof Error ? error.message : String(error)}\n`
+      `[v2-recanonicalize-products] plan failed: ${error instanceof Error ? error.message : String(error)}${hint}\n`
     )
     return 1
   }
