@@ -1,4 +1,5 @@
-export const AI_PRICING_VERSION = '2026-12-20'
+// Keep at 2026-12-10: app.model_releases is immutable on (provider, model, thinking_level), so bumping this breaks already-registered models (gemini-decision-1, gemini-4-hydrogen) with HTTP 409.
+export const AI_PRICING_VERSION = '2026-12-10'
 
 export interface ModelPricingRate {
   readonly model: string

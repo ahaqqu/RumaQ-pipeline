@@ -10,7 +10,7 @@ import {
 
 describe('AI pricing table & cost estimation', () => {
   it('exposes the versioned pricing table for gemini-helium, legacy gemini-4-hydrogen, and gemini-decision-1', () => {
-    expect(AI_PRICING_VERSION).toBe('2026-12-20')
+    expect(AI_PRICING_VERSION).toBe('2026-12-10')
     expect(Object.keys(MODEL_PRICING_TABLE).sort()).toEqual([
       'gemini-4-hydrogen',
       'gemini-decision-1',

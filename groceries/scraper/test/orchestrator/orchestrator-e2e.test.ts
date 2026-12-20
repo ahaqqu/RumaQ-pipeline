@@ -2609,7 +2609,7 @@ describe('Phase 5 orchestrator E2E (offline, $0 AI spend)', () => {
                 cachedInputTokens: 0,
                 latencyMs: 85,
                 estimatedCostUsd: 0.00048,
-                pricingVersion: '2026-12-20',
+                pricingVersion: '2026-12-10',
               },
             },
           }
