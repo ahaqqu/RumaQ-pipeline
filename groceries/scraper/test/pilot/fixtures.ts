@@ -339,7 +339,7 @@ export function createMockExtractionProvider(options?: {
     calls,
     provider: createExtractionProvider({
       provider: 'google-ai-studio',
-      model: 'gemini-4-hydrogen',
+      model: 'gemini-helium',
       client,
     }),
   }

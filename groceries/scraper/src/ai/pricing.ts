@@ -1,4 +1,4 @@
-export const AI_PRICING_VERSION = '2026-12-10'
+export const AI_PRICING_VERSION = '2026-12-20'
 
 export interface ModelPricingRate {
   readonly model: string
@@ -20,6 +20,12 @@ export interface AiUsageTokenCounts {
 const TOKENS_PER_MILLION = 1_000_000
 
 export const MODEL_PRICING_TABLE: Readonly<Record<string, ModelPricingRate>> = {
+  'gemini-helium': {
+    model: 'gemini-helium',
+    inputPerMillionUsd: 1.5,
+    outputPerMillionUsd: 7.5,
+    cachedInputPerMillionUsd: 0.075,
+  },
   'gemini-4-hydrogen': {
     model: 'gemini-4-hydrogen',
     inputPerMillionUsd: 1.5,

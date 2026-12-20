@@ -9,12 +9,19 @@ import {
 } from '../../src/ai/pricing.js'
 
 describe('AI pricing table & cost estimation', () => {
-  it('exposes the versioned pricing table for gemini-4-hydrogen and gemini-decision-1', () => {
-    expect(AI_PRICING_VERSION).toBe('2026-12-10')
+  it('exposes the versioned pricing table for gemini-helium, legacy gemini-4-hydrogen, and gemini-decision-1', () => {
+    expect(AI_PRICING_VERSION).toBe('2026-12-20')
     expect(Object.keys(MODEL_PRICING_TABLE).sort()).toEqual([
       'gemini-4-hydrogen',
       'gemini-decision-1',
+      'gemini-helium',
     ])
+    expect(getModelPricing('gemini-helium')).toEqual({
+      model: 'gemini-helium',
+      inputPerMillionUsd: 1.5,
+      outputPerMillionUsd: 7.5,
+      cachedInputPerMillionUsd: 0.075,
+    })
     expect(getModelPricing('gemini-4-hydrogen')).toEqual({
       model: 'gemini-4-hydrogen',
       inputPerMillionUsd: 1.5,
@@ -30,17 +37,19 @@ describe('AI pricing table & cost estimation', () => {
     expect(getModelPricing('unknown-model')).toBeNull()
   })
 
-  it('computes exact USD cost for gemini-4-hydrogen including thinking and cached reads', () => {
-    const cost = estimateCallCostUsd('gemini-4-hydrogen', {
-      inputTokens: 1_000_000,
-      cachedInputTokens: 200_000,
-      outputTokens: 100_000,
-      thinkingTokens: 300_000,
-    })
-    // uncached = 800_000 * 1.5 / 1M = 1.20
-    // cached = 200_000 * 0.075 / 1M = 0.015
-    // output + thinking = 400_000 * 7.5 / 1M = 3.00
-    expect(cost).toBeCloseTo(4.215, 10)
+  it('computes exact USD cost for gemini-helium and legacy gemini-4-hydrogen including thinking and cached reads', () => {
+    for (const model of ['gemini-helium', 'gemini-4-hydrogen']) {
+      const cost = estimateCallCostUsd(model, {
+        inputTokens: 1_000_000,
+        cachedInputTokens: 200_000,
+        outputTokens: 100_000,
+        thinkingTokens: 300_000,
+      })
+      // uncached = 800_000 * 1.5 / 1M = 1.20
+      // cached = 200_000 * 0.075 / 1M = 0.015
+      // output + thinking = 400_000 * 7.5 / 1M = 3.00
+      expect(cost).toBeCloseTo(4.215, 10)
+    }
   })
 
   it('computes exact USD cost for gemini-decision-1 ($0.10/1M input, $0 output)', () => {
@@ -62,14 +71,14 @@ describe('AI pricing table & cost estimation', () => {
     ).toBeNull()
 
     expect(() =>
-      estimateCallCostUsd('gemini-4-hydrogen', {
+      estimateCallCostUsd('gemini-helium', {
         inputTokens: -1,
         outputTokens: 0,
       })
     ).toThrow(RangeError)
 
     expect(() =>
-      estimateCallCostUsd('gemini-4-hydrogen', {
+      estimateCallCostUsd('gemini-helium', {
         inputTokens: 10,
         outputTokens: Number.NaN,
       })

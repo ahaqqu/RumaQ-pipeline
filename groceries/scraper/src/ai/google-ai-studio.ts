@@ -29,8 +29,8 @@ import type {
 import { estimateCallCostUsd } from './pricing.js'
 
 export const GOOGLE_AI_STUDIO_PROVIDER = 'google-ai-studio'
-export const DEFAULT_GOOGLE_EXTRACTION_MODEL = 'gemini-4-hydrogen'
-export const DEFAULT_GOOGLE_CANONICALIZATION_MODEL = 'gemini-4-hydrogen'
+export const DEFAULT_GOOGLE_EXTRACTION_MODEL = 'gemini-helium'
+export const DEFAULT_GOOGLE_CANONICALIZATION_MODEL = 'gemini-helium'
 export const DEFAULT_GOOGLE_DECISION_MODEL = 'gemini-decision-1'
 export const DEFAULT_EXTRACTION_THINKING_LEVEL: ThinkingLevel = 'high'
 export const DEFAULT_CANONICALIZATION_THINKING_LEVEL: ThinkingLevel = 'low'
@@ -581,7 +581,7 @@ export function createGoogleExtractionProvider(
 
 /**
  * Creates a Google AI Studio text-only post-OCR SKU canonicalization provider powered by
- * `@google/genai` `ai.interactions.create` (`gemini-4-hydrogen`, `thinking_level: 'low'`).
+ * `@google/genai` `ai.interactions.create` (`gemini-helium`, `thinking_level: 'low'`).
  */
 export function createGoogleCanonicalizationProvider(
   options: GoogleCanonicalizationProviderOptions

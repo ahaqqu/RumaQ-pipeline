@@ -577,12 +577,12 @@ describe('D2 Gemini Google Search grounding fallback & orchestrator', () => {
     expect(result.candidates[0]!.mimeType).toBe('image/png')
   })
 
-  it('runs Gemini interactions.create google_search grounding with gemini-4-hydrogen, low thinking, JSON schema, BudgetGuard, and maxImageGroundingCalls', async () => {
+  it('runs Gemini interactions.create google_search grounding with gemini-helium, low thinking, JSON schema, BudgetGuard, and maxImageGroundingCalls', async () => {
     const capturedParams: Array<{ params: Record<string, unknown>; options?: unknown }> = []
     const guard = createBudgetGuard({ maxCalls: 5, maxSpendUsd: 1 })
     const jpegBytes = makeSyntheticJpeg(500, 500)
 
-    expect(DEFAULT_GEMINI_GROUNDING_MODEL).toBe('gemini-4-hydrogen')
+    expect(DEFAULT_GEMINI_GROUNDING_MODEL).toBe('gemini-helium')
     expect(DEFAULT_GEMINI_GROUNDING_THINKING_LEVEL).toBe('low')
 
     const brandedPrompt = buildImageGroundingPrompt({ name: 'Mi Goreng 85g', brand: 'Indomie' })
@@ -676,7 +676,7 @@ describe('D2 Gemini Google Search grounding fallback & orchestrator', () => {
     expect(brandedRes.candidates[0]!.sourceUrl).toBe('https://retail.example.id/indomie-goreng.jpg')
     expect(brandedRes.candidates[0]!.imageKind).toBe('exact_packshot')
     expect(brandedRes.candidates[0]!.brandMatchStatus).toBe('matched')
-    expect(brandedRes.groundingTelemetry?.model).toBe('gemini-4-hydrogen')
+    expect(brandedRes.groundingTelemetry?.model).toBe('gemini-helium')
     expect(brandedRes.groundingTelemetry?.thinkingLevel).toBe('low')
     expect(brandedRes.groundingTelemetry?.externalInteractionId).toBe('int-indomie')
     expect(brandedRes.groundingTelemetry?.providerCall.inputTokens).toBe(150)
@@ -702,7 +702,7 @@ describe('D2 Gemini Google Search grounding fallback & orchestrator', () => {
 
     // Verify interactions.create shape: model, store:false, tools:[{type:'google_search'}], generation_config, response_format, signal.
     const firstCall = capturedParams[0]!
-    expect(firstCall.params.model).toBe('gemini-4-hydrogen')
+    expect(firstCall.params.model).toBe('gemini-helium')
     expect(firstCall.params.store).toBe(false)
     expect(firstCall.params.tools).toEqual([{ type: 'google_search' }])
     expect(firstCall.params.generation_config).toEqual({

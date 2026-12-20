@@ -17,7 +17,7 @@ import {
   type ImageEnrichmentProductInput,
 } from './types.js'
 
-export const DEFAULT_GEMINI_GROUNDING_MODEL = 'gemini-4-hydrogen'
+export const DEFAULT_GEMINI_GROUNDING_MODEL = 'gemini-helium'
 export const DEFAULT_GEMINI_GROUNDING_THINKING_LEVEL: ThinkingLevel = 'low'
 export const DEFAULT_GROUNDING_TIMEOUT_MS = 30_000
 

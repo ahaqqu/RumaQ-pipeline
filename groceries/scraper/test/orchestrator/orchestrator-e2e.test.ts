@@ -2577,7 +2577,7 @@ describe('Phase 5 orchestrator E2E (offline, $0 AI spend)', () => {
     const makeCappedGrounding = (cap: number): ImageGroundingProvider => {
       let used = 0
       return {
-        model: 'gemini-4-hydrogen',
+        model: 'gemini-helium',
         maxCalls: cap,
         callsUsed: () => used,
         remainingCalls: () => Math.max(0, cap - used),
@@ -2597,7 +2597,7 @@ describe('Phase 5 orchestrator E2E (offline, $0 AI spend)', () => {
             ],
             filteredMismatches: 0,
             telemetry: {
-              model: 'gemini-4-hydrogen',
+              model: 'gemini-helium',
               thinkingLevel: 'low',
               externalInteractionId: `int-g-${groundingCalls}`,
               providerCall: {
@@ -2609,7 +2609,7 @@ describe('Phase 5 orchestrator E2E (offline, $0 AI spend)', () => {
                 cachedInputTokens: 0,
                 latencyMs: 85,
                 estimatedCostUsd: 0.00048,
-                pricingVersion: '2026-12-10',
+                pricingVersion: '2026-12-20',
               },
             },
           }
@@ -2651,7 +2651,7 @@ describe('Phase 5 orchestrator E2E (offline, $0 AI spend)', () => {
 
     // Verify grounding model release was registered with thinkingLevel: 'low' and attached on candidate uploads
     const groundingReleaseId = state.releases.modelReleases.get(
-      'google-ai-studio:gemini-4-hydrogen:low'
+      'google-ai-studio:gemini-helium:low'
     )
     expect(groundingReleaseId).toBeTruthy()
     expect(state.imageCandidates[0]!.headers['x-model-release-id']).toBe(groundingReleaseId)
