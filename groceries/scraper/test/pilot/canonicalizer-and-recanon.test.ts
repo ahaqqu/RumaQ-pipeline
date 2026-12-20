@@ -2,13 +2,14 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import os from 'node:os'
 import path from 'node:path'
 import jpeg from 'jpeg-js'
-import { afterEach, describe, expect, it } from 'vite-plus/test'
+import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 
 import {
   BudgetExceededError,
   type CanonicalizationProvider,
   type DecisionProvider,
 } from '../../src/ai/ports.js'
+import * as aiRegistry from '../../src/ai/registry.js'
 import {
   runCanonicalizerBenchmark,
   runCanonicalizerBenchmarkCli,
@@ -287,6 +288,202 @@ describe('OD4=A benchmark CLI (canonicalizer-benchmark)', () => {
       })
     ).rejects.toBeInstanceOf(BudgetExceededError)
   })
+
+  it('resolves process.env.GEMINI_API_KEY in CLI --confirm-paid and fails closed when unset or empty', async () => {
+    const workDir = makeTempDir('rumaq-canon-bench-env-')
+    const freezeDir = path.join(workDir, 'freeze')
+    const pagesDir = path.join(freezeDir, 'pages')
+    const outDir = path.join(workDir, 'out')
+    mkdirSync(pagesDir, { recursive: true })
+
+    const pageBytes = new Uint8Array(
+      jpeg.encode(
+        {
+          width: 400,
+          height: 400,
+          data: new Uint8Array(400 * 400 * 4).fill(150),
+        },
+        85
+      ).data
+    )
+    const pageSha = sha256Hex(pageBytes)
+    writeFileSync(path.join(pagesDir, `${pageSha}.jpg`), pageBytes)
+
+    const corpusPath = path.join(workDir, 'corpus.json')
+    writeFileSync(
+      corpusPath,
+      JSON.stringify({
+        schemaVersion: 1,
+        items: [
+          {
+            id: UUID_1,
+            subset: 'low_confidence',
+            tileNo: 1,
+            rawName: 'FINNA NASIONAL KRP UDANG 380G',
+            rawBrand: 'Finna',
+            sizeRaw: '380g',
+            sizeValue: 380,
+            sizeUnit: 'g',
+            pack: 'BAG',
+            form: null,
+            variant: null,
+            shelfPriceIdr: 25900,
+            memberPriceIdr: null,
+            promoLabels: [],
+            notes: null,
+            baselineSlug: 'lainnya',
+            baselineConfidence: 0.65,
+            expectedCategorySlug: 'snack',
+            expectedIsMultiSizeBundle: false,
+            expectedSplitCount: 0,
+            pageSha256Hex: pageSha,
+            pageMimeType: 'image/jpeg',
+            box2d: [100, 100, 600, 600],
+          },
+        ],
+      }),
+      'utf8'
+    )
+
+    const prevKey = process.env.GEMINI_API_KEY
+    try {
+      delete process.env.GEMINI_API_KEY
+
+      let stderrMissing = ''
+      const missingCode = await runCanonicalizerBenchmarkCli(
+        [
+          '--confirm-paid',
+          `--corpus=${corpusPath}`,
+          `--freeze-dir=${freezeDir}`,
+          `--out-dir=${outDir}`,
+        ],
+        {
+          stdout: () => {},
+          stderr: (msg) => {
+            stderrMissing += msg
+          },
+        }
+      )
+      expect(missingCode).toBe(1)
+      expect(stderrMissing).toContain('GEMINI_API_KEY')
+
+      process.env.GEMINI_API_KEY = 'env-gemini-bench-key'
+
+      let stderrExplicitEmpty = ''
+      const emptyCode = await runCanonicalizerBenchmarkCli(
+        [
+          '--confirm-paid',
+          `--corpus=${corpusPath}`,
+          `--freeze-dir=${freezeDir}`,
+          `--out-dir=${outDir}`,
+        ],
+        {
+          apiKey: '',
+          stdout: () => {},
+          stderr: (msg) => {
+            stderrExplicitEmpty += msg
+          },
+        }
+      )
+      expect(emptyCode).toBe(1)
+      expect(stderrExplicitEmpty).toContain('GEMINI_API_KEY')
+
+      const mockCanon: CanonicalizationProvider = {
+        provider: 'google-ai-studio',
+        model: 'gemini-4-hydrogen',
+        async canonicalizeBatch(req) {
+          return {
+            provider: 'google-ai-studio',
+            model: 'gemini-4-hydrogen',
+            promptVersion: req.promptVersion,
+            thinkingLevel: 'low',
+            items: [
+              {
+                extractionItemId: UUID_1,
+                brand: 'Finna',
+                name: 'Kerupuk Udang',
+                variant: null,
+                sizeValue: 380,
+                sizeUnit: 'g',
+                packCount: 1,
+                sizeLabel: '380 g',
+                packLabel: 'Bag',
+                form: null,
+                isMultiSizeBundle: false,
+                suggestedSplitSkus: [],
+                notes: null,
+              },
+            ],
+            usage: {
+              inputTokens: 100,
+              outputTokens: 50,
+              thinkingTokens: 10,
+              cachedInputTokens: 0,
+              totalTokens: 160,
+              estimatedCostUsd: 0.001,
+            },
+            rawText: '{}',
+          }
+        },
+      }
+      const mockDecision: DecisionProvider = {
+        provider: 'google-ai-studio',
+        model: 'gemini-decision-1',
+        async decideChoice() {
+          return {
+            provider: 'google-ai-studio',
+            model: 'gemini-decision-1',
+            questionId: 'kategori',
+            choice: 'snack',
+            confidence: 0.95,
+            probabilities: { snack: 0.95 },
+            usage: {
+              inputTokens: 100,
+              outputTokens: 0,
+              thinkingTokens: 0,
+              cachedInputTokens: 0,
+              totalTokens: 100,
+              estimatedCostUsd: 0.00001,
+            },
+          }
+        },
+      }
+
+      const canonFactorySpy = vi
+        .spyOn(aiRegistry, 'createCanonicalizationProvider')
+        .mockReturnValue(mockCanon)
+      const decisionFactorySpy = vi
+        .spyOn(aiRegistry, 'createDecisionProvider')
+        .mockReturnValue(mockDecision)
+
+      let stderrOk = ''
+      const okCode = await runCanonicalizerBenchmarkCli(
+        [
+          '--confirm-paid',
+          `--corpus=${corpusPath}`,
+          `--freeze-dir=${freezeDir}`,
+          `--out-dir=${outDir}`,
+        ],
+        {
+          stdout: () => {},
+          stderr: (msg) => {
+            stderrOk += msg
+          },
+        }
+      )
+      expect(okCode).toBe(0)
+      expect(stderrOk).toBe('')
+      expect(canonFactorySpy).toHaveBeenCalledWith({ apiKey: 'env-gemini-bench-key' })
+      expect(decisionFactorySpy).toHaveBeenCalledWith({ apiKey: 'env-gemini-bench-key' })
+    } finally {
+      vi.restoreAllMocks()
+      if (prevKey === undefined) {
+        delete process.env.GEMINI_API_KEY
+      } else {
+        process.env.GEMINI_API_KEY = prevKey
+      }
+    }
+  })
 })
 
 describe('OD1=A product re-canonicalization CLI (recanonicalize-products)', () => {
@@ -473,5 +670,132 @@ describe('OD1=A product re-canonicalization CLI (recanonicalize-products)', () =
         form: null,
       },
     })
+  })
+
+  it('resolves process.env.GEMINI_API_KEY in CLI --plan --confirm-paid and fails closed when unset or empty', async () => {
+    const workDir = makeTempDir('rumaq-recanon-env-')
+    const outDir = path.join(workDir, 'out')
+    const inputPath = path.join(workDir, 'products.json')
+
+    writeFileSync(
+      inputPath,
+      JSON.stringify({
+        schemaVersion: 1,
+        products: [
+          {
+            productId: UUID_1,
+            version: 3,
+            brand: 'Bango',
+            name: 'BANGO KECAP MANIS PCH 520ML',
+            variant: null,
+            sizeValue: 520,
+            sizeUnit: 'ml',
+            packCount: 1,
+            sizeLabel: '520ml',
+            packLabel: 'pch',
+            form: null,
+          },
+        ],
+      }),
+      'utf8'
+    )
+
+    const prevKey = process.env.GEMINI_API_KEY
+    try {
+      delete process.env.GEMINI_API_KEY
+
+      let stderrMissing = ''
+      const missingCode = await runRecanonicalizeProductsCli(
+        ['--plan', '--confirm-paid', `--input=${inputPath}`, `--out-dir=${outDir}`],
+        {
+          stdout: () => {},
+          stderr: (msg) => {
+            stderrMissing += msg
+          },
+        }
+      )
+      expect(missingCode).toBe(1)
+      expect(stderrMissing).toContain('GEMINI_API_KEY')
+
+      process.env.GEMINI_API_KEY = 'env-gemini-recanon-key'
+
+      let stderrExplicitEmpty = ''
+      const emptyCode = await runRecanonicalizeProductsCli(
+        ['--plan', '--confirm-paid', `--input=${inputPath}`, `--out-dir=${outDir}`],
+        {
+          apiKey: '',
+          stdout: () => {},
+          stderr: (msg) => {
+            stderrExplicitEmpty += msg
+          },
+        }
+      )
+      expect(emptyCode).toBe(1)
+      expect(stderrExplicitEmpty).toContain('GEMINI_API_KEY')
+
+      const mockCanon: CanonicalizationProvider = {
+        provider: 'google-ai-studio',
+        model: 'gemini-4-hydrogen',
+        async canonicalizeBatch(req) {
+          return {
+            provider: 'google-ai-studio',
+            model: 'gemini-4-hydrogen',
+            promptVersion: req.promptVersion,
+            thinkingLevel: 'low',
+            items: [
+              {
+                extractionItemId: UUID_1,
+                brand: 'Bango',
+                name: 'Kecap Manis',
+                variant: null,
+                sizeValue: 520,
+                sizeUnit: 'ml',
+                packCount: 1,
+                sizeLabel: '520 ml',
+                packLabel: 'Pouch',
+                form: null,
+                isMultiSizeBundle: false,
+                suggestedSplitSkus: [],
+                notes: null,
+              },
+            ],
+            usage: {
+              inputTokens: 100,
+              outputTokens: 50,
+              thinkingTokens: 10,
+              cachedInputTokens: 0,
+              totalTokens: 160,
+              estimatedCostUsd: 0.001,
+            },
+            rawText: '{}',
+          }
+        },
+      }
+
+      const canonFactorySpy = vi
+        .spyOn(aiRegistry, 'createCanonicalizationProvider')
+        .mockReturnValue(mockCanon)
+
+      let stderrOk = ''
+      const okCode = await runRecanonicalizeProductsCli(
+        ['--plan', '--confirm-paid', `--input=${inputPath}`, `--out-dir=${outDir}`],
+        {
+          stdout: () => {},
+          stderr: (msg) => {
+            stderrOk += msg
+          },
+        }
+      )
+      expect(okCode).toBe(0)
+      expect(stderrOk).toBe('')
+      expect(canonFactorySpy).toHaveBeenCalledWith({ apiKey: 'env-gemini-recanon-key' })
+    } finally {
+      vi.restoreAllMocks()
+      if (prevKey === undefined) {
+        delete process.env.GEMINI_API_KEY
+      } else {
+        process.env.GEMINI_API_KEY = prevKey
+      }
+    }
   })
 })
