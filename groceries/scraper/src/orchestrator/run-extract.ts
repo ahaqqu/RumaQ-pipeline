@@ -628,7 +628,7 @@ export async function runExtractOrReprocess(
       `canonicalizerBatchSize must be an integer in 1..50, got ${canonicalizerBatchSize}`
     )
   }
-  const enableMultimodalDecisionRetry = options.enableMultimodalDecisionRetry ?? true
+  const enableMultimodalDecisionRetry = options.enableMultimodalDecisionRetry ?? false
   const multimodalConfidenceThreshold =
     options.multimodalConfidenceThreshold ?? DEFAULT_MULTIMODAL_CONFIDENCE_THRESHOLD
   const maxCalls = options.maxCalls ?? DEFAULT_ORCHESTRATOR_MAX_CALLS

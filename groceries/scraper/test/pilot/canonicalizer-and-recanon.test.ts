@@ -798,4 +798,142 @@ describe('OD1=A product re-canonicalization CLI (recanonicalize-products)', () =
       }
     }
   })
+
+  it('logs HTTP 401/403 auth hint, fast-fails on first auth error, and never logs credentials', async () => {
+    const workDir = makeTempDir('rumaq-recanon-auth-')
+    const diffPath = path.join(workDir, 'diff.json')
+    const baseAfter = {
+      brand: 'Bango',
+      name: 'Kecap Manis',
+      variant: null,
+      sizeValue: 520,
+      sizeUnit: 'ml',
+      packCount: 1,
+      sizeLabel: '520 ml',
+      packLabel: 'Pouch',
+      form: null,
+    }
+    const baseBefore = { ...baseAfter, name: 'BANGO KECAP MANIS 520ML' }
+
+    writeFileSync(
+      diffPath,
+      JSON.stringify({
+        schemaVersion: 1,
+        generatedAt: '2026-12-20T00:00:00.000Z',
+        totalProducts: 2,
+        changedCount: 2,
+        multiSizeFlaggedCount: 0,
+        entries: [UUID_1, UUID_2].map((productId) => ({
+          productId,
+          expectedVersion: 1,
+          changed: true,
+          applyRecommended: true,
+          isMultiSizeBundle: false,
+          suggestedSplitCount: 0,
+          notes: null,
+          before: baseBefore,
+          after: baseAfter,
+        })),
+      }),
+      'utf8'
+    )
+
+    const secretCookie = 'secret-session-cookie-xyz'
+    const secretToken = 'secret-bearer-token-abc'
+
+    for (const status of [401, 403] as const) {
+      let fetchCalls = 0
+      const logs: string[] = []
+      const res = await applyProductRecanonicalization({
+        diffPath,
+        baseUrl: 'https://admin.example.com/some/path',
+        adminCookie: `__Host-rumaq_v2_session=${secretCookie}`,
+        adminToken: secretToken,
+        fetchFn: (async () => {
+          fetchCalls += 1
+          return new Response(status === 401 ? 'Unauthorized' : 'Forbidden', { status })
+        }) as typeof fetch,
+        log: (line) => logs.push(line),
+      })
+
+      expect(fetchCalls).toBe(1)
+      expect(res.applied).toBe(0)
+      expect(res.failed).toHaveLength(1)
+      expect(res.failed[0]).toEqual({
+        productId: UUID_1,
+        status,
+        message: status === 401 ? 'Unauthorized' : 'Forbidden',
+      })
+
+      const combined = logs.join('\n')
+      expect(combined).toContain(
+        `[v2-recanonicalize-products] failed productId=${UUID_1} status=${status} message=${status === 401 ? 'Unauthorized' : 'Forbidden'}`
+      )
+      expect(combined).toContain('__Host-rumaq_v2_session')
+      expect(combined).toContain('https://admin.example.com')
+      expect(combined).not.toContain(secretCookie)
+      expect(combined).not.toContain(secretToken)
+    }
+  })
+
+  it('logs at most the first 5 non-auth PATCH failures and continues through remaining entries', async () => {
+    const workDir = makeTempDir('rumaq-recanon-fail-cap-')
+    const diffPath = path.join(workDir, 'diff.json')
+    const baseAfter = {
+      brand: 'Bango',
+      name: 'Kecap Manis',
+      variant: null,
+      sizeValue: 520,
+      sizeUnit: 'ml',
+      packCount: 1,
+      sizeLabel: '520 ml',
+      packLabel: 'Pouch',
+      form: null,
+    }
+    const baseBefore = { ...baseAfter, name: 'BANGO KECAP MANIS 520ML' }
+    const ids = Array.from({ length: 6 }, (_, i) => `01930000-0000-7000-8000-00000000001${i}`)
+
+    writeFileSync(
+      diffPath,
+      JSON.stringify({
+        schemaVersion: 1,
+        generatedAt: '2026-12-20T00:00:00.000Z',
+        totalProducts: ids.length,
+        changedCount: ids.length,
+        multiSizeFlaggedCount: 0,
+        entries: ids.map((productId) => ({
+          productId,
+          expectedVersion: 1,
+          changed: true,
+          applyRecommended: true,
+          isMultiSizeBundle: false,
+          suggestedSplitCount: 0,
+          notes: null,
+          before: baseBefore,
+          after: baseAfter,
+        })),
+      }),
+      'utf8'
+    )
+
+    let fetchCalls = 0
+    const logs: string[] = []
+    const res = await applyProductRecanonicalization({
+      diffPath,
+      baseUrl: 'https://admin.example.com',
+      fetchFn: (async () => {
+        fetchCalls += 1
+        return new Response('', { status: 500 })
+      }) as typeof fetch,
+      log: (line) => logs.push(line),
+    })
+
+    expect(fetchCalls).toBe(6)
+    expect(res.failed).toHaveLength(6)
+    const failureLines = logs.filter((l) => l.includes('[v2-recanonicalize-products] failed '))
+    expect(failureLines).toHaveLength(5)
+    expect(failureLines[0]).toContain(`productId=${ids[0]} status=500 message=HTTP 500`)
+    expect(failureLines[4]).toContain(`productId=${ids[4]} status=500 message=HTTP 500`)
+    expect(logs.join('\n')).not.toContain('__Host-rumaq_v2_session')
+  })
 })
