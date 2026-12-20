@@ -29,9 +29,13 @@ import {
 } from '../../src/ai/google-ai-studio.js'
 import { BudgetExceededError, createBudgetGuard } from '../../src/ai/ports.js'
 import {
+  CANONICALIZATION_MODEL_REGISTRY,
   createCanonicalizationProvider,
   createDecisionProvider,
   createExtractionProvider,
+  DEFAULT_CANONICALIZATION_MODEL,
+  DEFAULT_EXTRACTION_MODEL,
+  EXTRACTION_MODEL_REGISTRY,
 } from '../../src/ai/registry.js'
 import { CRITERIA, kategoriQuestion } from '../../src/categorize/taxonomy.js'
 
@@ -118,7 +122,7 @@ describe('Google AI Studio extraction provider (mocked @google/genai interaction
 
     const provider = createExtractionProvider({
       provider: 'google-ai-studio',
-      model: 'gemini-4-hydrogen',
+      model: 'gemini-helium',
       client: fakeClient,
     })
 
@@ -135,7 +139,7 @@ describe('Google AI Studio extraction provider (mocked @google/genai interaction
 
     expect(captured).toHaveLength(1)
     expect(captured[0]!.params).toEqual({
-      model: 'gemini-4-hydrogen',
+      model: 'gemini-helium',
       store: false,
       input: [
         {
@@ -162,7 +166,7 @@ describe('Google AI Studio extraction provider (mocked @google/genai interaction
     expect(captured[0]!.options?.signal?.aborted).toBe(false)
 
     expect(result.provider).toBe('google-ai-studio')
-    expect(result.model).toBe('gemini-4-hydrogen')
+    expect(result.model).toBe('gemini-helium')
     expect(result.thinkingLevel).toBe('high')
     expect(result.interactionId).toBe('int-test-001')
     expect(result.payload.regions.pricedTiles).toHaveLength(1)
@@ -656,6 +660,33 @@ describe('Google AI Studio decision provider (mocked @google/genai v1beta decisi
 })
 
 describe('AI registry', () => {
+  it('defaults extraction and canonicalization to gemini-helium while keeping legacy gemini-4-hydrogen registered', () => {
+    expect(DEFAULT_EXTRACTION_MODEL).toBe('gemini-helium')
+    expect(DEFAULT_CANONICALIZATION_MODEL).toBe('gemini-helium')
+    expect(Object.keys(EXTRACTION_MODEL_REGISTRY).sort()).toEqual([
+      'gemini-4-hydrogen',
+      'gemini-helium',
+    ])
+    expect(Object.keys(CANONICALIZATION_MODEL_REGISTRY).sort()).toEqual([
+      'gemini-4-hydrogen',
+      'gemini-helium',
+    ])
+
+    expect(createExtractionProvider({ apiKey: 'non-empty-dummy-key' }).model).toBe('gemini-helium')
+    expect(createCanonicalizationProvider({ apiKey: 'non-empty-dummy-key' }).model).toBe(
+      'gemini-helium'
+    )
+    expect(
+      createExtractionProvider({ model: 'gemini-4-hydrogen', apiKey: 'non-empty-dummy-key' }).model
+    ).toBe('gemini-4-hydrogen')
+    expect(
+      createCanonicalizationProvider({
+        model: 'gemini-4-hydrogen',
+        apiKey: 'non-empty-dummy-key',
+      }).model
+    ).toBe('gemini-4-hydrogen')
+  })
+
   it('fails closed on unknown providers or models', () => {
     expect(() =>
       createExtractionProvider({
@@ -699,7 +730,7 @@ describe('AI registry', () => {
 })
 
 describe('Google AI Studio canonicalization provider and multimodal decision retry', () => {
-  it('sends text-only gemini-4-hydrogen low interaction and sanitizes/validates 1:1 batch output', async () => {
+  it('sends text-only gemini-helium low interaction and sanitizes/validates 1:1 batch output', async () => {
     expect(DEFAULT_CANONICALIZATION_TIMEOUT_MS).toBe(90_000)
     expect(DEFAULT_CANONICALIZATION_MAX_RETRIES).toBe(2)
 
@@ -739,7 +770,7 @@ describe('Google AI Studio canonicalization provider and multimodal decision ret
 
     const provider = createCanonicalizationProvider({
       provider: 'google-ai-studio',
-      model: 'gemini-4-hydrogen',
+      model: 'gemini-helium',
       client: fakeClient,
     })
 
@@ -766,7 +797,7 @@ describe('Google AI Studio canonicalization provider and multimodal decision ret
     })
 
     expect(captured).toHaveLength(1)
-    expect(captured[0]!.params.model).toBe('gemini-4-hydrogen')
+    expect(captured[0]!.params.model).toBe('gemini-helium')
     expect(captured[0]!.params.store).toBe(false)
     expect(captured[0]!.params.generation_config).toEqual({
       thinking_level: 'low',

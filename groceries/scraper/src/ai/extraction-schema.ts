@@ -493,7 +493,7 @@ const draftContextSchema = v.object({
   imageWidth: v.pipe(v.number(), v.integer(), v.minValue(1)),
   imageHeight: v.pipe(v.number(), v.integer(), v.minValue(1)),
   labelingGuideVersion: v.optional(labelingGuideVersionSchema, 'v1.1'),
-  draftModel: v.optional(nonEmptyStringSchema, 'gemini-4-hydrogen'),
+  draftModel: v.optional(nonEmptyStringSchema, 'gemini-helium'),
   draftThinkingLevel: v.optional(v.picklist(['low', 'medium', 'high', 'xhigh']), 'high'),
   ocrCallsUsed: v.optional(nonNegativeIntSchema, 1),
 })

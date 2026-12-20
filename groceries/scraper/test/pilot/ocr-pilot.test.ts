@@ -47,7 +47,7 @@ describe('ocr-pilot (Gate C2 6-page micro-pilot)', () => {
       const parsedDraft = v.parse(goldPageSchema, draftJson)
       expect(parsedDraft.provenance).toBe('ai_draft_human_verified')
       expect(parsedDraft.adjudicationStatus).toBe('pending')
-      expect(parsedDraft.draftModel).toBe('gemini-4-hydrogen')
+      expect(parsedDraft.draftModel).toBe('gemini-helium')
       expect(parsedDraft.draftThinkingLevel).toBe('high')
       expect(parsedDraft.verifiedTileCount).toBeNull()
     }

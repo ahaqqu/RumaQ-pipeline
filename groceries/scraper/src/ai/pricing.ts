@@ -1,3 +1,4 @@
+// Keep at 2026-12-10: app.model_releases is immutable on (provider, model, thinking_level), so bumping this breaks already-registered models (gemini-decision-1, gemini-4-hydrogen) with HTTP 409.
 export const AI_PRICING_VERSION = '2026-12-10'
 
 export interface ModelPricingRate {
@@ -20,6 +21,12 @@ export interface AiUsageTokenCounts {
 const TOKENS_PER_MILLION = 1_000_000
 
 export const MODEL_PRICING_TABLE: Readonly<Record<string, ModelPricingRate>> = {
+  'gemini-helium': {
+    model: 'gemini-helium',
+    inputPerMillionUsd: 1.5,
+    outputPerMillionUsd: 7.5,
+    cachedInputPerMillionUsd: 0.075,
+  },
   'gemini-4-hydrogen': {
     model: 'gemini-4-hydrogen',
     inputPerMillionUsd: 1.5,

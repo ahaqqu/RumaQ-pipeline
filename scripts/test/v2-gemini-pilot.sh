@@ -214,7 +214,7 @@ dry_out="$(
 for expected in \
   "dry-run mode" \
   "6 frozen JPEGs verified by SHA-256" \
-  "12 calls on model gemini-4-hydrogen" \
+  "12 calls on model gemini-helium" \
   "60 gold items, taxonomy v0.4" \
   "60 calls on model gemini-decision-1" \
   "totalPlannedCalls:       72"; do

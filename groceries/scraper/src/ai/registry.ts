@@ -69,6 +69,11 @@ export interface RegisteredModelDescriptor {
 }
 
 export const EXTRACTION_MODEL_REGISTRY: Readonly<Record<string, RegisteredModelDescriptor>> = {
+  'gemini-helium': {
+    provider: GOOGLE_AI_STUDIO_PROVIDER,
+    model: 'gemini-helium',
+    defaultThinkingLevel: DEFAULT_EXTRACTION_THINKING_LEVEL,
+  },
   'gemini-4-hydrogen': {
     provider: GOOGLE_AI_STUDIO_PROVIDER,
     model: 'gemini-4-hydrogen',
@@ -78,6 +83,11 @@ export const EXTRACTION_MODEL_REGISTRY: Readonly<Record<string, RegisteredModelD
 
 export const CANONICALIZATION_MODEL_REGISTRY: Readonly<Record<string, RegisteredModelDescriptor>> =
   {
+    'gemini-helium': {
+      provider: GOOGLE_AI_STUDIO_PROVIDER,
+      model: 'gemini-helium',
+      defaultThinkingLevel: DEFAULT_CANONICALIZATION_THINKING_LEVEL,
+    },
     'gemini-4-hydrogen': {
       provider: GOOGLE_AI_STUDIO_PROVIDER,
       model: 'gemini-4-hydrogen',
