@@ -434,11 +434,23 @@ export async function applyProductRecanonicalization(
 
     if (!res.ok) {
       const errText = await res.text().catch(() => '')
+      const message = errText.slice(0, 300) || `HTTP ${res.status}`
       failed.push({
         productId: entry.productId,
         status: res.status,
-        message: errText.slice(0, 300) || `HTTP ${res.status}`,
+        message,
       })
+      if (failed.length <= 5) {
+        log(
+          `[v2-recanonicalize-products] failed productId=${entry.productId} status=${res.status} message=${message}`
+        )
+      }
+      if (res.status === 401 || res.status === 403) {
+        log(
+          `[v2-recanonicalize-products] auth required (HTTP ${res.status}): export RUMAQ_ADMIN_COOKIE='__Host-rumaq_v2_session=<value>' from a signed-in admin browser session on ${origin}`
+        )
+        break
+      }
       continue
     }
     applied += 1

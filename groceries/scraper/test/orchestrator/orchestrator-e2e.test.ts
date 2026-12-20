@@ -3021,6 +3021,7 @@ describe('Phase 5 orchestrator E2E (offline, $0 AI spend)', () => {
       ingestToken: token,
       confirmPaid: true,
       canonicalizerBatchSize: 25,
+      enableMultimodalDecisionRetry: true,
       extractionProvider,
       canonicalizationProvider,
       decisionProvider,
@@ -3220,5 +3221,196 @@ describe('Phase 5 orchestrator E2E (offline, $0 AI spend)', () => {
     })
     expect(res.budget.callsUsed).toBe(3) // 1 OCR + 1 failed canon + 1 decision
     expect(decisionInputs[0]).toContain('RAW NOISY KRP UDANG 380G')
+  })
+
+  it('defaults to Arm B text-only (no multimodal retry) when enableMultimodalDecisionRetry is omitted', async () => {
+    const token = 'slice-932-arm-b-default-token'
+    const { baseUrl, state } = await startMockV2Server(token)
+    const stateDir = makeTempDir('rumaq-p5-932-arm-b-default-')
+
+    // Serve real decodable 400x400 JPEGs (unique hash per page) so a multimodal retry WOULD fire if enabled by default.
+    let jpegSeq = 0
+    const baseFetcher = makeFixtureFetcher()
+    const realJpegFetcher: PlainFetcher = {
+      ...baseFetcher,
+      fetchBytes() {
+        jpegSeq += 1
+        const buf = new Uint8Array(400 * 400 * 4).fill(80 + ((jpegSeq * 13) % 150))
+        const pageJpeg = new Uint8Array(
+          jpeg.encode(
+            {
+              width: 400,
+              height: 400,
+              data: buf,
+            },
+            85
+          ).data
+        )
+        return Effect.succeed({
+          bytes: pageJpeg,
+          contentType: 'image/jpeg',
+        })
+      },
+    }
+
+    const disc = await runDiscover({
+      storeCode: SUPERINDO_STORE_CODE,
+      stateDir,
+      ingestUrl: baseUrl,
+      ingestToken: token,
+      fetcher: realJpegFetcher,
+      now: () => new Date('2026-05-12T03:00:00.000Z'),
+    })
+    const koranRevId = disc.hubs.find((h) => h.hubSlug === 'promo-koran')!.revisionId!
+
+    const decisionCallsObserved: Array<{ input: string; hasImage: boolean }> = []
+    const res = await runExtractOrReprocess({
+      commandKind: 'extract',
+      revisionId: koranRevId,
+      stateDir,
+      ingestUrl: baseUrl,
+      ingestToken: token,
+      confirmPaid: true,
+      skipImageEnrichment: true,
+      extractionProvider: {
+        provider: 'google-ai-studio',
+        model: 'gemini-4-hydrogen',
+        async extractPage() {
+          const payload: ExtractedPagePayload = {
+            printedPageValidity: null,
+            pageType: 'promo_koran',
+            regions: {
+              pricedTiles: [
+                {
+                  name: 'FINNA KRP UDANG 380G',
+                  brand: 'Finna',
+                  size: { raw: '380g', value: 380, unit: 'g' },
+                  pack: 'BAG',
+                  form: null,
+                  variant: null,
+                  priceRoles: [
+                    {
+                      basis: 'shelf',
+                      amountIdr: 25900,
+                      literalPriceText: 'Rp 25.900',
+                      perUnitBasis: null,
+                    },
+                  ],
+                  memberPrice: null,
+                  originalPrice: null,
+                  promoConditions: {
+                    promoLabels: [],
+                    multiBuy: null,
+                    paymentOrChannelCondition: null,
+                    regionalNote: null,
+                  },
+                  quantityLimit: null,
+                  validDates: null,
+                  expectedDisposition: 'accepted',
+                  expectedReasonCode: null,
+                  notes: null,
+                  box_2d: [100, 100, 600, 600],
+                },
+              ],
+              noPriceRegions: [],
+              deliberateOmissions: [],
+            },
+          }
+          return {
+            provider: 'google-ai-studio',
+            model: 'gemini-4-hydrogen',
+            promptVersion: 'superindo-extract-v2-1',
+            thinkingLevel: 'high',
+            payload,
+            usage: {
+              inputTokens: 500,
+              outputTokens: 100,
+              thinkingTokens: 50,
+              cachedInputTokens: 0,
+              totalTokens: 650,
+              estimatedCostUsd: 0.001875,
+            },
+            rawText: JSON.stringify(payload),
+          }
+        },
+      },
+      canonicalizationProvider: {
+        provider: 'google-ai-studio',
+        model: 'gemini-4-hydrogen',
+        async canonicalizeBatch(req) {
+          return {
+            provider: 'google-ai-studio',
+            model: 'gemini-4-hydrogen',
+            promptVersion: req.promptVersion,
+            thinkingLevel: 'low',
+            items: req.items.map((item) => ({
+              extractionItemId: item.extractionItemId,
+              brand: 'Finna',
+              name: 'Kerupuk Udang',
+              variant: null,
+              sizeValue: 380,
+              sizeUnit: 'g',
+              packCount: 1,
+              sizeLabel: '380 g',
+              packLabel: 'Bag',
+              form: null,
+              isMultiSizeBundle: false,
+              suggestedSplitSkus: [],
+              notes: null,
+            })),
+            usage: {
+              inputTokens: 400,
+              outputTokens: 150,
+              thinkingTokens: 40,
+              cachedInputTokens: 0,
+              totalTokens: 590,
+              estimatedCostUsd: 0.002,
+            },
+            rawText: '{"items":[]}',
+          }
+        },
+      },
+      decisionProvider: {
+        provider: 'google-ai-studio',
+        model: 'gemini-decision-1',
+        async decideChoice(req) {
+          decisionCallsObserved.push({ input: req.input, hasImage: Boolean(req.image) })
+          return {
+            provider: 'google-ai-studio',
+            model: 'gemini-decision-1',
+            questionId: 'kategori',
+            choice: 'lainnya',
+            confidence: 0.65,
+            probabilities: { lainnya: 0.65 },
+            usage: {
+              inputTokens: 180,
+              outputTokens: 0,
+              thinkingTokens: 0,
+              cachedInputTokens: 0,
+              totalTokens: 180,
+              estimatedCostUsd: 0.000018,
+            },
+          }
+        },
+      },
+    })
+
+    expect(res.canonicalizedCount).toBe(1)
+    expect(res.categorizedCount).toBe(1)
+    expect(res.multimodalRetriedCount).toBe(0)
+    expect(decisionCallsObserved).toHaveLength(1)
+    expect(decisionCallsObserved[0]!.hasImage).toBe(false)
+    expect(decisionCallsObserved[0]!.input).toBe('Finna Kerupuk Udang 380 g Bag')
+
+    const catSuggestion = state.categorySuggestions[0] as {
+      additionalProviderCalls?: Array<{ capability?: string }>
+      suggestions: Array<{ inputModality?: string; confidence: number }>
+    }
+    expect(
+      (catSuggestion.additionalProviderCalls ?? []).some(
+        (c) => c.capability === 'categorize_decision_multimodal'
+      )
+    ).toBe(false)
+    expect(catSuggestion.suggestions[0]!.inputModality).toBe('text_only')
   })
 })
