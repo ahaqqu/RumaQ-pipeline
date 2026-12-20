@@ -5,6 +5,8 @@ scripts/bench.sh text eol=lf mode=755
 scripts/repair-catalog.sh text eol=lf mode=755
 scripts/v2-canonicalizer-benchmark.sh text eol=lf mode=755
 scripts/v2-recanonicalize-products.sh text eol=lf mode=755
+scripts/v2-export-932-inputs.sh text eol=lf mode=755
+scripts/test/v2-export-932-inputs.sh text eol=lf mode=755
 scripts/**/*.sh text eol=lf mode=755
 groceries/scraper/scripts/*.sh text eol=lf mode=755
 scripts/ci/*.mjs text eol=lf mode=755
