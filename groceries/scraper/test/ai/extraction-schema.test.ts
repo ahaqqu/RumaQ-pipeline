@@ -441,5 +441,15 @@ describe('superindo extraction schema, prompt builder, and GoldPage mapper', () 
       literalText: '   ',
     }
     expect(v.safeParse(superindoExtractionSchema, badEmptyLiteral).success).toBe(false)
+
+    const badExtraKey = structuredClone(withPwp) as unknown as {
+      regions: { pricedTiles: Array<{ promoConditions: { pwp: Record<string, unknown> } }> }
+    }
+    badExtraKey.regions.pricedTiles[0]!.promoConditions.pwp = {
+      minSpendIdr: 100000,
+      literalText: 'Tebus Murah',
+      extraKey: true,
+    }
+    expect(v.safeParse(superindoExtractionSchema, badExtraKey).success).toBe(false)
   })
 })

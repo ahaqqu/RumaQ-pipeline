@@ -248,7 +248,7 @@ export const multiBuySchema = v.strictObject({
 })
 export type MultiBuy = v.InferOutput<typeof multiBuySchema>
 
-export const pwpConditionSchema = v.object({
+export const pwpConditionSchema = v.strictObject({
   minSpendIdr: v.nullable(v.pipe(v.number(), v.integer(), v.minValue(0))),
   literalText: nonEmptyStringSchema,
 })

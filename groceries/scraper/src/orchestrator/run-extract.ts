@@ -42,6 +42,7 @@ import {
   GoogleAiProviderError,
 } from '../ai/google-ai-studio.js'
 import {
+  BudgetExceededError,
   createBudgetGuard,
   type AiUsage,
   type BudgetGuard,
@@ -370,6 +371,7 @@ async function canonicalizeBatchWithChunkRetry(options: {
   interactionId: string | null
   usage: AiUsage
   wireItems: CanonicalizedItemInput[]
+  budgetExceededError: BudgetExceededError | null
 }> {
   const { batch, canonProvider, budgetGuard, commandKind, spoolKey, log } = options
   let totalUsage: AiUsage = emptyUsage()
@@ -377,9 +379,25 @@ async function canonicalizeBatchWithChunkRetry(options: {
   let lastInteractionId: string | null = null
   const salvagedItems: CanonicalizedItemInput[] = []
   const errors: string[] = []
+  let callsAttempted = 0
+  let budgetExceededError: BudgetExceededError | null = null
 
   const runChunk = async (chunk: readonly PendingCanonicalizationItem[]): Promise<void> => {
-    budgetGuard.assertCanSpend()
+    if (budgetExceededError !== null) return
+    try {
+      budgetGuard.assertCanSpend()
+    } catch (error) {
+      if (error instanceof BudgetExceededError && callsAttempted > 0) {
+        budgetExceededError = error
+        errors.push(error.message)
+        log(
+          `[${commandKind}] warn canonicalization batch=${spoolKey} halted mid-retry (${error.reason}); spooling ${salvagedItems.length} salvaged item(s) and cumulative usage before aborting`
+        )
+        return
+      }
+      throw error
+    }
+    callsAttempted += 1
     try {
       const canonRes = await canonProvider.canonicalizeBatch({
         items: chunk.map(toCanonicalizationInputItem),
@@ -407,6 +425,7 @@ async function canonicalizeBatchWithChunkRetry(options: {
           )
           for (let i = 0; i < chunk.length; i += nextSize) {
             await runChunk(chunk.slice(i, i + nextSize))
+            if (budgetExceededError !== null) return
           }
           return
         }
@@ -416,6 +435,11 @@ async function canonicalizeBatchWithChunkRetry(options: {
         log(
           `[${commandKind}] warn canonicalization batch=${spoolKey} item=${itemId} failed (${error.code}); falling back to raw OCR text`
         )
+        return
+      }
+      if (error instanceof BudgetExceededError && callsAttempted > 1) {
+        budgetExceededError = error
+        errors.push(error.message)
         return
       }
       throw error
@@ -431,6 +455,7 @@ async function canonicalizeBatchWithChunkRetry(options: {
     interactionId: lastInteractionId,
     usage: totalUsage,
     wireItems: salvagedItems,
+    budgetExceededError,
   }
 }
 
@@ -1355,20 +1380,29 @@ export async function runExtractOrReprocess(
 
       const existing = loadedSpool.enrichments.get(spoolKey)
       let spooledCanon: SpooledCanonicalizationEnrichment
+      let midRetryBudgetError: BudgetExceededError | null = null
       if (existing && existing.kind === 'canonicalization') {
         spooledCanon = existing
       } else {
         const canonProvider = getCanonicalizationProvider()
         const startedAt = Date.now()
-        const { status, errorMessage, rawText, interactionId, usage, wireItems } =
-          await canonicalizeBatchWithChunkRetry({
-            batch,
-            canonProvider,
-            budgetGuard,
-            commandKind,
-            spoolKey,
-            log,
-          })
+        const {
+          status,
+          errorMessage,
+          rawText,
+          interactionId,
+          usage,
+          wireItems,
+          budgetExceededError,
+        } = await canonicalizeBatchWithChunkRetry({
+          batch,
+          canonProvider,
+          budgetGuard,
+          commandKind,
+          spoolKey,
+          log,
+        })
+        midRetryBudgetError = budgetExceededError
 
         const latencyMs = Math.max(0, Date.now() - startedAt)
         spooledCanon = {
@@ -1464,6 +1498,10 @@ export async function runExtractOrReprocess(
           itemCount: spooledCanon.items.length,
         },
       })
+
+      if (midRetryBudgetError) {
+        throw midRetryBudgetError
+      }
     }
   }
 

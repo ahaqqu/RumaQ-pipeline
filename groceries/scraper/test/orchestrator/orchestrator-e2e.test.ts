@@ -3925,4 +3925,231 @@ describe('Phase 5 orchestrator E2E (offline, $0 AI spend)', () => {
     expect(wire.regions.pricedTiles[1]!.promoConditions.pwp).toBeNull()
     expect('pwp' in wire.regions.pricedTiles[2]!.promoConditions).toBe(false)
   })
+
+  it('spools, records cumulative usage, and acks salvaged items before re-throwing mid-retry BudgetExceededError', async () => {
+    const token = 'mid-retry-budget-token'
+    const { baseUrl, state } = await startMockV2Server(token)
+    const stateDir = makeTempDir('rumaq-p5-canon-budget-')
+
+    const disc = await runDiscover({
+      storeCode: SUPERINDO_STORE_CODE,
+      stateDir,
+      ingestUrl: baseUrl,
+      ingestToken: token,
+      fetcher: makeFixtureFetcher(),
+      now: () => new Date('2026-05-12T03:00:00.000Z'),
+    })
+    const koranRevId = disc.hubs.find((h) => h.hubSlug === 'promo-koran')!.revisionId!
+
+    const makeTile = (idx: number) => ({
+      name: `RAW BUDGET ITEM ${String(idx).padStart(2, '0')}`,
+      brand: 'BrandB',
+      size: { raw: '250g', value: 250, unit: 'g' },
+      pack: 'pck',
+      form: null,
+      variant: null,
+      priceRoles: [
+        {
+          basis: 'shelf' as const,
+          amountIdr: 12000 + idx * 100,
+          literalPriceText: 'Rp 12.000',
+          perUnitBasis: null,
+        },
+      ],
+      memberPrice: null,
+      originalPrice: null,
+      promoConditions: {
+        promoLabels: [],
+        multiBuy: null,
+        paymentOrChannelCondition: null,
+        regionalNote: null,
+      },
+      quantityLimit: null,
+      validDates: null,
+      expectedDisposition: 'accepted' as const,
+      expectedReasonCode: null,
+      notes: null,
+    })
+
+    let canonCalls = 0
+    const batchSizes: number[] = []
+    await expect(
+      runExtractOrReprocess({
+        commandKind: 'extract',
+        revisionId: koranRevId,
+        idempotencyKey: 'mid-retry-budget-run',
+        stateDir,
+        ingestUrl: baseUrl,
+        ingestToken: token,
+        confirmPaid: true,
+        skipImageEnrichment: true,
+        canonicalizerBatchSize: 10,
+        // 1 OCR call + 1 failed batch(10) + 1 ok chunk(5) = 3 calls allowed -> hits cap before 2nd chunk(5)
+        maxCalls: 3,
+        maxSpendUsd: 5,
+        extractionProvider: {
+          provider: 'google-ai-studio',
+          model: 'gemini-helium',
+          async extractPage() {
+            const payload: ExtractedPagePayload = {
+              printedPageValidity: {
+                rawText: '1-7 Des 2026',
+                validFrom: '2026-12-01',
+                validUntilInclusive: '2026-12-07',
+              },
+              pageType: 'promo_koran',
+              regions: {
+                pricedTiles: Array.from({ length: 10 }, (_, i) => makeTile(i)),
+                noPriceRegions: [],
+                deliberateOmissions: [],
+              },
+            }
+            return {
+              provider: 'google-ai-studio',
+              model: 'gemini-helium',
+              promptVersion: 'superindo-extract-v2-2',
+              thinkingLevel: 'high',
+              payload,
+              usage: {
+                inputTokens: 100,
+                outputTokens: 50,
+                thinkingTokens: 0,
+                cachedInputTokens: 0,
+                totalTokens: 150,
+                estimatedCostUsd: 0.001,
+              },
+              rawText: JSON.stringify(payload),
+            }
+          },
+        },
+        canonicalizationProvider: {
+          provider: 'google-ai-studio',
+          model: 'gemini-helium',
+          async canonicalizeBatch(req) {
+            canonCalls += 1
+            batchSizes.push(req.items.length)
+            const callUsage = {
+              inputTokens: 200,
+              outputTokens: 20,
+              thinkingTokens: 0,
+              cachedInputTokens: 0,
+              totalTokens: 220,
+              estimatedCostUsd: 0.0008,
+            }
+            if (req.items.length === 10) {
+              throw new GoogleAiProviderError({
+                code: 'SCHEMA_VALIDATION_FAILED',
+                model: 'gemini-helium',
+                message: 'batch of 10 failed',
+                usage: callUsage,
+                rawText: '{"items":[]}',
+              })
+            }
+            return {
+              provider: 'google-ai-studio',
+              model: 'gemini-helium',
+              promptVersion: req.promptVersion,
+              thinkingLevel: 'low',
+              items: req.items.map((item) => ({
+                extractionItemId: item.extractionItemId,
+                brand: item.rawBrand,
+                name: `CLEAN ${item.rawName}`,
+                variant: null,
+                sizeValue: 250,
+                sizeUnit: 'g',
+                packCount: 1,
+                sizeLabel: '250 g',
+                packLabel: 'Pack',
+                form: null,
+                isMultiSizeBundle: false,
+                suggestedSplitSkus: [],
+                notes: null,
+              })),
+              usage: callUsage,
+              rawText: '{"items":[...]}',
+            }
+          },
+        },
+      })
+    ).rejects.toBeInstanceOf(BudgetExceededError)
+
+    expect(batchSizes).toEqual([10, 5])
+    expect(canonCalls).toBe(2)
+
+    const extractRunId = [...state.runs.entries()].find(
+      ([, run]) => run.commandKind === 'extract'
+    )![0]
+    const spooled = JSON.parse(
+      readFileSync(enrichmentJsonSpoolPath(stateDir, extractRunId, 'canon-batch-01'), 'utf8')
+    )
+    expect(spooled.status).toBe('succeeded')
+    expect(spooled.items).toHaveLength(5)
+    expect(spooled.usage.inputTokens).toBe(400)
+    expect(spooled.usage.outputTokens).toBe(40)
+    expect(spooled.usage.estimatedCostUsd).toBeCloseTo(0.0016, 10)
+
+    expect(state.canonicalizations).toHaveLength(1)
+    expect(state.canonicalizations[0]!.items).toHaveLength(5)
+    expect(state.canonicalizations[0]!.providerCall).toMatchObject({
+      status: 'succeeded',
+      inputTokens: 400,
+      outputTokens: 40,
+    })
+
+    const cp = JSON.parse(readFileSync(checkpointPath(stateDir, extractRunId), 'utf8'))
+    expect(cp.ackedCanonicalizationBatchKeys).toEqual(['canon-batch-01'])
+    expect(cp.pendingCanonicalizationItems).toEqual([])
+    const canonicalizedTargets = cp.pendingEnrichmentTargets.filter(
+      (t: { productInput: { name: string } }) =>
+        t.productInput.name.startsWith('CLEAN RAW BUDGET ITEM')
+    )
+    expect(canonicalizedTargets).toHaveLength(5)
+
+    // Resume with higher budget: 0 duplicate canonicalizer calls for canon-batch-01
+    let resumedCanonCalls = 0
+    const resumed = await runExtractOrReprocess({
+      commandKind: 'extract',
+      revisionId: koranRevId,
+      runId: extractRunId,
+      stateDir,
+      ingestUrl: baseUrl,
+      ingestToken: token,
+      confirmPaid: true,
+      skipImageEnrichment: true,
+      maxCalls: 20,
+      maxSpendUsd: 5,
+      canonicalizationProvider: {
+        provider: 'google-ai-studio',
+        model: 'gemini-helium',
+        async canonicalizeBatch() {
+          resumedCanonCalls += 1
+          throw new Error('should not re-call canonicalizer for acked batch')
+        },
+      },
+      decisionProvider: {
+        provider: 'google-ai-studio',
+        model: 'gemini-decision-2',
+        async decideChoice() {
+          return {
+            provider: 'google-ai-studio',
+            model: 'gemini-decision-2',
+            questionId: 'kategori',
+            choice: 'lainnya',
+            confidence: 0.9,
+            probabilities: { lainnya: 0.9 },
+            usage: {
+              inputTokens: 50,
+              outputTokens: 0,
+              thinkingTokens: 0,
+              cachedInputTokens: 0,
+              totalTokens: 50,
+              estimatedCostUsd: 0.000005,
+            },
+          }
+        },
+      },
+    })
+    expect(resumedCanonCalls).toBe(0)
+    expect(resumed.categorizedCount).toBe(10)
+  })
 })
