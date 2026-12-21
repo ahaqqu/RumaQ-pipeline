@@ -60,7 +60,7 @@ describe('pilot CLI', () => {
     expect(output).toContain('6 frozen JPEGs verified by SHA-256')
     expect(output).toContain('12 calls on model gemini-helium')
     expect(output).toContain('60 gold items, taxonomy v0.4')
-    expect(output).toContain('60 calls on model gemini-decision-1')
+    expect(output).toContain('60 calls on model gemini-decision-2')
     expect(output).toContain('totalPlannedCalls:       72')
   })
 

@@ -60,6 +60,7 @@ import type { ImageGroundingProvider } from '../../src/enrichment/gemini-groundi
 import type { PlainFetcher } from '../../src/fetch/plain.js'
 import { runEnrichImages, runEnrichImagesCli } from '../../src/orchestrator/run-enrich-images.js'
 import {
+  buildWireParsedPayload,
   ConfirmPaidRequiredError,
   ExtractionPageFailedError,
   extractRevisionContext,
@@ -3412,5 +3413,516 @@ describe('Phase 5 orchestrator E2E (offline, $0 AI spend)', () => {
       )
     ).toBe(false)
     expect(catSuggestion.suggestions[0]!.inputModality).toBe('text_only')
+  })
+
+  it('splits failed canonicalizer batch (25 -> 5 -> 1), salvages 24 items, falls back 1 poison item, and records cumulative usage', async () => {
+    const token = 'chunk-retry-token'
+    const { baseUrl, state } = await startMockV2Server(token)
+    const stateDir = makeTempDir('rumaq-p5-canon-retry-')
+
+    const disc = await runDiscover({
+      storeCode: SUPERINDO_STORE_CODE,
+      stateDir,
+      ingestUrl: baseUrl,
+      ingestToken: token,
+      fetcher: makeFixtureFetcher(),
+      now: () => new Date('2026-05-12T03:00:00.000Z'),
+    })
+    const koranRevId = disc.hubs.find((h) => h.hubSlug === 'promo-koran')!.revisionId!
+
+    const batchSizes: number[] = []
+    const decisionInputs: string[] = []
+    const poisonName = 'POISON_RAW_TILE_07'
+    const makeTile = (idx: number) => ({
+      name: idx === 7 ? poisonName : `RAW ITEM ${String(idx).padStart(2, '0')}`,
+      brand: 'BrandX',
+      size: { raw: '100g', value: 100, unit: 'g' },
+      pack: 'pck',
+      form: null,
+      variant: null,
+      priceRoles: [
+        {
+          basis: 'shelf' as const,
+          amountIdr: 10000 + idx * 100,
+          literalPriceText: 'Rp 10.000',
+          perUnitBasis: null,
+        },
+      ],
+      memberPrice: null,
+      originalPrice: null,
+      promoConditions: {
+        promoLabels: [],
+        multiBuy: null,
+        paymentOrChannelCondition: null,
+        regionalNote: null,
+      },
+      quantityLimit: null,
+      validDates: null,
+      expectedDisposition: 'accepted' as const,
+      expectedReasonCode: null,
+      notes: null,
+    })
+
+    const res = await runExtractOrReprocess({
+      commandKind: 'extract',
+      revisionId: koranRevId,
+      stateDir,
+      ingestUrl: baseUrl,
+      ingestToken: token,
+      confirmPaid: true,
+      skipImageEnrichment: true,
+      canonicalizerBatchSize: 25,
+      extractionProvider: {
+        provider: 'google-ai-studio',
+        model: 'gemini-helium',
+        async extractPage() {
+          const payload: ExtractedPagePayload = {
+            printedPageValidity: {
+              rawText: '1-7 Des 2026',
+              validFrom: '2026-12-01',
+              validUntilInclusive: '2026-12-07',
+            },
+            pageType: 'promo_koran',
+            regions: {
+              pricedTiles: Array.from({ length: 25 }, (_, i) => makeTile(i)),
+              noPriceRegions: [],
+              deliberateOmissions: [],
+            },
+          }
+          return {
+            provider: 'google-ai-studio',
+            model: 'gemini-helium',
+            promptVersion: 'superindo-extract-v2-2',
+            thinkingLevel: 'high',
+            payload,
+            usage: {
+              inputTokens: 100,
+              outputTokens: 50,
+              thinkingTokens: 0,
+              cachedInputTokens: 0,
+              totalTokens: 150,
+              estimatedCostUsd: 0.001,
+            },
+            rawText: JSON.stringify(payload),
+          }
+        },
+      },
+      canonicalizationProvider: {
+        provider: 'google-ai-studio',
+        model: 'gemini-helium',
+        async canonicalizeBatch(req) {
+          batchSizes.push(req.items.length)
+          const containsPoison = req.items.some((item) => item.rawName === poisonName)
+          const callUsage = {
+            inputTokens: 100,
+            outputTokens: 10,
+            thinkingTokens: 0,
+            cachedInputTokens: 0,
+            totalTokens: 110,
+            estimatedCostUsd: 0.0005,
+          }
+          if (req.items.length === 25) {
+            throw new GoogleAiProviderError({
+              code: 'SCHEMA_VALIDATION_FAILED',
+              model: 'gemini-helium',
+              message: 'bad batch of 25',
+              usage: callUsage,
+              rawText: '{"items":[]}',
+            })
+          }
+          if (req.items.length === 5 && containsPoison) {
+            throw new GoogleAiProviderError({
+              code: 'INVALID_JSON',
+              model: 'gemini-helium',
+              message: 'bad chunk of 5',
+              usage: callUsage,
+              rawText: '{broken',
+            })
+          }
+          if (req.items.length === 1 && containsPoison) {
+            throw new GoogleAiProviderError({
+              code: 'EMPTY_OUTPUT',
+              model: 'gemini-helium',
+              message: 'empty poison item',
+              usage: callUsage,
+              rawText: '',
+            })
+          }
+          return {
+            provider: 'google-ai-studio',
+            model: 'gemini-helium',
+            promptVersion: req.promptVersion,
+            thinkingLevel: 'low',
+            items: req.items.map((item) => ({
+              extractionItemId: item.extractionItemId,
+              brand: item.rawBrand,
+              name: `CLEAN ${item.rawName}`,
+              variant: null,
+              sizeValue: 100,
+              sizeUnit: 'g',
+              packCount: 1,
+              sizeLabel: '100 g',
+              packLabel: 'Pack',
+              form: null,
+              isMultiSizeBundle: false,
+              suggestedSplitSkus: [],
+              notes: null,
+            })),
+            usage: callUsage,
+            rawText: '{"items":[...]}',
+          }
+        },
+      },
+      decisionProvider: {
+        provider: 'google-ai-studio',
+        model: 'gemini-decision-2',
+        async decideChoice(req) {
+          decisionInputs.push(req.input)
+          return {
+            provider: 'google-ai-studio',
+            model: 'gemini-decision-2',
+            questionId: 'kategori',
+            choice: 'lainnya',
+            confidence: 0.9,
+            probabilities: { lainnya: 0.9 },
+            usage: {
+              inputTokens: 50,
+              outputTokens: 0,
+              thinkingTokens: 0,
+              cachedInputTokens: 0,
+              totalTokens: 50,
+              estimatedCostUsd: 0.000005,
+            },
+          }
+        },
+      },
+    })
+
+    // 1x25 (fail) -> 5x5 (4 ok, 1 fail) -> 5x1 (4 ok, 1 fail) = 11 canonicalizer calls total
+    expect(batchSizes).toEqual([25, 5, 5, 1, 1, 1, 1, 1, 5, 5, 5])
+    expect(res.canonicalizedCount).toBe(24)
+    expect(res.categorizedCount).toBe(25)
+    expect(decisionInputs.some((input) => input.includes(poisonName))).toBe(true)
+    expect(decisionInputs.filter((input) => input.includes('CLEAN RAW ITEM')).length).toBe(24)
+    expect(state.canonicalizations).toHaveLength(1)
+    expect(state.canonicalizations[0]!.items).toHaveLength(24)
+    expect(state.canonicalizations[0]!.providerCall).toMatchObject({
+      status: 'succeeded',
+      inputTokens: 11 * 100,
+      outputTokens: 11 * 10,
+    })
+    expect(
+      (state.canonicalizations[0]!.providerCall as { estimatedCostUsd: number }).estimatedCostUsd
+    ).toBeCloseTo(11 * 0.0005, 10)
+    expect(res.budget.callsUsed).toBe(1 + 11 + 25)
+    expect(res.budget.spendUsd).toBeCloseTo(0.001 + 11 * 0.0005 + 25 * 0.000005, 10)
+  })
+
+  it('promotes inferredCoverValidity from page 1 to remaining pages and preserves it across checkpoint resume', async () => {
+    const token = 'inferred-cover-token'
+    const { baseUrl, state } = await startMockV2Server(token)
+    const stateDir = makeTempDir('rumaq-p5-inferred-cover-')
+
+    const disc = await runDiscover({
+      storeCode: SUPERINDO_STORE_CODE,
+      stateDir,
+      ingestUrl: baseUrl,
+      ingestToken: token,
+      fetcher: makeFixtureFetcher(),
+      now: () => new Date('2026-05-12T03:00:00.000Z'),
+    })
+    const katalogRevId = disc.hubs.find((h) => h.hubSlug === 'katalog-super-hemat')!.revisionId!
+    const rev = state.revisions.get(katalogRevId)!
+    // Simulate a revision with NO cover validity metadata and NO validDuring daterange
+    rev.manifest = {
+      ...(rev.manifest ?? {}),
+      validity: { status: 'missing', rawText: null, validFrom: null, validUntilInclusive: null },
+    }
+    rev.validDuring = null
+
+    const promptsByPage = new Map<number, string>()
+    let page2FailOnce = true
+    const makePayload = (pageNo: number): ExtractedPagePayload => ({
+      printedPageValidity:
+        pageNo === 1
+          ? {
+              rawText: '1 - 14 Des 2026',
+              validFrom: '2026-12-01',
+              validUntilInclusive: '2026-12-14',
+            }
+          : null,
+      pageType: pageNo === 1 ? 'cover' : 'product_grid',
+      regions: {
+        pricedTiles: [
+          {
+            name: `Produk Halaman ${pageNo}`,
+            brand: null,
+            size: null,
+            pack: null,
+            form: null,
+            variant: null,
+            priceRoles: [
+              {
+                basis: 'shelf',
+                amountIdr: 15000,
+                literalPriceText: 'Rp 15.000',
+                perUnitBasis: null,
+              },
+            ],
+            memberPrice: null,
+            originalPrice: null,
+            promoConditions: {
+              promoLabels: [],
+              multiBuy: null,
+              paymentOrChannelCondition: null,
+              regionalNote: null,
+            },
+            quantityLimit: null,
+            validDates: null,
+            expectedDisposition: 'accepted',
+            expectedReasonCode: null,
+            notes: null,
+          },
+        ],
+        noPriceRegions: [],
+        deliberateOmissions: [],
+      },
+    })
+
+    const runId = '01930000-0000-7000-8000-000000000999'
+    const runWithPagePrompts = () =>
+      runExtractOrReprocess({
+        commandKind: 'extract',
+        revisionId: katalogRevId,
+        idempotencyKey: 'inferred-cover-key',
+        stateDir,
+        ingestUrl: baseUrl,
+        ingestToken: token,
+        confirmPaid: true,
+        skipImageEnrichment: true,
+        enableCanonicalization: false,
+        extractionProvider: {
+          provider: 'google-ai-studio',
+          model: 'gemini-helium',
+          async extractPage(req) {
+            const pageMatch = /Page No: (\d+)/.exec(req.prompt)
+            const pageNo = Number(pageMatch?.[1] ?? 0)
+            promptsByPage.set(pageNo, req.prompt)
+            if (pageNo === 2 && page2FailOnce) {
+              page2FailOnce = false
+              throw new GoogleAiProviderError({
+                code: 'INTERACTION_FAILED',
+                model: 'gemini-helium',
+                message: 'simulated crash on page 2',
+              })
+            }
+            const payload = makePayload(pageNo)
+            return {
+              provider: 'google-ai-studio',
+              model: 'gemini-helium',
+              promptVersion: 'superindo-extract-v2-2',
+              thinkingLevel: 'high',
+              payload,
+              usage: {
+                inputTokens: 100,
+                outputTokens: 50,
+                thinkingTokens: 0,
+                cachedInputTokens: 0,
+                totalTokens: 150,
+                estimatedCostUsd: 0.001,
+              },
+              rawText: JSON.stringify(payload),
+            }
+          },
+        },
+        decisionProvider: {
+          provider: 'google-ai-studio',
+          model: 'gemini-decision-2',
+          async decideChoice() {
+            return {
+              provider: 'google-ai-studio',
+              model: 'gemini-decision-2',
+              questionId: 'kategori',
+              choice: 'lainnya',
+              confidence: 0.9,
+              probabilities: { lainnya: 0.9 },
+              usage: {
+                inputTokens: 50,
+                outputTokens: 0,
+                thinkingTokens: 0,
+                cachedInputTokens: 0,
+                totalTokens: 50,
+                estimatedCostUsd: 0.000005,
+              },
+            }
+          },
+        },
+      })
+
+    await expect(runWithPagePrompts()).rejects.toThrow(/simulated crash on page 2/)
+    const extractRunEntry = [...state.runs.entries()].find(
+      ([, run]) => run.commandKind === 'extract'
+    )
+    expect(extractRunEntry).toBeDefined()
+    const activeRunId = extractRunEntry![0]
+    expect(activeRunId).not.toBe(runId)
+
+    const cpAfterPage1 = JSON.parse(readFileSync(checkpointPath(stateDir, activeRunId), 'utf8'))
+    expect(cpAfterPage1.inferredCoverValidity).toEqual({
+      rawText: '1 - 14 Des 2026',
+      validFrom: '2026-12-01',
+      validUntilInclusive: '2026-12-14',
+    })
+    expect(rev.extractions[0]!.coverValidity).toEqual({
+      rawText: '1 - 14 Des 2026',
+      validFrom: '2026-12-01',
+      validUntilInclusive: '2026-12-14',
+    })
+
+    // Resume using activeRunId: Page 1 is skipped, Page 2 gets inferredCoverValidity from checkpoint
+    promptsByPage.clear()
+    await runExtractOrReprocess({
+      commandKind: 'extract',
+      revisionId: katalogRevId,
+      runId: activeRunId,
+      stateDir,
+      ingestUrl: baseUrl,
+      ingestToken: token,
+      confirmPaid: true,
+      skipImageEnrichment: true,
+      enableCanonicalization: false,
+      extractionProvider: {
+        provider: 'google-ai-studio',
+        model: 'gemini-helium',
+        async extractPage(req) {
+          const pageMatch = /Page No: (\d+)/.exec(req.prompt)
+          const pageNo = Number(pageMatch?.[1] ?? 0)
+          promptsByPage.set(pageNo, req.prompt)
+          const payload = makePayload(pageNo)
+          return {
+            provider: 'google-ai-studio',
+            model: 'gemini-helium',
+            promptVersion: 'superindo-extract-v2-2',
+            thinkingLevel: 'high',
+            payload,
+            usage: {
+              inputTokens: 100,
+              outputTokens: 50,
+              thinkingTokens: 0,
+              cachedInputTokens: 0,
+              totalTokens: 150,
+              estimatedCostUsd: 0.001,
+            },
+            rawText: JSON.stringify(payload),
+          }
+        },
+      },
+      decisionProvider: {
+        provider: 'google-ai-studio',
+        model: 'gemini-decision-2',
+        async decideChoice() {
+          return {
+            provider: 'google-ai-studio',
+            model: 'gemini-decision-2',
+            questionId: 'kategori',
+            choice: 'lainnya',
+            confidence: 0.9,
+            probabilities: { lainnya: 0.9 },
+            usage: {
+              inputTokens: 50,
+              outputTokens: 0,
+              thinkingTokens: 0,
+              cachedInputTokens: 0,
+              totalTokens: 50,
+              estimatedCostUsd: 0.000005,
+            },
+          }
+        },
+      },
+    })
+
+    expect(promptsByPage.has(1)).toBe(false)
+    expect(promptsByPage.get(2)).toContain('Campaign Cover Validity')
+    expect(promptsByPage.get(2)).toContain('2026-12-01 to 2026-12-14')
+    const page2Ext = rev.extractions.find((e) => e.pageNo === 2)!
+    expect(page2Ext.coverValidity).toEqual({
+      rawText: '1 - 14 Des 2026',
+      validFrom: '2026-12-01',
+      validUntilInclusive: '2026-12-14',
+    })
+  })
+
+  it('buildWireParsedPayload preserves promoConditions.pwp safely', () => {
+    const baseTile = {
+      name: 'Minyak Goreng 2L',
+      brand: 'Bimoli',
+      size: { raw: '2L', value: 2, unit: 'l' },
+      pack: 'pch',
+      form: null,
+      variant: null,
+      priceRoles: [
+        {
+          basis: 'shelf' as const,
+          amountIdr: 25000,
+          literalPriceText: 'Rp 25.000',
+          perUnitBasis: null,
+        },
+      ],
+      memberPrice: null,
+      originalPrice: null,
+      quantityLimit: null,
+      validDates: null,
+      expectedDisposition: 'accepted' as const,
+      expectedReasonCode: null,
+      notes: null,
+      box_2d: [100, 100, 500, 500] as [number, number, number, number],
+    }
+
+    const wire = buildWireParsedPayload({
+      printedPageValidity: null,
+      pageType: 'product_grid',
+      regions: {
+        pricedTiles: [
+          {
+            ...baseTile,
+            promoConditions: {
+              promoLabels: ['PWP', 'TEBUS MURAH'],
+              multiBuy: null,
+              paymentOrChannelCondition: null,
+              regionalNote: null,
+              pwp: { minSpendIdr: 120000, literalText: 'Tebus Murah min. belanja Rp 120.000' },
+            },
+          },
+          {
+            ...baseTile,
+            promoConditions: {
+              promoLabels: [],
+              multiBuy: null,
+              paymentOrChannelCondition: null,
+              regionalNote: null,
+              pwp: null,
+            },
+          },
+          {
+            ...baseTile,
+            promoConditions: {
+              promoLabels: [],
+              multiBuy: null,
+              paymentOrChannelCondition: null,
+              regionalNote: null,
+            },
+          },
+        ],
+        noPriceRegions: [],
+        deliberateOmissions: [],
+      },
+    }) as { regions: { pricedTiles: Array<{ promoConditions: Record<string, unknown> }> } }
+
+    expect(wire.regions.pricedTiles[0]!.promoConditions.pwp).toEqual({
+      minSpendIdr: 120000,
+      literalText: 'Tebus Murah min. belanja Rp 120.000',
+    })
+    expect(wire.regions.pricedTiles[1]!.promoConditions.pwp).toBeNull()
+    expect('pwp' in wire.regions.pricedTiles[2]!.promoConditions).toBe(false)
   })
 })

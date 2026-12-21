@@ -216,7 +216,7 @@ for expected in \
   "6 frozen JPEGs verified by SHA-256" \
   "12 calls on model gemini-helium" \
   "60 gold items, taxonomy v0.4" \
-  "60 calls on model gemini-decision-1" \
+  "60 calls on model gemini-decision-2" \
   "totalPlannedCalls:       72"; do
   grep -qF -- "$expected" <<<"$dry_out" ||
     fail "dry-run output missing '$expected': $dry_out"
@@ -233,7 +233,7 @@ dry_secret_out="$(
 if grep -qF -- "$SECRET_SENTINEL" <<<"$dry_secret_out"; then
   fail "--dry-run leaked GEMINI_API_KEY"
 fi
-grep -qF -- "60 calls on model gemini-decision-1" <<<"$dry_secret_out" ||
+grep -qF -- "60 calls on model gemini-decision-2" <<<"$dry_secret_out" ||
   fail "decision dry-run missing expected call plan: $dry_secret_out"
 
 # Fail closed when --freeze-dir is missing
