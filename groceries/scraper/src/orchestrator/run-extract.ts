@@ -2016,8 +2016,7 @@ export async function runExtractOrReprocess(
           apRes.remainingCount >= prevRemainingCount &&
           apRes.publishedCount === 0 &&
           apRes.autoSplitCount === 0 &&
-          apRes.validityBackfilledCount === 0 &&
-          apRes.heldCount === 0
+          apRes.validityBackfilledCount === 0
         ) {
           autoPublishSummary.skippedReason = 'stalled'
           log(

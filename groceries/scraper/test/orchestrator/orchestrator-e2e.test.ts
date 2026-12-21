@@ -4400,5 +4400,48 @@ describe('Phase 5 orchestrator E2E (offline, $0 AI spend)', () => {
       true
     )
     expect(stdout4.join('').includes(`[extract] ok runId=${res1.runId}`)).toBe(true)
+
+    // 5. Stall guard stops even when heldCount > 0 if remainingCount does not decrease
+    state.autoPublishCalls.length = 0
+    state.autoPublishHandler = ({ revisionId }) => ({
+      status: 200,
+      body: {
+        revisionId,
+        publishedCount: 0,
+        autoSplitCount: 0,
+        validityBackfilledCount: 0,
+        heldCount: 1,
+        remainingCount: 1,
+        batchId: null,
+        revisionCompleted: false,
+      },
+    })
+    const logs5: string[] = []
+    const res5 = await runExtractOrReprocess({
+      commandKind: 'extract',
+      revisionId: revId,
+      runId: res1.runId!,
+      stateDir,
+      ingestUrl: baseUrl,
+      ingestToken: token,
+      confirmPaid: true,
+      skipImageEnrichment: true,
+      extractionProvider: makeSinglePageExtraction(),
+      log: (msg) => logs5.push(msg),
+    })
+    expect(state.autoPublishCalls).toHaveLength(2)
+    expect(res5.autoPublish).toEqual({
+      attempted: true,
+      skippedReason: 'stalled',
+      iterations: 2,
+      publishedCount: 0,
+      autoSplitCount: 0,
+      validityBackfilledCount: 0,
+      heldCount: 2,
+      remainingCount: 1,
+      batchId: null,
+      revisionCompleted: false,
+    })
+    expect(logs5.some((line) => line.includes('no progress after chunk=2 remaining=1'))).toBe(true)
   })
 })
