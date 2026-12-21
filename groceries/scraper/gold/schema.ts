@@ -248,11 +248,18 @@ export const multiBuySchema = v.strictObject({
 })
 export type MultiBuy = v.InferOutput<typeof multiBuySchema>
 
+export const pwpConditionSchema = v.strictObject({
+  minSpendIdr: v.nullable(v.pipe(v.number(), v.integer(), v.minValue(0))),
+  literalText: nonEmptyStringSchema,
+})
+export type PwpCondition = v.InferOutput<typeof pwpConditionSchema>
+
 export const promoConditionsSchema = v.strictObject({
   promoLabels: v.array(nonEmptyStringSchema),
   multiBuy: v.nullable(multiBuySchema),
   paymentOrChannelCondition: v.nullable(nonEmptyStringSchema),
   regionalNote: v.nullable(nonEmptyStringSchema),
+  pwp: v.optional(v.nullable(pwpConditionSchema)),
 })
 export type PromoConditions = v.InferOutput<typeof promoConditionsSchema>
 

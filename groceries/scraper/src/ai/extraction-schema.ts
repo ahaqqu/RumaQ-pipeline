@@ -28,7 +28,7 @@ import {
 } from '../../gold/schema.js'
 import type { ExtractedPagePayload, ExtractedPricedTile } from './ports.js'
 
-export const SUPERINDO_EXTRACTION_PROMPT_VERSION = 'superindo-extract-v2-1'
+export const SUPERINDO_EXTRACTION_PROMPT_VERSION = 'superindo-extract-v2-2'
 
 const box2dCoordinateSchema = v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(1000))
 
@@ -291,6 +291,15 @@ export const SUPERINDO_EXTRACTION_JSON_SCHEMA: Record<string, unknown> = {
                   }),
                   paymentOrChannelCondition: { type: ['string', 'null'] },
                   regionalNote: { type: ['string', 'null'] },
+                  pwp: nullableSchema({
+                    type: 'object',
+                    additionalProperties: false,
+                    required: ['minSpendIdr', 'literalText'],
+                    properties: {
+                      minSpendIdr: { type: ['integer', 'null'], minimum: 0 },
+                      literalText: { type: 'string' },
+                    },
+                  }),
                 },
               },
               quantityLimit: nullableSchema({
@@ -421,6 +430,7 @@ export function buildSuperindoExtractionPrompt(options?: SuperindoExtractionProm
     '10. `expectedReasonCode`: MUST be `null` when `expectedDisposition === "accepted"`, and MUST be a snake_case code (`harga_mulai_unresolved_variant`, `ambiguous_multi_buy`, `missing_size_on_multi_variant`, `multi_variant_requires_split`, `missing_validity`, `illegible_price`, `member_only_no_shelf_price`) when non-`accepted`.',
     '11. `deliberateOmissions`: use `percent_discount_only_no_price`, `harga_mulai_multi_sku` (broad category/brand banner with no concrete SKU), `bundle_without_unit_clarity`, `non_grocery_service`, `out_of_region_callout`, or `illegible_source_print`.',
     '12. Optional `box_2d`: on each `pricedTiles` item, you may optionally emit `box_2d: [ymin, xmin, ymax, xmax]` as 4 integers in `0..1000` framing that product tile (or `null` if uncertain).',
+    '13. Superindo PWP / *Tebus Murah*: when a tile is a Purchase-With-Purchase (*Tebus Murah*, e.g. `Tebus Murah min. belanja Rp 120.000`), populate `promoConditions.pwp` with `{ minSpendIdr: <integer Rupiah minimum spend or null if not printed>, literalText: <exact printed condition> }` and include `"PWP"` and/or `"TEBUS MURAH"` in `promoConditions.promoLabels`. NEVER classify PWP as `memberPrice` (or `basis: "member"`) unless the tile explicitly states it is `My Super Indo` member-only.',
   ]
     .filter((line) => line !== '')
     .join('\n')

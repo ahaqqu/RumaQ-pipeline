@@ -22,6 +22,12 @@ import {
   DEFAULT_CANONICALIZATION_TIMEOUT_MS,
   DEFAULT_EXTRACTION_MAX_RETRIES,
   DEFAULT_EXTRACTION_TIMEOUT_MS,
+  DEFAULT_FLEX_CANONICALIZATION_TIMEOUT_MS,
+  DEFAULT_FLEX_EXTRACTION_TIMEOUT_MS,
+  DEFAULT_FLEX_MAX_RETRIES,
+  DEFAULT_FLEX_MAX_RETRY_BACKOFF_MS,
+  DEFAULT_FLEX_RETRY_BACKOFF_MS,
+  DEFAULT_GOOGLE_DECISION_MODEL,
   GoogleAiProviderError,
   MIN_EXTRACTION_TIMEOUT_FLOOR_MS,
   type GoogleDecisionSdkClient,
@@ -33,7 +39,9 @@ import {
   createCanonicalizationProvider,
   createDecisionProvider,
   createExtractionProvider,
+  DECISION_MODEL_REGISTRY,
   DEFAULT_CANONICALIZATION_MODEL,
+  DEFAULT_DECISION_MODEL,
   DEFAULT_EXTRACTION_MODEL,
   EXTRACTION_MODEL_REGISTRY,
 } from '../../src/ai/registry.js'
@@ -140,6 +148,7 @@ describe('Google AI Studio extraction provider (mocked @google/genai interaction
     expect(captured).toHaveLength(1)
     expect(captured[0]!.params).toEqual({
       model: 'gemini-helium',
+      service_tier: 'flex',
       store: false,
       input: [
         {
@@ -175,8 +184,59 @@ describe('Google AI Studio extraction provider (mocked @google/genai interaction
     expect(result.usage.thinkingTokens).toBe(500)
     expect(result.usage.cachedInputTokens).toBe(2_000)
     expect(result.usage.totalTokens).toBe(11_500)
-    // uncached = 8000 * 1.5/1M = 0.012; cached = 2000 * 0.075/1M = 0.00015; out+think = 1500 * 7.5/1M = 0.01125
-    expect(result.usage.estimatedCostUsd).toBeCloseTo(0.0234, 10)
+    // standard: 8000*1.5/1M + 2000*0.075/1M + 1500*7.5/1M = 0.0234; flex (default, 0.5x) = 0.0117
+    expect(result.usage.estimatedCostUsd).toBeCloseTo(0.0117, 10)
+  })
+
+  it('forwards explicit serviceTier=standard with full 1.0x pricing and standard retry count', async () => {
+    const captured: Array<{
+      params: Interactions.InteractionCreateParams.CreateModelInteractionParamsNonStreaming
+    }> = []
+    const stdProvider = createExtractionProvider({
+      provider: 'google-ai-studio',
+      model: 'gemini-helium',
+      serviceTier: 'standard',
+      client: {
+        interactions: {
+          async create(params) {
+            captured.push({ params })
+            return makeFakeInteraction()
+          },
+        },
+      },
+    })
+    const stdRes = await stdProvider.extractPage({
+      imageBytes: Uint8Array.from([1, 2, 3]),
+      mimeType: 'image/jpeg',
+      prompt: 'Extract standard',
+      promptVersion: SUPERINDO_EXTRACTION_PROMPT_VERSION,
+    })
+    expect(captured[0]!.params.service_tier).toBe('standard')
+    expect(stdRes.usage.estimatedCostUsd).toBeCloseTo(0.0234, 10)
+
+    let stdExhaustedCalls = 0
+    const stdRetryProvider = createGoogleExtractionProvider({
+      serviceTier: 'standard',
+      retryBackoffMs: 10,
+      sleep: async () => {},
+      client: {
+        interactions: {
+          async create() {
+            stdExhaustedCalls += 1
+            throw Object.assign(new Error('gateway error'), { status: 502 })
+          },
+        },
+      },
+    })
+    await expect(
+      stdRetryProvider.extractPage({
+        imageBytes: Uint8Array.from([1]),
+        mimeType: 'image/jpeg',
+        prompt: 'Extract',
+        promptVersion: SUPERINDO_EXTRACTION_PROMPT_VERSION,
+      })
+    ).rejects.toMatchObject({ code: 'INTERACTION_FAILED', status: 502 })
+    expect(stdExhaustedCalls).toBe(3) // 1 initial + 2 standard retries
   })
 
   it('falls back to model_output steps when output_text is omitted', async () => {
@@ -244,7 +304,7 @@ describe('Google AI Studio extraction provider (mocked @google/genai interaction
     })
     expect((invalidJsonErr as GoogleAiProviderError).usage?.totalTokens).toBe(11_500)
     expect((invalidJsonErr as GoogleAiProviderError).usage?.estimatedCostUsd).toBeCloseTo(
-      0.0234,
+      0.0117,
       10
     )
 
@@ -289,7 +349,7 @@ describe('Google AI Studio extraction provider (mocked @google/genai interaction
       interactionId: 'int-bad-schema',
     })
     expect((badSchemaErr as GoogleAiProviderError).usage?.inputTokens).toBe(10_000)
-    expect((badSchemaErr as GoogleAiProviderError).usage?.estimatedCostUsd).toBeCloseTo(0.0234, 10)
+    expect((badSchemaErr as GoogleAiProviderError).usage?.estimatedCostUsd).toBeCloseTo(0.0117, 10)
 
     const emptyOutputProvider = createGoogleExtractionProvider({
       client: {
@@ -366,15 +426,19 @@ describe('Google AI Studio extraction provider (mocked @google/genai interaction
     expect(sdkCalls).toBe(1)
   })
 
-  it('defaults extraction timeoutMs to 240_000ms (>= 180s floor) and retries bounded transient 429/5xx/timeout errors', async () => {
+  it('uses Flex timeout/retry defaults (600s/300s, maxRetries=4, 3s base capped at 30s) and retries 429/503/5xx errors', async () => {
     expect(DEFAULT_EXTRACTION_TIMEOUT_MS).toBe(240_000)
+    expect(DEFAULT_FLEX_EXTRACTION_TIMEOUT_MS).toBe(600_000)
+    expect(DEFAULT_FLEX_CANONICALIZATION_TIMEOUT_MS).toBe(300_000)
     expect(DEFAULT_EXTRACTION_TIMEOUT_MS).toBeGreaterThanOrEqual(MIN_EXTRACTION_TIMEOUT_FLOOR_MS)
     expect(DEFAULT_EXTRACTION_MAX_RETRIES).toBe(2)
+    expect(DEFAULT_FLEX_MAX_RETRIES).toBe(4)
+    expect(DEFAULT_FLEX_RETRY_BACKOFF_MS).toBe(3_000)
+    expect(DEFAULT_FLEX_MAX_RETRY_BACKOFF_MS).toBe(30_000)
 
     const sleeps: number[] = []
     let calls429 = 0
     const retry429Provider = createGoogleExtractionProvider({
-      retryBackoffMs: 50,
       sleep: async (ms) => {
         sleeps.push(ms)
       },
@@ -385,6 +449,9 @@ describe('Google AI Studio extraction provider (mocked @google/genai interaction
             if (calls429 === 1) throw Object.assign(new Error('rate limited'), { status: 429 })
             if (calls429 === 2)
               throw Object.assign(new Error('backend unavailable'), { status: 503 })
+            if (calls429 === 3) throw Object.assign(new Error('still overloaded'), { status: 503 })
+            if (calls429 === 4)
+              throw Object.assign(new Error('still rate limited'), { status: 429 })
             return makeFakeInteraction({ id: 'int-after-retries' })
           },
         },
@@ -397,14 +464,17 @@ describe('Google AI Studio extraction provider (mocked @google/genai interaction
       prompt: 'Extract',
       promptVersion: SUPERINDO_EXTRACTION_PROMPT_VERSION,
     })
-    expect(calls429).toBe(3)
-    expect(sleeps).toEqual([50, 100])
+    expect(calls429).toBe(5)
+    expect(sleeps).toEqual([3_000, 6_000, 12_000, 24_000])
     expect(res.interactionId).toBe('int-after-retries')
 
+    const cappedSleeps: number[] = []
     let exhaustedCalls = 0
     const exhaustedProvider = createGoogleExtractionProvider({
-      retryBackoffMs: 10,
-      sleep: async () => {},
+      retryBackoffMs: 10_000,
+      sleep: async (ms) => {
+        cappedSleeps.push(ms)
+      },
       client: {
         interactions: {
           async create() {
@@ -427,7 +497,8 @@ describe('Google AI Studio extraction provider (mocked @google/genai interaction
       code: 'INTERACTION_FAILED',
       status: 502,
     })
-    expect(exhaustedCalls).toBe(3)
+    expect(exhaustedCalls).toBe(5)
+    expect(cappedSleeps).toEqual([10_000, 20_000, 30_000, 30_000])
   })
 
   it('enforces per-call timeoutMs with bounded retry and never retries permanent 4xx or caller AbortSignal', async () => {
@@ -463,7 +534,7 @@ describe('Google AI Studio extraction provider (mocked @google/genai interaction
       name: 'GoogleAiProviderError',
       code: 'TIMEOUT',
     })
-    expect(timeoutCalls).toBe(3)
+    expect(timeoutCalls).toBe(5)
 
     let permanent400Calls = 0
     const permanent400Provider = createGoogleExtractionProvider({
@@ -652,7 +723,7 @@ describe('Google AI Studio decision provider (mocked @google/genai v1beta decisi
   it('constructs GoogleGenAI with apiKey + v1beta cleanly without network calls and fails on missing key', () => {
     const provider = createGoogleDecisionProvider({ apiKey: 'non-empty-dummy-key' })
     expect(provider.provider).toBe('google-ai-studio')
-    expect(provider.model).toBe('gemini-decision-1')
+    expect(provider.model).toBe('gemini-decision-2')
 
     expect(() => createGoogleExtractionProvider({ apiKey: '   ' })).toThrow(GoogleAiProviderError)
     expect(() => createGoogleDecisionProvider({})).toThrow(GoogleAiProviderError)
@@ -660,9 +731,11 @@ describe('Google AI Studio decision provider (mocked @google/genai v1beta decisi
 })
 
 describe('AI registry', () => {
-  it('defaults extraction and canonicalization to gemini-helium while keeping legacy gemini-4-hydrogen registered', () => {
+  it('defaults extraction/canonicalization to gemini-helium and decision to gemini-decision-2 while keeping legacy models registered', () => {
     expect(DEFAULT_EXTRACTION_MODEL).toBe('gemini-helium')
     expect(DEFAULT_CANONICALIZATION_MODEL).toBe('gemini-helium')
+    expect(DEFAULT_GOOGLE_DECISION_MODEL).toBe('gemini-decision-2')
+    expect(DEFAULT_DECISION_MODEL).toBe('gemini-decision-2')
     expect(Object.keys(EXTRACTION_MODEL_REGISTRY).sort()).toEqual([
       'gemini-4-hydrogen',
       'gemini-helium',
@@ -671,11 +744,21 @@ describe('AI registry', () => {
       'gemini-4-hydrogen',
       'gemini-helium',
     ])
+    expect(Object.keys(DECISION_MODEL_REGISTRY).sort()).toEqual([
+      'gemini-decision-1',
+      'gemini-decision-2',
+    ])
 
     expect(createExtractionProvider({ apiKey: 'non-empty-dummy-key' }).model).toBe('gemini-helium')
     expect(createCanonicalizationProvider({ apiKey: 'non-empty-dummy-key' }).model).toBe(
       'gemini-helium'
     )
+    expect(createDecisionProvider({ apiKey: 'non-empty-dummy-key' }).model).toBe(
+      'gemini-decision-2'
+    )
+    expect(
+      createDecisionProvider({ model: 'gemini-decision-1', apiKey: 'non-empty-dummy-key' }).model
+    ).toBe('gemini-decision-1')
     expect(
       createExtractionProvider({ model: 'gemini-4-hydrogen', apiKey: 'non-empty-dummy-key' }).model
     ).toBe('gemini-4-hydrogen')
@@ -798,6 +881,7 @@ describe('Google AI Studio canonicalization provider and multimodal decision ret
 
     expect(captured).toHaveLength(1)
     expect(captured[0]!.params.model).toBe('gemini-helium')
+    expect(captured[0]!.params.service_tier).toBe('flex')
     expect(captured[0]!.params.store).toBe(false)
     expect(captured[0]!.params.generation_config).toEqual({
       thinking_level: 'low',
@@ -815,6 +899,7 @@ describe('Google AI Studio canonicalization provider and multimodal decision ret
     expect(res.items).toHaveLength(1)
     expect(res.items[0]!.name).toBe('Kecap Manis')
     expect(res.items[0]!.sizeLabel).toBe('520 ml')
+    expect(res.usage.estimatedCostUsd).toBeCloseTo(0.0117, 10)
   })
 
   it('throws SCHEMA_VALIDATION_FAILED with preserved usage/rawText on 1:1 coverage mismatch', async () => {

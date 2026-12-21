@@ -37,6 +37,7 @@ export interface ExtractCliArgs {
   enableCanonicalization?: boolean
   canonicalizerBatchSize?: number
   enableMultimodalDecisionRetry?: boolean
+  serviceTier?: 'flex' | 'standard'
   idempotencyKey?: string
 }
 
@@ -94,6 +95,7 @@ export type CliArgs = {
 
 const DEFAULT_V2_STORE = 'superindo-jabodetabek-palembang'
 const DEFAULT_MAX_IMAGE_GROUNDING_CALLS = 50
+const DEFAULT_SERVICE_TIER: 'flex' | 'standard' = 'flex'
 type V2Subcommand = 'discover' | 'extract' | 'reprocess' | 'enrich-images' | 'publish'
 const V2_SUBCOMMANDS = new Set<V2Subcommand>([
   'discover',
@@ -280,6 +282,7 @@ function parseExtractOrReprocessArgs(
   let enableCanonicalization: boolean | undefined
   let canonicalizerBatchSize: number | undefined
   let enableMultimodalDecisionRetry: boolean | undefined
+  let serviceTier: 'flex' | 'standard' = DEFAULT_SERVICE_TIER
   let idempotencyKey: string | undefined
   let parseError: string | undefined
 
@@ -459,6 +462,21 @@ function parseExtractOrReprocessArgs(
       continue
     }
 
+    if (
+      commandKind !== 'enrich-images' &&
+      (arg === '--service-tier' || arg.startsWith('--service-tier='))
+    ) {
+      const val = matchValueFlag('--service-tier')
+      if (val !== undefined) {
+        if (val !== 'flex' && val !== 'standard') {
+          parseError ??= `--service-tier=${JSON.stringify(val)} must be "flex" or "standard"`
+        } else {
+          serviceTier = val
+        }
+      }
+      continue
+    }
+
     parseError ??= `unknown ${commandKind} flag or argument: ${arg}`
   }
 
@@ -512,6 +530,7 @@ function parseExtractOrReprocessArgs(
           ...(enableCanonicalization !== undefined ? { enableCanonicalization } : {}),
           ...(canonicalizerBatchSize !== undefined ? { canonicalizerBatchSize } : {}),
           ...(enableMultimodalDecisionRetry !== undefined ? { enableMultimodalDecisionRetry } : {}),
+          serviceTier,
           ...(idempotencyKey !== undefined ? { idempotencyKey } : {}),
           ...(commandKind === 'reprocess' && freezeDir !== undefined ? { freezeDir } : {}),
         }

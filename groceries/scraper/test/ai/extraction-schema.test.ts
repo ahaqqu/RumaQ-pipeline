@@ -159,14 +159,16 @@ function makeSampleExtractionPayload(): ExtractedPagePayload {
 }
 
 describe('superindo extraction schema, prompt builder, and GoldPage mapper', () => {
-  it('exposes optional nullable box_2d while omitting evidenceBbox / bbox fields from SUPERINDO_EXTRACTION_JSON_SCHEMA', () => {
+  it('exposes optional nullable box_2d and promoConditions.pwp while omitting evidenceBbox / bbox fields from SUPERINDO_EXTRACTION_JSON_SCHEMA', () => {
     const serialized = JSON.stringify(SUPERINDO_EXTRACTION_JSON_SCHEMA)
     expect(serialized).not.toContain('evidenceBbox')
     expect(serialized).not.toContain('bbox')
     expect(serialized).toContain('"box_2d"')
+    expect(serialized).toContain('"pwp"')
+    expect(serialized).toContain('"minSpendIdr"')
   })
 
-  it('builds a versioned prompt aligned with labeling-guide-v1 rules and optional box_2d', () => {
+  it('builds a versioned prompt aligned with labeling-guide-v1 rules, optional box_2d, and Superindo PWP instructions', () => {
     const prompt = buildSuperindoExtractionPrompt({
       hubSlug: 'katalog-super-hemat',
       pageNo: 2,
@@ -179,13 +181,17 @@ describe('superindo extraction schema, prompt builder, and GoldPage mapper', () 
     })
 
     expect(prompt).toContain(SUPERINDO_EXTRACTION_PROMPT_VERSION)
-    expect(prompt).toContain('superindo-extract-v2-1')
+    expect(prompt).toContain('superindo-extract-v2-2')
     expect(prompt).toContain('/100g')
     expect(prompt).toContain('My Super Indo')
     expect(prompt).toContain('originalPrice')
     expect(prompt).toContain('Harga Mulai')
     expect(prompt).toContain('Optional `box_2d`')
     expect(prompt).toContain('[ymin, xmin, ymax, xmax]')
+    expect(prompt).toContain('Tebus Murah')
+    expect(prompt).toContain('minSpendIdr')
+    expect(prompt).toContain('"PWP"')
+    expect(prompt).toContain('"TEBUS MURAH"')
     expect(prompt).toContain('Page No: 2')
   })
 
@@ -401,5 +407,49 @@ describe('superindo extraction schema, prompt builder, and GoldPage mapper', () 
     expect(t1.evidenceBbox).toEqual([0.05, 0.12, 0.35, 0.48])
     expect(t2.evidenceBbox).toBeNull()
     expect(t3.evidenceBbox).toBeNull()
+  })
+
+  it('validates optional nullable promoConditions.pwp (Tebus Murah)', () => {
+    const withPwp = makeSampleExtractionPayload()
+    withPwp.regions.pricedTiles[0]!.promoConditions.pwp = {
+      minSpendIdr: 120000,
+      literalText: 'Tebus Murah min. belanja Rp 120.000',
+    }
+    expect(v.safeParse(superindoExtractionSchema, withPwp).success).toBe(true)
+
+    const withNullMinSpend = structuredClone(withPwp)
+    withNullMinSpend.regions.pricedTiles[0]!.promoConditions.pwp = {
+      minSpendIdr: null,
+      literalText: 'PWP Tebus Murah',
+    }
+    expect(v.safeParse(superindoExtractionSchema, withNullMinSpend).success).toBe(true)
+
+    const withNullPwp = structuredClone(withPwp)
+    withNullPwp.regions.pricedTiles[0]!.promoConditions.pwp = null
+    expect(v.safeParse(superindoExtractionSchema, withNullPwp).success).toBe(true)
+
+    const badNegativeSpend = structuredClone(withPwp)
+    badNegativeSpend.regions.pricedTiles[0]!.promoConditions.pwp = {
+      minSpendIdr: -5000,
+      literalText: 'Tebus Murah',
+    }
+    expect(v.safeParse(superindoExtractionSchema, badNegativeSpend).success).toBe(false)
+
+    const badEmptyLiteral = structuredClone(withPwp)
+    badEmptyLiteral.regions.pricedTiles[0]!.promoConditions.pwp = {
+      minSpendIdr: 100000,
+      literalText: '   ',
+    }
+    expect(v.safeParse(superindoExtractionSchema, badEmptyLiteral).success).toBe(false)
+
+    const badExtraKey = structuredClone(withPwp) as unknown as {
+      regions: { pricedTiles: Array<{ promoConditions: { pwp: Record<string, unknown> } }> }
+    }
+    badExtraKey.regions.pricedTiles[0]!.promoConditions.pwp = {
+      minSpendIdr: 100000,
+      literalText: 'Tebus Murah',
+      extraKey: true,
+    }
+    expect(v.safeParse(superindoExtractionSchema, badExtraKey).success).toBe(false)
   })
 })

@@ -17,6 +17,7 @@ import type {
   ExtractionProvider,
   ThinkingLevel,
 } from './ports.js'
+import type { AiServiceTier } from './pricing.js'
 
 export type AiProviderId = typeof GOOGLE_AI_STUDIO_PROVIDER
 
@@ -32,6 +33,7 @@ export interface GoogleAiExtractionConfig {
   model?: string
   apiKey?: string
   defaultThinkingLevel?: ThinkingLevel
+  serviceTier?: AiServiceTier
   timeoutMs?: number
   maxRetries?: number
   retryBackoffMs?: number
@@ -44,6 +46,7 @@ export interface GoogleAiCanonicalizationConfig {
   model?: string
   apiKey?: string
   defaultThinkingLevel?: ThinkingLevel
+  serviceTier?: AiServiceTier
   timeoutMs?: number
   maxRetries?: number
   retryBackoffMs?: number
@@ -100,6 +103,10 @@ export const DECISION_MODEL_REGISTRY: Readonly<Record<string, RegisteredModelDes
     provider: GOOGLE_AI_STUDIO_PROVIDER,
     model: 'gemini-decision-1',
   },
+  'gemini-decision-2': {
+    provider: GOOGLE_AI_STUDIO_PROVIDER,
+    model: 'gemini-decision-2',
+  },
 }
 
 const EXTRACTION_PROVIDER_FACTORIES: Readonly<
@@ -110,6 +117,7 @@ const EXTRACTION_PROVIDER_FACTORIES: Readonly<
       apiKey: config.apiKey,
       model: config.model,
       defaultThinkingLevel: config.defaultThinkingLevel,
+      serviceTier: config.serviceTier,
       timeoutMs: config.timeoutMs,
       maxRetries: config.maxRetries,
       retryBackoffMs: config.retryBackoffMs,
@@ -126,6 +134,7 @@ const CANONICALIZATION_PROVIDER_FACTORIES: Readonly<
       apiKey: config.apiKey,
       model: config.model,
       defaultThinkingLevel: config.defaultThinkingLevel,
+      serviceTier: config.serviceTier,
       timeoutMs: config.timeoutMs,
       maxRetries: config.maxRetries,
       retryBackoffMs: config.retryBackoffMs,

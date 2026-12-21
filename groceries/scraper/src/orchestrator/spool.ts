@@ -29,6 +29,7 @@ import {
   uuidSchema,
   type QuarantineCorruptionKind,
 } from '@rumaq/contract-v2'
+import { printedPageValiditySchema } from '../../gold/schema.js'
 import type { V2InternalClient } from '../discovery/v2-client.js'
 import { writeFileAtomic } from '../util/io.js'
 
@@ -253,6 +254,7 @@ export const spoolCheckpointSchema = v.strictObject({
   ackedCanonicalizationBatchKeys: v.optional(v.array(nonEmptyStringSchema)),
   ackedEnrichmentKeys: v.array(nonEmptyStringSchema),
   pendingEnrichmentTargets: v.array(pendingEnrichmentTargetSchema),
+  inferredCoverValidity: v.optional(v.nullable(printedPageValiditySchema)),
   tilesDeclared: v.boolean(),
   updatedAtUtc: nonEmptyStringSchema,
 })

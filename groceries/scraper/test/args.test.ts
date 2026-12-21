@@ -157,6 +157,7 @@ describe('parseArgs extract, reprocess, and publish subcommands', () => {
       maxSpendUsd: 2.5,
       maxImageGroundingCalls: 10,
       skipImageEnrichment: true,
+      serviceTier: 'flex',
       idempotencyKey: 'ext-key-1',
     })
 
@@ -166,6 +167,38 @@ describe('parseArgs extract, reprocess, and publish subcommands', () => {
     expect(defaults.extract?.dryRun).toBe(true)
     expect(defaults.extract?.confirmPaid).toBe(false)
     expect(defaults.extract?.skipImageEnrichment).toBe(false)
+    expect(defaults.extract?.serviceTier).toBe('flex')
+
+    const std = parseArgs([
+      'extract',
+      `--revision-id=${REV_ID}`,
+      '--service-tier=standard',
+      '--dry-run',
+    ])
+    expect(std.extractError).toBeUndefined()
+    expect(std.extract?.serviceTier).toBe('standard')
+
+    const stdSpace = parseArgs([
+      'reprocess',
+      `--revision-id=${REV_ID}`,
+      '--service-tier',
+      'standard',
+      '--dry-run',
+    ])
+    expect(stdSpace.reprocessError).toBeUndefined()
+    expect(stdSpace.reprocess?.serviceTier).toBe('standard')
+
+    expect(
+      parseArgs(['extract', `--revision-id=${REV_ID}`, '--service-tier=turbo']).extractError
+    ).toContain('must be "flex" or "standard"')
+    expect(
+      parseArgs([
+        'enrich-images',
+        `--revision-id=${REV_ID}`,
+        `--run-id=${RUN_ID}`,
+        '--service-tier=flex',
+      ]).enrichImagesError
+    ).toContain('unknown enrich-images flag')
   })
 
   it('refuses --freeze-dir and --publish on extract', () => {

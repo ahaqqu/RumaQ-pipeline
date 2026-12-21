@@ -11,6 +11,8 @@ export interface ModelPricingRate {
   readonly cachedInputPerMillionUsd: number
 }
 
+export type AiServiceTier = 'flex' | 'standard'
+
 export interface AiUsageTokenCounts {
   inputTokens: number
   outputTokens: number
@@ -19,6 +21,7 @@ export interface AiUsageTokenCounts {
 }
 
 const TOKENS_PER_MILLION = 1_000_000
+const FLEX_SERVICE_TIER_MULTIPLIER = 0.5
 
 export const MODEL_PRICING_TABLE: Readonly<Record<string, ModelPricingRate>> = {
   'gemini-helium': {
@@ -35,6 +38,12 @@ export const MODEL_PRICING_TABLE: Readonly<Record<string, ModelPricingRate>> = {
   },
   'gemini-decision-1': {
     model: 'gemini-decision-1',
+    inputPerMillionUsd: 0.1,
+    outputPerMillionUsd: 0,
+    cachedInputPerMillionUsd: 0,
+  },
+  'gemini-decision-2': {
+    model: 'gemini-decision-2',
     inputPerMillionUsd: 0.1,
     outputPerMillionUsd: 0,
     cachedInputPerMillionUsd: 0,
@@ -56,9 +65,14 @@ function assertValidTokenCount(name: string, value: number): void {
 
 /**
  * Computes estimated USD cost for a single model call from its token usage.
+ * Applies a 0.5x multiplier when `serviceTier === 'flex'`.
  * Returns `null` only when `model` is absent from `MODEL_PRICING_TABLE`.
  */
-export function estimateCallCostUsd(model: string, usage: AiUsageTokenCounts): number | null {
+export function estimateCallCostUsd(
+  model: string,
+  usage: AiUsageTokenCounts,
+  serviceTier?: AiServiceTier
+): number | null {
   const rate = getModelPricing(model)
   if (rate === null) return null
 
@@ -73,10 +87,10 @@ export function estimateCallCostUsd(model: string, usage: AiUsageTokenCounts): n
   const uncachedInputTokens = Math.max(0, usage.inputTokens - cachedInputTokens)
   const outputAndThinkingTokens = usage.outputTokens + thinkingTokens
 
-  return (
+  const baseCost =
     (uncachedInputTokens * rate.inputPerMillionUsd +
       cachedInputTokens * rate.cachedInputPerMillionUsd +
       outputAndThinkingTokens * rate.outputPerMillionUsd) /
     TOKENS_PER_MILLION
-  )
+  return serviceTier === 'flex' ? baseCost * FLEX_SERVICE_TIER_MULTIPLIER : baseCost
 }

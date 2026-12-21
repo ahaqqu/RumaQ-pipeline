@@ -26,20 +26,26 @@ import type {
   ExtractionProvider,
   ThinkingLevel,
 } from './ports.js'
-import { estimateCallCostUsd } from './pricing.js'
+import { estimateCallCostUsd, type AiServiceTier } from './pricing.js'
 
 export const GOOGLE_AI_STUDIO_PROVIDER = 'google-ai-studio'
 export const DEFAULT_GOOGLE_EXTRACTION_MODEL = 'gemini-helium'
 export const DEFAULT_GOOGLE_CANONICALIZATION_MODEL = 'gemini-helium'
-export const DEFAULT_GOOGLE_DECISION_MODEL = 'gemini-decision-1'
+export const DEFAULT_GOOGLE_DECISION_MODEL = 'gemini-decision-2'
 export const DEFAULT_EXTRACTION_THINKING_LEVEL: ThinkingLevel = 'high'
 export const DEFAULT_CANONICALIZATION_THINKING_LEVEL: ThinkingLevel = 'low'
+export const DEFAULT_SERVICE_TIER: AiServiceTier = 'flex'
 export const DEFAULT_EXTRACTION_TIMEOUT_MS = 240_000
+export const DEFAULT_FLEX_EXTRACTION_TIMEOUT_MS = 600_000
 export const DEFAULT_CANONICALIZATION_TIMEOUT_MS = 90_000
+export const DEFAULT_FLEX_CANONICALIZATION_TIMEOUT_MS = 300_000
 export const MIN_EXTRACTION_TIMEOUT_FLOOR_MS = 180_000
 export const DEFAULT_EXTRACTION_MAX_RETRIES = 2
 export const DEFAULT_CANONICALIZATION_MAX_RETRIES = 2
+export const DEFAULT_FLEX_MAX_RETRIES = 4
 export const DEFAULT_EXTRACTION_RETRY_BACKOFF_MS = 1_000
+export const DEFAULT_FLEX_RETRY_BACKOFF_MS = 3_000
+export const DEFAULT_FLEX_MAX_RETRY_BACKOFF_MS = 30_000
 
 export type GoogleAiErrorCode =
   | 'MISSING_API_KEY'
@@ -106,6 +112,7 @@ export interface GoogleExtractionProviderOptions {
   apiKey?: string
   model?: string
   defaultThinkingLevel?: ThinkingLevel
+  serviceTier?: AiServiceTier
   timeoutMs?: number
   maxRetries?: number
   retryBackoffMs?: number
@@ -117,6 +124,7 @@ export interface GoogleCanonicalizationProviderOptions {
   apiKey?: string
   model?: string
   defaultThinkingLevel?: ThinkingLevel
+  serviceTier?: AiServiceTier
   timeoutMs?: number
   maxRetries?: number
   retryBackoffMs?: number
@@ -142,18 +150,26 @@ function requireApiKey(apiKey: string | undefined, model: string): string {
   return trimmed
 }
 
-function extractUsage(model: string, rawUsage: Interactions.Usage | undefined): AiUsage {
+function extractUsage(
+  model: string,
+  rawUsage: Interactions.Usage | undefined,
+  serviceTier?: AiServiceTier
+): AiUsage {
   const inputTokens = rawUsage?.total_input_tokens ?? 0
   const outputTokens = rawUsage?.total_output_tokens ?? 0
   const thinkingTokens = rawUsage?.total_thought_tokens ?? 0
   const cachedInputTokens = rawUsage?.total_cached_tokens ?? 0
   const totalTokens = rawUsage?.total_tokens ?? inputTokens + outputTokens + thinkingTokens
-  const estimatedCostUsd = estimateCallCostUsd(model, {
-    inputTokens,
-    outputTokens,
-    thinkingTokens,
-    cachedInputTokens,
-  })
+  const estimatedCostUsd = estimateCallCostUsd(
+    model,
+    {
+      inputTokens,
+      outputTokens,
+      thinkingTokens,
+      cachedInputTokens,
+    },
+    serviceTier
+  )
 
   return {
     inputTokens,
@@ -363,10 +379,12 @@ async function callInteractionWithTimeout(
 async function executeJsonInteraction(options: {
   client: GoogleExtractionSdkClient
   model: string
+  serviceTier?: AiServiceTier
   params: Interactions.InteractionCreateParams.CreateModelInteractionParamsNonStreaming
   timeoutMs: number
   maxRetries: number
   retryBackoffMs: number
+  maxRetryBackoffMs?: number
   sleep: (ms: number, signal?: AbortSignal) => Promise<void>
   signal?: AbortSignal
   operationLabel: string
@@ -379,10 +397,12 @@ async function executeJsonInteraction(options: {
   const {
     client,
     model,
+    serviceTier,
     params,
     timeoutMs,
     maxRetries,
     retryBackoffMs,
+    maxRetryBackoffMs,
     sleep,
     signal,
     operationLabel,
@@ -429,7 +449,10 @@ async function executeJsonInteraction(options: {
           cause: error,
         })
       }
-      await sleep(retryBackoffMs * 2 ** attempt, signal)
+      const rawDelayMs = retryBackoffMs * 2 ** attempt
+      const delayMs =
+        maxRetryBackoffMs !== undefined ? Math.min(rawDelayMs, maxRetryBackoffMs) : rawDelayMs
+      await sleep(delayMs, signal)
     }
   }
 
@@ -442,7 +465,7 @@ async function executeJsonInteraction(options: {
   }
 
   const interactionId = typeof interaction.id === 'string' ? interaction.id : undefined
-  const usage = extractUsage(model, interaction.usage)
+  const usage = extractUsage(model, interaction.usage, serviceTier)
 
   if (
     interaction.status === 'failed' ||
@@ -501,9 +524,19 @@ export function createGoogleExtractionProvider(
 ): ExtractionProvider {
   const model = options.model?.trim() || DEFAULT_GOOGLE_EXTRACTION_MODEL
   const defaultThinkingLevel = options.defaultThinkingLevel ?? DEFAULT_EXTRACTION_THINKING_LEVEL
-  const defaultTimeoutMs = validateTimeoutMs(options.timeoutMs ?? DEFAULT_EXTRACTION_TIMEOUT_MS)
-  const maxRetries = validateMaxRetries(options.maxRetries ?? DEFAULT_EXTRACTION_MAX_RETRIES)
-  const retryBackoffMs = options.retryBackoffMs ?? DEFAULT_EXTRACTION_RETRY_BACKOFF_MS
+  const serviceTier: AiServiceTier = options.serviceTier ?? DEFAULT_SERVICE_TIER
+  const defaultTimeoutMs = validateTimeoutMs(
+    options.timeoutMs ??
+      (serviceTier === 'flex' ? DEFAULT_FLEX_EXTRACTION_TIMEOUT_MS : DEFAULT_EXTRACTION_TIMEOUT_MS)
+  )
+  const maxRetries = validateMaxRetries(
+    options.maxRetries ??
+      (serviceTier === 'flex' ? DEFAULT_FLEX_MAX_RETRIES : DEFAULT_EXTRACTION_MAX_RETRIES)
+  )
+  const retryBackoffMs =
+    options.retryBackoffMs ??
+    (serviceTier === 'flex' ? DEFAULT_FLEX_RETRY_BACKOFF_MS : DEFAULT_EXTRACTION_RETRY_BACKOFF_MS)
+  const maxRetryBackoffMs = serviceTier === 'flex' ? DEFAULT_FLEX_MAX_RETRY_BACKOFF_MS : undefined
   const sleep = options.sleep ?? defaultAbortableSleep
   const client: GoogleExtractionSdkClient =
     options.client ?? new GoogleGenAI({ apiKey: requireApiKey(options.apiKey, model) })
@@ -518,6 +551,7 @@ export function createGoogleExtractionProvider(
       const params: Interactions.InteractionCreateParams.CreateModelInteractionParamsNonStreaming =
         {
           model,
+          service_tier: serviceTier,
           store: false,
           input: [
             {
@@ -544,10 +578,12 @@ export function createGoogleExtractionProvider(
       const { parsedJson, rawText, usage, interactionId } = await executeJsonInteraction({
         client,
         model,
+        serviceTier,
         params,
         timeoutMs,
         maxRetries,
         retryBackoffMs,
+        maxRetryBackoffMs,
         sleep,
         signal: request.signal,
         operationLabel: 'Gemini extraction',
@@ -589,11 +625,21 @@ export function createGoogleCanonicalizationProvider(
   const model = options.model?.trim() || DEFAULT_GOOGLE_CANONICALIZATION_MODEL
   const defaultThinkingLevel =
     options.defaultThinkingLevel ?? DEFAULT_CANONICALIZATION_THINKING_LEVEL
+  const serviceTier: AiServiceTier = options.serviceTier ?? DEFAULT_SERVICE_TIER
   const defaultTimeoutMs = validateTimeoutMs(
-    options.timeoutMs ?? DEFAULT_CANONICALIZATION_TIMEOUT_MS
+    options.timeoutMs ??
+      (serviceTier === 'flex'
+        ? DEFAULT_FLEX_CANONICALIZATION_TIMEOUT_MS
+        : DEFAULT_CANONICALIZATION_TIMEOUT_MS)
   )
-  const maxRetries = validateMaxRetries(options.maxRetries ?? DEFAULT_CANONICALIZATION_MAX_RETRIES)
-  const retryBackoffMs = options.retryBackoffMs ?? DEFAULT_EXTRACTION_RETRY_BACKOFF_MS
+  const maxRetries = validateMaxRetries(
+    options.maxRetries ??
+      (serviceTier === 'flex' ? DEFAULT_FLEX_MAX_RETRIES : DEFAULT_CANONICALIZATION_MAX_RETRIES)
+  )
+  const retryBackoffMs =
+    options.retryBackoffMs ??
+    (serviceTier === 'flex' ? DEFAULT_FLEX_RETRY_BACKOFF_MS : DEFAULT_EXTRACTION_RETRY_BACKOFF_MS)
+  const maxRetryBackoffMs = serviceTier === 'flex' ? DEFAULT_FLEX_MAX_RETRY_BACKOFF_MS : undefined
   const sleep = options.sleep ?? defaultAbortableSleep
   const client: GoogleExtractionSdkClient =
     options.client ?? new GoogleGenAI({ apiKey: requireApiKey(options.apiKey, model) })
@@ -612,6 +658,7 @@ export function createGoogleCanonicalizationProvider(
       const params: Interactions.InteractionCreateParams.CreateModelInteractionParamsNonStreaming =
         {
           model,
+          service_tier: serviceTier,
           store: false,
           input: [
             {
@@ -633,10 +680,12 @@ export function createGoogleCanonicalizationProvider(
       const { parsedJson, rawText, usage, interactionId } = await executeJsonInteraction({
         client,
         model,
+        serviceTier,
         params,
         timeoutMs,
         maxRetries,
         retryBackoffMs,
+        maxRetryBackoffMs,
         sleep,
         signal: request.signal,
         operationLabel: 'Gemini canonicalization',

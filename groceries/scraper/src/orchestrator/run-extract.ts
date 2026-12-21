@@ -3,7 +3,7 @@
 // - Registers exact prompt/model/pipeline release tuples via /internal/v1/releases/register
 // - Persists raw paid AI responses atomically to <state-dir>/v2-spool/<runId>/pages/page-NN.raw.json + .sha256
 //   BEFORE schema parsing (preserving rawText on INVALID_JSON / SCHEMA_VALIDATION_FAILED)
-// - Runs one-time gemini-decision-1 + D2 image enrichment ONLY for newly proposed / uncached items
+// - Runs one-time gemini-decision-2 + D2 image enrichment ONLY for newly proposed / uncached items
 // - Validates every spooled artifact on --run-id resume; quarantines corrupt spool files fail-closed
 // - Calls POST /internal/v1/campaigns/revisions/:revisionId/tiles-declared once all pages succeed
 
@@ -31,15 +31,18 @@ import {
   SUPERINDO_EXTRACTION_PROMPT_VERSION,
   superindoExtractionSchema,
 } from '../ai/extraction-schema.js'
+import { printedPageValiditySchema, type PrintedPageValidity } from '../../gold/schema.js'
 import {
   DEFAULT_CANONICALIZATION_THINKING_LEVEL,
   DEFAULT_GOOGLE_CANONICALIZATION_MODEL,
   DEFAULT_GOOGLE_DECISION_MODEL,
   DEFAULT_GOOGLE_EXTRACTION_MODEL,
+  DEFAULT_SERVICE_TIER,
   GOOGLE_AI_STUDIO_PROVIDER,
   GoogleAiProviderError,
 } from '../ai/google-ai-studio.js'
 import {
+  BudgetExceededError,
   createBudgetGuard,
   type AiUsage,
   type BudgetGuard,
@@ -53,7 +56,7 @@ import {
   type ExtractedPricedTile,
   type ExtractionProvider,
 } from '../ai/ports.js'
-import { AI_PRICING_VERSION } from '../ai/pricing.js'
+import { AI_PRICING_VERSION, type AiServiceTier } from '../ai/pricing.js'
 import {
   createCanonicalizationProvider,
   createDecisionProvider,
@@ -125,6 +128,7 @@ export interface ExtractOrReprocessOptions {
   canonicalizerBatchSize?: number
   enableMultimodalDecisionRetry?: boolean
   multimodalConfidenceThreshold?: number
+  serviceTier?: AiServiceTier
   idempotencyKey?: string
   ingestUrl?: string
   ingestToken?: string
@@ -267,13 +271,14 @@ export function extractRevisionContext(
   return { promptCover: null, wireCover: null, hubSlug }
 }
 
-function buildWireParsedPayload(payload: ExtractedPagePayload): Record<string, unknown> {
+export function buildWireParsedPayload(payload: ExtractedPagePayload): Record<string, unknown> {
   return {
     ...payload,
     regions: {
       ...payload.regions,
       pricedTiles: payload.regions.pricedTiles.map((tile) => ({
         ...tile,
+        promoConditions: { ...tile.promoConditions },
         evidenceBbox: box2dToEvidenceBbox(tile.box_2d),
       })),
     },
@@ -288,6 +293,169 @@ function emptyUsage(): AiUsage {
     cachedInputTokens: 0,
     totalTokens: 0,
     estimatedCostUsd: 0,
+  }
+}
+
+function addUsage(a: AiUsage, b: AiUsage): AiUsage {
+  const estimatedCostUsd =
+    a.estimatedCostUsd === null && b.estimatedCostUsd === null
+      ? null
+      : (a.estimatedCostUsd ?? 0) + (b.estimatedCostUsd ?? 0)
+  return {
+    inputTokens: a.inputTokens + b.inputTokens,
+    outputTokens: a.outputTokens + b.outputTokens,
+    thinkingTokens: a.thinkingTokens + b.thinkingTokens,
+    cachedInputTokens: a.cachedInputTokens + b.cachedInputTokens,
+    totalTokens: a.totalTokens + b.totalTokens,
+    estimatedCostUsd,
+  }
+}
+
+const RETRYABLE_CANON_ERROR_CODES = new Set([
+  'INVALID_JSON',
+  'SCHEMA_VALIDATION_FAILED',
+  'EMPTY_OUTPUT',
+])
+
+function nextCanonChunkSize(currentLength: number): number | null {
+  if (currentLength <= 1) return null
+  if (currentLength > 5) return 5
+  return 1
+}
+
+function validateBoundedValidity(
+  candidate: PrintedPageValidity | null | undefined
+): PrintedPageValidity | null {
+  if (!candidate) return null
+  const parsed = v.safeParse(printedPageValiditySchema, candidate)
+  if (!parsed.success) return null
+  return {
+    rawText: parsed.output.rawText,
+    validFrom: parsed.output.validFrom,
+    validUntilInclusive: parsed.output.validUntilInclusive,
+  }
+}
+
+function inferCoverValidityFromSpooledPages(
+  spooledPages: ReadonlyMap<number, SpooledPageRaw>
+): PrintedPageValidity | null {
+  const candidates: Array<{
+    pageNo: number
+    priority: number
+    validity: PrintedPageValidity
+  }> = []
+  for (const [pageNo, entry] of spooledPages.entries()) {
+    if (entry.parseStatus !== 'parsed') continue
+    const parsed = parseRawTextPayload(entry.rawText)
+    if (!parsed.ok) continue
+    const validity = validateBoundedValidity(parsed.payload.printedPageValidity)
+    if (!validity) continue
+    const priority = pageNo === 1 ? 0 : parsed.payload.pageType === 'cover' ? 1 : 2
+    candidates.push({ pageNo, priority, validity })
+  }
+  candidates.sort((a, b) => a.priority - b.priority || a.pageNo - b.pageNo)
+  return candidates[0]?.validity ?? null
+}
+
+async function canonicalizeBatchWithChunkRetry(options: {
+  batch: readonly PendingCanonicalizationItem[]
+  canonProvider: CanonicalizationProvider
+  budgetGuard: BudgetGuard
+  commandKind: ExtractCommandKind
+  spoolKey: string
+  log: (message: string) => void
+}): Promise<{
+  status: 'succeeded' | 'failed'
+  errorMessage: string | null
+  rawText: string
+  interactionId: string | null
+  usage: AiUsage
+  wireItems: CanonicalizedItemInput[]
+  budgetExceededError: BudgetExceededError | null
+}> {
+  const { batch, canonProvider, budgetGuard, commandKind, spoolKey, log } = options
+  let totalUsage: AiUsage = emptyUsage()
+  let lastRawText = ''
+  let lastInteractionId: string | null = null
+  const salvagedItems: CanonicalizedItemInput[] = []
+  const errors: string[] = []
+  let callsAttempted = 0
+  let budgetExceededError: BudgetExceededError | null = null
+
+  const runChunk = async (chunk: readonly PendingCanonicalizationItem[]): Promise<void> => {
+    if (budgetExceededError !== null) return
+    try {
+      budgetGuard.assertCanSpend()
+    } catch (error) {
+      if (error instanceof BudgetExceededError && callsAttempted > 0) {
+        budgetExceededError = error
+        errors.push(error.message)
+        log(
+          `[${commandKind}] warn canonicalization batch=${spoolKey} halted mid-retry (${error.reason}); spooling ${salvagedItems.length} salvaged item(s) and cumulative usage before aborting`
+        )
+        return
+      }
+      throw error
+    }
+    callsAttempted += 1
+    try {
+      const canonRes = await canonProvider.canonicalizeBatch({
+        items: chunk.map(toCanonicalizationInputItem),
+        promptVersion: CANONICALIZATION_PROMPT_VERSION,
+        thinkingLevel: DEFAULT_CANONICALIZATION_THINKING_LEVEL,
+      })
+      budgetGuard.record(canonRes.usage)
+      totalUsage = addUsage(totalUsage, canonRes.usage)
+      lastRawText = canonRes.rawText
+      lastInteractionId = canonRes.interactionId ?? lastInteractionId
+      salvagedItems.push(...canonRes.items.map(toWireCanonicalizedItem))
+    } catch (error) {
+      if (error instanceof GoogleAiProviderError && RETRYABLE_CANON_ERROR_CODES.has(error.code)) {
+        if (error.usage) {
+          budgetGuard.record(error.usage)
+          totalUsage = addUsage(totalUsage, error.usage)
+        }
+        lastRawText = error.rawText ?? lastRawText
+        lastInteractionId = error.interactionId ?? lastInteractionId
+
+        const nextSize = nextCanonChunkSize(chunk.length)
+        if (nextSize !== null) {
+          log(
+            `[${commandKind}] warn canonicalization batch=${spoolKey} size=${chunk.length} failed (${error.code}); splitting into chunks of ${nextSize}`
+          )
+          for (let i = 0; i < chunk.length; i += nextSize) {
+            await runChunk(chunk.slice(i, i + nextSize))
+            if (budgetExceededError !== null) return
+          }
+          return
+        }
+
+        const itemId = chunk[0]!.extractionItemId
+        errors.push(`item ${itemId}: ${error.message}`)
+        log(
+          `[${commandKind}] warn canonicalization batch=${spoolKey} item=${itemId} failed (${error.code}); falling back to raw OCR text`
+        )
+        return
+      }
+      if (error instanceof BudgetExceededError && callsAttempted > 1) {
+        budgetExceededError = error
+        errors.push(error.message)
+        return
+      }
+      throw error
+    }
+  }
+
+  await runChunk(batch)
+
+  return {
+    status: salvagedItems.length > 0 ? 'succeeded' : 'failed',
+    errorMessage: errors.length > 0 ? errors.join('; ') : null,
+    rawText: lastRawText,
+    interactionId: lastInteractionId,
+    usage: totalUsage,
+    wireItems: salvagedItems,
+    budgetExceededError,
   }
 }
 
@@ -631,6 +799,7 @@ export async function runExtractOrReprocess(
   const enableMultimodalDecisionRetry = options.enableMultimodalDecisionRetry ?? false
   const multimodalConfidenceThreshold =
     options.multimodalConfidenceThreshold ?? DEFAULT_MULTIMODAL_CONFIDENCE_THRESHOLD
+  const serviceTier: AiServiceTier = options.serviceTier ?? DEFAULT_SERVICE_TIER
   const maxCalls = options.maxCalls ?? DEFAULT_ORCHESTRATOR_MAX_CALLS
   const maxSpendUsd = options.maxSpendUsd ?? DEFAULT_ORCHESTRATOR_MAX_SPEND_USD
   const maxImageGroundingCalls = options.maxImageGroundingCalls ?? DEFAULT_MAX_IMAGE_GROUNDING_CALLS
@@ -706,6 +875,7 @@ export async function runExtractOrReprocess(
         `totalPages=${sortedPages.length} remainingPages=${remainingPages} ` +
         `estimatedWorstCaseUsd=$${estimatedWorstCaseUsd.toFixed(2)} ` +
         `maxCalls=${maxCalls} maxSpendUsd=$${maxSpendUsd.toFixed(2)} ` +
+        `serviceTier=${serviceTier} ` +
         `skipImageEnrichment=${skipImageEnrichment} maxImageGroundingCalls=${maxImageGroundingCalls}`
     )
     return {
@@ -775,6 +945,7 @@ export async function runExtractOrReprocess(
         ...(options.freezeDir ? { freezeDir: options.freezeDir } : {}),
         skipImageEnrichment,
         maxImageGroundingCalls,
+        serviceTier,
       },
     })
     runId = ingested.runId
@@ -840,14 +1011,14 @@ export async function runExtractOrReprocess(
 
   const getExtractionProvider = (): ExtractionProvider => {
     if (!extractionProvider) {
-      extractionProvider = createExtractionProvider({ apiKey })
+      extractionProvider = createExtractionProvider({ apiKey, serviceTier })
     }
     return extractionProvider
   }
 
   const getCanonicalizationProvider = (): CanonicalizationProvider => {
     if (!canonicalizationProvider) {
-      canonicalizationProvider = createCanonicalizationProvider({ apiKey })
+      canonicalizationProvider = createCanonicalizationProvider({ apiKey, serviceTier })
     }
     return canonicalizationProvider
   }
@@ -888,6 +1059,23 @@ export async function runExtractOrReprocess(
   }
 
   const revContext = extractRevisionContext(revision)
+  if (!revContext.wireCover) {
+    const restoredCover =
+      validateBoundedValidity(checkpoint.inferredCoverValidity) ??
+      inferCoverValidityFromSpooledPages(loadedSpool.pages)
+    if (restoredCover) {
+      revContext.wireCover = restoredCover
+      revContext.promptCover = restoredCover
+      if (!checkpoint.inferredCoverValidity) {
+        checkpoint = {
+          ...checkpoint,
+          inferredCoverValidity: restoredCover,
+          updatedAtUtc: now().toISOString(),
+        }
+        await saveSpoolCheckpoint(stateDir, checkpoint)
+      }
+    }
+  }
   const ackedPageSet = new Set(checkpoint.ackedPageNos)
   const serverExtractedSet =
     commandKind === 'extract' ? new Set(revision.extractedPageNos) : new Set<number>()
@@ -1037,6 +1225,16 @@ export async function runExtractOrReprocess(
       }
     }
 
+    let promotedInferredCover: PrintedPageValidity | null = null
+    if (effectiveParseStatus === 'parsed' && parsedPayload && !revContext.wireCover) {
+      const candidateCover = validateBoundedValidity(parsedPayload.printedPageValidity)
+      if (candidateCover) {
+        revContext.wireCover = candidateCover
+        revContext.promptCover = candidateCover
+        promotedInferredCover = candidateCover
+      }
+    }
+
     const wireRawText =
       Buffer.byteLength(spooledPage.rawText, 'utf8') > 0
         ? spooledPage.rawText
@@ -1122,6 +1320,7 @@ export async function runExtractOrReprocess(
         newTargets,
         skipImageEnrichment
       ),
+      ...(promotedInferredCover ? { inferredCoverValidity: promotedInferredCover } : {}),
       updatedAtUtc: now().toISOString(),
     }
     await saveSpoolCheckpoint(stateDir, checkpoint)
@@ -1181,52 +1380,29 @@ export async function runExtractOrReprocess(
 
       const existing = loadedSpool.enrichments.get(spoolKey)
       let spooledCanon: SpooledCanonicalizationEnrichment
+      let midRetryBudgetError: BudgetExceededError | null = null
       if (existing && existing.kind === 'canonicalization') {
         spooledCanon = existing
       } else {
-        budgetGuard.assertCanSpend()
         const canonProvider = getCanonicalizationProvider()
         const startedAt = Date.now()
-        let status: 'succeeded' | 'failed' = 'succeeded'
-        let errorMessage: string | null = null
-        let rawText = ''
-        let interactionId: string | null = null
-        let usage: AiUsage = emptyUsage()
-        let wireItems: CanonicalizedItemInput[] = []
-
-        try {
-          const canonRes = await canonProvider.canonicalizeBatch({
-            items: batch.map(toCanonicalizationInputItem),
-            promptVersion: CANONICALIZATION_PROMPT_VERSION,
-            thinkingLevel: DEFAULT_CANONICALIZATION_THINKING_LEVEL,
-          })
-          budgetGuard.record(canonRes.usage)
-          usage = canonRes.usage
-          rawText = canonRes.rawText
-          interactionId = canonRes.interactionId ?? null
-          wireItems = canonRes.items.map(toWireCanonicalizedItem)
-        } catch (error) {
-          if (
-            error instanceof GoogleAiProviderError &&
-            (error.code === 'INVALID_JSON' ||
-              error.code === 'SCHEMA_VALIDATION_FAILED' ||
-              error.code === 'EMPTY_OUTPUT')
-          ) {
-            usage = error.usage ?? emptyUsage()
-            if (error.usage) {
-              budgetGuard.record(error.usage)
-            }
-            rawText = error.rawText ?? ''
-            interactionId = error.interactionId ?? null
-            status = 'failed'
-            errorMessage = error.message
-            log(
-              `[${commandKind}] warn canonicalization batch=${spoolKey} failed (${error.code}); falling back to raw OCR text`
-            )
-          } else {
-            throw error
-          }
-        }
+        const {
+          status,
+          errorMessage,
+          rawText,
+          interactionId,
+          usage,
+          wireItems,
+          budgetExceededError,
+        } = await canonicalizeBatchWithChunkRetry({
+          batch,
+          canonProvider,
+          budgetGuard,
+          commandKind,
+          spoolKey,
+          log,
+        })
+        midRetryBudgetError = budgetExceededError
 
         const latencyMs = Math.max(0, Date.now() - startedAt)
         spooledCanon = {
@@ -1322,6 +1498,10 @@ export async function runExtractOrReprocess(
           itemCount: spooledCanon.items.length,
         },
       })
+
+      if (midRetryBudgetError) {
+        throw midRetryBudgetError
+      }
     }
   }
 

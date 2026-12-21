@@ -9,11 +9,12 @@ import {
 } from '../../src/ai/pricing.js'
 
 describe('AI pricing table & cost estimation', () => {
-  it('exposes the versioned pricing table for gemini-helium, legacy gemini-4-hydrogen, and gemini-decision-1', () => {
+  it('exposes the versioned pricing table for gemini-helium, legacy gemini-4-hydrogen, gemini-decision-1, and gemini-decision-2', () => {
     expect(AI_PRICING_VERSION).toBe('2026-12-10')
     expect(Object.keys(MODEL_PRICING_TABLE).sort()).toEqual([
       'gemini-4-hydrogen',
       'gemini-decision-1',
+      'gemini-decision-2',
       'gemini-helium',
     ])
     expect(getModelPricing('gemini-helium')).toEqual({
@@ -34,32 +35,54 @@ describe('AI pricing table & cost estimation', () => {
       outputPerMillionUsd: 0,
       cachedInputPerMillionUsd: 0,
     })
+    expect(getModelPricing('gemini-decision-2')).toEqual({
+      model: 'gemini-decision-2',
+      inputPerMillionUsd: 0.1,
+      outputPerMillionUsd: 0,
+      cachedInputPerMillionUsd: 0,
+    })
     expect(getModelPricing('unknown-model')).toBeNull()
   })
 
-  it('computes exact USD cost for gemini-helium and legacy gemini-4-hydrogen including thinking and cached reads', () => {
+  it('computes exact USD cost for gemini-helium and legacy gemini-4-hydrogen including thinking, cached reads, and 0.5x flex multiplier', () => {
     for (const model of ['gemini-helium', 'gemini-4-hydrogen']) {
-      const cost = estimateCallCostUsd(model, {
+      const usage = {
         inputTokens: 1_000_000,
         cachedInputTokens: 200_000,
         outputTokens: 100_000,
         thinkingTokens: 300_000,
-      })
-      // uncached = 800_000 * 1.5 / 1M = 1.20
-      // cached = 200_000 * 0.075 / 1M = 0.015
-      // output + thinking = 400_000 * 7.5 / 1M = 3.00
-      expect(cost).toBeCloseTo(4.215, 10)
+      }
+      // standard: uncached = 800_000 * 1.5 / 1M = 1.20; cached = 200_000 * 0.075 / 1M = 0.015; output+thinking = 400_000 * 7.5 / 1M = 3.00
+      expect(estimateCallCostUsd(model, usage)).toBeCloseTo(4.215, 10)
+      expect(estimateCallCostUsd(model, usage, 'standard')).toBeCloseTo(4.215, 10)
+      // flex (50% off): uncached = $0.75/1M, cached = $0.0375/1M, output+thinking = $3.75/1M
+      expect(estimateCallCostUsd(model, usage, 'flex')).toBeCloseTo(2.1075, 10)
     }
+    expect(
+      estimateCallCostUsd('gemini-helium', { inputTokens: 1_000_000, outputTokens: 0 }, 'flex')
+    ).toBeCloseTo(0.75, 10)
+    expect(
+      estimateCallCostUsd('gemini-helium', { inputTokens: 0, outputTokens: 1_000_000 }, 'flex')
+    ).toBeCloseTo(3.75, 10)
+    expect(
+      estimateCallCostUsd(
+        'gemini-helium',
+        { inputTokens: 1_000_000, cachedInputTokens: 1_000_000, outputTokens: 0 },
+        'flex'
+      )
+    ).toBeCloseTo(0.0375, 10)
   })
 
-  it('computes exact USD cost for gemini-decision-1 ($0.10/1M input, $0 output)', () => {
-    const cost = estimateCallCostUsd('gemini-decision-1', {
-      inputTokens: 250_000,
-      outputTokens: 0,
-      thinkingTokens: 0,
-      cachedInputTokens: 0,
-    })
-    expect(cost).toBeCloseTo(0.025, 10)
+  it('computes exact USD cost for gemini-decision-1 and gemini-decision-2 ($0.10/1M input, $0 output)', () => {
+    for (const model of ['gemini-decision-1', 'gemini-decision-2']) {
+      const cost = estimateCallCostUsd(model, {
+        inputTokens: 250_000,
+        outputTokens: 0,
+        thinkingTokens: 0,
+        cachedInputTokens: 0,
+      })
+      expect(cost).toBeCloseTo(0.025, 10)
+    }
   })
 
   it('returns null only on unknown models and rejects negative/non-finite counts', () => {
