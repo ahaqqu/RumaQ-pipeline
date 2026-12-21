@@ -24,6 +24,7 @@ import * as v from 'valibot'
 
 import {
   appendRunEventRequestSchema,
+  autoPublishRevisionRequestSchema,
   commitPublicationBatchRequestSchema,
   declareDiscoveredTilesRequestSchema,
   ingestPageExtractionRequestSchema,
@@ -208,6 +209,17 @@ interface MockServerState {
   }
   failNextExtractionCall?: boolean
   matchedExistingProductId?: string
+  autoPublishCalls: Array<{
+    revisionId: string
+    idempotencyKey: string
+    body: { maxTasks?: number }
+  }>
+  autoPublishHandler?: (input: {
+    revisionId: string
+    idempotencyKey: string
+    body: { maxTasks?: number }
+    callNo: number
+  }) => { status: number; body: Record<string, unknown> }
 }
 
 async function startMockV2Server(
@@ -224,6 +236,7 @@ async function startMockV2Server(
     canonicalizations: [],
     imageCandidates: [],
     batches: new Map(),
+    autoPublishCalls: [],
     releases: {
       promptVersions: new Map(),
       modelReleases: new Map(),
@@ -707,6 +720,40 @@ async function startMockV2Server(
         published: [makeUuid(9001), makeUuid(9002)],
         withdrawn: [],
         alreadyPublished: false,
+      })
+    }
+
+    const autoPubMatch = /^\/internal\/v1\/campaigns\/revisions\/([^/]+)\/auto-publish$/.exec(url)
+    if (method === 'POST' && autoPubMatch) {
+      const revisionId = autoPubMatch[1]!
+      const rev = state.revisions.get(revisionId)
+      if (!rev) return sendJson(res, 404, { error: 'not_found' })
+      const idempotencyKey = String(req.headers['idempotency-key'] ?? '')
+      if (!idempotencyKey) return sendJson(res, 400, { error: 'bad_request' })
+      const rawText = Buffer.from(await readRawBody(req)).toString('utf8')
+      const body = v.parse(
+        autoPublishRevisionRequestSchema,
+        rawText.trim().length > 0 ? JSON.parse(rawText) : {}
+      )
+      state.autoPublishCalls.push({ revisionId, idempotencyKey, body })
+      if (state.autoPublishHandler) {
+        const result = state.autoPublishHandler({
+          revisionId,
+          idempotencyKey,
+          body,
+          callNo: state.autoPublishCalls.length,
+        })
+        return sendJson(res, result.status, result.body)
+      }
+      return sendJson(res, 200, {
+        revisionId,
+        publishedCount: 0,
+        autoSplitCount: 0,
+        validityBackfilledCount: 0,
+        heldCount: 0,
+        remainingCount: 0,
+        batchId: null,
+        revisionCompleted: true,
       })
     }
 
@@ -4151,5 +4198,250 @@ describe('Phase 5 orchestrator E2E (offline, $0 AI spend)', () => {
     })
     expect(resumedCanonCalls).toBe(0)
     expect(resumed.categorizedCount).toBe(10)
+  })
+
+  it('auto-publish loop chunks until remainingCount=0, respects --no-auto-publish & failedPageNos, and degrades gracefully on 409', async () => {
+    const token = 'test-v2-auto-pub-token'
+    const { baseUrl, state } = await startMockV2Server(token)
+    const stateDir = makeTempDir('rumaq-autopub-state-')
+
+    const discovered = await runDiscover({
+      storeCode: SUPERINDO_STORE_CODE,
+      stateDir,
+      ingestUrl: baseUrl,
+      ingestToken: token,
+      fetcher: makeFixtureFetcher(),
+      now: () => new Date('2026-05-12T03:00:00.000Z'),
+    })
+    const revId = discovered.hubs.find((h) => h.hubSlug === 'promo-koran')!.revisionId!
+    const rev = state.revisions.get(revId)!
+    const singlePage = rev.pages.get(1)!
+    rev.pages.clear()
+    rev.pages.set(1, singlePage)
+    rev.discoveredPages = 1
+
+    const makeSinglePageExtraction = (): ExtractionProvider => ({
+      provider: 'google-ai-studio',
+      model: 'gemini-helium',
+      async extractPage() {
+        const payload: ExtractedPagePayload = {
+          printedPageValidity: null,
+          pageType: 'promo_koran',
+          regions: {
+            pricedTiles: [],
+            noPriceRegions: [{ category: 'masthead', literalText: 'Super Indo Promo' }],
+            deliberateOmissions: [],
+          },
+        }
+        return {
+          provider: 'google-ai-studio',
+          model: 'gemini-helium',
+          promptVersion: 'superindo-extract-v2-2',
+          thinkingLevel: 'high',
+          payload,
+          usage: {
+            inputTokens: 100,
+            outputTokens: 50,
+            thinkingTokens: 0,
+            cachedInputTokens: 0,
+            totalTokens: 150,
+            estimatedCostUsd: 0.001,
+          },
+          rawText: JSON.stringify(payload),
+        }
+      },
+    })
+
+    // 1. Multi-chunk auto-publish loop (remainingCount: 2 -> 0)
+    const batchId1 = makeUuid(9501)
+    const batchId2 = makeUuid(9502)
+    state.autoPublishHandler = ({ revisionId, callNo }) => {
+      if (callNo === 1) {
+        return {
+          status: 200,
+          body: {
+            revisionId,
+            publishedCount: 7,
+            autoSplitCount: 1,
+            validityBackfilledCount: 2,
+            heldCount: 1,
+            remainingCount: 2,
+            batchId: batchId1,
+            revisionCompleted: false,
+          },
+        }
+      }
+      return {
+        status: 200,
+        body: {
+          revisionId,
+          publishedCount: 5,
+          autoSplitCount: 2,
+          validityBackfilledCount: 1,
+          heldCount: 0,
+          remainingCount: 0,
+          batchId: batchId2,
+          revisionCompleted: true,
+        },
+      }
+    }
+
+    const logs1: string[] = []
+    const res1 = await runExtractOrReprocess({
+      commandKind: 'extract',
+      revisionId: revId,
+      stateDir,
+      ingestUrl: baseUrl,
+      ingestToken: token,
+      confirmPaid: true,
+      skipImageEnrichment: true,
+      extractionProvider: makeSinglePageExtraction(),
+      log: (msg) => logs1.push(msg),
+    })
+
+    expect(state.autoPublishCalls).toHaveLength(2)
+    expect(state.autoPublishCalls[0]).toEqual({
+      revisionId: revId,
+      idempotencyKey: `${res1.runId}:auto-publish:1`,
+      body: { maxTasks: 100 },
+    })
+    expect(state.autoPublishCalls[1]).toEqual({
+      revisionId: revId,
+      idempotencyKey: `${res1.runId}:auto-publish:2`,
+      body: { maxTasks: 100 },
+    })
+    expect(res1.autoPublish).toEqual({
+      attempted: true,
+      skippedReason: null,
+      iterations: 2,
+      publishedCount: 12,
+      autoSplitCount: 3,
+      validityBackfilledCount: 3,
+      heldCount: 1,
+      remainingCount: 0,
+      batchId: batchId2,
+      revisionCompleted: true,
+    })
+    expect(
+      logs1.some((line) =>
+        line.includes(
+          '[extract] auto-publish published=12 autoSplit=3 validityBackfilled=3 held=1 remaining=0 completed=true'
+        )
+      )
+    ).toBe(true)
+
+    // 2. --no-auto-publish skips calling autoPublishRevision
+    state.autoPublishCalls.length = 0
+    const res2 = await runExtractOrReprocess({
+      commandKind: 'extract',
+      revisionId: revId,
+      runId: res1.runId!,
+      stateDir,
+      ingestUrl: baseUrl,
+      ingestToken: token,
+      confirmPaid: true,
+      skipImageEnrichment: true,
+      autoPublish: false,
+      extractionProvider: makeSinglePageExtraction(),
+    })
+    expect(state.autoPublishCalls).toHaveLength(0)
+    expect(res2.autoPublish?.attempted).toBe(false)
+    expect(res2.autoPublish?.skippedReason).toBe('disabled')
+
+    // 3. failedPageNos in checkpoint skips calling autoPublishRevision
+    const cpRaw = JSON.parse(readFileSync(checkpointPath(stateDir, res1.runId!), 'utf8'))
+    await saveSpoolCheckpoint(stateDir, { ...cpRaw, failedPageNos: [1] })
+    const logs3: string[] = []
+    const res3 = await runExtractOrReprocess({
+      commandKind: 'extract',
+      revisionId: revId,
+      runId: res1.runId!,
+      stateDir,
+      ingestUrl: baseUrl,
+      ingestToken: token,
+      confirmPaid: true,
+      skipImageEnrichment: true,
+      extractionProvider: makeSinglePageExtraction(),
+      log: (msg) => logs3.push(msg),
+    })
+    expect(state.autoPublishCalls).toHaveLength(0)
+    expect(res3.autoPublish?.attempted).toBe(false)
+    expect(res3.autoPublish?.skippedReason).toBe('failed_pages')
+    expect(logs3.some((line) => line.includes('[extract] warn auto-publish skipped'))).toBe(true)
+
+    // 4. 409 conflict degrades gracefully (exit 0, warning logged, telemetry preserved)
+    await saveSpoolCheckpoint(stateDir, { ...cpRaw, failedPageNos: [] })
+    state.autoPublishHandler = () => ({
+      status: 409,
+      body: { error: 'precondition_failed' },
+    })
+    const stdout4: string[] = []
+    const stderr4: string[] = []
+    const exitCode4 = await runExtractCli(
+      {
+        revisionId: revId,
+        runId: res1.runId!,
+        stateDir,
+        ingestUrl: baseUrl,
+        ingestToken: token,
+        confirmPaid: true,
+        skipImageEnrichment: true,
+        extractionProvider: makeSinglePageExtraction(),
+      },
+      {
+        stdout: (msg) => stdout4.push(msg),
+        stderr: (msg) => stderr4.push(msg),
+      }
+    )
+    expect(exitCode4).toBe(0)
+    expect(state.autoPublishCalls).toHaveLength(1)
+    expect(stderr4).toEqual([])
+    expect(stdout4.join('').includes('[extract] warn auto-publish skipped/stopped: HTTP 409')).toBe(
+      true
+    )
+    expect(stdout4.join('').includes(`[extract] ok runId=${res1.runId}`)).toBe(true)
+
+    // 5. Stall guard stops even when heldCount > 0 if remainingCount does not decrease
+    state.autoPublishCalls.length = 0
+    state.autoPublishHandler = ({ revisionId }) => ({
+      status: 200,
+      body: {
+        revisionId,
+        publishedCount: 0,
+        autoSplitCount: 0,
+        validityBackfilledCount: 0,
+        heldCount: 1,
+        remainingCount: 1,
+        batchId: null,
+        revisionCompleted: false,
+      },
+    })
+    const logs5: string[] = []
+    const res5 = await runExtractOrReprocess({
+      commandKind: 'extract',
+      revisionId: revId,
+      runId: res1.runId!,
+      stateDir,
+      ingestUrl: baseUrl,
+      ingestToken: token,
+      confirmPaid: true,
+      skipImageEnrichment: true,
+      extractionProvider: makeSinglePageExtraction(),
+      log: (msg) => logs5.push(msg),
+    })
+    expect(state.autoPublishCalls).toHaveLength(2)
+    expect(res5.autoPublish).toEqual({
+      attempted: true,
+      skippedReason: 'stalled',
+      iterations: 2,
+      publishedCount: 0,
+      autoSplitCount: 0,
+      validityBackfilledCount: 0,
+      heldCount: 2,
+      remainingCount: 1,
+      batchId: null,
+      revisionCompleted: false,
+    })
+    expect(logs5.some((line) => line.includes('no progress after chunk=2 remaining=1'))).toBe(true)
   })
 })

@@ -803,6 +803,24 @@ export type RecordCanonicalizationsResponse = v.InferOutput<
   typeof recordCanonicalizationsResponseSchema
 >
 
+// 12. POST /internal/v1/campaigns/revisions/:revisionId/auto-publish
+export const autoPublishRevisionRequestSchema = v.strictObject({
+  maxTasks: v.optional(v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(200))),
+})
+export type AutoPublishRevisionRequest = v.InferOutput<typeof autoPublishRevisionRequestSchema>
+
+export const autoPublishRevisionResponseSchema = v.object({
+  revisionId: uuidSchema,
+  publishedCount: v.pipe(v.number(), v.integer(), v.minValue(0)),
+  autoSplitCount: v.pipe(v.number(), v.integer(), v.minValue(0)),
+  validityBackfilledCount: v.pipe(v.number(), v.integer(), v.minValue(0)),
+  heldCount: v.pipe(v.number(), v.integer(), v.minValue(0)),
+  remainingCount: v.pipe(v.number(), v.integer(), v.minValue(0)),
+  batchId: v.nullable(uuidSchema),
+  revisionCompleted: v.boolean(),
+})
+export type AutoPublishRevisionResponse = v.InferOutput<typeof autoPublishRevisionResponseSchema>
+
 // Every non-2xx internal response body.
 export const errorBodySchema = v.object({ error: v.string() })
 export type ErrorBody = v.InferOutput<typeof errorBodySchema>

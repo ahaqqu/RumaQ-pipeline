@@ -168,6 +168,34 @@ describe('parseArgs extract, reprocess, and publish subcommands', () => {
     expect(defaults.extract?.confirmPaid).toBe(false)
     expect(defaults.extract?.skipImageEnrichment).toBe(false)
     expect(defaults.extract?.serviceTier).toBe('flex')
+    expect(defaults.extract?.autoPublish).toBeUndefined()
+
+    const noAutoPub = parseArgs([
+      'extract',
+      `--revision-id=${REV_ID}`,
+      '--no-auto-publish',
+      '--dry-run',
+    ])
+    expect(noAutoPub.extractError).toBeUndefined()
+    expect(noAutoPub.extract?.autoPublish).toBe(false)
+
+    const reprocessNoAutoPub = parseArgs([
+      'reprocess',
+      `--revision-id=${REV_ID}`,
+      '--no-auto-publish',
+      '--dry-run',
+    ])
+    expect(reprocessNoAutoPub.reprocessError).toBeUndefined()
+    expect(reprocessNoAutoPub.reprocess?.autoPublish).toBe(false)
+
+    expect(
+      parseArgs([
+        'enrich-images',
+        `--revision-id=${REV_ID}`,
+        `--run-id=${RUN_ID}`,
+        '--no-auto-publish',
+      ]).enrichImagesError
+    ).toContain('unknown enrich-images flag')
 
     const std = parseArgs([
       'extract',

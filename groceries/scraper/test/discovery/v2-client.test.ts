@@ -270,6 +270,24 @@ describe('V2InternalClient (/internal/v1/* Phase 4 + Phase 5 routes)', () => {
         })
       }
 
+      if (method === 'POST' && url === `/internal/v1/campaigns/revisions/${UUID_1}/auto-publish`) {
+        expect(req.headers['idempotency-key']).toBe('auto-pub-key-1')
+        const parsedBody = JSON.parse(Buffer.from(await readRawBody(req)).toString('utf8')) as {
+          maxTasks?: number
+        }
+        expect(parsedBody).toEqual({ maxTasks: 100 })
+        return sendJson(res, 200, {
+          revisionId: UUID_1,
+          publishedCount: 12,
+          autoSplitCount: 2,
+          validityBackfilledCount: 3,
+          heldCount: 1,
+          remainingCount: 0,
+          batchId: UUID_3,
+          revisionCompleted: true,
+        })
+      }
+
       if (method === 'POST' && url === `/internal/v1/runs/${UUID_2}/events`) {
         await readRawBody(req)
         return sendJson(res, 201, {
@@ -459,6 +477,20 @@ describe('V2InternalClient (/internal/v1/* Phase 4 + Phase 5 routes)', () => {
       runId: UUID_2,
     })
     expect(committed.published).toEqual([UUID_5, UUID_6])
+
+    const autoPublished = await client.autoPublishRevision(UUID_1, 'auto-pub-key-1', {
+      maxTasks: 100,
+    })
+    expect(autoPublished).toEqual({
+      revisionId: UUID_1,
+      publishedCount: 12,
+      autoSplitCount: 2,
+      validityBackfilledCount: 3,
+      heldCount: 1,
+      remainingCount: 0,
+      batchId: UUID_3,
+      revisionCompleted: true,
+    })
 
     const evRes = await client.appendRunEvent(UUID_2, {
       eventType: 'extraction.completed',

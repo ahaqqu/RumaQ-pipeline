@@ -68,6 +68,7 @@ import { replayFreezeBundle } from '../discovery/replay.js'
 import {
   createV2InternalClient,
   DEFAULT_V2_INGEST_URL,
+  InternalApiError,
   type V2InternalClient,
 } from '../discovery/v2-client.js'
 import {
@@ -107,6 +108,8 @@ export const DEFAULT_ORCHESTRATOR_MAX_SPEND_USD = 25.0
 export const ESTIMATED_WORST_CASE_USD_PER_PAGE = 0.2
 export const DEFAULT_CANONICALIZER_BATCH_SIZE = 25
 export const DEFAULT_MULTIMODAL_CONFIDENCE_THRESHOLD = 0.8
+export const DEFAULT_AUTO_PUBLISH_MAX_TASKS = 100
+export const DEFAULT_AUTO_PUBLISH_MAX_ITERATIONS = 40
 
 export type ExtractCommandKind = 'extract' | 'reprocess'
 export type PaidCommandKind = ExtractCommandKind | 'enrich-images'
@@ -129,6 +132,7 @@ export interface ExtractOrReprocessOptions {
   enableMultimodalDecisionRetry?: boolean
   multimodalConfidenceThreshold?: number
   serviceTier?: AiServiceTier
+  autoPublish?: boolean
   idempotencyKey?: string
   ingestUrl?: string
   ingestToken?: string
@@ -144,6 +148,19 @@ export interface ExtractOrReprocessOptions {
   downloadOptions?: SsrfDownloadOptions
   now?: () => Date
   log?: (message: string) => void
+}
+
+export interface AutoPublishSummary {
+  attempted: boolean
+  skippedReason: 'disabled' | 'failed_pages' | 'conflict' | 'stalled' | null
+  iterations: number
+  publishedCount: number
+  autoSplitCount: number
+  validityBackfilledCount: number
+  heldCount: number
+  remainingCount: number
+  batchId: string | null
+  revisionCompleted: boolean
 }
 
 export interface ExtractOrReprocessResult {
@@ -162,6 +179,7 @@ export interface ExtractOrReprocessResult {
   tilesDeclared: number | null
   estimatedWorstCaseUsd: number
   budget: BudgetSummary
+  autoPublish: AutoPublishSummary | null
 }
 
 export class ConfirmPaidRequiredError extends Error {
@@ -800,6 +818,7 @@ export async function runExtractOrReprocess(
   const multimodalConfidenceThreshold =
     options.multimodalConfidenceThreshold ?? DEFAULT_MULTIMODAL_CONFIDENCE_THRESHOLD
   const serviceTier: AiServiceTier = options.serviceTier ?? DEFAULT_SERVICE_TIER
+  const autoPublish = options.autoPublish ?? true
   const maxCalls = options.maxCalls ?? DEFAULT_ORCHESTRATOR_MAX_CALLS
   const maxSpendUsd = options.maxSpendUsd ?? DEFAULT_ORCHESTRATOR_MAX_SPEND_USD
   const maxImageGroundingCalls = options.maxImageGroundingCalls ?? DEFAULT_MAX_IMAGE_GROUNDING_CALLS
@@ -894,6 +913,7 @@ export async function runExtractOrReprocess(
       tilesDeclared: revision.discoveredTiles,
       estimatedWorstCaseUsd,
       budget: budgetGuard.summary(),
+      autoPublish: null,
     }
   }
 
@@ -1947,6 +1967,87 @@ export async function runExtractOrReprocess(
       `canon=${canonicalizedCount} cat=${categorizedCount} mmRetry=${multimodalRetriedCount} img=${imageEnrichedCount} spend=$${budget.spendUsd.toFixed(6)}`
   )
 
+  const autoPublishSummary: AutoPublishSummary = {
+    attempted: false,
+    skippedReason: null,
+    iterations: 0,
+    publishedCount: 0,
+    autoSplitCount: 0,
+    validityBackfilledCount: 0,
+    heldCount: 0,
+    remainingCount: 0,
+    batchId: null,
+    revisionCompleted: false,
+  }
+
+  if (!autoPublish) {
+    autoPublishSummary.skippedReason = 'disabled'
+  } else if (checkpoint.failedPageNos.length > 0) {
+    autoPublishSummary.skippedReason = 'failed_pages'
+    log(
+      `[${commandKind}] warn auto-publish skipped: ${checkpoint.failedPageNos.length} failed page(s) in checkpoint (${checkpoint.failedPageNos.join(', ')})`
+    )
+  } else {
+    autoPublishSummary.attempted = true
+    let prevRemainingCount: number | null = null
+    for (let chunkNo = 1; chunkNo <= DEFAULT_AUTO_PUBLISH_MAX_ITERATIONS; chunkNo += 1) {
+      try {
+        const apRes = await client.autoPublishRevision(
+          revision.revisionId,
+          `${runId}:auto-publish:${chunkNo}`,
+          { maxTasks: DEFAULT_AUTO_PUBLISH_MAX_TASKS }
+        )
+        autoPublishSummary.iterations = chunkNo
+        autoPublishSummary.publishedCount += apRes.publishedCount
+        autoPublishSummary.autoSplitCount += apRes.autoSplitCount
+        autoPublishSummary.validityBackfilledCount += apRes.validityBackfilledCount
+        autoPublishSummary.heldCount += apRes.heldCount
+        autoPublishSummary.remainingCount = apRes.remainingCount
+        if (apRes.batchId !== null) {
+          autoPublishSummary.batchId = apRes.batchId
+        }
+        autoPublishSummary.revisionCompleted = apRes.revisionCompleted
+
+        if (apRes.remainingCount === 0) {
+          break
+        }
+        if (
+          prevRemainingCount !== null &&
+          apRes.remainingCount >= prevRemainingCount &&
+          apRes.publishedCount === 0 &&
+          apRes.autoSplitCount === 0 &&
+          apRes.validityBackfilledCount === 0
+        ) {
+          autoPublishSummary.skippedReason = 'stalled'
+          log(
+            `[${commandKind}] warn auto-publish skipped/stopped: no progress after chunk=${chunkNo} remaining=${apRes.remainingCount}`
+          )
+          break
+        }
+        prevRemainingCount = apRes.remainingCount
+      } catch (error) {
+        if (error instanceof InternalApiError && error.status === 409) {
+          autoPublishSummary.skippedReason = 'conflict'
+          log(
+            `[${commandKind}] warn auto-publish skipped/stopped: HTTP 409 (${error.errorCode}): ${error.message}`
+          )
+          break
+        }
+        throw error
+      }
+    }
+    if (autoPublishSummary.iterations > 0) {
+      log(
+        `[${commandKind}] auto-publish published=${autoPublishSummary.publishedCount} ` +
+          `autoSplit=${autoPublishSummary.autoSplitCount} ` +
+          `validityBackfilled=${autoPublishSummary.validityBackfilledCount} ` +
+          `held=${autoPublishSummary.heldCount} ` +
+          `remaining=${autoPublishSummary.remainingCount} ` +
+          `completed=${autoPublishSummary.revisionCompleted}`
+      )
+    }
+  }
+
   return {
     commandKind,
     dryRun: false,
@@ -1963,6 +2064,7 @@ export async function runExtractOrReprocess(
     tilesDeclared: declaredTiles,
     estimatedWorstCaseUsd: 0,
     budget,
+    autoPublish: autoPublishSummary,
   }
 }
 

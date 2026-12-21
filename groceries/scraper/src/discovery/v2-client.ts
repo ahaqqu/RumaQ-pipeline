@@ -5,6 +5,8 @@ import * as v from 'valibot'
 import {
   MAX_PRODUCT_IMAGE_CANDIDATE_BYTES,
   MIN_PRODUCT_IMAGE_CANDIDATE_BYTES,
+  autoPublishRevisionRequestSchema,
+  autoPublishRevisionResponseSchema,
   commitPublicationBatchRequestSchema,
   commitPublicationBatchResponseSchema,
   declareDiscoveredTilesRequestSchema,
@@ -27,6 +29,8 @@ import {
   uploadImageCandidateHeadersSchema,
   uploadImageCandidateResponseSchema,
   uuidSchema,
+  type AutoPublishRevisionRequest,
+  type AutoPublishRevisionResponse,
   type BrandMatchStatusWire,
   type CommitPublicationBatchRequest,
   type CommitPublicationBatchResponse,
@@ -65,6 +69,8 @@ import {
 export {
   DEFAULT_V2_INGEST_URL,
   InternalApiError,
+  type AutoPublishRevisionRequest,
+  type AutoPublishRevisionResponse,
   type InternalClientOptions,
   type InternalDiscoveryClient,
 }
@@ -139,6 +145,11 @@ export interface V2InternalClient extends InternalDiscoveryClient {
     idempotencyKey: string,
     body: CommitPublicationBatchRequest
   ): Promise<CommitPublicationBatchResponse>
+  autoPublishRevision(
+    revisionId: string,
+    idempotencyKey: string,
+    body?: AutoPublishRevisionRequest
+  ): Promise<AutoPublishRevisionResponse>
 }
 
 function assertPositivePageNo(pageNo: number): number {
@@ -480,6 +491,25 @@ export function createV2InternalClient(options: InternalClientOptions): V2Intern
         body: JSON.stringify(validBody),
       })
       return parseValidatedJson(res, commitPublicationBatchResponseSchema, `POST ${path}`)
+    },
+
+    async autoPublishRevision(
+      revisionId: string,
+      idempotencyKey: string,
+      body: AutoPublishRevisionRequest = {}
+    ): Promise<AutoPublishRevisionResponse> {
+      const validRevisionId = v.parse(uuidSchema, revisionId)
+      const validKey = v.parse(idempotencyKeySchema, idempotencyKey)
+      const validBody = v.parse(autoPublishRevisionRequestSchema, body)
+      const path = `/internal/v1/campaigns/revisions/${validRevisionId}/auto-publish`
+      const res = await doFetch('POST', path, {
+        headers: {
+          'Content-Type': 'application/json',
+          'Idempotency-Key': validKey,
+        },
+        body: JSON.stringify(validBody),
+      })
+      return parseValidatedJson(res, autoPublishRevisionResponseSchema, `POST ${path}`)
     },
   }
 }

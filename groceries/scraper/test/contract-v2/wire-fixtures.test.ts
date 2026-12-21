@@ -17,6 +17,8 @@ import {
   advanceRunResponseSchema,
   appendRunEventRequestSchema,
   appendRunEventResponseSchema,
+  autoPublishRevisionRequestSchema,
+  autoPublishRevisionResponseSchema,
   capturePageHeadersSchema,
   capturePageResponseSchema,
   commitPublicationBatchRequestSchema,
@@ -95,6 +97,8 @@ const FIXTURE_SCHEMAS = {
   'publication-batch-response.json': internalPublicationBatchResponseSchema,
   'commit-publication-batch-request.json': commitPublicationBatchRequestSchema,
   'commit-publication-batch-response.json': commitPublicationBatchResponseSchema,
+  'auto-publish-revision-request.json': autoPublishRevisionRequestSchema,
+  'auto-publish-revision-response.json': autoPublishRevisionResponseSchema,
   'error-body.json': errorBodySchema,
 } as const
 
@@ -303,6 +307,18 @@ describe('vendored contract-v2 internal wire fixtures', () => {
     >
     expect(
       v.safeParse(recordCategorySuggestionsRequestSchema, { ...mmCatReq, extraField: 1 }).success
+    ).toBe(false)
+
+    const autoPubReq = readFixture('auto-publish-revision-request.json') as Record<string, unknown>
+    expect(
+      v.safeParse(autoPublishRevisionRequestSchema, { ...autoPubReq, extraField: 1 }).success
+    ).toBe(false)
+    expect(v.safeParse(autoPublishRevisionRequestSchema, { maxTasks: 0 }).success).toBe(false)
+    expect(v.safeParse(autoPublishRevisionRequestSchema, { maxTasks: 201 }).success).toBe(false)
+
+    const autoPubRes = readFixture('auto-publish-revision-response.json') as Record<string, unknown>
+    expect(
+      v.safeParse(autoPublishRevisionResponseSchema, { ...autoPubRes, remainingCount: -1 }).success
     ).toBe(false)
   })
 })
