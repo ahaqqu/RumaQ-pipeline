@@ -28,6 +28,7 @@
 #   --max-spend-usd=<n>                      Max cumulative USD budget across run (positive number, default: 5.00)
 #   --max-image-grounding-calls=<n>          Max Gemini image grounding calls (non-negative int, default: 50)
 #   --skip-image-enrichment                  Skip D2 product image enrichment (forbidden with enrich-images)
+#   --no-auto-publish                        Skip automatic end-of-extract auto-publish trigger (forbidden with enrich-images)
 #   --plan-only                              Validate flags and print local + SSH + systemd-run plan without connecting
 #   --receipt-only                           Connect, skip Step 1/2 extraction, print only Step 3 read-only PG17 receipt
 #   -h, --help                               Show this help text and exit
@@ -54,6 +55,7 @@ Options:
   --max-spend-usd=<n>                      Positive USD budget cap across all target revisions (default: 5.00)
   --max-image-grounding-calls=<n>          Non-negative integer cap on image grounding calls (default: 50)
   --skip-image-enrichment                  Skip D2 product image enrichment (forbidden with enrich-images)
+  --no-auto-publish                        Skip automatic end-of-extract auto-publish trigger (forbidden with enrich-images)
   --plan-only                              Validate flags and print local + SSH + systemd-run plan without connecting
   --receipt-only                           Connect cleanly, skip extraction, print only Step 3 read-only PG17 receipt
   -h, --help                               Print this help and exit
@@ -61,7 +63,7 @@ Options:
 Refused (exit 2):
   --publish / --publish=* and unknown flags are refused: extract/reprocess/enrich-images never publish.
   --dry-run + --confirm-paid, --freeze-dir unless --mode=reprocess, --skip-image-enrichment with
-  --mode=enrich-images, --mode=enrich-images without --run-id and a single --revision-id,
+  --mode=enrich-images, --no-auto-publish with --mode=enrich-images, --mode=enrich-images without --run-id and a single --revision-id,
   --run-id without a single explicit --revision-id, invalid UUIDs/slugs/numbers, and invalid RUMAQ_VPS_HOST are refused.
 USAGE
 }
@@ -88,6 +90,7 @@ MAX_CALLS="500"
 MAX_SPEND_USD="5.00"
 MAX_IMAGE_GROUNDING_CALLS="50"
 SKIP_IMAGE_ENRICHMENT=0
+NO_AUTO_PUBLISH=0
 PLAN_ONLY=0
 RECEIPT_ONLY=0
 HOST="${RUMAQ_VPS_HOST:-rumaq-vps}"
@@ -132,6 +135,9 @@ while [ "$#" -gt 0 ]; do
       ;;
     --skip-image-enrichment)
       SKIP_IMAGE_ENRICHMENT=1
+      ;;
+    --no-auto-publish)
+      NO_AUTO_PUBLISH=1
       ;;
     --plan-only)
       PLAN_ONLY=1
@@ -192,6 +198,9 @@ if [ "$MODE" = "enrich-images" ]; then
   if [ "$SKIP_IMAGE_ENRICHMENT" = "1" ]; then
     die 2 "--skip-image-enrichment is forbidden with --mode=enrich-images"
   fi
+  if [ "$NO_AUTO_PUBLISH" = "1" ]; then
+    die 2 "--no-auto-publish is forbidden with --mode=enrich-images"
+  fi
   if [ "$RUN_ID_SET" != "1" ]; then
     die 2 "--mode=enrich-images requires --run-id=<uuid>"
   fi
@@ -224,7 +233,7 @@ if [[ ! "$HOST" =~ ^($HOST_PART@)?$HOST_PART$ ]]; then
 fi
 
 # Single-quoted remote literal: zero shell interpolation of user arguments.
-# All validated values arrive strictly as positional parameters ($1..$10 + ${@:11})
+# All validated values arrive strictly as positional parameters ($1..$11 + ${@:12})
 # and are re-validated remotely before any sudo / psql / systemd-run command runs.
 IFS= read -r -d '' REMOTE_SCRIPT <<'REMOTE' || true
 set -euo pipefail
@@ -239,7 +248,8 @@ SKIP_IMAGE_ENRICHMENT="${7:?skip_image_enrichment required}"
 RECEIPT_ONLY="${8:?receipt_only required}"
 FREEZE_SLUG="${9-}"
 RUN_ID="${10-}"
-shift 10 || true
+NO_AUTO_PUBLISH="${11-0}"
+shift 11 || true
 EXPLICIT_REVISIONS=("$@")
 
 UUID_REGEX='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
@@ -258,6 +268,10 @@ if [[ "$CONFIRM_PAID" != "0" && "$CONFIRM_PAID" != "1" ]]; then
 fi
 if [[ "$SKIP_IMAGE_ENRICHMENT" != "0" && "$SKIP_IMAGE_ENRICHMENT" != "1" ]]; then
   echo "[remote] invalid skip_image_enrichment flag: $SKIP_IMAGE_ENRICHMENT" >&2
+  exit 2
+fi
+if [[ "$NO_AUTO_PUBLISH" != "0" && "$NO_AUTO_PUBLISH" != "1" ]]; then
+  echo "[remote] invalid no_auto_publish flag: $NO_AUTO_PUBLISH" >&2
   exit 2
 fi
 if [[ "$RECEIPT_ONLY" != "0" && "$RECEIPT_ONLY" != "1" ]]; then
@@ -298,6 +312,10 @@ fi
 if [ "$MODE" = "enrich-images" ]; then
   if [ "$SKIP_IMAGE_ENRICHMENT" = "1" ]; then
     echo "[remote] skip_image_enrichment is forbidden with mode=enrich-images" >&2
+    exit 2
+  fi
+  if [ "$NO_AUTO_PUBLISH" = "1" ]; then
+    echo "[remote] no_auto_publish is forbidden with mode=enrich-images" >&2
     exit 2
   fi
   if [ -z "$RUN_ID" ] || [ "${#EXPLICIT_REVISIONS[@]}" -ne 1 ]; then
@@ -433,6 +451,9 @@ SQL
       if [ "$SKIP_IMAGE_ENRICHMENT" = "1" ]; then
         cli_args+=("--skip-image-enrichment")
       fi
+      if [ "$NO_AUTO_PUBLISH" = "1" ]; then
+        cli_args+=("--no-auto-publish")
+      fi
       if [ -n "$RUN_ID" ]; then
         cli_args+=("--run-id=$RUN_ID")
       fi
@@ -564,6 +585,7 @@ remote_args=(
   "$RECEIPT_ONLY"
   "$FREEZE_SLUG"
   "$RUN_ID"
+  "$NO_AUTO_PUBLISH"
 )
 if [ "${#REVISION_IDS[@]}" -gt 0 ]; then
   remote_args+=("${REVISION_IDS[@]}")
@@ -604,6 +626,7 @@ if [ "$PLAN_ONLY" = "1" ]; then
   max_spend_usd:             $MAX_SPEND_USD
   max_image_grounding_calls: $MAX_IMAGE_GROUNDING_CALLS
   skip_image_enrichment:     $SKIP_IMAGE_ENRICHMENT
+  no_auto_publish:           $NO_AUTO_PUBLISH
 
 SSH execution plan:
   ssh -t -- '$HOST' "printf '%s' '<base64(REMOTE_SCRIPT)>' | base64 -d | bash -s --${quoted_remote_args}"

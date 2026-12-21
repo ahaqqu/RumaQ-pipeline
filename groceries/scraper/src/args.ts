@@ -38,6 +38,7 @@ export interface ExtractCliArgs {
   canonicalizerBatchSize?: number
   enableMultimodalDecisionRetry?: boolean
   serviceTier?: 'flex' | 'standard'
+  autoPublish?: boolean
   idempotencyKey?: string
 }
 
@@ -283,6 +284,7 @@ function parseExtractOrReprocessArgs(
   let canonicalizerBatchSize: number | undefined
   let enableMultimodalDecisionRetry: boolean | undefined
   let serviceTier: 'flex' | 'standard' = DEFAULT_SERVICE_TIER
+  let autoPublish: boolean | undefined
   let idempotencyKey: string | undefined
   let parseError: string | undefined
 
@@ -437,6 +439,11 @@ function parseExtractOrReprocessArgs(
       continue
     }
 
+    if (arg === '--no-auto-publish' && commandKind !== 'enrich-images') {
+      autoPublish = false
+      continue
+    }
+
     if (arg === '--enable-multimodal-decision-retry' && commandKind !== 'enrich-images') {
       enableMultimodalDecisionRetry = true
       continue
@@ -531,6 +538,7 @@ function parseExtractOrReprocessArgs(
           ...(canonicalizerBatchSize !== undefined ? { canonicalizerBatchSize } : {}),
           ...(enableMultimodalDecisionRetry !== undefined ? { enableMultimodalDecisionRetry } : {}),
           serviceTier,
+          ...(autoPublish !== undefined ? { autoPublish } : {}),
           ...(idempotencyKey !== undefined ? { idempotencyKey } : {}),
           ...(commandKind === 'reprocess' && freezeDir !== undefined ? { freezeDir } : {}),
         }

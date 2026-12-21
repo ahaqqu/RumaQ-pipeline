@@ -68,6 +68,7 @@ for flag in -h --help; do
     "--max-spend-usd=<n>" \
     "--max-image-grounding-calls=<n>" \
     "--skip-image-enrichment" \
+    "--no-auto-publish" \
     "--plan-only" \
     "--receipt-only" \
     "--publish"; do
@@ -101,6 +102,8 @@ expect_exit "--freeze-dir refused with --mode=enrich-images" 2 "only valid with 
   --mode=enrich-images --revision-id="$REV_1" --run-id="$RUN_1" --freeze-dir=campaign-a --plan-only
 expect_exit "--skip-image-enrichment refused with --mode=enrich-images" 2 "--skip-image-enrichment is forbidden" \
   --mode=enrich-images --revision-id="$REV_1" --run-id="$RUN_1" --skip-image-enrichment --plan-only
+expect_exit "--no-auto-publish refused with --mode=enrich-images" 2 "--no-auto-publish is forbidden" \
+  --mode=enrich-images --revision-id="$REV_1" --run-id="$RUN_1" --no-auto-publish --plan-only
 expect_exit "--mode=enrich-images requires --run-id" 2 "--mode=enrich-images requires --run-id" \
   --mode=enrich-images --revision-id="$REV_1" --plan-only
 expect_exit "--mode=enrich-images requires --revision-id" 2 "requires exactly one explicit --revision-id" \
@@ -409,7 +412,8 @@ e2e_paid_out="$(
     --max-calls=120 \
     --max-spend-usd=5.00 \
     --max-image-grounding-calls=0 \
-    --skip-image-enrichment 2>&1
+    --skip-image-enrichment \
+    --no-auto-publish 2>&1
 )" || fail "stubbed --confirm-paid multi-revision failed: $e2e_paid_out"
 
 [ "$(wc -l <"$SYSTEMD_CALLS_LOG")" -eq 2 ] ||
@@ -424,7 +428,8 @@ for expected in \
   "--max-spend-usd=5.000000" \
   "--max-image-grounding-calls=0" \
   "--confirm-paid" \
-  "--skip-image-enrichment"; do
+  "--skip-image-enrichment" \
+  "--no-auto-publish"; do
   grep -qF -- "$expected" <<<"$paid_line1" ||
     fail "confirm-paid systemd-run #1 missing '$expected': $paid_line1"
 done
@@ -506,7 +511,7 @@ for expected in \
   grep -qF -- "$expected" <<<"$enrich_line" ||
     fail "enrich-images systemd-run missing '$expected': $enrich_line"
 done
-for forbidden in "--freeze-dir" "--skip-image-enrichment" "--dry-run"; do
+for forbidden in "--freeze-dir" "--skip-image-enrichment" "--no-auto-publish" "--dry-run"; do
   if grep -qF -- "$forbidden" <<<"$enrich_line"; then
     fail "enrich-images systemd-run must not pass '$forbidden': $enrich_line"
   fi
