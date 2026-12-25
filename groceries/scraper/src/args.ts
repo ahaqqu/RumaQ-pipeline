@@ -65,8 +65,29 @@ export interface PublishCliArgs {
   dryRun: boolean
 }
 
+export interface ScheduledRunCliArgs {
+  storeCode: string
+  stateDir: string
+  statusFile?: string
+  dryRun: boolean
+  confirmPaid: boolean
+  maxSpendUsd: number
+  maxCalls?: number
+  skipImageEnrichment: boolean
+  maxImageGroundingCalls: number
+  serviceTier: 'flex' | 'standard'
+  autoPublish: boolean
+}
+
 export type CliArgs = {
-  command: 'legacy' | 'discover' | 'extract' | 'reprocess' | 'enrich-images' | 'publish'
+  command:
+    | 'legacy'
+    | 'discover'
+    | 'extract'
+    | 'reprocess'
+    | 'enrich-images'
+    | 'publish'
+    | 'scheduled-run'
   publish: boolean
   selfCheck: boolean
   stateDir: string
@@ -92,18 +113,28 @@ export type CliArgs = {
   enrichImagesError?: string
   publishArgs?: PublishCliArgs
   publishError?: string
+  scheduledRun?: ScheduledRunCliArgs
+  scheduledRunError?: string
 }
 
 const DEFAULT_V2_STORE = 'superindo-jabodetabek-palembang'
 const DEFAULT_MAX_IMAGE_GROUNDING_CALLS = 50
 const DEFAULT_SERVICE_TIER: 'flex' | 'standard' = 'flex'
-type V2Subcommand = 'discover' | 'extract' | 'reprocess' | 'enrich-images' | 'publish'
+const DEFAULT_SCHEDULED_MAX_SPEND_USD = 3.5
+type V2Subcommand =
+  | 'discover'
+  | 'extract'
+  | 'reprocess'
+  | 'enrich-images'
+  | 'publish'
+  | 'scheduled-run'
 const V2_SUBCOMMANDS = new Set<V2Subcommand>([
   'discover',
   'extract',
   'reprocess',
   'enrich-images',
   'publish',
+  'scheduled-run',
 ])
 
 function detectV2Subcommand(argv: readonly string[]): V2Subcommand | null {
@@ -661,6 +692,243 @@ function parsePublishSubcommandArgs(argv: readonly string[], env: NodeJS.Process
   }
 }
 
+function parseOptionalBooleanEnv(
+  envValue: string | undefined,
+  envName: string
+): { value?: boolean; error?: string } {
+  const trimmed = envValue?.trim().toLowerCase()
+  if (!trimmed) return {}
+  if (trimmed === '1' || trimmed === 'true' || trimmed === 'yes') return { value: true }
+  if (trimmed === '0' || trimmed === 'false' || trimmed === 'no') return { value: false }
+  return { error: `${envName}=${JSON.stringify(envValue)} must be true/false/1/0` }
+}
+
+function parseScheduledRunArgs(argv: readonly string[], env: NodeJS.ProcessEnv): CliArgs {
+  const defaultStateDir = env.RUMAQ_SCRAPER_STATE_DIR?.trim() || 'state'
+  let storeCode = DEFAULT_V2_STORE
+  let stateDir = defaultStateDir
+  let statusFile: string | undefined
+  let dryRun = false
+  let confirmPaid = false
+  let maxSpendUsd = DEFAULT_SCHEDULED_MAX_SPEND_USD
+  let maxCalls: number | undefined
+  let skipImageEnrichment = true
+  let maxImageGroundingCalls: number | undefined
+  let serviceTier: 'flex' | 'standard' = DEFAULT_SERVICE_TIER
+  let autoPublish = true
+  let parseError: string | undefined
+
+  // Non-secret env defaults (overridden by CLI flags when present).
+  const envStore = env.RUMAQ_V2_SCHEDULED_STORE?.trim()
+  if (envStore) {
+    if (!v.safeParse(storeCodeSchema, envStore).success) {
+      parseError ??= `RUMAQ_V2_SCHEDULED_STORE=${JSON.stringify(envStore)} is not a valid store code`
+    } else {
+      storeCode = envStore
+    }
+  }
+  const envStatusFile = env.RUMAQ_V2_SCHEDULED_STATUS_FILE?.trim()
+  if (envStatusFile) statusFile = envStatusFile
+
+  const envMaxSpend = env.RUMAQ_V2_SCHEDULED_MAX_SPEND_USD?.trim()
+  if (envMaxSpend) {
+    const num = Number(envMaxSpend)
+    if (!Number.isFinite(num) || num < 0) {
+      parseError ??= `RUMAQ_V2_SCHEDULED_MAX_SPEND_USD=${JSON.stringify(envMaxSpend)} must be a finite non-negative number`
+    } else {
+      maxSpendUsd = num
+    }
+  }
+
+  const envMaxCalls = env.RUMAQ_V2_SCHEDULED_MAX_CALLS?.trim()
+  if (envMaxCalls) {
+    if (!/^\d+$/.test(envMaxCalls)) {
+      parseError ??= `RUMAQ_V2_SCHEDULED_MAX_CALLS=${JSON.stringify(envMaxCalls)} must be a non-negative integer`
+    } else {
+      maxCalls = Number(envMaxCalls)
+    }
+  }
+
+  const envSkipImg = parseOptionalBooleanEnv(
+    env.RUMAQ_V2_SCHEDULED_SKIP_IMAGE_ENRICHMENT,
+    'RUMAQ_V2_SCHEDULED_SKIP_IMAGE_ENRICHMENT'
+  )
+  if (envSkipImg.error) {
+    parseError ??= envSkipImg.error
+  } else if (envSkipImg.value !== undefined) {
+    skipImageEnrichment = envSkipImg.value
+  }
+
+  const envMaxGrounding = env.RUMAQ_V2_SCHEDULED_MAX_IMAGE_GROUNDING_CALLS?.trim()
+  if (envMaxGrounding) {
+    if (!/^\d+$/.test(envMaxGrounding)) {
+      parseError ??= `RUMAQ_V2_SCHEDULED_MAX_IMAGE_GROUNDING_CALLS=${JSON.stringify(envMaxGrounding)} must be a non-negative integer`
+    } else {
+      maxImageGroundingCalls = Number(envMaxGrounding)
+    }
+  }
+
+  const envServiceTier = env.RUMAQ_V2_SCHEDULED_SERVICE_TIER?.trim()
+  if (envServiceTier) {
+    if (envServiceTier !== 'flex' && envServiceTier !== 'standard') {
+      parseError ??= `RUMAQ_V2_SCHEDULED_SERVICE_TIER=${JSON.stringify(envServiceTier)} must be "flex" or "standard"`
+    } else {
+      serviceTier = envServiceTier
+    }
+  }
+
+  let consumedSubcommand = false
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i]!
+    if (!consumedSubcommand && arg === 'scheduled-run') {
+      consumedSubcommand = true
+      continue
+    }
+    if (arg === '--publish' || arg.startsWith('--publish=')) {
+      parseError ??= 'scheduled-run never uses --publish: --publish is forbidden with scheduled-run'
+      continue
+    }
+    if (arg === '--dry-run') {
+      dryRun = true
+      continue
+    }
+    if (arg === '--confirm-paid') {
+      confirmPaid = true
+      continue
+    }
+    if (arg === '--skip-image-enrichment') {
+      skipImageEnrichment = true
+      continue
+    }
+    if (arg === '--no-skip-image-enrichment' || arg === '--enrich-images') {
+      skipImageEnrichment = false
+      continue
+    }
+    if (arg === '--no-auto-publish') {
+      autoPublish = false
+      continue
+    }
+
+    const matchValueFlag = (flagName: string): string | undefined => {
+      if (arg === flagName || arg.startsWith(`${flagName}=`)) {
+        const res = readFlagValue(argv, i, flagName)
+        i = res.nextIndex
+        if (res.error) parseError ??= res.error
+        return res.value
+      }
+      return undefined
+    }
+
+    if (arg === '--store' || arg.startsWith('--store=')) {
+      const val = matchValueFlag('--store')
+      if (val !== undefined) {
+        if (!v.safeParse(storeCodeSchema, val).success) {
+          parseError ??= `--store=${JSON.stringify(val)} is not a valid store code`
+        } else {
+          storeCode = val
+        }
+      }
+      continue
+    }
+
+    if (arg === '--state-dir' || arg.startsWith('--state-dir=')) {
+      const val = matchValueFlag('--state-dir')
+      if (val !== undefined) stateDir = val
+      continue
+    }
+
+    if (arg === '--status-file' || arg.startsWith('--status-file=')) {
+      const val = matchValueFlag('--status-file')
+      if (val !== undefined) statusFile = val
+      continue
+    }
+
+    if (arg === '--max-spend-usd' || arg.startsWith('--max-spend-usd=')) {
+      const val = matchValueFlag('--max-spend-usd')
+      if (val !== undefined) {
+        const num = Number(val)
+        if (!Number.isFinite(num) || num < 0) {
+          parseError ??= `--max-spend-usd=${JSON.stringify(val)} must be a finite non-negative number`
+        } else {
+          maxSpendUsd = num
+        }
+      }
+      continue
+    }
+
+    if (arg === '--max-calls' || arg.startsWith('--max-calls=')) {
+      const val = matchValueFlag('--max-calls')
+      if (val !== undefined) {
+        if (!/^\d+$/.test(val)) {
+          parseError ??= `--max-calls=${JSON.stringify(val)} must be a non-negative integer`
+        } else {
+          maxCalls = Number(val)
+        }
+      }
+      continue
+    }
+
+    if (arg === '--max-image-grounding-calls' || arg.startsWith('--max-image-grounding-calls=')) {
+      const val = matchValueFlag('--max-image-grounding-calls')
+      if (val !== undefined) {
+        if (!/^\d+$/.test(val)) {
+          parseError ??= `--max-image-grounding-calls=${JSON.stringify(val)} must be a non-negative integer`
+        } else {
+          maxImageGroundingCalls = Number(val)
+        }
+      }
+      continue
+    }
+
+    if (arg === '--service-tier' || arg.startsWith('--service-tier=')) {
+      const val = matchValueFlag('--service-tier')
+      if (val !== undefined) {
+        if (val !== 'flex' && val !== 'standard') {
+          parseError ??= `--service-tier=${JSON.stringify(val)} must be "flex" or "standard"`
+        } else {
+          serviceTier = val
+        }
+      }
+      continue
+    }
+
+    parseError ??= `unknown scheduled-run flag or argument: ${arg}`
+  }
+
+  if (!parseError && !dryRun && !confirmPaid) {
+    parseError =
+      'scheduled-run requires --confirm-paid before executing paid AI calls (pass --dry-run to preview without spend)'
+  }
+
+  const resolvedGroundingCalls = skipImageEnrichment
+    ? 0
+    : (maxImageGroundingCalls ?? DEFAULT_MAX_IMAGE_GROUNDING_CALLS)
+
+  // Ambient RUMAQ_PUBLISH=true is deliberately ignored in scheduled-run mode.
+  return {
+    command: 'scheduled-run',
+    publish: false,
+    selfCheck: false,
+    stateDir,
+    scheduledRun: parseError
+      ? undefined
+      : {
+          storeCode,
+          stateDir,
+          ...(statusFile !== undefined ? { statusFile } : {}),
+          dryRun,
+          confirmPaid,
+          maxSpendUsd,
+          ...(maxCalls !== undefined ? { maxCalls } : {}),
+          skipImageEnrichment,
+          maxImageGroundingCalls: resolvedGroundingCalls,
+          serviceTier,
+          autoPublish,
+        },
+    ...(parseError !== undefined ? { scheduledRunError: parseError } : {}),
+  }
+}
+
 export function parseArgs(argv: string[], env: NodeJS.ProcessEnv = process.env): CliArgs {
   const subcommand = detectV2Subcommand(argv)
   if (subcommand === 'discover') {
@@ -671,6 +939,9 @@ export function parseArgs(argv: string[], env: NodeJS.ProcessEnv = process.env):
   }
   if (subcommand === 'publish') {
     return parsePublishSubcommandArgs(argv, env)
+  }
+  if (subcommand === 'scheduled-run') {
+    return parseScheduledRunArgs(argv, env)
   }
 
   const selfCheck = argv.includes('--self-check')

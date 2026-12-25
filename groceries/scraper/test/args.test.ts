@@ -366,4 +366,98 @@ describe('parseArgs extract, reprocess, and publish subcommands', () => {
       expect(bad.publishError).toContain('forbidden publish flag')
     }
   })
+
+  it('parses scheduled-run with defaults, env overrides, flag overrides, and strict guards', () => {
+    const defaults = parseArgs(['scheduled-run', '--confirm-paid'], { RUMAQ_PUBLISH: 'true' })
+    expect(defaults.command).toBe('scheduled-run')
+    expect(defaults.publish).toBe(false)
+    expect(defaults.scheduledRunError).toBeUndefined()
+    expect(defaults.scheduledRun).toEqual({
+      storeCode: 'superindo-jabodetabek-palembang',
+      stateDir: 'state',
+      dryRun: false,
+      confirmPaid: true,
+      maxSpendUsd: 3.5,
+      skipImageEnrichment: true,
+      maxImageGroundingCalls: 0,
+      serviceTier: 'flex',
+      autoPublish: true,
+    })
+
+    const fromEnv = parseArgs(['scheduled-run', '--confirm-paid'], {
+      RUMAQ_SCRAPER_STATE_DIR: '/srv/state',
+      RUMAQ_V2_SCHEDULED_MAX_SPEND_USD: '4.25',
+      RUMAQ_V2_SCHEDULED_MAX_CALLS: '120',
+      RUMAQ_V2_SCHEDULED_SKIP_IMAGE_ENRICHMENT: 'false',
+      RUMAQ_V2_SCHEDULED_MAX_IMAGE_GROUNDING_CALLS: '15',
+      RUMAQ_V2_SCHEDULED_SERVICE_TIER: 'standard',
+      RUMAQ_V2_SCHEDULED_STATUS_FILE: '/srv/state/custom.status',
+    })
+    expect(fromEnv.scheduledRunError).toBeUndefined()
+    expect(fromEnv.scheduledRun).toEqual({
+      storeCode: 'superindo-jabodetabek-palembang',
+      stateDir: '/srv/state',
+      statusFile: '/srv/state/custom.status',
+      dryRun: false,
+      confirmPaid: true,
+      maxSpendUsd: 4.25,
+      maxCalls: 120,
+      skipImageEnrichment: false,
+      maxImageGroundingCalls: 15,
+      serviceTier: 'standard',
+      autoPublish: true,
+    })
+
+    const overridden = parseArgs(
+      [
+        'scheduled-run',
+        '--dry-run',
+        '--max-spend-usd=2.0',
+        '--max-calls',
+        '30',
+        '--skip-image-enrichment',
+        '--no-auto-publish',
+        '--service-tier=flex',
+        '--status-file=/tmp/s.status',
+      ],
+      {
+        RUMAQ_V2_SCHEDULED_MAX_SPEND_USD: '9.0',
+        RUMAQ_V2_SCHEDULED_SKIP_IMAGE_ENRICHMENT: 'false',
+        RUMAQ_V2_SCHEDULED_SERVICE_TIER: 'standard',
+      }
+    )
+    expect(overridden.scheduledRunError).toBeUndefined()
+    expect(overridden.scheduledRun).toEqual({
+      storeCode: 'superindo-jabodetabek-palembang',
+      stateDir: 'state',
+      statusFile: '/tmp/s.status',
+      dryRun: true,
+      confirmPaid: false,
+      maxSpendUsd: 2.0,
+      maxCalls: 30,
+      skipImageEnrichment: true,
+      maxImageGroundingCalls: 0,
+      serviceTier: 'flex',
+      autoPublish: false,
+    })
+
+    expect(parseArgs(['scheduled-run']).scheduledRunError).toContain('--confirm-paid')
+    expect(parseArgs(['scheduled-run', '--dry-run', '--publish']).scheduledRunError).toContain(
+      '--publish is forbidden'
+    )
+    expect(parseArgs(['scheduled-run', '--confirm-paid', '--bogus']).scheduledRunError).toContain(
+      'unknown scheduled-run flag'
+    )
+    expect(
+      parseArgs(['scheduled-run', '--confirm-paid'], { RUMAQ_V2_SCHEDULED_MAX_SPEND_USD: 'nope' })
+        .scheduledRunError
+    ).toContain('RUMAQ_V2_SCHEDULED_MAX_SPEND_USD')
+    expect(
+      parseArgs(['scheduled-run', '--dry-run', '--enrich-images']).scheduledRun?.skipImageEnrichment
+    ).toBe(false)
+    expect(
+      parseArgs(['scheduled-run', '--dry-run', '--enrich-images']).scheduledRun
+        ?.maxImageGroundingCalls
+    ).toBe(50)
+  })
 })

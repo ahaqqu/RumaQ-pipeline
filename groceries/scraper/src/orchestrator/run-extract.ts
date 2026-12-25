@@ -106,13 +106,14 @@ import {
 export const DEFAULT_ORCHESTRATOR_MAX_CALLS = 500
 export const DEFAULT_ORCHESTRATOR_MAX_SPEND_USD = 25.0
 export const ESTIMATED_WORST_CASE_USD_PER_PAGE = 0.2
+export const EXTRACT_PAGE_FLEX_HEADROOM_USD = 0.15
 export const DEFAULT_CANONICALIZER_BATCH_SIZE = 25
 export const DEFAULT_MULTIMODAL_CONFIDENCE_THRESHOLD = 0.8
 export const DEFAULT_AUTO_PUBLISH_MAX_TASKS = 100
 export const DEFAULT_AUTO_PUBLISH_MAX_ITERATIONS = 40
 
 export type ExtractCommandKind = 'extract' | 'reprocess'
-export type PaidCommandKind = ExtractCommandKind | 'enrich-images'
+export type PaidCommandKind = ExtractCommandKind | 'enrich-images' | 'scheduled-run'
 
 export interface ExtractOrReprocessOptions {
   commandKind: ExtractCommandKind
@@ -125,6 +126,8 @@ export interface ExtractOrReprocessOptions {
   confirmPaid?: boolean
   maxCalls?: number
   maxSpendUsd?: number
+  budgetGuard?: BudgetGuard
+  onRunReady?: (runId: string) => Promise<void> | void
   maxImageGroundingCalls?: number
   skipImageEnrichment?: boolean
   enableCanonicalization?: boolean
@@ -832,10 +835,12 @@ export async function runExtractOrReprocess(
     throw new ConfirmPaidRequiredError(commandKind)
   }
 
-  const budgetGuard: BudgetGuard = createBudgetGuard({
-    maxCalls,
-    maxSpendUsd,
-  })
+  const budgetGuard: BudgetGuard =
+    options.budgetGuard ??
+    createBudgetGuard({
+      maxCalls,
+      maxSpendUsd,
+    })
 
   const client =
     options.internalClient ??
@@ -1011,6 +1016,10 @@ export async function runExtractOrReprocess(
     await saveSpoolCheckpoint(stateDir, checkpoint)
   }
 
+  if (options.onRunReady) {
+    await options.onRunReady(runId)
+  }
+
   await client.appendRunEvent(runId, {
     eventType: commandKind === 'extract' ? 'extraction.started' : 'reprocess.started',
     payload: {
@@ -1155,7 +1164,7 @@ export async function runExtractOrReprocess(
         })
       }
 
-      budgetGuard.assertCanSpend()
+      budgetGuard.assertCanSpend(EXTRACT_PAGE_FLEX_HEADROOM_USD)
       const provider = getExtractionProvider()
       const prompt = buildSuperindoExtractionPrompt({
         hubSlug: revContext.hubSlug,
