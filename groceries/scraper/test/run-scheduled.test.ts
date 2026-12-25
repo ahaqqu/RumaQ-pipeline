@@ -128,7 +128,10 @@ function makeFakeFetcher(options?: {
   }
 }
 
-async function computeRefsForFixture(fetcher: PlainFetcher): Promise<{
+async function computeRefsForFixture(
+  fetcher: PlainFetcher,
+  nowDate: Date = FIXED_NOW
+): Promise<{
   katalogRef: string
   koranRef: string
   katalogHashes: string[]
@@ -138,8 +141,8 @@ async function computeRefsForFixture(fetcher: PlainFetcher): Promise<{
   const built = buildDiscoveryManifest({
     katalog: captured.katalog,
     koran: captured.koran,
-    capturedAtUtc: FIXED_NOW.toISOString(),
-    capturedDateWib: formatWibDate(FIXED_NOW),
+    capturedAtUtc: nowDate.toISOString(),
+    capturedDateWib: formatWibDate(nowDate),
     pipelineReleaseRef: 'test@dev',
     replayMode: false,
     maxPagesBudget: 40,
@@ -1002,5 +1005,258 @@ describe('runScheduled (ahaqqu/RumaQ-pipeline#267)', () => {
 
     expect(result.exitCode).toBe(3)
     expect(result.summary.status).toBe('budget_aborted')
+  })
+
+  it('ignores validity_ambiguous on already-known promo-koran for noop_unchanged (live and dry-run)', async () => {
+    const stateDir = await makeTempDir()
+    const fake = makeFakeFetcher()
+    const refs = await computeRefsForFixture(fake.fetcher, AMBIGUOUS_NOW)
+    const { client, calls } = makeMockClient({
+      revisions: [
+        {
+          revisionId: KATALOG_REV_ID,
+          revisionNo: 1,
+          sourceCampaignRef: refs.katalogRef,
+          coverageState: 'complete',
+          discoveredPages: refs.katalogHashes.length,
+          extractedPageNos: refs.katalogHashes.map((_, i) => i + 1),
+          discoveredTiles: 10,
+          pageSha256Hexes: refs.katalogHashes,
+          createdAt: '2026-12-01T04:00:00.000Z',
+        },
+        {
+          revisionId: KORAN_REV_ID,
+          revisionNo: 1,
+          sourceCampaignRef: refs.koranRef,
+          coverageState: 'complete',
+          discoveredPages: refs.koranHashes.length,
+          extractedPageNos: refs.koranHashes.map((_, i) => i + 1),
+          discoveredTiles: 5,
+          pageSha256Hexes: refs.koranHashes,
+          createdAt: '2026-12-01T04:00:00.000Z',
+        },
+      ],
+    })
+
+    const liveRes = await runScheduled({
+      stateDir,
+      confirmPaid: true,
+      internalClient: client,
+      fetcher: fake.fetcher,
+      now: () => AMBIGUOUS_NOW,
+    })
+    expect(liveRes.exitCode).toBe(0)
+    expect(liveRes.summary.status).toBe('noop_unchanged')
+    expect(calls.ingestRun).toBe(0)
+
+    const dryRes = await runScheduled({
+      stateDir,
+      dryRun: true,
+      confirmPaid: false,
+      internalClient: client,
+      fetcher: fake.fetcher,
+      now: () => AMBIGUOUS_NOW,
+    })
+    expect(dryRes.exitCode).toBe(0)
+    expect(dryRes.summary.status).toBe('noop_unchanged')
+  })
+
+  it('registers and extracts a valid new katalog when an already-known promo-koran is ambiguous', async () => {
+    const stateDir = await makeTempDir()
+    const fake = makeFakeFetcher()
+    const refs = await computeRefsForFixture(fake.fetcher, AMBIGUOUS_NOW)
+    const { client, calls } = makeMockClient({
+      revisions: [
+        {
+          revisionId: KORAN_REV_ID,
+          revisionNo: 1,
+          sourceCampaignRef: refs.koranRef,
+          coverageState: 'complete',
+          discoveredPages: refs.koranHashes.length,
+          extractedPageNos: refs.koranHashes.map((_, i) => i + 1),
+          discoveredTiles: 5,
+          pageSha256Hexes: refs.koranHashes,
+          createdAt: '2026-12-01T04:00:00.000Z',
+        },
+      ],
+    })
+    const extractedRevIds: string[] = []
+
+    const result = await runScheduled({
+      stateDir,
+      confirmPaid: true,
+      internalClient: client,
+      fetcher: fake.fetcher,
+      now: () => AMBIGUOUS_NOW,
+      extractFn: async (opts) => {
+        extractedRevIds.push(opts.revisionId)
+        await opts.onRunReady?.(EXTRACT_RUN_1)
+        return makeExtractResult(opts)
+      },
+    })
+
+    expect(result.exitCode).toBe(0)
+    expect(result.summary.status).toBe('ok')
+    expect(calls.registeredRefs).toEqual([refs.katalogRef])
+    expect(calls.coverageActions.every((c) => c.action === 'confirm_captured')).toBe(true)
+    expect(extractedRevIds).toEqual([KATALOG_REV_ID])
+  })
+
+  it('passes a fresh autoPublishAttemptId on each resumed run so retries bypass stale server idempotency', async () => {
+    const stateDir = await makeTempDir()
+    const fake = makeFakeFetcher()
+    const refs = await computeRefsForFixture(fake.fetcher)
+    await saveActiveRuns(stateDir, {
+      schemaVersion: 1,
+      storeCode: SUPERINDO_STORE_CODE,
+      runs: {
+        [KATALOG_REV_ID]: {
+          runId: EXTRACT_RUN_1,
+          startedAtUtc: '2026-05-11T04:05:00.000Z',
+        },
+      },
+    })
+    const { client } = makeMockClient({
+      revisions: [
+        {
+          revisionId: KATALOG_REV_ID,
+          revisionNo: 1,
+          sourceCampaignRef: refs.katalogRef,
+          coverageState: 'capturing',
+          discoveredPages: refs.katalogHashes.length,
+          extractedPageNos: [1, 2],
+          discoveredTiles: null,
+          pageSha256Hexes: refs.katalogHashes,
+          createdAt: '2026-05-11T04:00:00.000Z',
+        },
+        {
+          revisionId: KORAN_REV_ID,
+          revisionNo: 1,
+          sourceCampaignRef: refs.koranRef,
+          coverageState: 'complete',
+          discoveredPages: refs.koranHashes.length,
+          extractedPageNos: refs.koranHashes.map((_, i) => i + 1),
+          discoveredTiles: 5,
+          pageSha256Hexes: refs.koranHashes,
+          createdAt: '2026-05-11T04:00:00.000Z',
+        },
+      ],
+    })
+
+    const attemptIds: Array<string | undefined> = []
+    for (let i = 0; i < 2; i++) {
+      await runScheduled({
+        stateDir,
+        confirmPaid: true,
+        internalClient: client,
+        fetcher: fake.fetcher,
+        now: () => FIXED_NOW,
+        extractFn: async (opts) => {
+          attemptIds.push(opts.autoPublishAttemptId)
+          return makeExtractResult(opts, {
+            autoPublish: {
+              attempted: true,
+              skippedReason: 'conflict',
+              iterations: 1,
+              publishedCount: 0,
+              autoSplitCount: 0,
+              validityBackfilledCount: 0,
+              heldCount: 0,
+              remainingCount: 1,
+              batchId: null,
+              revisionCompleted: false,
+            },
+          })
+        },
+      })
+    }
+
+    expect(attemptIds[0]).toBeTruthy()
+    expect(attemptIds[1]).toBeTruthy()
+    expect(attemptIds[0]).not.toBe(attemptIds[1])
+  })
+
+  it('prunes stale active-runs.json entries for revisions that are now complete on the server', async () => {
+    const stateDir = await makeTempDir()
+    const fake = makeFakeFetcher()
+    const refs = await computeRefsForFixture(fake.fetcher)
+    await saveActiveRuns(stateDir, {
+      schemaVersion: 1,
+      storeCode: SUPERINDO_STORE_CODE,
+      runs: {
+        [KATALOG_REV_ID]: {
+          runId: EXTRACT_RUN_1,
+          startedAtUtc: '2026-05-10T04:00:00.000Z',
+        },
+      },
+    })
+    const { client } = makeMockClient({
+      revisions: [
+        {
+          revisionId: KATALOG_REV_ID,
+          revisionNo: 1,
+          sourceCampaignRef: refs.katalogRef,
+          coverageState: 'complete',
+          discoveredPages: refs.katalogHashes.length,
+          extractedPageNos: refs.katalogHashes.map((_, i) => i + 1),
+          discoveredTiles: 10,
+          pageSha256Hexes: refs.katalogHashes,
+          createdAt: '2026-05-10T04:00:00.000Z',
+        },
+        {
+          revisionId: KORAN_REV_ID,
+          revisionNo: 1,
+          sourceCampaignRef: refs.koranRef,
+          coverageState: 'complete',
+          discoveredPages: refs.koranHashes.length,
+          extractedPageNos: refs.koranHashes.map((_, i) => i + 1),
+          discoveredTiles: 5,
+          pageSha256Hexes: refs.koranHashes,
+          createdAt: '2026-05-10T04:00:00.000Z',
+        },
+      ],
+    })
+
+    const result = await runScheduled({
+      stateDir,
+      confirmPaid: true,
+      internalClient: client,
+      fetcher: fake.fetcher,
+      now: () => FIXED_NOW,
+    })
+
+    expect(result.exitCode).toBe(0)
+    expect(result.summary.status).toBe('noop_unchanged')
+    const activeAfter = await loadActiveRuns(stateDir, SUPERINDO_STORE_CODE)
+    expect(activeAfter.runs).toEqual({})
+  })
+
+  it('runScheduledCli finalizes status file to failed/unexpected_error when an unexpected error is thrown', async () => {
+    const stateDir = await makeTempDir()
+    const statusFile = defaultStatusFilePath(stateDir)
+    const outChunks: string[] = []
+    const errChunks: string[] = []
+
+    const exitCode = await runScheduledCli(
+      {
+        stateDir,
+        statusFile,
+        dryRun: false,
+        confirmPaid: true,
+        maxCalls: -1, // triggers RangeError in createBudgetGuard
+      },
+      {
+        stdout: (msg) => outChunks.push(msg),
+        stderr: (msg) => errChunks.push(msg),
+      }
+    )
+
+    expect(exitCode).toBe(1)
+    const status = await readStatusMap(statusFile)
+    expect(status.status).toBe('failed')
+    expect(status.reason).toBe('unexpected_error')
+    const parsed = JSON.parse(outChunks.join('').trim()) as ScheduledRunSummary
+    expect(parsed.status).toBe('failed')
+    expect(parsed.reason).toBe('unexpected_error')
   })
 })

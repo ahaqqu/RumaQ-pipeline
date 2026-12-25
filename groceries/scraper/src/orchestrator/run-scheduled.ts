@@ -599,12 +599,14 @@ export async function runScheduled(options: ScheduledRunOptions = {}): Promise<S
     )
   }
 
+  const koranIsNew = hubsToRegister.some((h) => h.hub.hubSlug === 'promo-koran')
+
   // Dry-run stops before registering any revisions or making any paid calls.
   if (dryRun) {
     if (targetRevisions.length === 0 && hubsToRegister.length === 0) {
       return { exitCode: 0, summary: buildSummary('noop_unchanged', 'noop_unchanged', null) }
     }
-    if (koranValidity.status === 'ambiguous') {
+    if (koranValidity.status === 'ambiguous' && koranIsNew) {
       const msg = koranValidity.reason ?? 'promo-koran caption validity is ambiguous'
       return { exitCode: 1, summary: buildSummary('sentinel_tripped', 'validity_ambiguous', msg) }
     }
@@ -612,6 +614,30 @@ export async function runScheduled(options: ScheduledRunOptions = {}): Promise<S
       `[scheduled-run] dry-run store=${storeCode} toRegister=${hubsToRegister.length} toResume=${targetRevisions.length} skipped=${revisionsSkippedUnchanged} spend=$0.00`
     )
     return { exitCode: 0, summary: buildSummary('ok', 'dry_run_ok', null) }
+  }
+
+  // Prune stale active-runs.json entries for revisions that are already complete on the server.
+  let activeRuns: ActiveRunsFile
+  try {
+    activeRuns = await loadActiveRuns(stateDir, storeCode)
+    const completeRevIds = new Set(
+      existingRevisions
+        .filter((rev) => rev.coverageState === 'complete')
+        .map((rev) => rev.revisionId)
+    )
+    const staleIds = Object.keys(activeRuns.runs).filter((revId) => completeRevIds.has(revId))
+    if (staleIds.length > 0) {
+      const nextRuns = { ...activeRuns.runs }
+      for (const revId of staleIds) {
+        delete nextRuns[revId]
+      }
+      activeRuns = { ...activeRuns, runs: nextRuns }
+      await saveActiveRuns(stateDir, activeRuns)
+    }
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error)
+    await writeStatus('failed', 'active_runs_corrupt').catch(() => undefined)
+    return { exitCode: 1, summary: buildSummary('failed', 'active_runs_corrupt', msg) }
   }
 
   // 4. Register & capture ONLY genuinely new/changed hubs.
@@ -716,7 +742,7 @@ export async function runScheduled(options: ScheduledRunOptions = {}): Promise<S
 
       // If promo-koran validity is ambiguous on a newly captured campaign, bytes are captured
       // for admin review and marked review_required (sibling coverage_failed); do not advance state.
-      if (koranValidity.status === 'ambiguous') {
+      if (koranValidity.status === 'ambiguous' && koranIsNew) {
         for (const rev of openRevisions) {
           const to = rev.hubSlug === 'promo-koran' ? 'review_required' : 'coverage_failed'
           await client.postRevisionCoverage(rev.revisionId, {
@@ -825,10 +851,6 @@ export async function runScheduled(options: ScheduledRunOptions = {}): Promise<S
       await writeStatus(statusFileState, reason).catch(() => undefined)
       return { exitCode: 1, summary: buildSummary(status, reason, msg) }
     }
-  } else if (koranValidity.status === 'ambiguous') {
-    const msg = koranValidity.reason ?? 'promo-koran caption validity is ambiguous'
-    await writeStatus('sentinel_tripped', 'validity_ambiguous').catch(() => undefined)
-    return { exitCode: 1, summary: buildSummary('sentinel_tripped', 'validity_ambiguous', msg) }
   }
 
   // 5. Zero-target no-op ($0 AI).
@@ -841,16 +863,7 @@ export async function runScheduled(options: ScheduledRunOptions = {}): Promise<S
   // Process oldest revisions first.
   targetRevisions.sort((a, b) => a.createdAt.localeCompare(b.createdAt))
 
-  // 6. Load active-runs.json and run extraction + auto-publish with shared BudgetGuard.
-  let activeRuns: ActiveRunsFile
-  try {
-    activeRuns = await loadActiveRuns(stateDir, storeCode)
-  } catch (error) {
-    const msg = error instanceof Error ? error.message : String(error)
-    await writeStatus('failed', 'active_runs_corrupt').catch(() => undefined)
-    return { exitCode: 1, summary: buildSummary('failed', 'active_runs_corrupt', msg) }
-  }
-
+  // 6. Run extraction + auto-publish with shared BudgetGuard.
   for (const target of targetRevisions) {
     // Mid-run kill switch: re-check runMode + certification before each revision.
     let currentSource
@@ -885,7 +898,7 @@ export async function runScheduled(options: ScheduledRunOptions = {}): Promise<S
       const res = await extractFn({
         commandKind: 'extract',
         revisionId: target.revisionId,
-        ...(activeEntry ? { runId: activeEntry.runId } : {}),
+        ...(activeEntry ? { runId: activeEntry.runId, autoPublishAttemptId: randomUUID() } : {}),
         storeCode,
         stateDir,
         confirmPaid: true,
@@ -1007,6 +1020,19 @@ export async function runScheduledCli(
       return error.exitCode
     }
     const msg = error instanceof Error ? error.message : String(error)
+    const dryRun = options.dryRun ?? false
+    if (!dryRun) {
+      const stateDir = options.stateDir ?? 'state'
+      const statusFile = options.statusFile ?? defaultStatusFilePath(stateDir)
+      await writeStatusFileAtomic(statusFile, {
+        status: 'failed',
+        updatedAtEpochSec: (options.now ?? (() => new Date()))().getTime() / 1000,
+        reason: 'unexpected_error',
+        spendUsd: 0,
+        revisionsExtracted: 0,
+        offersPublished: 0,
+      }).catch(() => undefined)
+    }
     const summary: ScheduledRunSummary = {
       event: 'v2_scheduled_summary',
       storeCode: options.storeCode ?? SUPERINDO_STORE_CODE,
@@ -1025,7 +1051,7 @@ export async function runScheduledCli(
       callsUsed: 0,
       serviceTier: options.serviceTier ?? DEFAULT_SCHEDULED_SERVICE_TIER,
       skipImageEnrichment: options.skipImageEnrichment ?? DEFAULT_SCHEDULED_SKIP_IMAGE_ENRICHMENT,
-      dryRun: options.dryRun ?? false,
+      dryRun,
       error: msg,
     }
     stdout(`${JSON.stringify(summary)}\n`)

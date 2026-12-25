@@ -136,6 +136,7 @@ export interface ExtractOrReprocessOptions {
   multimodalConfidenceThreshold?: number
   serviceTier?: AiServiceTier
   autoPublish?: boolean
+  autoPublishAttemptId?: string
   idempotencyKey?: string
   ingestUrl?: string
   ingestToken?: string
@@ -1164,7 +1165,9 @@ export async function runExtractOrReprocess(
         })
       }
 
-      budgetGuard.assertCanSpend(EXTRACT_PAGE_FLEX_HEADROOM_USD)
+      const pageBudgetHeadroomUsd =
+        serviceTier === 'flex' ? EXTRACT_PAGE_FLEX_HEADROOM_USD : ESTIMATED_WORST_CASE_USD_PER_PAGE
+      budgetGuard.assertCanSpend(pageBudgetHeadroomUsd)
       const provider = getExtractionProvider()
       const prompt = buildSuperindoExtractionPrompt({
         hubSlug: revContext.hubSlug,
@@ -1998,12 +2001,17 @@ export async function runExtractOrReprocess(
     )
   } else {
     autoPublishSummary.attempted = true
+    const resumeAutoPublishAttemptId =
+      options.autoPublishAttemptId?.trim() || (options.runId ? randomUUID() : null)
     let prevRemainingCount: number | null = null
     for (let chunkNo = 1; chunkNo <= DEFAULT_AUTO_PUBLISH_MAX_ITERATIONS; chunkNo += 1) {
       try {
+        const autoPublishIdempotencyKey = resumeAutoPublishAttemptId
+          ? `${runId}:auto-publish:${resumeAutoPublishAttemptId}:${chunkNo}`
+          : `${runId}:auto-publish:${chunkNo}`
         const apRes = await client.autoPublishRevision(
           revision.revisionId,
-          `${runId}:auto-publish:${chunkNo}`,
+          autoPublishIdempotencyKey,
           { maxTasks: DEFAULT_AUTO_PUBLISH_MAX_TASKS }
         )
         autoPublishSummary.iterations = chunkNo
