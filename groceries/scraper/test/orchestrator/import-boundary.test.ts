@@ -150,6 +150,7 @@ describe('orchestrator import boundary (zero legacy ocr/match/categorize-classif
     expect(v2Section).toContain("await import('./orchestrator/run-extract.js')")
     expect(v2Section).toContain("await import('./orchestrator/run-enrich-images.js')")
     expect(v2Section).toContain("await import('./orchestrator/run-publish.js')")
+    expect(v2Section).toContain("await import('./orchestrator/run-scheduled.js')")
 
     expect(v2Section).not.toContain('./pipeline')
     expect(v2Section).not.toContain('./selfcheck')

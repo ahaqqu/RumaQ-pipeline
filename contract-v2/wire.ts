@@ -149,6 +149,32 @@ export const internalSourceResponseSchema = v.object({
 })
 export type InternalSourceResponse = v.InferOutput<typeof internalSourceResponseSchema>
 
+// GET /internal/v1/sources/:storeCode/revisions — read-only revision listing
+// for unattended $0 deduplication and open capturing revision resume.
+export const internalSourceRevisionSummarySchema = v.object({
+  revisionId: uuidSchema,
+  revisionNo: v.pipe(v.number(), v.integer(), v.minValue(1)),
+  sourceCampaignRef: v.pipe(v.string(), v.minLength(1)),
+  coverageState: v.picklist(['capturing', 'complete']),
+  discoveredPages: v.pipe(v.number(), v.integer(), v.minValue(1)),
+  extractedPageNos: v.array(v.pipe(v.number(), v.integer(), v.minValue(1))),
+  discoveredTiles: v.nullable(v.pipe(v.number(), v.integer(), v.minValue(0))),
+  pageSha256Hexes: v.array(sha256HexSchema),
+  createdAt: v.string(),
+})
+export type InternalSourceRevisionSummary = v.InferOutput<
+  typeof internalSourceRevisionSummarySchema
+>
+
+export const internalSourceRevisionsResponseSchema = v.object({
+  storeSourceId: uuidSchema,
+  storeCode: storeCodeSchema,
+  revisions: v.array(internalSourceRevisionSummarySchema),
+})
+export type InternalSourceRevisionsResponse = v.InferOutput<
+  typeof internalSourceRevisionsResponseSchema
+>
+
 // POST /internal/v1/runs/:runId/events — typed run event append (Phase 4 + Phase 5).
 export const appendRunEventRequestSchema = v.strictObject({
   eventType: runEventTypeSchema,

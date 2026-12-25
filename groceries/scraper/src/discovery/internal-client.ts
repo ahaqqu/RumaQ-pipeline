@@ -14,6 +14,7 @@ import {
   ingestRunRequestSchema,
   ingestRunResponseSchema,
   internalSourceResponseSchema,
+  internalSourceRevisionsResponseSchema,
   registerCampaignRevisionRequestSchema,
   registerCampaignRevisionResponseSchema,
   revisionCoverageRequestSchema,
@@ -28,6 +29,7 @@ import {
   type IngestRunRequest,
   type IngestRunResponse,
   type InternalSourceResponse,
+  type InternalSourceRevisionsResponse,
   type RegisterCampaignRevisionRequest,
   type RegisterCampaignRevisionResponse,
   type RevisionCoverageRequest,
@@ -62,6 +64,7 @@ export interface InternalClientOptions {
 
 export interface InternalDiscoveryClient {
   getSource(storeCode: string): Promise<InternalSourceResponse>
+  listSourceRevisions(storeCode: string): Promise<InternalSourceRevisionsResponse>
   ingestRun(idempotencyKey: string, body: IngestRunRequest): Promise<IngestRunResponse>
   advanceRunState(runId: string, to: RunState): Promise<AdvanceRunResponse>
   appendRunEvent(runId: string, body: AppendRunEventRequest): Promise<AppendRunEventResponse>
@@ -177,6 +180,13 @@ export function createInternalDiscoveryClient(
       const endpoint = `GET /internal/v1/sources/${validStoreCode}`
       const res = await doFetch('GET', `/internal/v1/sources/${validStoreCode}`, {})
       return parseValidatedJson(res, internalSourceResponseSchema, endpoint)
+    },
+
+    async listSourceRevisions(storeCode: string): Promise<InternalSourceRevisionsResponse> {
+      const validStoreCode = v.parse(storeCodeSchema, storeCode)
+      const endpoint = `GET /internal/v1/sources/${validStoreCode}/revisions`
+      const res = await doFetch('GET', `/internal/v1/sources/${validStoreCode}/revisions`, {})
+      return parseValidatedJson(res, internalSourceRevisionsResponseSchema, endpoint)
     },
 
     async ingestRun(idempotencyKey: string, body: IngestRunRequest): Promise<IngestRunResponse> {

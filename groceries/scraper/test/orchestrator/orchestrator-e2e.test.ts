@@ -4430,6 +4430,13 @@ describe('Phase 5 orchestrator E2E (offline, $0 AI spend)', () => {
       log: (msg) => logs5.push(msg),
     })
     expect(state.autoPublishCalls).toHaveLength(2)
+    expect(state.autoPublishCalls[0]!.idempotencyKey).toMatch(
+      new RegExp(`^${res1.runId}:auto-publish:[^:]+:1$`)
+    )
+    expect(state.autoPublishCalls[1]!.idempotencyKey).toMatch(
+      new RegExp(`^${res1.runId}:auto-publish:[^:]+:2$`)
+    )
+    expect(state.autoPublishCalls[0]!.idempotencyKey).not.toBe(`${res1.runId}:auto-publish:1`)
     expect(res5.autoPublish).toEqual({
       attempted: true,
       skippedReason: 'stalled',

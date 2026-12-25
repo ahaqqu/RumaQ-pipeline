@@ -518,4 +518,62 @@ describe('V2InternalClient (/internal/v1/* Phase 4 + Phase 5 routes)', () => {
     // Inherited discovery method check (error handling)
     await expect(client.getSource('nonexistent')).rejects.toBeInstanceOf(InternalApiError)
   })
+
+  it('calls GET /internal/v1/sources/:storeCode/revisions and validates strictly against contract-v2', async () => {
+    const token = 'v2-internal-secret-token'
+    const shaA = '1'.repeat(64)
+    const shaB = '2'.repeat(64)
+    let returnCorrupt = false
+
+    const server = createServer((req, res) => {
+      if (req.headers.authorization !== `Bearer ${token}`) {
+        return sendJson(res, 401, { error: 'unauthorized' })
+      }
+      if (
+        req.method === 'GET' &&
+        req.url === '/internal/v1/sources/superindo-jabodetabek-palembang/revisions'
+      ) {
+        if (returnCorrupt) {
+          return sendJson(res, 200, { storeSourceId: 'not-a-uuid', revisions: [] })
+        }
+        return sendJson(res, 200, {
+          storeSourceId: UUID_3,
+          storeCode: 'superindo-jabodetabek-palembang',
+          revisions: [
+            {
+              revisionId: UUID_1,
+              revisionNo: 1,
+              sourceCampaignRef: 'superindo:katalog-super-hemat:edisi-52-2026',
+              coverageState: 'complete',
+              discoveredPages: 2,
+              extractedPageNos: [1, 2],
+              discoveredTiles: 18,
+              pageSha256Hexes: [shaA, shaB],
+              createdAt: '2026-12-24T04:00:00.000Z',
+            },
+          ],
+        })
+      }
+      return sendJson(res, 404, { error: 'not_found' })
+    })
+
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    activeServers.push(server)
+    const addr = server.address() as { port: number }
+    const client = createV2InternalClient({
+      baseUrl: `http://127.0.0.1:${addr.port}`,
+      token,
+    })
+
+    const res = await client.listSourceRevisions('superindo-jabodetabek-palembang')
+    expect(res.storeSourceId).toBe(UUID_3)
+    expect(res.revisions).toHaveLength(1)
+    expect(res.revisions[0]?.coverageState).toBe('complete')
+    expect(res.revisions[0]?.pageSha256Hexes).toEqual([shaA, shaB])
+
+    returnCorrupt = true
+    await expect(client.listSourceRevisions('superindo-jabodetabek-palembang')).rejects.toThrow(
+      /contract-v2 validation/
+    )
+  })
 })

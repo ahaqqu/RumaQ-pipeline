@@ -1,5 +1,5 @@
 // CLI entry — supports:
-//   1. v2 subcommands (`discover`, `extract`, `reprocess`, `enrich-images`, `publish` — dynamically imported so
+//   1. v2 subcommands (`discover`, `extract`, `reprocess`, `enrich-images`, `publish`, `scheduled-run` — dynamically imported so
 //      they never load legacy ocr/, match/, categorize/classify.ts, or v1 publish/)
 //   2. legacy scrape/self-check pipeline (`bun src/main.ts [--publish] [--self-check] ...`)
 
@@ -57,6 +57,18 @@ if (args.command === 'publish') {
   }
   const { runPublishCli } = await import('./orchestrator/run-publish.js')
   const exitCode = await runPublishCli(args.publishArgs)
+  process.exit(exitCode)
+}
+
+if (args.command === 'scheduled-run') {
+  if (args.scheduledRunError || !args.scheduledRun) {
+    process.stderr.write(
+      `[scheduled-run] ${args.scheduledRunError ?? 'invalid scheduled-run arguments'}\n`
+    )
+    process.exit(2)
+  }
+  const { runScheduledCli } = await import('./orchestrator/run-scheduled.js')
+  const exitCode = await runScheduledCli(args.scheduledRun)
   process.exit(exitCode)
 }
 

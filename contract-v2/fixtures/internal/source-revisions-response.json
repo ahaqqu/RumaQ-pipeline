@@ -1,0 +1,35 @@
+{
+  "storeSourceId": "01930000-0000-7000-8000-000000000201",
+  "storeCode": "superindo-jabodetabek-palembang",
+  "revisions": [
+    {
+      "revisionId": "01930000-0000-7000-8000-000000000401",
+      "revisionNo": 1,
+      "sourceCampaignRef": "superindo:katalog-super-hemat:edisi-52-2026",
+      "coverageState": "complete",
+      "discoveredPages": 2,
+      "extractedPageNos": [1, 2],
+      "discoveredTiles": 18,
+      "pageSha256Hexes": [
+        "1111111111111111111111111111111111111111111111111111111111111111",
+        "2222222222222222222222222222222222222222222222222222222222222222"
+      ],
+      "createdAt": "2026-12-24T04:00:00.000Z"
+    },
+    {
+      "revisionId": "01930000-0000-7000-8000-000000000402",
+      "revisionNo": 1,
+      "sourceCampaignRef": "superindo:promo-koran:4140-kjsm-24-27-des-1-2026",
+      "coverageState": "capturing",
+      "discoveredPages": 3,
+      "extractedPageNos": [1],
+      "discoveredTiles": null,
+      "pageSha256Hexes": [
+        "3333333333333333333333333333333333333333333333333333333333333333",
+        "4444444444444444444444444444444444444444444444444444444444444444",
+        "5555555555555555555555555555555555555555555555555555555555555555"
+      ],
+      "createdAt": "2026-12-25T04:00:00.000Z"
+    }
+  ]
+}
